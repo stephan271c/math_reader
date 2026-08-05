@@ -111,6 +111,8 @@ def test_absolute_candidate_equivalence_reuses_pair_and_cluster_work() -> None:
     )
 
     first = _collapse_semantic_candidates((0, 1, 2), context)
+    prepared_zero = context.statement_content_cache[0]
+    prepared_one = context.statement_content_cache[1]
     overlapping = _collapse_semantic_candidates((0, 1, 3), context)
     repeated = _collapse_semantic_candidates((2, 1, 0), context)
 
@@ -118,11 +120,19 @@ def test_absolute_candidate_equivalence_reuses_pair_and_cluster_work() -> None:
     assert [cluster.member_indices for cluster in overlapping] == [(0, 1), (3,)]
     assert repeated == first
     assert set(context.statement_content_cache) == {0, 1}
-    assert context.absolute_reference_work_counts.prepared_content_builds == 2
-    assert context.absolute_reference_work_counts.semantic_pair_evaluations == 5
-    assert context.absolute_reference_work_counts.semantic_pair_cache_hits == 1
-    assert context.absolute_reference_work_counts.semantic_cluster_builds == 2
-    assert context.absolute_reference_work_counts.semantic_cluster_cache_hits == 1
+    assert context.statement_content_cache[0] is prepared_zero
+    assert context.statement_content_cache[1] is prepared_one
+    assert set(context.semantic_occurrence_cache) == {
+        (0, 1),
+        (0, 2),
+        (1, 2),
+        (0, 3),
+        (1, 3),
+    }
+    assert context.semantic_cluster_cache == {
+        (0, 1, 2): ((0, 1), (2,)),
+        (0, 1, 3): ((0, 1), (3,)),
+    }
 
 
 def test_resolve_references_projects_raw_extraction_shape_at_entrypoint() -> None:

@@ -281,7 +281,7 @@ def test_identity_consumes_linkers_stored_counterfactual_gate_decision(
     )
     identity = resolve_statement_identity(
         statement=statement,
-        link=link,
+        correction_eligibility=link.correction_eligibility,
         llm_stable_id="part.json#0",
         original_llm_type="Lemma",
         original_llm_author_label="4.6",
@@ -290,6 +290,18 @@ def test_identity_consumes_linkers_stored_counterfactual_gate_decision(
     assert identity.correction_eligibility is link.correction_eligibility
     assert identity.canonical_type == "theorem"
     assert identity.canonical_author_label == "4.5"
+
+    with pytest.raises(
+        ValueError, match="linked OCR heading must come from correction eligibility"
+    ):
+        resolve_statement_identity(
+            statement=statement,
+            correction_eligibility=link.correction_eligibility,
+            llm_stable_id="part.json#0",
+            original_llm_type="Lemma",
+            original_llm_author_label="4.6",
+            ocr_heading_type="Lemma",
+        )
 
 
 def test_untrusted_aux_preserves_ocr_visible_label_but_not_llm_type() -> None:

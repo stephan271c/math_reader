@@ -121,19 +121,14 @@ def test_document_bbox_index_prepares_statement_windows_lazily_once() -> None:
     ]
 
     index = build_document_statement_bbox_index("doc-1", payload)
-    counts = index["statement_window_counts"]
 
-    assert counts.block_normalizations == 6
-    assert counts.prepared_windows == 0
-    assert counts.window_normalizations == 0
     assert index["statement_windows_by_span"] == {}
     assert index["statement_window_by_positions"] == {}
     assert index["statement_window_views"] == {}
 
     first = prepare_statement_bbox_windows(index, max_block_span=3)
 
-    assert counts.prepared_windows == 12
-    assert counts.window_normalizations == 6
+    assert len(first) == 12
     assert {window.normalization_profile_id for window in first} == {
         STATEMENT_OCR_NORMALIZATION_PROFILE_ID
     }
@@ -145,9 +140,9 @@ def test_document_bbox_index_prepares_statement_windows_lazily_once() -> None:
     second = prepare_statement_bbox_windows(index, max_block_span=3)
 
     assert first is second
-    assert counts.block_normalizations == 6
-    assert counts.prepared_windows == 12
-    assert counts.window_normalizations == 6
+    assert index["statement_window_views"][3] is first
+    assert set(index["statement_windows_by_span"]) == {1, 2, 3}
+    assert len(index["statement_window_by_positions"]) == 12
 
 
 def test_selection_page_geometry_bbox_index_keeps_local_positions() -> None:

@@ -8,7 +8,7 @@ owned by one disposable ``PreparedStatementSearchContext``.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping
 import unicodedata
@@ -21,20 +21,77 @@ from doc_processing.matching.normalization import (
 
 
 LIGHT_EXACT_PROFILE_ID = "statement-light-exact-casefold-ws-v1"
+PreparedStatementSearchScopeKey = tuple[str, int, int]
 
 
-@dataclass(slots=True)
-class StatementSearchPreparationCounters:
-    """Deterministic work accounting for tests and bounded benchmarks."""
+@dataclass(frozen=True, slots=True)
+class StatementSearchSourceScope:
+    """Stable, bounded raw source for deterministic statement location."""
 
-    scope_preparations: int = 0
-    query_preparations: int = 0
-    bounded_projection_queries: int = 0
-    bounded_token_queries: int = 0
-    proof_full_exact_short_circuits: int = 0
-    proof_boundary_exact_short_circuits: int = 0
-    proof_endpoint_fast_paths: int = 0
-    proof_endpoint_full_fallbacks: int = 0
+    scope_id: str
+    raw_text: str
+    document_start: int
+    document_end: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.scope_id, str) or not self.scope_id:
+            raise ValueError("statement search scope requires a stable identity")
+        if not isinstance(self.raw_text, str):
+            raise TypeError("statement search scope raw text must be a string")
+        if any(
+            not isinstance(value, int) or isinstance(value, bool)
+            for value in (self.document_start, self.document_end)
+        ):
+            raise TypeError("statement search scope bounds must be integers")
+        if self.document_start < 0 or self.document_end < self.document_start:
+            raise ValueError(
+                "statement search scope bounds must be ordered and non-negative"
+            )
+        if self.document_end - self.document_start != len(self.raw_text):
+            raise ValueError(
+                "statement search scope bounds must match its raw text length"
+            )
+
+    def validate_document(self, document_markdown: str) -> None:
+        if not isinstance(document_markdown, str):
+            raise TypeError("statement search document must be a string")
+        if self.document_end > len(document_markdown):
+            raise ValueError("statement search scope extends beyond the document")
+        if document_markdown[self.document_start : self.document_end] != self.raw_text:
+            raise ValueError(
+                "statement search scope text does not match its document bounds"
+            )
+
+    def source_span(
+        self, document_span: tuple[int, int] | None
+    ) -> tuple[int, int] | None:
+        if document_span is None:
+            return None
+        start, end = document_span
+        if self.document_start <= start <= end <= self.document_end:
+            return start - self.document_start, end - self.document_start
+        return None
+
+
+def extraction_part_source_scope(
+    *,
+    part_name: str,
+    source_chunk_id: str,
+    raw_text: str,
+    document_start: int,
+    document_end: int,
+    document_markdown: str,
+) -> StatementSearchSourceScope:
+    """Project provider-owned extraction context into location-only facts."""
+
+    source_scope = StatementSearchSourceScope(
+        scope_id=f"part:{part_name}:{source_chunk_id}",
+        raw_text=raw_text,
+        document_start=document_start,
+        document_end=document_end,
+    )
+    source_scope.validate_document(document_markdown)
+    return source_scope
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,16 +194,12 @@ class PreparedStatementSearchScope:
     token_starts: tuple[int, ...]
     token_ends: tuple[int, ...]
     profile_id: str
-    _counters: StatementSearchPreparationCounters = field(
-        compare=False, repr=False, hash=False
-    )
 
     @property
     def document_end(self) -> int:
         return self.document_start + len(self.raw_text)
 
     def projected_bounds(self, raw_start: int, raw_end: int) -> tuple[int, int]:
-        self._counters.bounded_projection_queries += 1
         start = max(0, min(raw_start, len(self.raw_text)))
         end = max(start, min(raw_end, len(self.raw_text)))
         return self.light.projected_bounds(start, end)
@@ -154,7 +207,6 @@ class PreparedStatementSearchScope:
     def token_range(self, raw_start: int, raw_end: int) -> tuple[int, int]:
         """Return token indexes wholly contained by the bounded raw interval."""
 
-        self._counters.bounded_token_queries += 1
         start = max(0, min(raw_start, len(self.raw_text)))
         end = max(start, min(raw_end, len(self.raw_text)))
         token_start = bisect_left(self.token_starts, start)
@@ -193,12 +245,7 @@ class PreparedStatementSearchScope:
 class PreparedStatementSearchContext:
     """Request-local owner for prepared source scopes and query profiles."""
 
-    def __init__(
-        self,
-        *,
-        counters: StatementSearchPreparationCounters | None = None,
-    ) -> None:
-        self.counters = counters or StatementSearchPreparationCounters()
+    def __init__(self) -> None:
         self._scopes: dict[tuple[str, int, str], PreparedStatementSearchScope] = {}
         self._queries: dict[tuple[str, str], PreparedStatementSearchQuery] = {}
         self.token_evidence = TokenEvidenceMemo()
@@ -232,10 +279,8 @@ class PreparedStatementSearchContext:
             token_starts=tuple(token.raw_start for token in offset_tokens.tokens),
             token_ends=tuple(token.raw_end for token in offset_tokens.tokens),
             profile_id=(f"{LIGHT_EXACT_PROFILE_ID}+{STATEMENT_OFFSET_PROFILE_ID}"),
-            _counters=self.counters,
         )
         self._scopes[key] = scope
-        self.counters.scope_preparations += 1
         return scope
 
     def prepare_query(self, text: str) -> PreparedStatementSearchQuery:
@@ -253,8 +298,37 @@ class PreparedStatementSearchContext:
             profile_id=profile_id,
         )
         self._queries[key] = query
-        self.counters.query_preparations += 1
         return query
+
+
+def prepare_statement_search_scope(
+    context: PreparedStatementSearchContext,
+    *,
+    document_markdown: str,
+    source_scope: StatementSearchSourceScope | None,
+) -> PreparedStatementSearchScope:
+    """Prepare the canonical document or bounded-part location scope."""
+
+    if source_scope is None:
+        return context.prepare_scope(
+            scope_id="document",
+            raw_text=document_markdown,
+            document_start=0,
+        )
+    if not isinstance(source_scope, StatementSearchSourceScope):
+        raise TypeError("statement search source must use StatementSearchSourceScope")
+    source_scope.validate_document(document_markdown)
+    return context.prepare_scope(
+        scope_id=source_scope.scope_id,
+        raw_text=source_scope.raw_text,
+        document_start=source_scope.document_start,
+    )
+
+
+def prepared_scope_key(
+    scope: PreparedStatementSearchScope,
+) -> PreparedStatementSearchScopeKey:
+    return scope.scope_id, scope.document_start, scope.document_end
 
 
 __all__ = [
@@ -263,5 +337,9 @@ __all__ = [
     "PreparedStatementSearchContext",
     "PreparedStatementSearchQuery",
     "PreparedStatementSearchScope",
-    "StatementSearchPreparationCounters",
+    "PreparedStatementSearchScopeKey",
+    "StatementSearchSourceScope",
+    "extraction_part_source_scope",
+    "prepare_statement_search_scope",
+    "prepared_scope_key",
 ]

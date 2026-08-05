@@ -5,9 +5,9 @@ read-only structural benchmarks from `backend`:
 
 ```text
 source .venv/bin/activate
-uv run python -m doc_processing.matching.benchmark_statement_alignment \
+uv run python -m doc_processing.research_pipeline.s06_analysis.benchmark_statement_alignment \
   --workload sparse-large-paper --sources 598 --candidates 729
-uv run python -m doc_processing.matching.benchmark_statement_alignment \
+uv run python -m doc_processing.research_pipeline.s06_analysis.benchmark_statement_alignment \
   --workload dense-oversized --sources 300 --candidates 300
 ```
 
@@ -15,6 +15,9 @@ The synthetic no-anchor workload has 598 source rows and 729 candidate rows,
 the shape of the observed large-paper outlier. Source and candidate vocabularies
 are disjoint, so exact inverted-index retrieval admits no work from the 435,942
 possible pairs. The benchmark covers the matcher only and writes nothing.
+Schema v4 measures total elapsed time and traced allocation peak around the
+production matcher; it does not expose unused phase profiling through the
+production result contract.
 
 On 2026-07-31, the v5 sparse-large-paper command completed in 15.290 ms with a
 491,044-byte traced Python allocation peak, no retrieved pairs, and no selected

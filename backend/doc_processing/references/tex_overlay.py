@@ -956,10 +956,9 @@ def build_tex_edges(
                 )
             )
             continue
-        final_identity = view.identity_by_final_index.get(target_final_index)
+        final_identity = view.identity_by_final_index[target_final_index]
         if (
             target_statement_facts.type_mapping == "neutral"
-            and final_identity is not None
             and final_identity.canonical_type != target_statement_facts.canonical_type
         ):
             items.append(

@@ -12,10 +12,10 @@ from doc_processing.matching.statement_alignment import (
 from doc_processing.matching.statement_identity import (
     STATEMENT_PAIR_EVIDENCE_VERSION,
 )
-from doc_processing.reconciliation.contracts import ReconciliationResult
 from doc_processing.reconciliation.contracts import (
     MergedRowRecoveryDecision,
     MergedRowSegmentEvidence,
+    ReconciliationResult,
 )
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
@@ -29,12 +29,14 @@ from doc_processing.reconciliation.statement_linker import (
     StatementLinkTexRow,
     link_statements,
 )
+from doc_processing.reconciliation.statement_identity import resolve_statement_identity
 from doc_processing.references.resolved_graph import StatementTargetIdentity
 from doc_processing.references.tex_overlay import (
     TexEdgeDecision,
     TexReferenceProjectionResult,
     TexReferenceProjectionTotals,
 )
+from tests.doc_processing.reconciliation.scenarios import tex_statement
 
 
 def _empty_reconciliation() -> ReconciliationResult:
@@ -45,6 +47,7 @@ def _empty_reconciliation() -> ReconciliationResult:
         link_decisions=(),
         body_repair_decisions=(),
         proof_decisions=(),
+        statement_identity_decisions=(),
     )
 
 
@@ -96,6 +99,17 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
         link_decisions=links,
         body_repair_decisions=repairs,
         proof_decisions=(),
+        statement_identity_decisions=(
+            resolve_statement_identity(
+                statement=replace(
+                    tex_statement(0, "alpha beta gamma delta"), tex_id="tex-0"
+                ),
+                correction_eligibility=links[0].correction_eligibility,
+                llm_stable_id="part.json#0",
+                original_llm_type="theorem",
+                original_llm_author_label=None,
+            ),
+        ),
         statement_link_diagnostics=link_run.diagnostics,
     )
 
@@ -141,13 +155,13 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
             "replaced_from_tex": 0,
         },
         "identity_counts": {
-            "total": 0,
-            "unchanged": 0,
+            "total": 1,
+            "unchanged": 1,
             "corrected_type": 0,
             "corrected_label": 0,
             "corrected_type_and_label": 0,
             "recovered": 0,
-            "untrusted_aux": 0,
+            "untrusted_aux": 1,
             "non_primary_label": 0,
             "duplicate_label": 0,
             "ocr_contradiction": 0,
@@ -268,6 +282,7 @@ def test_observability_reports_split_abstention_and_label_conflict_examples() ->
         statement_link_identity_conflicts=run.identity_conflicts,
         body_repair_decisions=(),
         proof_decisions=(),
+        statement_identity_decisions=(),
         merged_row_recovery_decisions=(split, abstained),
     )
 

@@ -24,22 +24,10 @@ from ..workspace import DEFAULT_DATA_ROOT
 def count_environments_in_tex(
     tex_content: str,
     tex_file: Path,
-    *,
-    normalized_content: str | None = None,
-    source_file_rel: str | None = None,
-    statement_env_names: list[str] | None = None,
-    statement_env_to_type: dict[str, str] | None = None,
 ) -> dict[str, int]:
     """Count parser-extractable statement environments in TeX content."""
     counts: dict[str, int] = {}
-    for statement in parse_statement_facts(
-        tex_content,
-        tex_file,
-        normalized_content=normalized_content,
-        source_file_rel=source_file_rel,
-        statement_env_names=statement_env_names,
-        statement_env_to_type=statement_env_to_type,
-    ):
+    for statement in parse_statement_facts(tex_content, tex_file):
         env_name = statement.canonical_type
         counts[env_name] = counts.get(env_name, 0) + 1
 

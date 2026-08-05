@@ -24,14 +24,12 @@ from doc_processing.extraction.statement_location import (
     LocatedSpan,
     StatementLocationRequest,
     StatementRowLocationResult,
-    StatementLocationWorkCounters,
     locate_statement_rows_joint,
-    locate_statement_spans_joint,
 )
-from doc_processing.extraction.contracts import ExtractionPart
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
-    StatementSearchPreparationCounters,
+    StatementSearchSourceScope,
+    prepare_statement_search_scope,
 )
 from doc_processing.extraction.proof_assignment import proof_candidate_hazard_spans
 from doc_processing.extraction.statement_offsets import (
@@ -48,13 +46,40 @@ from doc_processing.statement_span_validation import (
     classify_statement_span_offsets,
     classify_statement_span_text,
 )
-from tests.doc_processing.extraction.statement_pipeline_scenarios import (
-    _normalized_payload,
-)
+
+
+def _request_locations(
+    requests: list[StatementLocationRequest],
+    *,
+    document_markdown: str,
+    search_context: PreparedStatementSearchContext | None = None,
+) -> list[LocatedSpan]:
+    return [
+        row.location
+        for row in locate_statement_rows_joint(
+            requests,
+            document_markdown=document_markdown,
+            search_context=search_context,
+        )
+    ]
+
+
+def _part_scope(
+    text: str,
+    *,
+    scope_id: str = "part:chunk.json:chunk",
+    document_start: int = 0,
+) -> StatementSearchSourceScope:
+    return StatementSearchSourceScope(
+        scope_id=scope_id,
+        raw_text=text,
+        document_start=document_start,
+        document_end=document_start + len(text),
+    )
 
 
 def _locate(markdown: str, *statements: str):
-    return locate_statement_spans_joint(
+    return _request_locations(
         [StatementLocationRequest(statement, None) for statement in statements],
         document_markdown=markdown,
     )
@@ -65,20 +90,10 @@ def test_proof_occurrences_union_both_exact_profiles() -> None:
     proof = r"Proof. x \in A."
     unicode_proof = "Proof. x ∈ A."
     markdown = f"{statement}\n\n{proof}\n\n{unicode_proof}"
-    part = ExtractionPart(
-        part_name="chunk.json",
-        source_chunk_id="chunk",
-        source_text=markdown,
-        source_start=0,
-        source_end=len(markdown),
-        payload=_normalized_payload(source_file="chunk.md", response=[]),
-    )
-    counters = StatementLocationWorkCounters()
-
+    part = _part_scope(markdown)
     [result] = locate_statement_rows_joint(
         [StatementLocationRequest(statement, part, proof)],
         document_markdown=markdown,
-        work_counters=counters,
     )
 
     assert proof_candidate_hazard_spans(result.proof_candidate_result) == (
@@ -88,28 +103,67 @@ def test_proof_occurrences_union_both_exact_profiles() -> None:
             markdown.index(unicode_proof) + len(unicode_proof) - 1,
         ),
     )
-    assert counters.proof_light_exact_queries == 1
-    assert counters.proof_token_exact_queries == 1
 
 
 def test_proof_occurrence_found_by_both_profiles_is_deduplicated() -> None:
     statement = "Theorem. Alpha is true."
     proof = "Proof. The direct argument is complete."
     markdown = f"{statement}\n\n{proof}"
-    counters = StatementLocationWorkCounters()
-
     [result] = locate_statement_rows_joint(
         [StatementLocationRequest(statement, None, proof)],
         document_markdown=markdown,
-        work_counters=counters,
     )
 
     start = markdown.index(proof)
     assert proof_candidate_hazard_spans(result.proof_candidate_result) == (
         (start, start + len(proof)),
     )
-    assert counters.proof_light_exact_queries == 1
-    assert counters.proof_token_exact_queries == 1
+
+
+def test_document_and_part_requests_preserve_locations_atoms_and_proof_decisions() -> (
+    None
+):
+    statement = "Theorem. Alpha is true."
+    proof = "Proof. The direct argument is complete."
+    part_text = f"{statement}\n\n{proof}"
+    markdown = f"Preface.\n\n{part_text}\n\nAppendix."
+    part_start = markdown.index(statement)
+    source_scope = _part_scope(
+        part_text,
+        scope_id="part:chunk.json:chunk",
+        document_start=part_start,
+    )
+
+    [document_row] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, None, proof)],
+        document_markdown=markdown,
+    )
+    [part_row] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, source_scope, proof)],
+        document_markdown=markdown,
+    )
+
+    assert part_row.location.document_span == document_row.location.document_span
+    assert part_row.location.source_span == (0, len(statement))
+    assert part_row.statement_atoms == document_row.statement_atoms
+    assert part_row.proof_location is not None
+    assert document_row.proof_location is not None
+    assert (
+        part_row.proof_location.document_span
+        == document_row.proof_location.document_span
+    )
+    assert part_row.proof_location.source_span == (
+        len(statement) + 2,
+        len(part_text),
+    )
+    assert part_row.proof_atoms == document_row.proof_atoms
+    assert part_row.proof_decision is not None
+    assert document_row.proof_decision is not None
+    assert part_row.proof_decision.reason == document_row.proof_decision.reason
+    assert (
+        part_row.proof_decision.selected_candidate.document_span
+        == document_row.proof_decision.selected_candidate.document_span
+    )
 
 
 def test_repeated_proof_content_abstains_without_semantic_owner_inputs() -> None:
@@ -126,14 +180,7 @@ def test_repeated_proof_content_abstains_without_semantic_owner_inputs() -> None
             proof,
         ]
     )
-    part = ExtractionPart(
-        part_name="chunk.json",
-        source_chunk_id="chunk",
-        source_text=markdown,
-        source_start=0,
-        source_end=len(markdown),
-        payload=_normalized_payload(source_file="chunk.md", response=[]),
-    )
+    part = _part_scope(markdown)
 
     rows = locate_statement_rows_joint(
         [
@@ -159,10 +206,9 @@ def test_repeated_proof_content_abstains_without_semantic_owner_inputs() -> None
 def test_joint_location_prepares_shared_scope_and_query_once() -> None:
     statement = "Lemma. Every compact metric space is complete."
     markdown = f"{statement}\n\n{statement}"
-    counters = StatementSearchPreparationCounters()
-    context = PreparedStatementSearchContext(counters=counters)
+    context = PreparedStatementSearchContext()
 
-    located = locate_statement_spans_joint(
+    located = _request_locations(
         [
             StatementLocationRequest(statement, None),
             StatementLocationRequest(statement, None),
@@ -172,8 +218,17 @@ def test_joint_location_prepares_shared_scope_and_query_once() -> None:
     )
 
     assert all(item.document_span is None for item in located)
-    assert counters.scope_preparations == 1
-    assert counters.query_preparations == 1
+    first_scope = prepare_statement_search_scope(
+        context, document_markdown=markdown, source_scope=None
+    )
+    assert (
+        prepare_statement_search_scope(
+            context, document_markdown=markdown, source_scope=None
+        )
+        is first_scope
+    )
+    first_query = context.prepare_query(statement)
+    assert context.prepare_query(statement) is first_query
 
 
 def test_located_span_derives_prefix_state_and_rejects_contradictions() -> None:
@@ -444,23 +499,18 @@ def test_identical_rows_and_occurrences_remain_ambiguous() -> None:
     assert located[1].tie_count == 2
 
 
-def test_single_repeated_exact_surface_abstains_without_fuzzy_work() -> None:
+def test_single_repeated_exact_surface_abstains() -> None:
     statement = "Lemma. Every compact metric space is complete."
     markdown = f"{statement}\n\nInterlude.\n\n{statement}"
-    counters = StatementLocationWorkCounters()
-
-    [located] = locate_statement_spans_joint(
+    [located] = _request_locations(
         [StatementLocationRequest(statement, None)],
         document_markdown=markdown,
-        work_counters=counters,
     )
 
     assert located.document_span is None
     assert located.tie_count == 2
     assert len(located.alternatives) >= 2
     assert sum(item.method == "exact_raw" for item in located.alternatives) == 2
-    assert counters.structural_queries == 0
-    assert counters.fuzzy_queries == 0
 
 
 def test_crossing_unique_exact_anchors_degrade_monotonically() -> None:
@@ -498,15 +548,12 @@ def test_order_incompatible_strong_exact_evidence_vetoes_weaker_tiers() -> None:
     token_equivalent = "Theorem Alpha beta gamma"
     neighbor = "Lemma. Accepted neighboring row."
     markdown = "\n\n".join([token_equivalent, neighbor, target])
-    counters = StatementLocationWorkCounters()
-
-    locations = locate_statement_spans_joint(
+    locations = _request_locations(
         [
             StatementLocationRequest(target, None),
             StatementLocationRequest(neighbor, None),
         ],
         document_markdown=markdown,
-        work_counters=counters,
     )
 
     target_start = markdown.index(target)
@@ -519,10 +566,6 @@ def test_order_incompatible_strong_exact_evidence_vetoes_weaker_tiers() -> None:
         markdown.index(neighbor),
         markdown.index(neighbor) + len(neighbor),
     )
-    assert counters.token_exact_queries == 0
-    assert counters.structural_queries == 0
-    assert counters.fuzzy_queries == 0
-    assert counters.semi_global_alignments == 0
 
 
 def test_monotonic_assignment_resets_between_originating_parts() -> None:
@@ -530,24 +573,14 @@ def test_monotonic_assignment_resets_between_originating_parts() -> None:
     second = "Theorem B. The second source part has one exact statement."
     markdown = f"{first}\n\n{second}"
     second_start = len(first) + 2
-    first_part = ExtractionPart(
-        part_name="chunk_001.json",
-        source_chunk_id="chunk_001",
-        source_text=first,
-        source_start=0,
-        source_end=len(first),
-        payload=_normalized_payload(source_file="chunk_001.md", response=[]),
-    )
-    second_part = ExtractionPart(
-        part_name="chunk_002.json",
-        source_chunk_id="chunk_002",
-        source_text=second,
-        source_start=second_start,
-        source_end=len(markdown),
-        payload=_normalized_payload(source_file="chunk_002.md", response=[]),
+    first_part = _part_scope(first, scope_id="part:chunk_001.json:chunk_001")
+    second_part = _part_scope(
+        second,
+        scope_id="part:chunk_002.json:chunk_002",
+        document_start=second_start,
     )
 
-    located = locate_statement_spans_joint(
+    located = _request_locations(
         [
             StatementLocationRequest(second, second_part),
             StatementLocationRequest(first, first_part),
@@ -583,45 +616,29 @@ def test_outside_part_exact_match_blocks_weaker_local_tiers() -> None:
     )
     near_local = exact.replace("finite epsilon net", "finite local cover")
     markdown = f"{near_local}\n\n{exact}"
-    part = ExtractionPart(
-        part_name="chunk_001.json",
-        source_chunk_id="chunk_001",
-        source_text=near_local,
-        source_start=0,
-        source_end=len(near_local),
-        payload=_normalized_payload(source_file="chunk_001.md", response=[]),
+    part = _part_scope(
+        near_local,
+        scope_id="part:chunk_001.json:chunk_001",
     )
-    counters = StatementLocationWorkCounters()
-
-    [located] = locate_statement_spans_joint(
+    [located] = _request_locations(
         [StatementLocationRequest(exact, part)],
         document_markdown=markdown,
-        work_counters=counters,
     )
 
     assert located.document_span is None
     assert located.alternatives[0].start == markdown.index(exact)
-    assert counters.structural_queries == 0
-    assert counters.fuzzy_queries == 0
-    assert counters.semi_global_alignments == 0
 
 
-def test_exact_hard_anchor_skips_structural_and_fuzzy_tiers() -> None:
+def test_exact_hard_anchor_returns_direct_exact_location() -> None:
     statement = "Theorem. Exact source text resolves immediately."
-    counters = StatementLocationWorkCounters()
 
-    [located] = locate_statement_spans_joint(
+    [located] = _request_locations(
         [StatementLocationRequest(statement, None)],
         document_markdown=statement,
-        work_counters=counters,
     )
 
     assert located.document_span == (0, len(statement))
-    assert counters.light_exact_queries == 1
-    assert counters.token_exact_queries == 0
-    assert counters.structural_queries == 0
-    assert counters.fuzzy_queries == 0
-    assert counters.semi_global_alignments == 0
+    assert located.location_method == "exact_raw"
 
 
 def test_competing_case_surfaces_do_not_both_claim_one_occurrence() -> None:
@@ -638,25 +655,21 @@ def test_competing_case_surfaces_do_not_both_claim_one_occurrence() -> None:
     assert located[1].location_method == "exact_raw"
 
 
-def test_fuzzy_tier_runs_only_for_the_unresolved_row() -> None:
+def test_joint_location_resolves_exact_and_approximate_rows() -> None:
     exact = "Theorem. Exact alpha beta gamma."
     source_fuzzy = "Lemma. alpha beta gamma source-only middle clause final omega."
     query_fuzzy = "Lemma. alpha beta gamma final omega."
     markdown = f"{exact}\n\n{source_fuzzy}"
-    counters = StatementLocationWorkCounters()
-
-    located = locate_statement_spans_joint(
+    located = _request_locations(
         [
             StatementLocationRequest(exact, None),
             StatementLocationRequest(query_fuzzy, None),
         ],
         document_markdown=markdown,
-        work_counters=counters,
     )
 
     assert located[0].document_span == (0, len(exact))
     assert located[1].document_span is not None
-    assert counters.fuzzy_queries == 1
 
 
 def test_repeated_prefix_rows_and_paragraphs_remain_ambiguous() -> None:
@@ -790,7 +803,7 @@ def test_two_sided_alignment_recovers_source_clause_omitted_in_middle() -> None:
     )
     llm_text = "Lemma. alpha beta gamma final omega."
 
-    location = locate_statement_spans_joint(
+    location = _request_locations(
         [StatementLocationRequest(llm_text, None, "Proof.")],
         document_markdown=markdown,
     )[0]
@@ -813,7 +826,7 @@ def test_leading_and_trailing_omissions_keep_bounded_noncanonical_locations() ->
         "Source leading clause. Lemma alpha beta gamma trailing source clause."
         "\n\nProof."
     )
-    [leading] = locate_statement_spans_joint(
+    [leading] = _request_locations(
         [
             StatementLocationRequest(
                 "Lemma alpha beta gamma trailing source clause.", None, "Proof."
@@ -821,7 +834,7 @@ def test_leading_and_trailing_omissions_keep_bounded_noncanonical_locations() ->
         ],
         document_markdown=markdown,
     )
-    [trailing] = locate_statement_spans_joint(
+    [trailing] = _request_locations(
         [
             StatementLocationRequest(
                 "Source leading clause. Lemma alpha beta gamma", None, "Proof."
@@ -880,7 +893,7 @@ def test_known_proof_boundary_prevents_two_sided_candidate_crossing() -> None:
     statement = f"{prefix}\n{suffix}"
     markdown = f"{prefix}\n{proof}\n{suffix}"
 
-    [location] = locate_statement_spans_joint(
+    [location] = _request_locations(
         [StatementLocationRequest(statement, None, proof)],
         document_markdown=markdown,
     )

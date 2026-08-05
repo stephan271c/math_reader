@@ -55,15 +55,6 @@ class OcrMarkdownBlockSpan:
     match_strategy: str
 
 
-@dataclass(slots=True)
-class OcrWindowPreparationCounts:
-    """Deterministic work counts for the statement OCR matching profile."""
-
-    block_normalizations: int = 0
-    window_normalizations: int = 0
-    prepared_windows: int = 0
-
-
 class IndexedOcrBlock(TypedDict):
     paper_id: str
     page_index: int
@@ -102,7 +93,6 @@ class DocumentBboxIndex(_BboxIndexBase):
     statement_windows_by_span: dict[int, tuple[PreparedOcrBlockWindow, ...]]
     statement_window_by_positions: dict[tuple[int, ...], PreparedOcrBlockWindow]
     statement_window_views: dict[int, tuple[PreparedOcrBlockWindow, ...]]
-    statement_window_counts: OcrWindowPreparationCounts
     markdown_block_spans: tuple[OcrMarkdownBlockSpan, ...]
     markdown_block_span_ends: tuple[int, ...]
 
@@ -187,7 +177,6 @@ def _empty_document_index(document_id: str) -> DocumentBboxIndex:
         "statement_windows_by_span": {},
         "statement_window_by_positions": {},
         "statement_window_views": {},
-        "statement_window_counts": OcrWindowPreparationCounts(),
         "markdown_block_spans": (),
         "markdown_block_span_ends": (),
         "mode": "document",
@@ -229,7 +218,6 @@ def build_document_statement_bbox_index(
             norm=normalize_statement_text(page_block.content),
             normalization_profile_id=STATEMENT_OCR_NORMALIZATION_PROFILE_ID,
         )
-        index["statement_window_counts"].block_normalizations += 1
         blocks.append(block)
         page_to_blocks[page_block.page_index].append(global_block_index)
         block_position_in_page[global_block_index] = (
@@ -322,7 +310,6 @@ def prepare_statement_bbox_windows(
     windows_by_span = index["statement_windows_by_span"]
     window_by_positions = index["statement_window_by_positions"]
     ordered_views = index["statement_window_views"]
-    counts = index["statement_window_counts"]
     blocks = index["blocks"]
 
     cached_view = ordered_views.get(max_block_span)
@@ -344,7 +331,6 @@ def prepare_statement_bbox_windows(
                             blocks[position]["content"] for position in block_positions
                         )
                     )
-                    counts.window_normalizations += 1
                 window = PreparedOcrBlockWindow(
                     page_index=page_index,
                     block_positions=block_positions,
@@ -353,7 +339,6 @@ def prepare_statement_bbox_windows(
                 )
                 prepared.append(window)
                 window_by_positions[block_positions] = window
-        counts.prepared_windows += len(prepared)
         windows_by_span[span_length] = tuple(prepared)
 
     page_position = index["block_position_in_page"]

@@ -452,7 +452,6 @@ def run_production_baseline(
     candidate_rows: tuple[OrderedStatementRow, ...],
     *,
     order_contract: InputOrderContract,
-    evidence_by_pair: dict[tuple[str, str], SharedStatementPairEvidence] | None = None,
 ) -> StatementAlignmentResult:
     """Run the definitive production matcher on prepared rows."""
 
@@ -460,7 +459,6 @@ def run_production_baseline(
         source_rows,
         candidate_rows,
         order_contract=order_contract,
-        evidence_by_pair=evidence_by_pair,
     )
 
 
@@ -684,7 +682,6 @@ def compare_paper_v2(
         source_rows,
         candidate_rows,
         order_contract="untrusted",
-        evidence_by_pair=diagnostic_evidence,
     )
     source_by_id = {_gold_id(row): row for row in ordered_gold}
     candidate_by_id = {_candidate_id(row): row for row in ordered_candidates}

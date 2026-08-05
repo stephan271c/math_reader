@@ -4,7 +4,6 @@ import pytest
 
 from doc_processing.tex_source.display_projection import (
     TexDisplayProjectionContextError,
-    TexDisplayScopeWorkCounters,
     build_tex_statement_display_projections,
 )
 from doc_processing.tex_source.contracts import (
@@ -234,7 +233,7 @@ def test_resolves_macro_definitions_in_include_expansion_order() -> None:
     assert projection.expanded_macros == ("R",)
 
 
-def test_prepares_include_ordered_definition_scope_once_for_all_statements() -> None:
+def test_include_ordered_definition_scope_projects_each_statement() -> None:
     include = r"\input{defs}"
     first_raw = r"First value is \Foo."
     second_raw = r"Second value is \Foo."
@@ -311,23 +310,16 @@ def test_prepares_include_ordered_definition_scope_once_for_all_statements() -> 
             ),
         ),
     )
-    counters = TexDisplayScopeWorkCounters()
-
     projections = build_tex_statement_display_projections(
         result,
         source_texts={"paper.tex": root, "defs.tex": definitions},
         source_graph=graph,
-        work_counters=counters,
     )
 
     assert projections["first"].status == "rendered"
     assert projections["first"].markdown == "First value is active."
     assert projections["second"].status == "best_effort"
     assert _codes(projections["second"]) == {"unsupported_command"}
-    assert counters.scope_preparations == 1
-    assert counters.definition_collection_scans == 1
-    assert counters.source_structural_scans == 1
-    assert counters.active_definition_queries == 2
 
 
 def test_uses_graph_resolution_for_a_reference_before_projection() -> None:

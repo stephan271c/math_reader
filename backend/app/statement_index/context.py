@@ -16,7 +16,6 @@ from app.documents.regions import (
 )
 from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.location_evidence import (
-    LocationEvidenceAtom,
     LocationEvidenceSourceKind,
     StatementLocationEvidence,
 )
@@ -107,24 +106,18 @@ def _part_citation_targets(
     )
     ordered_atoms = sorted(atoms, key=lambda atom: 0 if atom.canonical else 1)
     for atom in ordered_atoms:
-        target = _atom_citation_target(atom)
+        target = preferred_citation_target(
+            page_indices=page_indices_from_app_regions(
+                atom.line_regions,
+                atom.pdf_regions,
+            ),
+            line_regions=atom.line_regions,
+            pdf_regions=atom.pdf_regions,
+        )
         if target is not None and target not in targets:
             targets.append(target)
 
     return targets
-
-
-def _atom_citation_target(
-    atom: LocationEvidenceAtom,
-) -> CitationPreferredTarget | None:
-    return preferred_citation_target(
-        page_indices=page_indices_from_app_regions(
-            atom.line_regions,
-            atom.pdf_regions,
-        ),
-        line_regions=atom.line_regions,
-        pdf_regions=atom.pdf_regions,
-    )
 
 
 async def statement_metadata_for_retrieval_results(

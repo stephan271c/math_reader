@@ -7,6 +7,7 @@ normalization useful without pretending to evaluate arbitrary TeX macros.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from typing import Iterable
@@ -46,11 +47,53 @@ class NormalizedLatexSource:
 
     text: str
     raw_boundaries: tuple[int, ...]
+    raw_source_sha256: str
+    raw_source_length: int
+    normalized_source_sha256: str
+    environment_names: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if len(self.raw_boundaries) != len(self.text) + 1:
+            raise ValueError("normalized-to-raw boundary map has the wrong length")
+        if self.raw_source_length < 0:
+            raise ValueError("normalized source has an invalid raw source length")
+        if not self.raw_boundaries or self.raw_boundaries[0] != 0:
+            raise ValueError("normalized-to-raw boundary map must start at zero")
+        if self.raw_boundaries[-1] != self.raw_source_length:
+            raise ValueError(
+                "normalized-to-raw boundary map must end at the raw source length"
+            )
+        previous = -1
+        for boundary in self.raw_boundaries:
+            if boundary < previous:
+                raise ValueError("normalized-to-raw boundary map must be monotone")
+            if boundary < 0 or boundary > self.raw_source_length:
+                raise ValueError(
+                    "normalized-to-raw boundary map exceeds the raw source"
+                )
+            previous = boundary
+        if not self.raw_source_sha256:
+            raise ValueError("normalized source requires raw source identity")
+        if self.normalized_source_sha256 != _text_sha256(self.text):
+            raise ValueError("normalized source identity does not match its text")
+        if len(set(self.environment_names)) != len(self.environment_names) or any(
+            not name or name != name.strip() for name in self.environment_names
+        ):
+            raise ValueError("normalized source has an invalid environment registry")
+
+    def matches_raw_source(self, raw_source: str) -> bool:
+        return self.raw_source_length == len(raw_source) and self.raw_source_sha256 == (
+            _text_sha256(raw_source)
+        )
 
     def raw_span(self, start: int, end: int) -> tuple[int, int]:
         if start < 0 or end < start or end >= len(self.raw_boundaries):
             raise ValueError("normalized span is out of bounds")
         return self.raw_boundaries[start], self.raw_boundaries[end]
+
+
+def _text_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _allowed_environment_names(
@@ -246,7 +289,22 @@ def normalize_latex_structure_aliases_with_map(
     normalized, boundaries = _apply_replacements_with_boundaries(
         normalized, boundaries, replacements
     )
-    return NormalizedLatexSource(normalized, boundaries)
+    environment_registry = tuple(
+        dict.fromkeys(
+            name.strip()
+            for name in (environment_names or ALL_ENV_NAMES)
+            if name.strip()
+        )
+    )
+    raw_source_sha256 = _text_sha256(tex_content)
+    return NormalizedLatexSource(
+        text=normalized,
+        raw_boundaries=boundaries,
+        raw_source_sha256=raw_source_sha256,
+        raw_source_length=len(tex_content),
+        normalized_source_sha256=_text_sha256(normalized),
+        environment_names=environment_registry,
+    )
 
 
 __all__ = [

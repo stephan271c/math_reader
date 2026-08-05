@@ -8,10 +8,12 @@ from app.statement_index.repository import (
     StatementIndexRepository,
     serialize_statement_index_record,
 )
-from doc_processing.extraction.contracts import ExtractionPart
 from doc_processing.extraction.location_evidence import (
     StatementLocationAtom,
     statement_location_payload,
+)
+from doc_processing.extraction.prepared_statement_search import (
+    StatementSearchSourceScope,
 )
 from doc_processing.extraction.statement_location import (
     LocatedSpan,
@@ -33,21 +35,16 @@ from tests.app.document_pipeline.test_rag_indexing_service import (
     _rag_service,
 )
 from tests.app.factories import default_ocr_source_pdf
-from tests.doc_processing.extraction.statement_pipeline_scenarios import (
-    _normalized_payload,
-)
 from tests.doc_processing.retrieval.rag_chunking_scenarios import build_layout_context
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
-def _part(markdown: str, *, name: str, chunk_id: str) -> ExtractionPart:
-    return ExtractionPart(
-        part_name=name,
-        source_chunk_id=chunk_id,
-        source_text=markdown,
-        source_start=0,
-        source_end=len(markdown),
-        payload=_normalized_payload(source_file=f"{chunk_id}.md", response=[]),
+def _part(markdown: str, *, name: str, chunk_id: str) -> StatementSearchSourceScope:
+    return StatementSearchSourceScope(
+        scope_id=f"part:{name}:{chunk_id}",
+        raw_text=markdown,
+        document_start=0,
+        document_end=len(markdown),
     )
 
 

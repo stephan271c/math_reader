@@ -84,19 +84,6 @@ class PreparedTexStatementFacts:
 
 
 @dataclass(slots=True)
-class TexReferencePreparationWork:
-    """Deterministic preparation counts used by performance regressions."""
-
-    mention_sorts: int = 1
-    statement_map_builds: int = 1
-    proof_map_builds: int = 1
-    reconciliation_map_builds: int = 1
-    target_map_builds: int = 1
-    equation_reference_sources_prepared: int = 0
-    equation_references_normalized: int = 0
-
-
-@dataclass(slots=True)
 class _EquationReferenceSourceIndex:
     references: list[dict[str, Any]]
     explicit_by_label: dict[str, list[dict[str, Any]]]
@@ -119,7 +106,6 @@ class PreparedTexReferenceView:
     final_index_by_tex_index: Mapping[int, int]
     identity_by_final_index: Mapping[int, StatementIdentityDecision]
     target_by_id: Mapping[str, PreparedTexTargetFacts]
-    work: TexReferencePreparationWork
     _equation_sources: dict[int, _EquationReferenceSourceIndex] = field(
         default_factory=dict,
         compare=False,
@@ -181,7 +167,6 @@ class PreparedTexReferenceView:
                 bare_label_by_identity={},
             )
             self._equation_sources[source_index] = source
-            self.work.equation_reference_sources_prepared += 1
             for reference in typed_references:
                 self._index_equation_reference(source, reference)
 
@@ -247,7 +232,6 @@ class PreparedTexReferenceView:
     ) -> None:
         identity = id(reference)
         source.order_by_identity.setdefault(identity, len(source.order_by_identity))
-        self.work.equation_references_normalized += 1
 
         explicit_labels: set[str] = set()
         raw_labels = reference.get("equation_labels")
@@ -350,7 +334,6 @@ def prepare_tex_reference_view(
             }
         ),
         target_by_id=MappingProxyType(target_facts),
-        work=TexReferencePreparationWork(),
     )
 
 
@@ -359,6 +342,5 @@ __all__ = [
     "PreparedTexReferenceView",
     "PreparedTexStatementFacts",
     "PreparedTexTargetFacts",
-    "TexReferencePreparationWork",
     "prepare_tex_reference_view",
 ]

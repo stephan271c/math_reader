@@ -21,7 +21,10 @@ from doc_processing.matching.content import (
     ContentMatchScores,
     PreparedStatementContent,
 )
-from doc_processing.matching.statement_identity import collect_statement_pair_evidence
+from doc_processing.matching.statement_identity import (
+    StatementPairEvidence,
+    collect_statement_pair_evidence,
+)
 from doc_processing.tex_source.contracts import TexStatementNumberAuthority
 from doc_processing.matching.statement_alignment import (
     AssignmentMethod,
@@ -365,6 +368,13 @@ def _bounded_command_evidence(evidence: CommandEvidence) -> CommandEvidence:
     )
 
 
+def _signature_is_bounded(signature: CommandEvidenceSignature | None) -> bool:
+    return signature is None or (
+        len(signature.lossy_commands) <= MAX_LINK_COMMAND_OBSERVATIONS
+        and len(signature.unknown_commands) <= MAX_LINK_COMMAND_OBSERVATIONS
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class StatementLinkDecision:
     """A compact identity-only decision for one stable TeX statement row."""
@@ -409,9 +419,21 @@ class StatementLinkDecision:
                 or not isinstance(self.command_evidence, CommandEvidence)
                 or self.reason is not None
                 or self.identity_conflict is not None
+                or not isinstance(
+                    self.correction_eligibility, StatementCorrectionEligibility
+                )
             ):
                 raise ValueError("linked statement decision has incomplete evidence")
-            if self.correction_eligibility is not None and (
+            if not all(
+                _signature_is_bounded(signature)
+                for signature in (
+                    self.command_evidence.source_signature,
+                    self.command_evidence.candidate_signature,
+                    self.command_evidence.raw_source_signature,
+                )
+            ):
+                raise ValueError("linked statement command evidence must be bounded")
+            if (
                 self.correction_eligibility.tex_id != self.tex_id
                 or self.correction_eligibility.llm_stable_id != self.llm_stable_id
                 or self.correction_eligibility.link_method != self.link_method
@@ -730,7 +752,79 @@ def statement_correction_eligibility(
     )
 
 
-def _edge_correction_eligibility(
+@dataclass(frozen=True, slots=True)
+class AcceptedStatementLink:
+    """Canonical accepted link plus the normalized heading facts it publishes."""
+
+    decision: StatementLinkDecision
+    correction_eligibility: StatementCorrectionEligibility
+
+    def __post_init__(self) -> None:
+        if self.decision.correction_eligibility is not self.correction_eligibility:
+            raise ValueError("accepted link must expose its decision eligibility")
+
+    @property
+    def ocr_heading_type(self) -> str | None:
+        return self.correction_eligibility.ocr_heading_type
+
+    @property
+    def ocr_heading_label(self) -> str | None:
+        return self.correction_eligibility.ocr_heading_label
+
+
+def construct_accepted_statement_link(
+    *,
+    tex_id: str,
+    llm_stable_id: str,
+    evidence: StatementPairEvidence,
+    link_method: StatementLinkMethod,
+    number_authority: TexStatementNumberAuthority | None,
+    tex_canonical_type: str | None,
+    ocr_heading_type: str | None,
+    ocr_heading_label: str | None,
+    assignment_method: AssignmentMethod | None = None,
+    order_disposition: OrderDisposition | None = None,
+    correction_margin: float | None = None,
+) -> AcceptedStatementLink:
+    """Construct every durable accepted link from one canonical evidence value."""
+
+    command_evidence = _bounded_command_evidence(evidence.command_evidence)
+    eligibility = statement_correction_eligibility(
+        tex_id=tex_id,
+        llm_stable_id=llm_stable_id,
+        link_method=link_method,
+        assignment_method=assignment_method,
+        order_disposition=order_disposition,
+        exact_safe=evidence.exact_safe_equal,
+        scores=evidence.scores,
+        command_evidence=command_evidence,
+        correction_margin=correction_margin,
+        number_authority=number_authority,
+        tex_canonical_type=tex_canonical_type,
+        ocr_heading_type=ocr_heading_type,
+        ocr_heading_label=ocr_heading_label,
+    )
+    decision = StatementLinkDecision(
+        tex_id=tex_id,
+        outcome="linked",
+        llm_stable_id=llm_stable_id,
+        exact_safe=evidence.exact_safe_equal,
+        scores=evidence.scores,
+        tie_break_id=f"{tex_id}|{llm_stable_id}",
+        command_evidence=command_evidence,
+        reason=None,
+        correction_eligibility=eligibility,
+        link_method=link_method,
+        assignment_method=assignment_method,
+        order_disposition=order_disposition,
+    )
+    return AcceptedStatementLink(
+        decision=decision,
+        correction_eligibility=eligibility,
+    )
+
+
+def _edge_accepted_link(
     *,
     edge: SelectedStatementEdge,
     alignment: StatementAlignmentResult,
@@ -738,7 +832,7 @@ def _edge_correction_eligibility(
     llm: StatementLinkLlmRow,
     tex_rows: Sequence[StatementLinkTexRow],
     llm_rows: Sequence[StatementLinkLlmRow],
-) -> StatementCorrectionEligibility:
+) -> AcceptedStatementLink:
     evidence = edge.evidence
     margin = (
         1.0
@@ -755,15 +849,13 @@ def _edge_correction_eligibility(
         and STATEMENT_IDENTITY_CORRECTION_GATE.accepts(evidence.scores)
         else None
     )
-    return statement_correction_eligibility(
+    return construct_accepted_statement_link(
         tex_id=tex.tex_id,
         llm_stable_id=llm.llm_stable_id,
+        evidence=evidence,
         link_method="definitive_alignment",
         assignment_method=edge.assignment_method,
         order_disposition=alignment.order_disposition,
-        exact_safe=evidence.exact_safe_equal,
-        scores=evidence.scores,
-        command_evidence=evidence.command_evidence,
         correction_margin=margin,
         number_authority=tex.number_authority,
         tex_canonical_type=tex.canonical_type,
@@ -822,20 +914,16 @@ def link_statements(
         order_contract=order_contract,
         policy=DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
         collect_diagnostics=diagnostics_enabled,
-        measure_memory=False,
-        measure_timings=diagnostics_enabled,
     )
     rejected_pairs: set[tuple[str, str]] = set()
     rejected_conflicts: dict[tuple[str, str], StatementLinkIdentityConflict] = {}
-    correction_eligibility_by_pair: dict[
-        tuple[str, str], StatementCorrectionEligibility
-    ] = {}
+    accepted_link_by_pair: dict[tuple[str, str], AcceptedStatementLink] = {}
     while True:
         newly_rejected: set[tuple[str, str]] = set()
         for edge in alignment.selected_edges:
             tex = tex_by_id[edge.source_id]
             llm = llm_by_id[edge.candidate_id]
-            eligibility = _edge_correction_eligibility(
+            accepted_link = _edge_accepted_link(
                 edge=edge,
                 alignment=alignment,
                 tex=tex,
@@ -843,9 +931,7 @@ def link_statements(
                 tex_rows=ordered_tex,
                 llm_rows=ordered_llm,
             )
-            correction_eligibility_by_pair[(edge.source_id, edge.candidate_id)] = (
-                eligibility
-            )
+            accepted_link_by_pair[(edge.source_id, edge.candidate_id)] = accepted_link
             conflict = _identity_conflict(
                 tex,
                 llm,
@@ -856,7 +942,8 @@ def link_statements(
             if conflict is None:
                 continue
             if not (
-                eligibility.content_eligible and eligibility.tex_authority_qualified
+                accepted_link.correction_eligibility.content_eligible
+                and accepted_link.correction_eligibility.tex_authority_qualified
             ):
                 pair = (edge.source_id, edge.candidate_id)
                 newly_rejected.add(pair)
@@ -872,8 +959,6 @@ def link_statements(
             policy=DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
             excluded_pairs=rejected_pairs,
             collect_diagnostics=diagnostics_enabled,
-            measure_memory=False,
-            measure_timings=diagnostics_enabled,
         )
     identity_conflicts = tuple(
         rejected_conflicts[pair] for pair in sorted(rejected_conflicts)
@@ -909,23 +994,7 @@ def link_statements(
             )
             continue
         decisions.append(
-            StatementLinkDecision(
-                tex_id=edge.source_id,
-                outcome="linked",
-                llm_stable_id=edge.candidate_id,
-                exact_safe=edge.evidence.exact_safe_equal,
-                scores=edge.evidence.scores,
-                tie_break_id=edge.stable_edge_id,
-                command_evidence=_bounded_command_evidence(
-                    edge.evidence.command_evidence
-                ),
-                reason=None,
-                correction_eligibility=correction_eligibility_by_pair[
-                    (edge.source_id, edge.candidate_id)
-                ],
-                assignment_method=edge.assignment_method,
-                order_disposition=alignment.order_disposition,
-            )
+            accepted_link_by_pair[(edge.source_id, edge.candidate_id)].decision
         )
     decision_rows = tuple(decisions)
     diagnostics = (
@@ -945,6 +1014,7 @@ def link_statements(
 
 
 __all__ = [
+    "AcceptedStatementLink",
     "MAX_LINK_COMMAND_OBSERVATIONS",
     "STATEMENT_LINKER_VERSION",
     "STATEMENT_LINK_GATE",
@@ -957,6 +1027,7 @@ __all__ = [
     "StatementLinkRun",
     "StatementLinkTexRow",
     "canonical_author_label",
+    "construct_accepted_statement_link",
     "link_statements",
     "statement_correction_eligibility",
 ]

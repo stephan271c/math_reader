@@ -12,13 +12,13 @@ import doc_processing.reconciliation.reconciler as reconciler_module
 from doc_processing.extraction.chunks import build_markdown_chunks
 from doc_processing.extraction.contracts import (
     EnrichmentConfig,
-    ExtractionPart,
     StatementPipelineConfig,
 )
 from doc_processing.extraction.region_enrichment import _attach_statement_regions
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
-    StatementSearchPreparationCounters,
+    StatementSearchSourceScope,
+    prepare_statement_search_scope,
 )
 from doc_processing.extraction.statement_pipeline import (
     run_post_extraction_pipeline_async,
@@ -58,14 +58,12 @@ def _proof_location_part(
     *,
     part_name: str = "chunk_001.json",
     source_chunk_id: str = "chunk_001",
-) -> ExtractionPart:
-    return ExtractionPart(
-        part_name=part_name,
-        source_chunk_id=source_chunk_id,
-        source_text=markdown,
-        source_start=0,
-        source_end=len(markdown),
-        payload=_normalized_payload(source_file="chunk_001.md", response=[]),
+) -> StatementSearchSourceScope:
+    return StatementSearchSourceScope(
+        scope_id=f"part:{part_name}:{source_chunk_id}",
+        raw_text=markdown,
+        document_start=0,
+        document_end=len(markdown),
     )
 
 
@@ -206,7 +204,7 @@ def test_preceding_proof_matches_thousands_of_characters_before_owner() -> None:
     )
 
     located = locate_standalone_proof_span(
-        extraction_part=_proof_location_part(markdown),
+        source_scope=_proof_location_part(markdown),
         document_markdown=markdown,
         proof_text=proof_text,
         statement_span=_exact_span(markdown, statement_text),
@@ -223,7 +221,7 @@ def test_preceding_proof_outside_owner_window_abstains() -> None:
     )
 
     located = locate_standalone_proof_span(
-        extraction_part=_proof_location_part(markdown),
+        source_scope=_proof_location_part(markdown),
         document_markdown=markdown,
         proof_text=proof_text,
         statement_span=_exact_span(markdown, statement_text),
@@ -240,7 +238,7 @@ def test_preceding_proof_ignores_intervening_statement_boundary() -> None:
     markdown = "\n\n".join([proof_text, previous, f"Theorem 2 {statement_text}"])
 
     located = locate_standalone_proof_span(
-        extraction_part=_proof_location_part(markdown),
+        source_scope=_proof_location_part(markdown),
         document_markdown=markdown,
         proof_text=proof_text,
         statement_span=_exact_span(markdown, statement_text),
@@ -255,7 +253,7 @@ def test_multiple_following_proof_occurrences_abstain() -> None:
     markdown = "\n\n".join([f"Theorem 2 {statement_text}", proof_text, proof_text])
 
     located = locate_standalone_proof_span(
-        extraction_part=_proof_location_part(markdown),
+        source_scope=_proof_location_part(markdown),
         document_markdown=markdown,
         proof_text=proof_text,
         statement_span=_exact_span(markdown, statement_text),
@@ -272,7 +270,7 @@ def test_repeated_long_exact_proof_occurrences_preserve_abstention_policy() -> N
     markdown = "\n\n".join([f"Theorem 3 {statement_text}", proof_text, proof_text])
 
     located = locate_standalone_proof_span(
-        extraction_part=_proof_location_part(markdown),
+        source_scope=_proof_location_part(markdown),
         document_markdown=markdown,
         proof_text=proof_text,
         statement_span=_exact_span(markdown, statement_text),
@@ -373,7 +371,7 @@ def test_direct_and_carried_proof_occurrences_select_identically() -> None:
         document_start=0,
     )
     direct = locate_standalone_proof_span(
-        extraction_part=part,
+        source_scope=part,
         document_markdown=markdown,
         proof_text=proof_text,
         statement_span=_exact_span(markdown, statement_text),
@@ -398,7 +396,7 @@ def test_wrapped_proof_profiles_canonicalize_to_one_attachable_occurrence() -> N
     markdown = f"Theorem 2 {statement_text}\n\n{proof_text}"
 
     located = locate_standalone_proof_span(
-        extraction_part=_proof_location_part(markdown),
+        source_scope=_proof_location_part(markdown),
         document_markdown=markdown,
         proof_text=proof_text,
         statement_span=_exact_span(markdown, statement_text),
@@ -438,7 +436,7 @@ def test_geometry_preserves_empty_carried_proof_evidence_without_search(
     _attach_statement_regions(
         statements,
         document_markdown=statement_text,
-        statement_part_contexts={},
+        statement_source_scopes={},
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=statement_text,
@@ -535,7 +533,7 @@ def test_geometry_joint_fallback_carries_exact_owner_identity_and_one_decision(
     _attach_statement_regions(
         statements,
         document_markdown=markdown,
-        statement_part_contexts={},
+        statement_source_scopes={},
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -597,7 +595,7 @@ def test_geometry_fallback_cannot_reuse_carried_fixed_proof_claim(
     _attach_statement_regions(
         statements,
         document_markdown=markdown,
-        statement_part_contexts={0: part, 1: part},
+        statement_source_scopes={0: part, 1: part},
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -635,7 +633,7 @@ def test_trusted_proof_reserves_same_part_evidence_during_final_geometry() -> No
     _attach_statement_regions(
         statements,
         document_markdown=markdown,
-        statement_part_contexts={0: part, 1: part},
+        statement_source_scopes={0: part, 1: part},
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -710,7 +708,7 @@ def test_trusted_proof_supersedes_carried_same_part_selection_without_research(
     _attach_statement_regions(
         statements,
         document_markdown=markdown,
-        statement_part_contexts={0: part, 1: part, 2: part},
+        statement_source_scopes={0: part, 1: part, 2: part},
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -778,7 +776,7 @@ def test_partial_trusted_proof_overlap_supersedes_carried_selection() -> None:
     _attach_statement_regions(
         statements,
         document_markdown=markdown,
-        statement_part_contexts={0: part, 1: part},
+        statement_source_scopes={0: part, 1: part},
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -841,7 +839,7 @@ def test_identical_trusted_and_carried_offsets_in_other_parts_both_publish() -> 
     _attach_statement_regions(
         statements,
         document_markdown=markdown,
-        statement_part_contexts={0: trusted_part, 1: carried_part},
+        statement_source_scopes={0: trusted_part, 1: carried_part},
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -903,7 +901,7 @@ def test_conflicting_trusted_proofs_omit_geometry_with_body_free_diagnostic(
         _attach_statement_regions(
             statements,
             document_markdown=markdown,
-            statement_part_contexts={0: part, 1: part},
+            statement_source_scopes={0: part, 1: part},
             layout_context=_pdf_backed_layout_context(
                 document_id="doc",
                 markdown_text=markdown,
@@ -949,7 +947,7 @@ def test_trusted_proof_does_not_suppress_fallback_statement_location() -> None:
     _attach_statement_regions(
         [statement],
         document_markdown=markdown,
-        statement_part_contexts={0: part},
+        statement_source_scopes={0: part},
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1020,7 +1018,7 @@ def test_final_geometry_accepts_identical_statement_offsets_from_other_parts() -
     _attach_statement_regions(
         statements,
         document_markdown=statement_text,
-        statement_part_contexts={0: first_part, 1: second_part},
+        statement_source_scopes={0: first_part, 1: second_part},
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=statement_text,
@@ -1095,7 +1093,7 @@ def test_final_statement_promotion_projects_overlapping_proof_atoms() -> None:
     _attach_statement_regions(
         statements,
         document_markdown=markdown,
-        statement_part_contexts={0: part, 1: part},
+        statement_source_scopes={0: part, 1: part},
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1178,7 +1176,7 @@ def test_discarded_provisional_statement_does_not_erase_final_proof_atom(
     _attach_statement_regions(
         [statement],
         document_markdown=markdown,
-        statement_part_contexts={0: part},
+        statement_source_scopes={0: part},
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1202,7 +1200,7 @@ def test_following_proof_matches_after_intervening_statement() -> None:
     markdown = "\n\n".join([f"Theorem 1 {first}", f"Theorem 2 {second}", proof_text])
 
     located = locate_standalone_proof_span(
-        extraction_part=_proof_location_part(markdown),
+        source_scope=_proof_location_part(markdown),
         document_markdown=markdown,
         proof_text=proof_text,
         statement_span=_exact_span(markdown, first),
@@ -1217,7 +1215,7 @@ def test_unlocated_owner_admits_one_unique_proof_in_originating_part() -> None:
     markdown = "\n\n".join(["Unrelated OCR paragraph.", proof_text])
 
     located = locate_standalone_proof_span(
-        extraction_part=_proof_location_part(markdown),
+        source_scope=_proof_location_part(markdown),
         document_markdown=markdown,
         proof_text=proof_text,
         statement_span=LocatedSpan(source_span=None, document_span=None),
@@ -1330,7 +1328,7 @@ def test_statement_only_geometry_rejection_does_not_erase_owned_proof(
     _attach_statement_regions(
         statements,
         document_markdown=markdown,
-        statement_part_contexts={0: _proof_location_part(markdown)},
+        statement_source_scopes={0: _proof_location_part(markdown)},
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1372,7 +1370,7 @@ def test_proof_fragment_recovers_tight_noncanonical_boundaries(
     markdown = "\n\n".join([statement_text, fragment])
 
     located = locate_standalone_proof_span(
-        extraction_part=_proof_location_part(markdown),
+        source_scope=_proof_location_part(markdown),
         document_markdown=markdown,
         proof_text=proof_text,
         statement_span=_exact_span(markdown, statement_text),
@@ -1396,7 +1394,7 @@ def test_complete_proof_with_small_ocr_insertion_stays_near_equivalent() -> None
     markdown = f"{statement_text}\n\n{source_proof}"
 
     located = locate_standalone_proof_span(
-        extraction_part=_proof_location_part(markdown),
+        source_scope=_proof_location_part(markdown),
         document_markdown=markdown,
         proof_text=proof_text,
         statement_span=_exact_span(markdown, statement_text),
@@ -1550,7 +1548,7 @@ def test_unique_following_proof_before_next_statement_remains_owned() -> None:
     markdown = "\n\n".join([f"Theorem 1 {first}", proof_text, f"Theorem 2 {second}"])
 
     located = locate_standalone_proof_span(
-        extraction_part=_proof_location_part(markdown),
+        source_scope=_proof_location_part(markdown),
         document_markdown=markdown,
         proof_text=proof_text,
         statement_span=_exact_span(markdown, first),
@@ -1567,23 +1565,36 @@ def test_proof_location_reuses_shared_prepared_scope_and_query() -> None:
     statement_text = "The conclusion holds."
     markdown = "\n\n".join([proof_text, f"Theorem 2 {statement_text}"])
     part = _proof_location_part(markdown)
-    counters = StatementSearchPreparationCounters()
-    context = PreparedStatementSearchContext(counters=counters)
+    context = PreparedStatementSearchContext()
+    scope = prepare_statement_search_scope(
+        context,
+        document_markdown=markdown,
+        source_scope=part,
+    )
+    query = context.prepare_query(proof_text)
 
     locations = [
         locate_standalone_proof_span(
-            extraction_part=part,
+            source_scope=part,
             document_markdown=markdown,
             proof_text=proof_text,
             statement_span=_exact_span(markdown, statement_text),
             search_context=context,
+            prepared_scope=scope,
         )
         for _ in range(2)
     ]
 
     assert all(location.document_span == (0, len(proof_text)) for location in locations)
-    assert counters.scope_preparations == 1
-    assert counters.query_preparations == 1
+    assert (
+        prepare_statement_search_scope(
+            context,
+            document_markdown=markdown,
+            source_scope=part,
+        )
+        is scope
+    )
+    assert context.prepare_query(proof_text) is query
 
 
 async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> None:
@@ -1749,7 +1760,7 @@ async def test_statement_pipeline_attaches_proof_regions_from_before_statement()
     _attach_statement_regions(
         statements,
         document_markdown=markdown,
-        statement_part_contexts={},
+        statement_source_scopes={},
         layout_context=layout_context,
         config=EnrichmentConfig(highlight_max_block_span=1),
     )

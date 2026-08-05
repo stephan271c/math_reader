@@ -136,7 +136,7 @@ def test_pre_reconciliation_retains_bounded_noncanonical_location() -> None:
 
     locations = _pre_reconciliation_locations(
         [statement],
-        statement_part_contexts={},
+        statement_source_scopes={},
         document_markdown=statement_text[:60],
     )
 
@@ -160,7 +160,7 @@ def test_pre_reconciliation_does_not_promote_ambiguous_exact_alternative() -> No
 
     locations = _pre_reconciliation_locations(
         [statement],
-        statement_part_contexts={},
+        statement_source_scopes={},
         document_markdown=document_markdown,
     )
 
@@ -229,8 +229,8 @@ def test_next_statement_boundaries_are_part_local() -> None:
             end_evidence="raw_exact",
         ),
     ]
-    first_part = ("first.json", "first", 0, 30)
-    other_part = ("other.json", "other", 0, 10)
+    first_part = ("part:first.json:first", 0, 30)
+    other_part = ("part:other.json:other", 0, 10)
 
     boundary_index = build_next_statement_boundary_index(
         statements=statements,
@@ -263,7 +263,7 @@ def test_next_statement_boundaries_reject_overlap_within_one_part() -> None:
             end_evidence="raw_exact",
         ),
     ]
-    same_part = ("part.json", "part", 0, 30)
+    same_part = ("part:part.json:part", 0, 30)
 
     with pytest.raises(
         ValueError,

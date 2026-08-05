@@ -78,7 +78,6 @@ from .location_evidence import (
     StatementLocationPayload,
     apply_statement_highlight_safety_guard,
     normalize_statement_location_atoms,
-    prepared_scope_key,
     project_part_local_proof_atoms,
     statement_location_is_canonical,
     statement_location_payload,
@@ -93,10 +92,13 @@ from .statement_location import (
 from .prepared_statement_search import (
     PreparedStatementSearchContext,
     PreparedStatementSearchScope,
+    StatementSearchSourceScope,
+    extraction_part_source_scope,
+    prepare_statement_search_scope,
+    prepared_scope_key,
 )
 from .statement_spans import (
     LocatedSpan,
-    StatementBoundaryScopeKey,
     build_next_statement_boundary_index,
     recover_partial_statement_span,
     statement_span_needs_recovery,
@@ -124,7 +126,7 @@ class StructuralReconciliationStageResult:
     extraction: ExtractionStageResult
     reconciliation: ReconciliationResult
     statements: tuple[ReconciledStatementPayload, ...]
-    statement_part_contexts: Mapping[int, ExtractionPart]
+    statement_source_scopes: Mapping[int, StatementSearchSourceScope]
     parts_processed: int
     parts_skipped: int
     provenance_by_final_index: Mapping[int, StatementBodyRepairDecision]
@@ -219,42 +221,6 @@ def _publish_final_proof_attachments(
         )
 
 
-def _prepared_scope_for_part(
-    *,
-    extraction_part: ExtractionPart | None,
-    document_markdown: str,
-    context: PreparedStatementSearchContext,
-) -> PreparedStatementSearchScope:
-    if extraction_part is None:
-        return context.prepare_scope(
-            scope_id="document",
-            raw_text=document_markdown,
-            document_start=0,
-        )
-    return context.prepare_scope(
-        scope_id=(
-            f"part:{extraction_part.part_name}:{extraction_part.source_chunk_id}"
-        ),
-        raw_text=extraction_part.source_text,
-        document_start=extraction_part.source_start,
-    )
-
-
-def _statement_boundary_scope_key(
-    extraction_part: ExtractionPart | None,
-    *,
-    document_length: int,
-) -> StatementBoundaryScopeKey:
-    if extraction_part is None:
-        return ("document", "document", 0, document_length)
-    return (
-        extraction_part.part_name,
-        extraction_part.source_chunk_id,
-        extraction_part.source_start,
-        extraction_part.source_end,
-    )
-
-
 def _trusted_boundary_evidence(
     claim: _TrustedProofClaim,
 ) -> BoundaryEvidence:
@@ -326,7 +292,7 @@ def _trusted_proof_owner_request(
 
 _AdmittedGeometryStatement = tuple[
     int,
-    ExtractionPart | None,
+    StatementSearchSourceScope | None,
     str,
     CanonicalStatementLocation | None,
     StatementRowLocationResult | None,
@@ -454,7 +420,7 @@ def _prepare_location_authority(
     statements: Sequence[RegionEnrichmentStatement],
     *,
     document_markdown: str,
-    statement_part_contexts: Mapping[int, ExtractionPart],
+    statement_source_scopes: Mapping[int, StatementSearchSourceScope],
     trusted_statement_locations: Mapping[int, CanonicalStatementLocation],
     trusted_proof_claims: Mapping[int, _TrustedProofClaim],
     carried_statement_locations: Mapping[int, StatementRowLocationResult],
@@ -469,7 +435,7 @@ def _prepare_location_authority(
     admitted_inputs: list[
         tuple[
             int,
-            ExtractionPart | None,
+            StatementSearchSourceScope | None,
             str,
             CanonicalStatementLocation | None,
             StatementRowLocationResult | None,
@@ -489,13 +455,13 @@ def _prepare_location_authority(
             field_name="statement",
             context="region enrichment statement",
         )
-        extraction_part = statement_part_contexts.get(source_index)
+        source_scope = statement_source_scopes.get(source_index)
         trusted_statement_location = trusted_statement_locations.get(source_index)
         carried_statement_location = carried_statement_locations.get(source_index)
         admitted_inputs.append(
             (
                 source_index,
-                extraction_part,
+                source_scope,
                 statement_text,
                 trusted_statement_location,
                 carried_statement_location,
@@ -509,10 +475,10 @@ def _prepare_location_authority(
         trusted_claim = trusted_proof_claims.get(source_index)
         if trusted_claim is None or not isinstance(proof_text, str) or not proof_text:
             continue
-        prepared_scope = _prepared_scope_for_part(
-            extraction_part=extraction_part,
+        prepared_scope = prepare_statement_search_scope(
+            search_context,
             document_markdown=document_markdown,
-            context=search_context,
+            source_scope=source_scope,
         )
         reservation = _trusted_proof_owner_request(
             owner_index=-(statement_index + 1),
@@ -549,7 +515,7 @@ def _prepare_location_authority(
     ):
         (
             source_index,
-            extraction_part,
+            source_scope,
             statement_text,
             trusted_statement_location,
             carried_statement_location,
@@ -564,7 +530,7 @@ def _prepare_location_authority(
         admitted.append(
             (
                 source_index,
-                extraction_part,
+                source_scope,
                 statement_text,
                 trusted_statement_location,
                 carried_statement_location,
@@ -578,10 +544,10 @@ def _prepare_location_authority(
         )
         normalized_proof_text = proof_text if isinstance(proof_text, str) else None
         peer_index = -(statement_index + 1)
-        prepared_scope = _prepared_scope_for_part(
-            extraction_part=extraction_part,
+        prepared_scope = prepare_statement_search_scope(
+            search_context,
             document_markdown=document_markdown,
-            context=search_context,
+            source_scope=source_scope,
         )
         if trusted_proof_authority is not None:
             proof_owner_peers.append(trusted_proof_authority.reservation)
@@ -592,7 +558,7 @@ def _prepare_location_authority(
                 continue
             joint_positions.append(statement_index)
             joint_requests.append(
-                StatementLocationRequest(statement_text, extraction_part, None)
+                StatementLocationRequest(statement_text, source_scope, None)
             )
             continue
         if (
@@ -637,7 +603,7 @@ def _prepare_location_authority(
         joint_requests.append(
             StatementLocationRequest(
                 statement_text,
-                extraction_part,
+                source_scope,
                 proof_text if isinstance(proof_text, str) else None,
             )
         )
@@ -732,34 +698,43 @@ def _required_str_field(
 
 def _flatten_extraction_parts(
     parts: Sequence[ExtractionPart],
-) -> tuple[tuple[FlattenedStatement, ...], dict[int, ExtractionPart], int]:
+    *,
+    document_markdown: str,
+) -> tuple[tuple[FlattenedStatement, ...], dict[int, StatementSearchSourceScope], int]:
     flattened = flatten_statement_payloads_strict(
         (part.part_name, part.payload) for part in parts
     )
     parts_by_name = {part.part_name: part for part in parts}
-    part_sources = {
-        part_name: parts_by_name[part_name]
+    source_scopes_by_part = {
+        part_name: extraction_part_source_scope(
+            part_name=parts_by_name[part_name].part_name,
+            source_chunk_id=parts_by_name[part_name].source_chunk_id,
+            raw_text=parts_by_name[part_name].source_text,
+            document_start=parts_by_name[part_name].source_start,
+            document_end=parts_by_name[part_name].source_end,
+            document_markdown=document_markdown,
+        )
         for part_name in flattened.valid_part_names
         if part_name in parts_by_name
     }
-    statement_part_contexts: dict[int, ExtractionPart] = {}
+    statement_source_scopes: dict[int, StatementSearchSourceScope] = {}
     for position, statement in enumerate(flattened.statements):
         statement_index = statement.index
         part_name = statement.part_file
-        if part_name not in part_sources:
+        if part_name not in source_scopes_by_part:
             raise ValueError(
                 f"flattened statement at position {position} field 'part_file' "
                 f"references unknown extraction part {part_name!r}"
             )
-        statement_part_contexts[statement_index] = part_sources[part_name]
+        statement_source_scopes[statement_index] = source_scopes_by_part[part_name]
 
-    return flattened.statements, statement_part_contexts, flattened.skipped
+    return flattened.statements, statement_source_scopes, flattened.skipped
 
 
 def _pre_reconciliation_locations(
     statements: Sequence[FlattenedStatement],
     *,
-    statement_part_contexts: dict[int, ExtractionPart],
+    statement_source_scopes: dict[int, StatementSearchSourceScope],
     document_markdown: str,
     search_context: PreparedStatementSearchContext | None = None,
 ) -> dict[int, StatementRowLocationResult]:
@@ -770,7 +745,7 @@ def _pre_reconciliation_locations(
         [
             StatementLocationRequest(
                 statement_text=statement.statement,
-                extraction_part=statement_part_contexts.get(statement.index),
+                source_scope=statement_source_scopes.get(statement.index),
                 proof_text=statement.proof,
             )
             for statement in statement_list
@@ -784,18 +759,20 @@ def _pre_reconciliation_locations(
     }
 
 
-def _reconciled_part_contexts(
+def _reconciled_source_scopes(
     statements: list[ReconciledStatementPayload],
     *,
-    parts: Sequence[ExtractionPart],
+    source_statements: Sequence[FlattenedStatement],
+    source_scopes: Mapping[int, StatementSearchSourceScope],
     reconciliation_result: ReconciliationResult,
-) -> dict[int, ExtractionPart]:
+) -> dict[int, StatementSearchSourceScope]:
     by_origin = {
-        (part.part_name, local_index): part
-        for part in parts
-        for local_index in range(len(part.payload["response"]))
+        (statement.part_file, statement.part_statement_index): source_scopes[
+            statement.index
+        ]
+        for statement in source_statements
     }
-    contexts: dict[int, ExtractionPart] = {}
+    contexts: dict[int, StatementSearchSourceScope] = {}
     global_context_indices = {
         proof.owner_final_index
         for proof in reconciliation_result.proof_decisions
@@ -1048,7 +1025,7 @@ def _attach_statement_regions(
     statements: list[RegionEnrichmentStatement],
     *,
     document_markdown: str,
-    statement_part_contexts: dict[int, ExtractionPart],
+    statement_source_scopes: dict[int, StatementSearchSourceScope],
     layout_context: PdfBackedDocumentLayoutContext,
     config: EnrichmentConfig,
     trusted_statement_locations: Mapping[int, CanonicalStatementLocation] | None = None,
@@ -1067,7 +1044,7 @@ def _attach_statement_regions(
     admitted, joint_results = _prepare_location_authority(
         statements,
         document_markdown=document_markdown,
-        statement_part_contexts=statement_part_contexts,
+        statement_source_scopes=statement_source_scopes,
         trusted_statement_locations=trusted_locations,
         trusted_proof_claims=trusted_proof_claims or {},
         carried_statement_locations=carried_locations,
@@ -1078,7 +1055,7 @@ def _attach_statement_regions(
     prepared: list[
         tuple[
             int,
-            ExtractionPart | None,
+            StatementSearchSourceScope | None,
             str,
             CanonicalStatementLocation | None,
             LocatedSpan,
@@ -1088,7 +1065,7 @@ def _attach_statement_regions(
     ] = []
     for statement_index, (
         source_index,
-        extraction_part,
+        source_scope,
         statement_text,
         trusted_statement_location,
         carried_statement_location,
@@ -1132,7 +1109,7 @@ def _attach_statement_regions(
         prepared.append(
             (
                 source_index,
-                extraction_part,
+                source_scope,
                 statement_text,
                 trusted_statement_location,
                 initial_statement_span,
@@ -1145,8 +1122,12 @@ def _attach_statement_regions(
         statements=statements,
         statement_spans=[row[4] for row in prepared],
         statement_scope_keys=[
-            _statement_boundary_scope_key(
-                row[1], document_length=len(document_markdown)
+            prepared_scope_key(
+                prepare_statement_search_scope(
+                    joint_search_context,
+                    document_markdown=document_markdown,
+                    source_scope=row[1],
+                )
             )
             for row in prepared
         ],
@@ -1155,7 +1136,7 @@ def _attach_statement_regions(
     for statement_index, statement in enumerate(statements):
         (
             source_index,
-            extraction_part,
+            source_scope,
             statement_text,
             trusted_statement_location,
             statement_span,
@@ -1189,13 +1170,8 @@ def _attach_statement_regions(
                 clipped_end -= 1
             if clipped_start < clipped_end:
                 source_span = (
-                    (
-                        clipped_start - extraction_part.source_start,
-                        clipped_end - extraction_part.source_start,
-                    )
-                    if extraction_part is not None
-                    and extraction_part.source_start <= clipped_start
-                    and clipped_end <= extraction_part.source_end
+                    source_scope.source_span((clipped_start, clipped_end))
+                    if source_scope is not None
                     else None
                 )
                 statement_span = replace(
@@ -1270,7 +1246,7 @@ def _attach_statement_regions(
             statement_span
             if trusted_statement_span is not None
             else recover_partial_statement_span(
-                extraction_part=extraction_part,
+                source_scope=source_scope,
                 document_markdown=document_markdown,
                 statement_text=statement_text,
                 statement_span=statement_span,
@@ -1565,10 +1541,10 @@ def _attach_statement_regions(
                 prepared_scope=(
                     carried_statement_location.prepared_scope
                     if carried_statement_location is not None
-                    else _prepared_scope_for_part(
-                        extraction_part=extraction_part,
+                    else prepare_statement_search_scope(
+                        joint_search_context,
                         document_markdown=document_markdown,
-                        context=joint_search_context,
+                        source_scope=source_scope,
                     )
                 ),
                 statement_atoms=statement_atoms,
@@ -1611,13 +1587,14 @@ def run_structural_reconciliation_stage(
 ) -> StructuralReconciliationStageResult:
     """Own flattened parts through structural TeX/LLM/OCR reconciliation."""
     parts = extraction.parts
-    statements, statement_part_contexts, parts_skipped = _flatten_extraction_parts(
-        parts
+    statements, statement_source_scopes, parts_skipped = _flatten_extraction_parts(
+        parts,
+        document_markdown=markdown_text,
     )
     statement_search_context = PreparedStatementSearchContext()
     llm_location_results = _pre_reconciliation_locations(
         statements,
-        statement_part_contexts=statement_part_contexts,
+        statement_source_scopes=statement_source_scopes,
         document_markdown=markdown_text,
         search_context=statement_search_context,
     )
@@ -1634,9 +1611,10 @@ def run_structural_reconciliation_stage(
         collect_matcher_diagnostics=(collect_matcher_diagnostics),
     )
     reconciled_statements = tuple(deepcopy(reconciliation_result.statements))
-    reconciled_part_contexts = _reconciled_part_contexts(
+    reconciled_source_scopes = _reconciled_source_scopes(
         list(reconciled_statements),
-        parts=parts,
+        source_statements=statements,
+        source_scopes=statement_source_scopes,
         reconciliation_result=reconciliation_result,
     )
     reconciled_location_results = _reconciled_location_results(
@@ -1662,7 +1640,7 @@ def run_structural_reconciliation_stage(
         extraction=extraction,
         reconciliation=reconciliation_result,
         statements=reconciled_statements,
-        statement_part_contexts=dict(reconciled_part_contexts),
+        statement_source_scopes=dict(reconciled_source_scopes),
         parts_processed=len(parts) - parts_skipped,
         parts_skipped=parts_skipped,
         provenance_by_final_index=provenance_by_final_index,
@@ -1718,7 +1696,7 @@ def run_geometry_enrichment_stage(
     ) = _attach_statement_regions(
         region_statements,
         document_markdown=markdown_text,
-        statement_part_contexts=dict(structural.statement_part_contexts),
+        statement_source_scopes=dict(structural.statement_source_scopes),
         layout_context=layout_context,
         config=config,
         trusted_statement_locations=trusted_statement_locations,

@@ -26,11 +26,13 @@ from doc_processing.statement_span_validation import (
 from doc_processing.text_spans import TextSpan, clamp_span, trim_text_span
 
 from . import location_evidence
-from .contracts import ExtractionPart
 from .prepared_statement_search import (
     PreparedStatementSearchContext,
     PreparedStatementSearchQuery,
     PreparedStatementSearchScope,
+    StatementSearchSourceScope,
+    prepare_statement_search_scope,
+    prepared_scope_key,
 )
 from .proof_assignment import (
     ProofOwnerDecision,
@@ -406,23 +408,16 @@ class StatementRowLocationResult:
 @dataclass(frozen=True, slots=True)
 class StatementLocationRequest:
     statement_text: str
-    extraction_part: ExtractionPart | None
+    source_scope: StatementSearchSourceScope | None
     proof_text: str | None = None
 
-
-@dataclass(slots=True)
-class StatementLocationWorkCounters:
-    """Deterministic tier work for tests and performance regressions."""
-
-    light_exact_queries: int = 0
-    token_exact_queries: int = 0
-    structural_queries: int = 0
-    fuzzy_queries: int = 0
-    semi_global_alignments: int = 0
-    proof_light_exact_queries: int = 0
-    proof_token_exact_queries: int = 0
-    evidence_computations: int = 0
-    evidence_cache_hits: int = 0
+    def __post_init__(self) -> None:
+        if self.source_scope is not None and not isinstance(
+            self.source_scope, StatementSearchSourceScope
+        ):
+            raise TypeError(
+                "statement location source must use StatementSearchSourceScope"
+            )
 
 
 _EvidenceCache = dict[tuple[int, int, str, int, int], TokenEvidence]
@@ -435,20 +430,17 @@ def _cached_token_evidence(
     raw_start: int,
     raw_end: int,
     cache: _EvidenceCache,
-    counters: StatementLocationWorkCounters,
     search_context: PreparedStatementSearchContext,
 ) -> TokenEvidence:
     key = (id(scope), id(query), query.profile_id, raw_start, raw_end)
     cached = cache.get(key)
     if cached is not None:
-        counters.evidence_cache_hits += 1
         return cached
     evidence = search_context.token_evidence.collect(
         query.token_values,
         scope.token_values_in(raw_start, raw_end),
     )
     cache[key] = evidence
-    counters.evidence_computations += 1
     return evidence
 
 
@@ -468,33 +460,6 @@ _MAX_APPROXIMATE_CANDIDATES = 256
 
 class ExtractionSpanMismatchError(ValueError):
     """Raised when part-scoped extracted text resolves outside its source chunk."""
-
-
-def _scope(
-    request: StatementLocationRequest,
-    document_markdown: str,
-) -> tuple[str, int, int, int]:
-    part = request.extraction_part
-    if part is None:
-        return document_markdown, 0, 0, len(document_markdown)
-    return part.source_text, part.source_start, part.source_start, part.source_end
-
-
-def _prepared_scope(
-    request: StatementLocationRequest,
-    document_markdown: str,
-    context: PreparedStatementSearchContext,
-) -> PreparedStatementSearchScope:
-    part = request.extraction_part
-    if part is None:
-        return context.prepare_scope(
-            scope_id="document", raw_text=document_markdown, document_start=0
-        )
-    return context.prepare_scope(
-        scope_id=f"part:{part.part_name}:{part.source_chunk_id}",
-        raw_text=part.source_text,
-        document_start=part.source_start,
-    )
 
 
 def _candidate_key(
@@ -525,24 +490,15 @@ def _proof_candidates(
     scope: PreparedStatementSearchScope,
     *,
     context: PreparedStatementSearchContext,
-    counters: StatementLocationWorkCounters,
 ) -> StatementRecoveryCandidateResult:
     if not request.proof_text or not request.proof_text.strip():
         return StatementRecoveryCandidateResult(())
     proof_query = context.prepare_query(request.proof_text)
-    counters.proof_light_exact_queries += 1
-    counters.proof_token_exact_queries += 1
     return enumerate_proof_recovery_candidates(
         scope,
         proof_query,
         search_context=context,
     )
-
-
-def _strongest_proof_candidate_spans(
-    result: StatementRecoveryCandidateResult,
-) -> tuple[tuple[int, int], ...]:
-    return proof_candidate_hazard_spans(result)
 
 
 def _proof_location_from_decision(
@@ -877,7 +833,7 @@ def _select_stage_candidates(
         for index, winners in enumerate(unique_winners):
             if winners:
                 span = winners[0].document_span
-                scope_key = location_evidence.prepared_scope_key(scopes[index])
+                scope_key = prepared_scope_key(scopes[index])
                 proposed_span_owners.setdefault((*scope_key, *span), []).append(index)
         for owners in proposed_span_owners.values():
             if len(owners) <= 1:
@@ -933,9 +889,7 @@ def _permitted_local_interval(
     lower = scope.document_start
     upper = scope.document_end
     for index, candidate in accepted.items():
-        if location_evidence.prepared_scope_key(
-            scopes[index]
-        ) != location_evidence.prepared_scope_key(scope):
+        if prepared_scope_key(scopes[index]) != prepared_scope_key(scope):
             continue
         start, end = candidate.document_span
         if not (scope.document_start <= start < end <= scope.document_end):
@@ -991,7 +945,6 @@ def _complete_structural_boundaries(
     upper: int,
     proof_candidate_spans: tuple[tuple[int, int], ...],
     evidence_cache: _EvidenceCache,
-    counters: StatementLocationWorkCounters,
 ) -> _LocationCandidate:
     """Complete weak edges within proof, neighbor, paragraph, and part bounds."""
     start, end = candidate.document_span
@@ -1022,7 +975,11 @@ def _complete_structural_boundaries(
             return candidate
         clipped_span = trimmed[0]
         clipped_start, clipped_end = clipped_span.start, clipped_span.end
-        scope = _prepared_scope(request, document_markdown, context)
+        scope = prepare_statement_search_scope(
+            context,
+            document_markdown=document_markdown,
+            source_scope=request.source_scope,
+        )
         statement_query = context.prepare_query(request.statement_text)
         local_start = clipped_start - scope.document_start
         local_end = clipped_end - scope.document_start
@@ -1040,7 +997,6 @@ def _complete_structural_boundaries(
                 raw_start=local_start,
                 raw_end=local_end,
                 cache=evidence_cache,
-                counters=counters,
                 search_context=context,
             ),
         )
@@ -1055,7 +1011,7 @@ def _complete_structural_boundaries(
             punctuated_end += 1
         if punctuated_end > end:
             source_base = (
-                request.extraction_part.source_start if request.extraction_part else 0
+                request.source_scope.document_start if request.source_scope else 0
             )
             candidate = replace(
                 candidate,
@@ -1089,7 +1045,11 @@ def _complete_structural_boundaries(
     if proposed_start == start and proposed_end == end:
         return candidate
 
-    scope = _prepared_scope(request, document_markdown, context)
+    scope = prepare_statement_search_scope(
+        context,
+        document_markdown=document_markdown,
+        source_scope=request.source_scope,
+    )
     statement_query = context.prepare_query(request.statement_text)
     statement_values = statement_query.token_values
     candidate_values = scope.token_values_in(
@@ -1102,7 +1062,6 @@ def _complete_structural_boundaries(
         raw_start=proposed_start - scope.document_start,
         raw_end=proposed_end - scope.document_start,
         cache=evidence_cache,
-        counters=counters,
         search_context=context,
     )
     if (
@@ -1191,20 +1150,23 @@ def _located_from_candidate(
     )
 
 
-def _locate_statement_rows_and_spans(
+def _locate_statement_rows(
     requests: list[StatementLocationRequest],
     *,
     document_markdown: str,
     search_context: PreparedStatementSearchContext | None = None,
-    work_counters: StatementLocationWorkCounters | None = None,
     proof_owner_peers: Sequence[ProofOwnerRequest] = (),
-) -> tuple[list[LocatedSpan], list[StatementRowLocationResult]]:
+) -> list[StatementRowLocationResult]:
     """Locate statements with exact-first locking and bounded fallback tiers."""
     context = search_context or PreparedStatementSearchContext()
-    counters = work_counters or StatementLocationWorkCounters()
     evidence_cache: _EvidenceCache = {}
     scopes = [
-        _prepared_scope(request, document_markdown, context) for request in requests
+        prepare_statement_search_scope(
+            context,
+            document_markdown=document_markdown,
+            source_scope=request.source_scope,
+        )
+        for request in requests
     ]
     queries = [context.prepare_query(request.statement_text) for request in requests]
     light_surfaces = [
@@ -1220,13 +1182,11 @@ def _locate_statement_rows_and_spans(
             request,
             scope,
             context=context,
-            counters=counters,
         )
         for request, scope in zip(requests, scopes, strict=True)
     ]
     proof_spans_by_statement = [
-        _strongest_proof_candidate_spans(result)
-        for result in proof_candidates_by_statement
+        proof_candidate_hazard_spans(result) for result in proof_candidates_by_statement
     ]
     proof_starts_by_statement = [
         tuple(start for start, _end in spans) for spans in proof_spans_by_statement
@@ -1235,7 +1195,7 @@ def _locate_statement_rows_and_spans(
     proof_global_occurrence_counts: list[int] = []
     for request, local_spans in zip(requests, proof_spans_by_statement, strict=True):
         if (
-            request.extraction_part is None
+            request.source_scope is None
             or local_spans
             or not request.proof_text
             or not request.proof_text.strip()
@@ -1243,19 +1203,18 @@ def _locate_statement_rows_and_spans(
             proof_global_occurrence_counts.append(len(local_spans))
             continue
         if document_proof_scope is None:
-            document_proof_scope = context.prepare_scope(
-                scope_id="document",
-                raw_text=document_markdown,
-                document_start=0,
+            document_proof_scope = prepare_statement_search_scope(
+                context,
+                document_markdown=document_markdown,
+                source_scope=None,
             )
         proof_global_occurrence_counts.append(
             len(
-                _strongest_proof_candidate_spans(
+                proof_candidate_hazard_spans(
                     _proof_candidates(
                         request,
                         document_proof_scope,
                         context=context,
-                        counters=counters,
                     )
                 )
             )
@@ -1268,7 +1227,6 @@ def _locate_statement_rows_and_spans(
     for scope, query, proof_starts in zip(
         scopes, queries, proof_starts_by_statement, strict=True
     ):
-        counters.light_exact_queries += 1
         candidates = _deduplicate_candidates(
             list(
                 enumerate_statement_recovery_candidates(
@@ -1306,7 +1264,6 @@ def _locate_statement_rows_and_spans(
         # not admit it; token equivalence must not manufacture a weaker substitute.
         if index in selected or light_candidates[index]:
             continue
-        counters.token_exact_queries += 1
         token_candidates[index] = _deduplicate_candidates(
             list(
                 enumerate_statement_recovery_candidates(
@@ -1367,15 +1324,14 @@ def _locate_statement_rows_and_spans(
     for index, (request, scope, query) in enumerate(
         zip(requests, scopes, queries, strict=True)
     ):
-        if request.extraction_part is None or index in exact_rows:
+        if request.source_scope is None or index in exact_rows:
             continue
         if document_scope is None:
-            document_scope = context.prepare_scope(
-                scope_id="document",
-                raw_text=document_markdown,
-                document_start=0,
+            document_scope = prepare_statement_search_scope(
+                context,
+                document_markdown=document_markdown,
+                source_scope=None,
             )
-        counters.light_exact_queries += 1
         outside_candidates = list(
             enumerate_statement_recovery_candidates(
                 document_scope,
@@ -1385,7 +1341,6 @@ def _locate_statement_rows_and_spans(
             ).candidates
         )
         if not outside_candidates:
-            counters.token_exact_queries += 1
             outside_candidates = list(
                 enumerate_statement_recovery_candidates(
                     document_scope,
@@ -1394,7 +1349,6 @@ def _locate_statement_rows_and_spans(
                     search_context=context,
                 ).candidates
             )
-        counters.evidence_computations += len(outside_candidates)
         outside_candidates = _deduplicate_candidates(
             outside_candidates,
             proof_starts=(),
@@ -1441,7 +1395,6 @@ def _locate_statement_rows_and_spans(
             )
             if interval is None:
                 continue
-            counters.structural_queries += 1
             shared_structural = enumerate_statement_recovery_candidates(
                 scope,
                 query,
@@ -1473,7 +1426,6 @@ def _locate_statement_rows_and_spans(
                             raw_start=match.span[0],
                             raw_end=match.span[1],
                             cache=evidence_cache,
-                            counters=counters,
                             search_context=context,
                         ),
                         search_context=context,
@@ -1544,7 +1496,6 @@ def _locate_statement_rows_and_spans(
             )
             if interval is None:
                 continue
-            counters.fuzzy_queries += 1
             shared_approximate = enumerate_statement_recovery_candidates(
                 scope,
                 query,
@@ -1555,8 +1506,6 @@ def _locate_statement_rows_and_spans(
                 search_context=context,
             )
             approximate = list(shared_approximate.candidates)
-            if approximate:
-                counters.semi_global_alignments += 1
             approximate.sort(key=_candidate_key, reverse=True)
             truncated_by_statement[index] = (
                 truncated_by_statement[index]
@@ -1598,16 +1547,15 @@ def _locate_statement_rows_and_spans(
         if candidate is None:
             continue
         request = requests[index]
-        _source_text, _source_base, scope_start, scope_end = _scope(
-            request, document_markdown
-        )
+        scope_start = scopes[index].document_start
+        scope_end = scopes[index].document_end
         previous_end = next(
             (
                 item.document_span[1]
                 for previous_index, item in reversed(list(enumerate(completed[:index])))
                 if item is not None
-                and location_evidence.prepared_scope_key(scopes[previous_index])
-                == location_evidence.prepared_scope_key(scopes[index])
+                and prepared_scope_key(scopes[previous_index])
+                == prepared_scope_key(scopes[index])
             ),
             scope_start,
         )
@@ -1618,8 +1566,8 @@ def _locate_statement_rows_and_spans(
                     selected_list[index + 1 :], start=index + 1
                 )
                 if item is not None
-                and location_evidence.prepared_scope_key(scopes[next_index])
-                == location_evidence.prepared_scope_key(scopes[index])
+                and prepared_scope_key(scopes[next_index])
+                == prepared_scope_key(scopes[index])
             ),
             scope_end,
         )
@@ -1636,14 +1584,12 @@ def _locate_statement_rows_and_spans(
             upper=upper,
             proof_candidate_spans=proof_spans_by_statement[index],
             evidence_cache=evidence_cache,
-            counters=counters,
         )
 
     output: list[LocatedSpan] = []
     for index, (request, candidate) in enumerate(zip(requests, completed, strict=True)):
-        _source_text, _source_base, scope_start, scope_end = _scope(
-            request, document_markdown
-        )
+        scope_start = scopes[index].document_start
+        scope_end = scopes[index].document_end
         candidates = candidate_history[index]
         ordered = sorted(candidates, key=_candidate_key, reverse=True)
         alternatives = tuple(
@@ -1810,25 +1756,7 @@ def _locate_statement_rows_and_spans(
             )
             for index, result in enumerate(row_results)
         ]
-    return output, row_results
-
-
-def locate_statement_spans_joint(
-    requests: list[StatementLocationRequest],
-    *,
-    document_markdown: str,
-    search_context: PreparedStatementSearchContext | None = None,
-    work_counters: StatementLocationWorkCounters | None = None,
-    proof_owner_peers: Sequence[ProofOwnerRequest] = (),
-) -> list[LocatedSpan]:
-    locations, _row_results = _locate_statement_rows_and_spans(
-        requests,
-        document_markdown=document_markdown,
-        search_context=search_context,
-        work_counters=work_counters,
-        proof_owner_peers=proof_owner_peers,
-    )
-    return locations
+    return row_results
 
 
 def locate_statement_rows_joint(
@@ -1836,19 +1764,16 @@ def locate_statement_rows_joint(
     *,
     document_markdown: str,
     search_context: PreparedStatementSearchContext | None = None,
-    work_counters: StatementLocationWorkCounters | None = None,
     proof_owner_peers: Sequence[ProofOwnerRequest] = (),
 ) -> list[StatementRowLocationResult]:
     """Return the pipeline-owned location, validation, and prepared evidence."""
 
-    _locations, row_results = _locate_statement_rows_and_spans(
+    return _locate_statement_rows(
         requests,
         document_markdown=document_markdown,
         search_context=search_context,
-        work_counters=work_counters,
         proof_owner_peers=proof_owner_peers,
     )
-    return row_results
 
 
 __all__ = [
@@ -1858,7 +1783,5 @@ __all__ = [
     "StatementLocationAlternative",
     "StatementLocationRequest",
     "StatementRowLocationResult",
-    "StatementLocationWorkCounters",
     "locate_statement_rows_joint",
-    "locate_statement_spans_joint",
 ]

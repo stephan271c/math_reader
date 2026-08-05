@@ -3,6 +3,7 @@ from dataclasses import replace
 
 import pytest
 
+from doc_processing.reconciliation import reconcile_statements
 from doc_processing.references import tex_overlay
 from doc_processing.references.prepared_tex_references import prepare_tex_reference_view
 from doc_processing.references.resolver import resolve_reference_graph
@@ -19,6 +20,7 @@ from tests.doc_processing.references.test_tex_overlay import (
     _tex_result,
     _tex_statement,
 )
+from tests.doc_processing.reconciliation.scenarios import llm_statement
 
 
 def test_exact_construction_target_projects_source_identity_and_inverse_edge() -> None:
@@ -119,6 +121,55 @@ def test_unrepresented_neutral_custom_target_is_bounded_and_nonfatal() -> None:
     assert result.statements[1]["references"] == []
     assert result.totals.unrepresented_custom_targets == 1
     assert result.totals.custom_references_skipped == 1
+
+
+def test_neutral_custom_target_cannot_bypass_final_identity_mismatch() -> None:
+    target = _target(0)
+    target_body = "The custom algorithm chooses the canonical cells in order."
+    source_body = "The proposition applies the custom algorithm to the filtration."
+    statements = (
+        replace(
+            _tex_statement(0),
+            canonical_type="other",
+            environment_name="widget",
+            raw_tex=target_body,
+            source_environment="widget",
+            source_title="Widget",
+            display_type="Widget",
+            type_mapping="neutral",
+        ),
+        replace(_tex_statement(1), raw_tex=source_body),
+    )
+    tex_result = _tex_result(
+        _mention(source=1, target=target), targets=(target,), statements=statements
+    )
+    markdown = f"# Algorithm 1\n{target_body}\n\n# Proposition 2\n{source_body}"
+    target_start = markdown.index(target_body)
+    source_start = markdown.index(source_body)
+    reconciliation = reconcile_statements(
+        [
+            llm_statement(target_body, 0, statement_type="Algorithm", author_label="1"),
+            llm_statement(
+                source_body, 1, statement_type="Proposition", author_label="2"
+            ),
+        ],
+        markdown_text=markdown,
+        tex_result=tex_result,
+        llm_spans={
+            0: (target_start, target_start + len(target_body)),
+            1: (source_start, source_start + len(source_body)),
+        },
+    )
+
+    assert reconciliation.statement_identity_decisions[0].canonical_type == "algorithm"
+    result = _project(
+        tex_result,
+        statements=[dict(statement) for statement in reconciliation.statements],
+        reconciliation=reconciliation,
+    )
+
+    assert result.decisions[0].decision == "custom_target_unrepresented"
+    assert result.statements[1]["references"] == []
 
 
 def test_custom_target_totals_dedupe_targets_and_keep_mentions_independent() -> None:
@@ -306,6 +357,13 @@ def test_prepared_tex_reference_view_is_shared_across_equation_and_edge_passes()
         reconciliation=reconciliation,
         prepared_view=view,
     )
+    prepared_equation_source = view._equation_sources[1]
+    repeated_equation_decisions = project_reconciled_tex_equation_evidence(
+        statements,
+        tex_result=tex_result,
+        reconciliation=reconciliation,
+        prepared_view=view,
+    )
     built = build_tex_edges(
         tex_result=tex_result,
         reconciliation=reconciliation,
@@ -313,14 +371,10 @@ def test_prepared_tex_reference_view_is_shared_across_equation_and_edge_passes()
     )
 
     assert len(equation_decisions) == 2
+    assert repeated_equation_decisions == equation_decisions
     assert len(built) == 3
-    assert view.work.mention_sorts == 1
-    assert view.work.statement_map_builds == 1
-    assert view.work.proof_map_builds == 1
-    assert view.work.reconciliation_map_builds == 1
-    assert view.work.target_map_builds == 1
-    assert view.work.equation_reference_sources_prepared == 1
-    assert view.work.equation_references_normalized == 2
+    assert view._equation_sources[1] is prepared_equation_source
+    assert view._equation_statements is statements
 
     with pytest.raises(ValueError, match="different transaction"):
         build_tex_edges(

@@ -411,9 +411,7 @@ class ReconciliationResult:
     link_decisions: tuple[StatementLinkDecision, ...]
     body_repair_decisions: tuple[StatementBodyRepairDecision, ...]
     proof_decisions: tuple[ProofDecision, ...]
-    statement_identity_decisions: tuple[StatementIdentityDecision, ...] = field(
-        default_factory=tuple
-    )
+    statement_identity_decisions: tuple[StatementIdentityDecision, ...]
     statement_link_identity_conflicts: tuple[StatementLinkIdentityConflict, ...] = (
         field(default_factory=tuple)
     )
@@ -457,27 +455,43 @@ class ReconciliationResult:
             raise ValueError(
                 "final statement text origins must cover the union exactly once"
             )
-        if self.statement_identity_decisions and (
-            len(self.statement_identity_decisions) != len(self.statements)
-            or any(
-                not isinstance(row, StatementIdentityDecision)
-                for row in self.statement_identity_decisions
-            )
+        if len(self.statement_identity_decisions) != len(self.statements) or any(
+            not isinstance(row, StatementIdentityDecision)
+            for row in self.statement_identity_decisions
         ):
             raise ValueError(
                 "reconciled statement identities must cover the union exactly once"
             )
-        if self.statement_identity_decisions:
-            for statement, identity in zip(
-                self.statements, self.statement_identity_decisions, strict=True
+        identity_tex_ids = tuple(
+            identity.tex_id
+            for identity in self.statement_identity_decisions
+            if identity.tex_id is not None
+        )
+        identity_llm_ids = tuple(
+            identity.llm_stable_id
+            for identity in self.statement_identity_decisions
+            if identity.llm_stable_id is not None
+        )
+        if len(set(identity_tex_ids)) != len(identity_tex_ids):
+            raise ValueError("reconciled TeX identities must be unique")
+        if len(set(identity_llm_ids)) != len(identity_llm_ids):
+            raise ValueError("reconciled LLM identities must be unique")
+        for statement, identity in zip(
+            self.statements, self.statement_identity_decisions, strict=True
+        ):
+            if (
+                normalize_type(statement.get("type")) != identity.canonical_type
+                or statement.get("author_label") != identity.canonical_author_label
             ):
-                if (
-                    normalize_type(statement.get("type")) != identity.canonical_type
-                    or statement.get("author_label") != identity.canonical_author_label
-                ):
-                    raise ValueError(
-                        "published statement identity disagrees with its decision"
-                    )
+                raise ValueError(
+                    "published statement identity disagrees with its decision"
+                )
+            if identity.llm_stable_id is not None and identity.llm_stable_id != (
+                f"{statement.get('part_file')}#{statement.get('part_statement_index')}"
+            ):
+                raise ValueError(
+                    "reconciled LLM identity is out of final statement order"
+                )
         if len({row.tex_id for row in self.link_decisions}) != len(self.link_decisions):
             raise ValueError("statement link TeX identities must be unique")
         conflict_pairs = tuple(
@@ -532,6 +546,16 @@ class ReconciliationResult:
             raise ValueError("TeX mapping must be one-to-one")
         if any(index >= len(self.statements) for index in mapping.values()):
             raise ValueError("TeX mapping contains an invalid final index")
+        if any(index >= len(self.link_decisions) for index in mapping):
+            raise ValueError("TeX mapping contains an invalid source index")
+        for tex_index, final_index in mapping.items():
+            if (
+                self.statement_identity_decisions[final_index].tex_id
+                != self.link_decisions[tex_index].tex_id
+            ):
+                raise ValueError(
+                    "reconciled TeX identity is out of final statement order"
+                )
         recovery_targets = tuple(
             row.target_tex_index for row in self.reference_recovery_decisions
         )

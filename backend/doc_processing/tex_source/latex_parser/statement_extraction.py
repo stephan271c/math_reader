@@ -16,15 +16,15 @@ import re
 from typing import Literal
 
 from doc_processing.latex_utils.references.commands import LABEL_RE
-from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES, ENV_TO_TYPE
 from ..contracts import TexDocumentPosition
 
 from ..latex_utils.statements.aliases import (
+    NormalizedLatexSource,
     normalize_latex_structure_aliases_with_map,
 )
 from ..latex_utils.statements.discovery import (
-    StatementTypeDecision,
-    resolve_source_statement_type,
+    StatementEnvironmentDiscovery,
+    discover_statement_environment_types,
 )
 from ..latex_utils.statements.context import (
     line_number_from_pos,
@@ -94,15 +94,67 @@ class ParsedStatementFact:
     type_mapping: Literal["exact", "alias", "neutral"] = "exact"
 
 
-@dataclass(slots=True)
-class StatementParserWorkCounters:
-    """Deterministic operation counts for the ordered parser indexes."""
+@dataclass(frozen=True, slots=True)
+class PreparedStatementParseInput:
+    """One source-bound set of facts ready for statement parsing."""
 
-    blocked_position_queries: int = 0
-    blocked_overlap_queries: int = 0
-    blocked_spans_visited: int = 0
-    proof_successor_queries: int = 0
-    statement_successor_queries: int = 0
+    raw_source: str
+    tex_file: Path
+    source_file_rel: str
+    normalized_source: NormalizedLatexSource
+    environment_discovery: StatementEnvironmentDiscovery
+    raw_line_starts: tuple[int, ...]
+    structural_scan: LatexDocumentScan
+
+    def __post_init__(self) -> None:
+        if not self.tex_file.name:
+            raise ValueError("prepared statement input requires a source filename")
+        if (
+            not self.source_file_rel
+            or Path(self.source_file_rel).is_absolute()
+            or self.source_file_rel != self.source_file_rel.strip()
+        ):
+            raise ValueError(
+                "prepared statement input requires relative source identity"
+            )
+        if not self.normalized_source.matches_raw_source(self.raw_source):
+            raise ValueError("normalized statement source belongs to different raw TeX")
+        if (
+            self.normalized_source.environment_names
+            != self.environment_discovery.environment_names
+        ):
+            raise ValueError(
+                "normalized statement source belongs to a different environment policy"
+            )
+        structural_environment_names = (
+            *self.environment_discovery.environment_names,
+            "proof",
+            *EQUATION_ENV_NAMES,
+        )
+        if not self.structural_scan.matches(
+            self.normalized_source.normalized_source_sha256,
+            structural_environment_names,
+        ):
+            raise ValueError(
+                "statement structural scan belongs to a different source or policy"
+            )
+        if (
+            len(self.raw_line_starts) != self.raw_source.count("\n") + 1
+            or not self.raw_line_starts
+            or self.raw_line_starts[0] != 0
+            or any(
+                start <= previous
+                or start > len(self.raw_source)
+                or self.raw_source[start - 1] != "\n"
+                for previous, start in zip(
+                    self.raw_line_starts, self.raw_line_starts[1:]
+                )
+            )
+        ):
+            raise ValueError("raw line starts do not describe the prepared raw source")
+
+
+_DEFAULT_STATEMENT_ENVIRONMENT_DISCOVERY = discover_statement_environment_types({})
 
 
 def _raw_equation_projection(
@@ -250,45 +302,60 @@ def _associate_contained_equations(
     return associated
 
 
+def _raw_statement_parse_input(
+    tex_content: str,
+    tex_file: Path,
+) -> PreparedStatementParseInput:
+    discovery = _DEFAULT_STATEMENT_ENVIRONMENT_DISCOVERY
+    normalized_source = normalize_latex_structure_aliases_with_map(
+        tex_content, discovery.environment_names
+    )
+    structural_environment_names = [
+        *discovery.environment_names,
+        "proof",
+        *EQUATION_ENV_NAMES,
+    ]
+    _, raw_line_starts = line_positions(tex_content)
+    return PreparedStatementParseInput(
+        raw_source=tex_content,
+        tex_file=tex_file,
+        source_file_rel=tex_file.name,
+        environment_discovery=discovery,
+        raw_line_starts=tuple(raw_line_starts),
+        normalized_source=normalized_source,
+        structural_scan=scan_latex_document(
+            normalized_source.text, structural_environment_names
+        ),
+    )
+
+
 def parse_statement_facts(
     tex_content: str,
     tex_file: Path,
-    *,
-    normalized_content: str | None = None,
-    normalized_to_raw: tuple[int, ...] | None = None,
-    source_file_rel: str | None = None,
-    statement_env_names: list[str] | None = None,
-    statement_env_to_type: dict[str, str] | None = None,
-    statement_type_decisions: dict[str, StatementTypeDecision] | None = None,
-    raw_line_starts: tuple[int, ...] | None = None,
-    structural_scan: LatexDocumentScan | None = None,
-    work_counters: StatementParserWorkCounters | None = None,
 ) -> list[ParsedStatementFact]:
-    """Parse statement environments from raw TeX and normalized TeX aliases."""
-    counters = work_counters or StatementParserWorkCounters()
-    statements: list[ParsedStatementFact] = []
-    active_env_names = (
-        statement_env_names if statement_env_names is not None else ALL_ENV_NAMES
+    """Parse raw TeX using the canonical statement environment policy."""
+    return parse_prepared_statement_facts(
+        _raw_statement_parse_input(tex_content, tex_file)
     )
-    active_env_to_type = (
-        statement_env_to_type if statement_env_to_type is not None else ENV_TO_TYPE
-    )
-    if normalized_content is None:
-        normalized_source = normalize_latex_structure_aliases_with_map(
-            tex_content, active_env_names
-        )
-        normalized = normalized_source.text
-        raw_boundaries = normalized_source.raw_boundaries
-    else:
-        normalized = normalized_content
-        raw_boundaries = normalized_to_raw or tuple(range(len(normalized) + 1))
-    if len(raw_boundaries) != len(normalized) + 1:
-        raise ValueError("normalized-to-raw boundary map has the wrong length")
 
-    if raw_line_starts is None:
-        _, line_positions_index = line_positions(tex_content)
-    else:
-        line_positions_index = raw_line_starts
+
+def parse_prepared_statement_facts(
+    prepared: PreparedStatementParseInput,
+) -> list[ParsedStatementFact]:
+    """Parse one coherent set of source-bound prepared statement facts."""
+    return _parse_prepared_statement_facts(prepared)
+
+
+def _parse_prepared_statement_facts(
+    prepared: PreparedStatementParseInput,
+) -> list[ParsedStatementFact]:
+    statements: list[ParsedStatementFact] = []
+    tex_content = prepared.raw_source
+    tex_file = prepared.tex_file
+    normalized = prepared.normalized_source.text
+    raw_boundaries = prepared.normalized_source.raw_boundaries
+    line_positions_index = prepared.raw_line_starts
+    active_env_names = prepared.environment_discovery.environment_names
 
     def raw_span(start: int, end: int) -> tuple[int, int]:
         return raw_boundaries[start], raw_boundaries[end]
@@ -303,27 +370,22 @@ def parse_statement_facts(
         return all(line.strip().startswith("%") for line in non_empty_lines)
 
     active_env_lookup = {env_name for env_name in active_env_names}
-    scan = structural_scan or scan_latex_document(
-        normalized, [*active_env_lookup, "proof", *EQUATION_ENV_NAMES]
-    )
+    scan = prepared.structural_scan
     blocked_spans = tuple(sorted(scan.blocked_spans))
     blocked_starts = tuple(start for start, _end in blocked_spans)
     blocked_ends = tuple(end for _start, end in blocked_spans)
 
     def position_is_blocked(position: int) -> bool:
-        counters.blocked_position_queries += 1
         span_index = bisect_right(blocked_starts, position) - 1
         return span_index >= 0 and position < blocked_ends[span_index]
 
     def relative_ignored_spans(start: int, end: int) -> list[tuple[int, int]]:
-        counters.blocked_overlap_queries += 1
         span_index = bisect_right(blocked_ends, start)
         overlaps: list[tuple[int, int]] = []
         while span_index < len(blocked_spans):
             span_start, span_end = blocked_spans[span_index]
             if span_start >= end:
                 break
-            counters.blocked_spans_visited += 1
             overlaps.append(
                 (max(span_start, start) - start, min(span_end, end) - start)
             )
@@ -357,7 +419,6 @@ def parse_statement_facts(
     statement_starts = tuple(env.start for env in matches)
 
     def find_trailing_proof_env(start: int, end: int) -> LatexEnvironmentSpan | None:
-        counters.proof_successor_queries += 1
         proof_index = bisect_left(proof_starts, start)
         if proof_index >= len(proof_envs):
             return None
@@ -365,7 +426,6 @@ def parse_statement_facts(
         if proof_env.start >= end:
             return None
 
-        counters.statement_successor_queries += 1
         statement_index = bisect_right(statement_starts, start)
         if (
             statement_index < len(statement_starts)
@@ -379,7 +439,7 @@ def parse_statement_facts(
             return proof_env
         return None
 
-    canonical_source_file_rel = source_file_rel or tex_file.name
+    canonical_source_file_rel = prepared.source_file_rel
     for idx, match in enumerate(matches):
         env_name = match.base_name
         content_raw = match.body(normalized)
@@ -388,23 +448,7 @@ def parse_statement_facts(
         content_abs_start = match.body_start + leading_trim
         content_abs_end = content_abs_start + len(content)
 
-        decision = (
-            statement_type_decisions.get(env_name)
-            if statement_type_decisions is not None
-            else None
-        )
-        if decision is None:
-            mapped_type = active_env_to_type.get(env_name)
-            decision = resolve_source_statement_type(env_name)
-            if mapped_type is not None and mapped_type != decision.canonical_type:
-                # Compatibility callers may still provide a reviewed mapping.
-                decision = StatementTypeDecision(
-                    source_environment=env_name,
-                    declared_title=None,
-                    display_type=env_name,
-                    canonical_type=mapped_type,
-                    mapping="alias",
-                )
+        decision = prepared.environment_discovery.decisions[env_name]
         statement_type = decision.canonical_type
 
         raw_environment_start, raw_environment_end = raw_span(match.start, match.end)
@@ -536,6 +580,7 @@ def _collect_blocked_spans(
 __all__ = [
     "ContainedEquationFact",
     "ParsedStatementFact",
-    "StatementParserWorkCounters",
+    "PreparedStatementParseInput",
+    "parse_prepared_statement_facts",
     "parse_statement_facts",
 ]

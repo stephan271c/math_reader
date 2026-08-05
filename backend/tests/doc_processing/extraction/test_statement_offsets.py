@@ -257,8 +257,6 @@ class StatementOffsetsTests(unittest.TestCase):
                 for candidate in result.candidates
             )
         )
-        self.assertEqual(context.counters.proof_full_exact_short_circuits, 1)
-        self.assertEqual(context.counters.proof_boundary_exact_short_circuits, 0)
 
     def test_long_proof_uses_exact_boundary_short_circuit(self) -> None:
         # This best-effort boundary tier is a corpus-accepted product shortcut.
@@ -277,9 +275,6 @@ class StatementOffsetsTests(unittest.TestCase):
         self.assertEqual(candidate.strategy, "boundary_exact_8")
         self.assertEqual(candidate.tier, "boundary_exact")
         self.assertEqual(candidate.span, (0, len(markdown)))
-        self.assertEqual(context.counters.proof_boundary_exact_short_circuits, 1)
-        self.assertEqual(context.counters.proof_endpoint_fast_paths, 0)
-        self.assertEqual(context.counters.proof_endpoint_full_fallbacks, 0)
 
     def test_long_proof_uses_converged_fuzzy_endpoints_after_boundary_misses(
         self,
@@ -299,9 +294,6 @@ class StatementOffsetsTests(unittest.TestCase):
         [candidate] = result.candidates
         self.assertEqual(candidate.strategy, "proof_endpoints_16_24")
         self.assertEqual(candidate.span, (0, len(markdown)))
-        self.assertEqual(context.counters.proof_boundary_exact_short_circuits, 0)
-        self.assertEqual(context.counters.proof_endpoint_fast_paths, 1)
-        self.assertEqual(context.counters.proof_endpoint_full_fallbacks, 0)
 
     def test_long_proof_falls_back_when_endpoint_lengths_disagree(self) -> None:
         proof_tokens = tuple(f"proof{index}" for index in range(128))
@@ -324,8 +316,6 @@ class StatementOffsetsTests(unittest.TestCase):
         expected_start = markdown.index("ocrstart")
         self.assertEqual(candidate.strategy, "semi_global")
         self.assertEqual(candidate.span, (expected_start, len(markdown)))
-        self.assertEqual(context.counters.proof_endpoint_fast_paths, 0)
-        self.assertEqual(context.counters.proof_endpoint_full_fallbacks, 1)
 
     def test_fuzzy_internal_fragment_trims_to_supported_raw_tokens(self) -> None:
         statement = " ".join(f"token{index}" for index in range(20))
@@ -473,6 +463,24 @@ class StatementOffsetsTests(unittest.TestCase):
         self.assertTrue(approximate)
         self.assertTrue(all(not candidate.tier_truncated for candidate in exact))
         self.assertTrue(all(candidate.tier_truncated for candidate in approximate))
+
+    def test_filtered_over_limit_windows_retain_approximate_truncation(self) -> None:
+        context, scope, query = self._prepared(
+            " ".join(["anchor"] * 20),
+            "anchor " + " ".join(f"missing{index}" for index in range(19)),
+        )
+
+        result = enumerate_statement_recovery_candidates(
+            scope,
+            query,
+            max_approximate_candidates=2,
+            tiers=frozenset({"semi_global"}),
+            search_context=context,
+        )
+
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(result.truncated_tiers, frozenset({"semi_global"}))
+        self.assertTrue(result.candidate_truncated)
 
     def test_selected_exact_tiers_do_not_run_or_inherit_approximate_work(
         self,

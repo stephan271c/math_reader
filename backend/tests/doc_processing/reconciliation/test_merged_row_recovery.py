@@ -16,6 +16,7 @@ from doc_processing.tex_source.contracts import (
 )
 from tests.doc_processing.reconciliation.scenarios import (
     llm_statement,
+    reconcile_with_part_scope,
     source_span,
     tex_result,
     tex_statement,
@@ -177,6 +178,33 @@ def test_weil_moore_shape_recovers_ordered_nonoverlapping_example_and_reference(
     assert result.link_decisions[0].link_method == "merged_row_recovery"
     projected_reference = projection.statements[3]["references"][0]
     assert projected_reference["resolved_index"] == 1
+
+
+def test_merged_owner_cannot_borrow_heading_outside_its_prepared_scope() -> None:
+    markdown, llm_rows, source, _ = _fixture()
+    part_start = len("# Remark 7.7\n")
+
+    result = reconcile_with_part_scope(
+        llm_rows,
+        markdown_text=markdown,
+        tex_result=source,
+        part_start=part_start,
+    )
+
+    [recovery] = result.merged_row_recovery_decisions
+    owner_link = result.link_decisions[0]
+    owner_identity = next(
+        identity
+        for identity in result.statement_identity_decisions
+        if identity.tex_id == "s0"
+    )
+    assert recovery.action == "split_recovered"
+    assert owner_link.link_method == "merged_row_recovery"
+    assert owner_link.correction_eligibility is not None
+    assert owner_link.correction_eligibility.ocr_heading_type is None
+    assert owner_link.correction_eligibility.ocr_heading_label is None
+    assert owner_identity.ocr_heading_type is None
+    assert owner_identity.ocr_heading_label is None
 
 
 def test_disabled_recovery_preserves_the_original_multi_segment_llm_row() -> None:

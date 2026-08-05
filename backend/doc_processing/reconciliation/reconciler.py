@@ -83,6 +83,7 @@ from .statement_identity import (
     StatementIdentityDecision,
     resolve_statement_identity,
 )
+from .statement_heading import localized_statement_heading
 
 
 def _canonical_llm_location(
@@ -230,16 +231,26 @@ def _statement_link_llm_row(
     location_index: OcrLocationIndex,
     policy: ReconciliationPolicy,
 ) -> StatementLinkLlmRow:
-    heading_type, heading_label = _localized_llm_heading(row, location_index)
     scope = (
         row.location_result.prepared_scope if row.location_result is not None else None
     )
-    if row.location is None and scope is not None:
+    heading_type, heading_label = localized_statement_heading(
+        span=row.span,
+        prepared_scope=scope,
+        location_index=location_index,
+    )
+    if row.location is None:
+        search_start = scope.document_start if scope is not None else 0
+        search_end = (
+            scope.document_end
+            if scope is not None
+            else len(location_index.markdown_text)
+        )
         recovery = locate_ocr_content(
             location_index.markdown_text,
             row.payload.statement,
-            start=scope.document_start,
-            end=scope.document_end,
+            start=search_start,
+            end=search_end,
             kind="statement",
             canonical_type=None,
             display_number=None,
@@ -249,15 +260,11 @@ def _statement_link_llm_row(
         accepted = recovery.accepted
         if accepted is not None:
             candidate = accepted.candidate
-            heading = location_index.enclosing_statement_heading(
-                candidate.start, candidate.end
+            heading_type, heading_label = localized_statement_heading(
+                span=TextSpan(candidate.start, candidate.end),
+                prepared_scope=scope,
+                location_index=location_index,
             )
-            if (
-                heading is not None
-                and scope.document_start <= heading.start < scope.document_end
-            ):
-                heading_type = heading.statement_type
-                heading_label = heading.label
     return StatementLinkLlmRow(
         llm_stable_id=row.stable_id,
         content=row.normalized,
@@ -528,7 +535,16 @@ def _localized_statement_heading(
     linked_llm: _LlmRow | None = None,
 ) -> tuple[str | None, str | None]:
     if linked_llm is not None:
-        return _localized_llm_heading(linked_llm, location_index)
+        scope = (
+            linked_llm.location_result.prepared_scope
+            if linked_llm.location_result is not None
+            else None
+        )
+        return localized_statement_heading(
+            span=linked_llm.span,
+            prepared_scope=scope,
+            location_index=location_index,
+        )
     if location_index is None:
         return row.ocr_heading_type, row.ocr_heading_label
     decision = row.location_decision
@@ -538,32 +554,6 @@ def _localized_statement_heading(
     candidate = accepted.candidate
     heading = location_index.enclosing_statement_heading(candidate.start, candidate.end)
     if heading is None:
-        return None, None
-    return heading.statement_type, heading.label
-
-
-def _localized_llm_heading(
-    row: _LlmRow,
-    location_index: OcrLocationIndex | None,
-) -> tuple[str | None, str | None]:
-    """Read exact heading evidence only from the accepted linked OCR location."""
-
-    if location_index is None or row.location is None:
-        return None, None
-    span = row.location.span
-    carried = row.location_result
-    if carried is not None:
-        scope = carried.prepared_scope
-        if not (scope.document_start <= span.start and span.end <= scope.document_end):
-            return None, None
-    heading = location_index.enclosing_statement_heading(span.start, span.end)
-    if heading is None:
-        return None, None
-    if carried is not None and not (
-        carried.prepared_scope.document_start
-        <= heading.start
-        < carried.prepared_scope.document_end
-    ):
         return None, None
     return heading.statement_type, heading.label
 
@@ -584,7 +574,7 @@ def _resolve_linked_identities(
             row.ocr_heading_label = heading_label
             row.identity_decision = resolve_statement_identity(
                 statement=row.statement,
-                link=None,
+                correction_eligibility=None,
                 llm_stable_id=None,
                 original_llm_type=None,
                 original_llm_author_label=None,
@@ -597,20 +587,17 @@ def _resolve_linked_identities(
             raise RuntimeError("linked statement identity has no LLM owner")
         llm = llm_by_position[llm_index]
         eligibility = link.correction_eligibility
-        if eligibility is None:
-            raise RuntimeError("linked statement has no correction eligibility")
+        assert eligibility is not None
         heading_type = eligibility.ocr_heading_type
         heading_label = eligibility.ocr_heading_label
         row.ocr_heading_type = heading_type
         row.ocr_heading_label = heading_label
         row.identity_decision = resolve_statement_identity(
             statement=row.statement,
-            link=link,
+            correction_eligibility=eligibility,
             llm_stable_id=llm.stable_id,
             original_llm_type=llm.payload.type,
             original_llm_author_label=llm.payload.author_label,
-            ocr_heading_type=heading_type,
-            ocr_heading_label=heading_label,
         )
 
 
@@ -856,7 +843,7 @@ def _recovery_payload(row: _TexRow, markdown_text: str) -> FlattenedStatementPay
     heading_type, heading_label = _localized_statement_heading(row)
     identity = row.identity_decision or resolve_statement_identity(
         statement=row.statement,
-        link=None,
+        correction_eligibility=None,
         llm_stable_id=None,
         original_llm_type=None,
         original_llm_author_label=None,
@@ -1004,17 +991,17 @@ def _build_union(
                 payload["index"] = len(statements)
                 identity = tex_row.identity_decision
                 if identity is None:
-                    heading_type, heading_label = _localized_statement_heading(tex_row)
+                    link = _require_link_decision(
+                        tex_row, phase="statement union identity"
+                    )
+                    eligibility = link.correction_eligibility
+                    assert eligibility is not None
                     identity = resolve_statement_identity(
                         statement=tex_row.statement,
-                        link=_require_link_decision(
-                            tex_row, phase="statement union identity"
-                        ),
+                        correction_eligibility=eligibility,
                         llm_stable_id=llm.stable_id,
                         original_llm_type=llm.payload.type,
                         original_llm_author_label=llm.payload.author_label,
-                        ocr_heading_type=heading_type,
-                        ocr_heading_label=heading_label,
                     )
                     tex_row.identity_decision = identity
                 payload["type"] = identity.canonical_type.title()
@@ -1035,7 +1022,7 @@ def _build_union(
                 origin = "llm"
                 identity = resolve_statement_identity(
                     statement=None,
-                    link=None,
+                    correction_eligibility=None,
                     llm_stable_id=llm.stable_id,
                     original_llm_type=llm.payload.type,
                     original_llm_author_label=llm.payload.author_label,
@@ -1044,7 +1031,7 @@ def _build_union(
                 origin = "llm"
                 identity = resolve_statement_identity(
                     statement=None,
-                    link=None,
+                    correction_eligibility=None,
                     llm_stable_id=llm.stable_id,
                     original_llm_type=llm.payload.type,
                     original_llm_author_label=llm.payload.author_label,

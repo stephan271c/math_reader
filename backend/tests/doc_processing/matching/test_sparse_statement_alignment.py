@@ -1,16 +1,15 @@
 from __future__ import annotations
 
 from itertools import product
+import inspect
 import json
 from pathlib import Path
 import random
+import tracemalloc
 
 import pytest
 
 from doc_processing.matching import statement_alignment as alignment_module
-from doc_processing.matching.benchmark_statement_alignment import (
-    run_statement_alignment_benchmark,
-)
 from doc_processing.matching.content import (
     ContentGateThresholds,
     PreparedStatementContent,
@@ -152,14 +151,11 @@ def test_untrusted_assignment_is_one_to_one_and_permutation_stable() -> None:
         _row("c-alpha", 1, "alpha unique theorem stable complete body extra"),
     ]
 
-    forward = align_statements(
-        sources, candidates, order_contract="untrusted", measure_memory=False
-    )
+    forward = align_statements(sources, candidates, order_contract="untrusted")
     reverse = align_statements(
         list(reversed(sources)),
         list(reversed(candidates)),
         order_contract="untrusted",
-        measure_memory=False,
     )
 
     assert forward.to_payload() == reverse.to_payload()
@@ -233,8 +229,6 @@ def test_dense_component_expands_each_endpoint_adjacency_once(
         [_row(f"c-{index}", index, duplicate) for index in range(size)],
         order_contract="untrusted",
         config=StatementAlignmentConfig(unordered_component_node_limit=12),
-        measure_memory=False,
-        measure_timings=False,
     )
 
     assert len(expanded_endpoints) == size * 2
@@ -254,14 +248,9 @@ def test_disabled_diagnostics_elide_observation_only_work(
     def unexpected(*_: object, **__: object) -> object:
         pytest.fail("disabled matcher diagnostics performed observation work")
 
-    monkeypatch.setattr(alignment_module, "perf_counter", unexpected)
     monkeypatch.setattr(alignment_module, "_payload_digest", unexpected)
     monkeypatch.setattr(alignment_module, "StatementAlignmentStatistics", unexpected)
     monkeypatch.setattr(alignment_module, "StatementAlignmentObservation", unexpected)
-    monkeypatch.setattr(alignment_module.tracemalloc, "is_tracing", unexpected)
-    monkeypatch.setattr(alignment_module.tracemalloc, "start", unexpected)
-    monkeypatch.setattr(alignment_module.tracemalloc, "stop", unexpected)
-    monkeypatch.setattr(alignment_module.tracemalloc, "get_traced_memory", unexpected)
     body = "alpha beta gamma delta epsilon exact statement"
 
     result = align_statements(
@@ -281,8 +270,6 @@ def test_enabled_observation_contains_only_bounded_aggregate_detail() -> None:
         [_row(f"s-{index}", index, duplicate) for index in range(7)],
         [_row(f"c-{index}", index, duplicate) for index in range(7)],
         order_contract="untrusted",
-        measure_memory=False,
-        measure_timings=False,
     )
 
     assert result.observation is not None
@@ -312,8 +299,6 @@ def test_diagnostics_do_not_change_authoritative_decisions() -> None:
         candidates,
         order_contract="untrusted",
         config=config,
-        measure_memory=False,
-        measure_timings=False,
     )
     disabled = align_statements(
         sources,
@@ -481,35 +466,57 @@ def test_inverted_index_overlap_is_reused_for_admission_and_evidence(
         fail_recomputation,
     )
 
-    result = align_statements(
-        [source], [candidate], order_contract="trusted", measure_memory=False
-    )
+    result = align_statements([source], [candidate], order_contract="trusted")
 
     assert _pairs(result) == (("source", "candidate"),)
 
 
-def test_payload_is_versioned_neutral_and_measurement_independent() -> None:
+def test_payload_is_versioned_and_production_signature_has_no_replay_or_profiler() -> (
+    None
+):
     body = "alpha beta gamma delta epsilon exact statement"
-    first = align_statements(
+    result = align_statements(
         [_row("source", 0, body)],
         [_row("candidate", 0, body)],
         order_contract="trusted",
-        measure_memory=False,
-    )
-    second = align_statements(
-        [_row("source", 0, body)],
-        [_row("candidate", 0, body)],
-        order_contract="trusted",
-        measure_memory=True,
     )
 
-    serialized = json.dumps(first.to_payload(), sort_keys=True)
-    assert first.policy_id == DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.policy_id
-    assert first.policy_digest == DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.digest
+    serialized = json.dumps(result.to_payload(), sort_keys=True)
+    assert result.policy_id == DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.policy_id
+    assert result.policy_digest == DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.digest
     assert STATEMENT_ALIGNMENT_ALGORITHM_VERSION in serialized
-    assert first.to_payload() == second.to_payload()
-    assert first.digest == second.digest
     assert "dense" not in serialized
+    parameters = inspect.signature(align_statements).parameters
+    assert "evidence_by_pair" not in parameters
+    assert "measure_memory" not in parameters
+    assert "measure_timings" not in parameters
+
+
+def test_production_matcher_does_not_change_global_tracemalloc_state() -> None:
+    body = "alpha beta gamma delta epsilon exact statement"
+    was_tracing = tracemalloc.is_tracing()
+    if was_tracing:
+        tracemalloc.stop()
+    try:
+        align_statements(
+            [_row("source", 0, body)],
+            [_row("candidate", 0, body)],
+            order_contract="trusted",
+        )
+        assert tracemalloc.is_tracing() is False
+
+        tracemalloc.start()
+        align_statements(
+            [_row("source", 0, body)],
+            [_row("candidate", 0, body)],
+            order_contract="trusted",
+        )
+        assert tracemalloc.is_tracing() is True
+    finally:
+        if tracemalloc.is_tracing():
+            tracemalloc.stop()
+        if was_tracing:
+            tracemalloc.start()
 
 
 def test_matching_source_has_no_retired_engine_symbols() -> None:
@@ -524,17 +531,3 @@ def test_matching_source_has_no_retired_engine_symbols() -> None:
         "_align_" + "dense_segment",
     ):
         assert retired not in python_source
-
-
-def test_benchmark_is_matcher_only_and_reports_structural_workload() -> None:
-    report = run_statement_alignment_benchmark(8, 11)
-
-    assert report["workload"] == {
-        "kind": "sparse-large-paper",
-        "source_row_count": 8,
-        "candidate_row_count": 11,
-        "requested_pair_count": 88,
-    }
-    assert report["measurement"]["scope"] == "matcher_only"  # type: ignore[index]
-    assert report["result"]["largest_work_unit_pair_count"] == 88  # type: ignore[index]
-    assert report["result"]["evaluated_pair_count"] == 0  # type: ignore[index]

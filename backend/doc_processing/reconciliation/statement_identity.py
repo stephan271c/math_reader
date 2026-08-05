@@ -13,7 +13,6 @@ from doc_processing.tex_source.contracts import TexStatement
 
 from .statement_linker import (
     StatementCorrectionEligibility,
-    StatementLinkDecision,
     canonical_author_label,
 )
 
@@ -149,6 +148,12 @@ class StatementIdentityDecision:
             or self.correction_eligibility.llm_stable_id != self.llm_stable_id
         ):
             raise ValueError("identity correction eligibility names another link")
+        if (self.tex_id is not None and self.llm_stable_id is not None) != (
+            self.correction_eligibility is not None
+        ):
+            raise ValueError(
+                "linked statement identity requires correction eligibility"
+            )
 
         original_type = normalize_type(self.original_llm_type) or "other"
         original_label = (
@@ -244,7 +249,7 @@ def _untrusted_reason(statement: TexStatement) -> IdentityReason:
 def resolve_statement_identity(
     *,
     statement: TexStatement | None,
-    link: StatementLinkDecision | None,
+    correction_eligibility: StatementCorrectionEligibility | None,
     llm_stable_id: str | None,
     original_llm_type: str | None,
     original_llm_author_label: str | None,
@@ -252,6 +257,28 @@ def resolve_statement_identity(
     ocr_heading_label: str | None = None,
 ) -> StatementIdentityDecision:
     """Select one canonical identity while retaining original typed provenance."""
+
+    if correction_eligibility is not None:
+        if statement is None or llm_stable_id is None:
+            raise ValueError(
+                "linked statement identity requires TeX and LLM statements"
+            )
+        if (
+            correction_eligibility.tex_id != statement.tex_id
+            or correction_eligibility.llm_stable_id != llm_stable_id
+        ):
+            raise ValueError("identity correction eligibility names another link")
+        if ocr_heading_type is not None or ocr_heading_label is not None:
+            raise ValueError("linked OCR heading must come from correction eligibility")
+        ocr_heading_type = correction_eligibility.ocr_heading_type
+        ocr_heading_label = correction_eligibility.ocr_heading_label
+    elif statement is not None and llm_stable_id is not None:
+        raise ValueError("linked statement identity requires correction eligibility")
+    elif statement is None:
+        if llm_stable_id is None:
+            raise ValueError("LLM-only identity requires a stable LLM statement")
+        if ocr_heading_type is not None or ocr_heading_label is not None:
+            raise ValueError("LLM-only identity cannot claim TeX OCR heading evidence")
 
     llm_type = normalize_type(original_llm_type)
     llm_label = (
@@ -290,20 +317,8 @@ def resolve_statement_identity(
             reason="llm_only",
         )
 
-    eligibility = link.correction_eligibility if link is not None else None
-    if link is not None:
-        if eligibility is None:
-            raise RuntimeError(
-                "linked statement identity requires correction eligibility"
-            )
-        if (
-            eligibility.ocr_heading_type != heading_type
-            or eligibility.ocr_heading_label != heading_label
-        ):
-            raise RuntimeError(
-                "linked OCR heading disagrees with correction eligibility"
-            )
-    strong = link is None or (
+    eligibility = correction_eligibility
+    strong = eligibility is None or (
         eligibility is not None and eligibility.type_correction_eligible
     )
     canonical_type = statement.canonical_type if strong else llm_type or "other"
@@ -316,7 +331,7 @@ def resolve_statement_identity(
     contradiction = bool(
         eligibility is not None and eligibility.ocr_label_contradiction
     )
-    label_eligible = link is None or (
+    label_eligible = eligibility is None or (
         eligibility is not None and eligibility.label_correction_eligible
     )
     if eligibility is not None and eligibility.ocr_label_contradiction:

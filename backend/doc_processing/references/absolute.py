@@ -131,10 +131,8 @@ def _same_semantic_occurrence(
     cache_key = (min(first_index, second_index), max(first_index, second_index))
     cached = context.semantic_occurrence_cache.get(cache_key)
     if cached is not None:
-        context.absolute_reference_work_counts.semantic_pair_cache_hits += 1
         return cached
 
-    context.absolute_reference_work_counts.semantic_pair_evaluations += 1
     equivalent = _same_proven_statement_proof_identity(
         first_index,
         second_index,
@@ -183,7 +181,6 @@ def _collapse_semantic_candidates(
     cache_key = tuple(sorted(set(candidate_indices)))
     cached = context.semantic_cluster_cache.get(cache_key)
     if cached is not None:
-        context.absolute_reference_work_counts.semantic_cluster_cache_hits += 1
         return tuple(
             _CandidateCluster(
                 representative_index=min(members),
@@ -192,7 +189,6 @@ def _collapse_semantic_candidates(
             for members in cached
         )
 
-    context.absolute_reference_work_counts.semantic_cluster_builds += 1
     parents = {index: index for index in cache_key}
 
     def find(index: int) -> int:

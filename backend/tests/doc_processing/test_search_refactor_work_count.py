@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import asdict, replace
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -9,12 +9,7 @@ from typing import Any, Callable
 
 import pytest
 
-import doc_processing.extraction.region_enrichment as region_enrichment_module
 import doc_processing.extraction.statement_pipeline as statement_pipeline_module
-import doc_processing.references.resolver as reference_resolver_module
-import doc_processing.tex_source.display_projection as display_projection_module
-import doc_processing.tex_source.extraction as tex_extraction_module
-import doc_processing.tex_source.rendered_text as rendered_text_module
 from app.statement_index.builder import (
     StatementIndexInput,
     build_statement_row_drafts,
@@ -23,10 +18,10 @@ from app.statement_index.builder import (
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.proof_assignment import proof_candidate_hazard_spans
-from doc_processing.extraction.statement_location import StatementLocationWorkCounters
 from doc_processing.extraction.statement_pipeline import (
     run_post_extraction_pipeline_async,
 )
+from doc_processing.layout.artifacts.bbox_index import prepare_statement_bbox_windows
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.layout.document_layout import build_document_layout_context
 from doc_processing.retrieval.contracts import RAGChunkingConfig
@@ -37,10 +32,6 @@ from doc_processing.selection.shards import (
     SelectionAlignmentIndex,
 )
 from doc_processing.tex_source import extract_tex_directory
-from doc_processing.tex_source.display_projection import TexDisplayScopeWorkCounters
-from doc_processing.tex_source.latex_parser.statement_extraction import (
-    StatementParserWorkCounters,
-)
 from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     _build_pdf,
     _ocr_block,
@@ -65,57 +56,8 @@ def _load_fixture() -> tuple[str, list[dict[str, Any]]]:
     return markdown, extraction_parts
 
 
-def _instrumented_tex_extraction(
-    monkeypatch: pytest.MonkeyPatch,
-) -> tuple[Any, dict[str, object]]:
-    parser_counts = StatementParserWorkCounters()
-    display_counts = TexDisplayScopeWorkCounters()
-    source_structural_scans = 0
-    rendered_projection_builds = 0
-
-    original_parse = tex_extraction_module.parse_statement_facts
-    original_scan = tex_extraction_module.scan_latex_document
-    original_display = display_projection_module.build_tex_display_projections
-    original_rendered = rendered_text_module.build_rendered_tex_matching_projection
-
-    def counted_parse(*args: Any, **kwargs: Any) -> Any:
-        kwargs["work_counters"] = parser_counts
-        return original_parse(*args, **kwargs)
-
-    def counted_scan(*args: Any, **kwargs: Any) -> Any:
-        nonlocal source_structural_scans
-        source_structural_scans += 1
-        return original_scan(*args, **kwargs)
-
-    def counted_display(*args: Any, **kwargs: Any) -> Any:
-        kwargs["work_counters"] = display_counts
-        return original_display(*args, **kwargs)
-
-    def counted_rendered(*args: Any, **kwargs: Any) -> Any:
-        nonlocal rendered_projection_builds
-        rendered_projection_builds += 1
-        return original_rendered(*args, **kwargs)
-
-    monkeypatch.setattr(tex_extraction_module, "parse_statement_facts", counted_parse)
-    monkeypatch.setattr(tex_extraction_module, "scan_latex_document", counted_scan)
-    monkeypatch.setattr(
-        display_projection_module,
-        "build_tex_display_projections",
-        counted_display,
-    )
-    monkeypatch.setattr(
-        rendered_text_module,
-        "build_rendered_tex_matching_projection",
-        counted_rendered,
-    )
-
-    result = extract_tex_directory(SOURCE_ROOT)
-    return result, {
-        "tex_source_structural_scans": source_structural_scans,
-        "rendered_projection_builds": rendered_projection_builds,
-        "parser": asdict(parser_counts),
-        "display_scope": asdict(display_counts),
-    }
+def _extract_tex_fixture() -> Any:
+    return extract_tex_directory(SOURCE_ROOT)
 
 
 def _layout_context(markdown: str) -> Any:
@@ -495,11 +437,8 @@ async def _run_fixture(
     publication_mutator: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     markdown, extraction_parts = _load_fixture()
-    tex_result, tex_work = _instrumented_tex_extraction(monkeypatch)
+    tex_result = _extract_tex_fixture()
     layout_context = _layout_context(markdown)
-    bbox_after_construction = asdict(
-        layout_context.bbox_index["statement_window_counts"]
-    )
     aligned_text = "The first exact statement has a stable source surface."
     aligned_start = markdown.index(aligned_text)
     aligned_probe = layout_context.region_resolver.resolve_regions_for_span(
@@ -510,23 +449,11 @@ async def _run_fixture(
         topk=1,
     )
     assert aligned_probe.pdf_region_source == "alignment"
-    bbox_after_alignment_probe = asdict(
-        layout_context.bbox_index["statement_window_counts"]
-    )
-    location_work = StatementLocationWorkCounters()
     captured: dict[str, Any] = {}
-    graph_copies = 0
-    resolution_contexts: list[Any] = []
 
-    original_locator = region_enrichment_module.locate_statement_rows_joint
     original_structural = statement_pipeline_module.run_structural_reconciliation_stage
     original_base = statement_pipeline_module.run_base_reference_graph_stage
     original_publication = statement_pipeline_module.run_statement_publication_stage
-    original_context = reference_resolver_module.ResolutionContext
-
-    def counted_locator(*args: Any, **kwargs: Any) -> Any:
-        kwargs["work_counters"] = location_work
-        return original_locator(*args, **kwargs)
 
     def capture_structural(*args: Any, **kwargs: Any) -> Any:
         result = original_structural(*args, **kwargs)
@@ -546,14 +473,6 @@ async def _run_fixture(
         publication_mutator(mutated)
         return replace(result, resolved_statements=mutated)
 
-    def capture_context(*args: Any, **kwargs: Any) -> Any:
-        result = original_context(*args, **kwargs)
-        resolution_contexts.append(result)
-        return result
-
-    monkeypatch.setattr(
-        region_enrichment_module, "locate_statement_rows_joint", counted_locator
-    )
     monkeypatch.setattr(
         statement_pipeline_module,
         "run_structural_reconciliation_stage",
@@ -567,18 +486,6 @@ async def _run_fixture(
         "run_statement_publication_stage",
         capture_publication,
     )
-    monkeypatch.setattr(reference_resolver_module, "ResolutionContext", capture_context)
-
-    from doc_processing.references.resolved_graph import ResolvedReferenceGraph
-
-    original_owned_copy = ResolvedReferenceGraph.owned_copy
-
-    def counted_owned_copy(self: Any) -> Any:
-        nonlocal graph_copies
-        graph_copies += 1
-        return original_owned_copy(self)
-
-    monkeypatch.setattr(ResolvedReferenceGraph, "owned_copy", counted_owned_copy)
 
     pipeline_result = await run_post_extraction_pipeline_async(
         document_id="search-refactor-parity",
@@ -596,41 +503,19 @@ async def _run_fixture(
     app_statements = AppResolvedStatements.from_pipeline_payload(
         payload["resolved_statements"]
     )
-    before_rag_windows = asdict(layout_context.bbox_index["statement_window_counts"])
     rag = run_rag_chunking(
         markdown_text=markdown,
         statement_records=_rag_records(app_statements, markdown=markdown),
         layout_context=layout_context,
         config=RAGChunkingConfig(max_chars=260, min_chunk_chars=0),
     )
-    after_rag_windows = asdict(layout_context.bbox_index["statement_window_counts"])
-    base = captured["base"]
-    search_context = captured["structural"].statement_search_context
-    resolution_work = (
-        {
-            "absolute": asdict(resolution_contexts[0].absolute_reference_work_counts),
-            "ocr_ownership": asdict(resolution_contexts[0].bbox_ownership_counts),
-        }
-        if resolution_contexts
-        else {}
-    )
     return {
         "payload": payload,
         "tex_result": tex_result,
         "structural": captured["structural"],
+        "base": captured["base"],
+        "layout_context": layout_context,
         "rag": rag,
-        "work": {
-            "tex": tex_work,
-            "statement_preparation": asdict(search_context.counters),
-            "statement_location": asdict(location_work),
-            "tex_references": asdict(base.tex_reference_view.work),
-            "reference_resolution": resolution_work,
-            "graph_copies": graph_copies,
-            "bbox_after_construction": bbox_after_construction,
-            "bbox_after_alignment_probe": bbox_after_alignment_probe,
-            "bbox_before_rag": before_rag_windows,
-            "bbox_after_rag": after_rag_windows,
-        },
     }
 
 
@@ -775,23 +660,42 @@ async def test_reviewed_golden_detects_reference_and_geometry_mutations(
     assert _semantic_snapshot(run) != golden
 
 
-async def test_representative_search_work_contract(
+async def test_representative_pipeline_retains_prepared_index_ownership(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run = await _run_fixture(monkeypatch)
-    work = run["work"]
+    structural = run["structural"]
+    search_context = structural.statement_search_context
+    for row in structural.statement_location_results.values():
+        scope = row.prepared_scope
+        assert (
+            search_context.prepare_scope(
+                scope_id=scope.scope_id,
+                raw_text=scope.raw_text,
+                document_start=scope.document_start,
+            )
+            is scope
+        )
+        query = search_context.prepare_query(row.statement_text)
+        assert search_context.prepare_query(row.statement_text) is query
 
-    assert work["tex"]["tex_source_structural_scans"] == 3
-    assert work["tex"]["rendered_projection_builds"] == 1
-    assert work["tex"]["display_scope"]["scope_preparations"] == 1
-    assert work["tex"]["display_scope"]["definition_collection_scans"] == 1
-    assert work["statement_location"]["semi_global_alignments"] == 0
-    assert work["tex_references"]["mention_sorts"] == 1
-    assert work["tex_references"]["target_map_builds"] == 1
-    assert work["graph_copies"] == 1
-    assert work["bbox_after_construction"] == work["bbox_after_alignment_probe"]
-    assert work["bbox_after_construction"]["window_normalizations"] == 0
-    assert work["bbox_after_construction"]["prepared_windows"] == 0
-    assert work["bbox_before_rag"] == work["bbox_after_rag"]
-    assert work["bbox_before_rag"]["window_normalizations"] > 0
-    assert work["bbox_before_rag"]["prepared_windows"] > 0
+    reference_view = run["base"].tex_reference_view
+    assert reference_view is not None
+    reference_view.require_context(
+        tex_result=run["tex_result"],
+        reconciliation=structural.reconciliation,
+    )
+
+    bbox_index = run["layout_context"].bbox_index
+    prepared_windows = prepare_statement_bbox_windows(
+        bbox_index,
+        max_block_span=6,
+    )
+    assert prepared_windows
+    assert (
+        prepare_statement_bbox_windows(
+            bbox_index,
+            max_block_span=6,
+        )
+        is prepared_windows
+    )

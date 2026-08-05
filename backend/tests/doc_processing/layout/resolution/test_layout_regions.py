@@ -809,9 +809,8 @@ def test_persisted_alignment_skips_dynamic_builder_and_preserves_line_geometry(
         assert resolved.line_regions[0]["global_line_index"] == line.global_line_index
         assert resolved.line_regions[0]["bbox_2d"] == line.bbox_2d.to_list()
 
-    counts = bbox_index["statement_window_counts"]
-    assert counts.prepared_windows == 0
-    assert counts.window_normalizations == 0
+    assert bbox_index["statement_windows_by_span"] == {}
+    assert bbox_index["statement_window_views"] == {}
 
     fallback_start = markdown.index(fallback_text)
     fallback = resolver.resolve_regions_for_span(
@@ -827,8 +826,8 @@ def test_persisted_alignment_skips_dynamic_builder_and_preserves_line_geometry(
     assert fallback.line_regions[0]["global_line_index"] == (
         target_fallback_line.global_line_index
     )
-    assert counts.prepared_windows == 1
-    assert counts.window_normalizations == 0
+    assert set(bbox_index["statement_windows_by_span"]) == {1}
+    assert bbox_index["statement_window_views"][1]
 
 
 @pytest.mark.parametrize(

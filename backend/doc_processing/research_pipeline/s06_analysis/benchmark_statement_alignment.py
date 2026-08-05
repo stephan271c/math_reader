@@ -2,7 +2,7 @@
 
 Run from ``backend`` with::
 
-    uv run python -m doc_processing.matching.benchmark_statement_alignment
+    uv run python -m doc_processing.research_pipeline.s06_analysis.benchmark_statement_alignment
 
 The default workload has the 598-by-729 shape of the observed large-paper
 outlier. Results are emitted as JSON; the command writes no application state.
@@ -18,15 +18,15 @@ from time import perf_counter
 import tracemalloc
 from typing import Literal
 
-from .content import PreparedStatementContent
-from .statement_alignment import (
+from doc_processing.matching.content import PreparedStatementContent
+from doc_processing.matching.statement_alignment import (
     OrderedStatementRow,
     StatementAlignmentConfig,
     align_statements,
 )
 
 
-BENCHMARK_SCHEMA_VERSION = "statement-alignment-benchmark-v3"
+BENCHMARK_SCHEMA_VERSION = "statement-alignment-benchmark-v4"
 BenchmarkWorkload = Literal["sparse-large-paper", "dense-oversized"]
 
 
@@ -84,19 +84,28 @@ def run_statement_alignment_benchmark(
     row_builder = _rows if workload == "sparse-large-paper" else _dense_duplicate_rows
     sources = row_builder("source", source_count)
     candidates = row_builder("candidate", candidate_count)
+    if tracemalloc.is_tracing():
+        raise RuntimeError(
+            "statement alignment benchmark requires an untraced research process"
+        )
     tracemalloc.start()
-    started = perf_counter()
-    result = align_statements(
-        sources,
-        candidates,
-        order_contract=("trusted" if workload == "sparse-large-paper" else "untrusted"),
-        config=config,
-        collect_diagnostics=True,
-        measure_memory=False,
-    )
-    elapsed_seconds = perf_counter() - started
-    _, peak_bytes = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
+    starting_current = tracemalloc.get_traced_memory()[0]
+    try:
+        started = perf_counter()
+        result = align_statements(
+            sources,
+            candidates,
+            order_contract=(
+                "trusted" if workload == "sparse-large-paper" else "untrusted"
+            ),
+            config=config,
+            collect_diagnostics=True,
+        )
+        elapsed_seconds = perf_counter() - started
+        _, peak = tracemalloc.get_traced_memory()
+        peak_bytes = max(0, peak - starting_current)
+    finally:
+        tracemalloc.stop()
     statistics = result.statistics
     return {
         "schema_version": BENCHMARK_SCHEMA_VERSION,
@@ -123,13 +132,6 @@ def run_statement_alignment_benchmark(
             "admissible_edge_count": statistics.admissible_edge_count,
             "selected_edge_count": len(result.selected_edges),
             "abstained_component_count": statistics.abstained_component_count,
-            "phase_seconds": {
-                "anchor": statistics.phases.anchor_seconds,
-                "retrieval": statistics.phases.retrieval_seconds,
-                "evidence": statistics.phases.evidence_seconds,
-                "assignment": statistics.phases.assignment_seconds,
-                "component_discovery": (statistics.phases.component_discovery_seconds),
-            },
         },
         "measurement": {
             "scope": "matcher_only",

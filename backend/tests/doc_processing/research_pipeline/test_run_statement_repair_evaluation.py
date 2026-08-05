@@ -20,6 +20,7 @@ from doc_processing.reconciliation.location import (
 from doc_processing.reconciliation.statement_body_repair import (
     StatementBodyRepairDecision,
 )
+from doc_processing.reconciliation.statement_identity import resolve_statement_identity
 from doc_processing.reconciliation.statement_linker import (
     StatementLinkLlmRow,
     StatementLinkTexRow,
@@ -47,6 +48,8 @@ from doc_processing.research_pipeline.s06_analysis.statement_repair_evaluation i
 )
 from doc_processing.tex_source.contracts import (
     TexDisplayDiagnostic,
+    TexSourceSpan,
+    TexStatement,
     TexStatementDisplayProjection,
 )
 
@@ -487,7 +490,7 @@ def test_canonical_body_repairs_attach_exactly_to_research_cases(
     stable_ids = tuple(
         f"{row.part_file}#{row.part_statement_index}" for row in llm_rows
     )
-    links = link_statements(
+    link_run = link_statements(
         tuple(
             StatementLinkTexRow(
                 tex_id,
@@ -507,6 +510,8 @@ def test_canonical_body_repairs_attach_exactly_to_research_cases(
             )
         ),
     ).decisions
+    links_by_tex_id = {link.tex_id: link for link in link_run}
+    links = tuple(links_by_tex_id[tex_id] for tex_id in tex_ids)
 
     ocr_body = "complete OCR replacement body with canonical evidence"
     rendered_body = "complete rendered TeX replacement body"
@@ -562,6 +567,35 @@ def test_canonical_body_repairs_attach_exactly_to_research_cases(
         payload = row.to_payload()
         payload["statement"] = final_body
         final_statements.append(payload)
+    tex_statements = tuple(
+        TexStatement(
+            tex_id=tex_id,
+            canonical_type="theorem",
+            environment_name="theorem",
+            latex_label=None,
+            display_number=str(index + 1),
+            raw_tex=row.statement,
+            span=TexSourceSpan(
+                "paper.tex", index * 100, index * 100 + 50, index + 1, index + 1
+            ),
+            source_order=index,
+        )
+        for index, (tex_id, row) in enumerate(zip(tex_ids, llm_rows, strict=True))
+    )
+    identities = []
+    for statement, link, stable_id, row in zip(
+        tex_statements, links, stable_ids, llm_rows, strict=True
+    ):
+        assert link.correction_eligibility is not None
+        identities.append(
+            resolve_statement_identity(
+                statement=statement,
+                correction_eligibility=link.correction_eligibility,
+                llm_stable_id=stable_id,
+                original_llm_type=row.type,
+                original_llm_author_label=row.author_label,
+            )
+        )
     reconciliation = ReconciliationResult(
         statements=tuple(final_statements),
         statement_text_origins=("llm", "ocr", "tex", "tex"),
@@ -569,6 +603,7 @@ def test_canonical_body_repairs_attach_exactly_to_research_cases(
         link_decisions=links,
         body_repair_decisions=repairs,
         proof_decisions=(),
+        statement_identity_decisions=tuple(identities),
     )
 
     projections = {
@@ -581,15 +616,6 @@ def test_canonical_body_repairs_attach_exactly_to_research_cases(
             (TexDisplayDiagnostic("unsupported_command", "fixture fallback"),),
         ),
     }
-    tex_statements = tuple(
-        SimpleNamespace(
-            tex_id=tex_id,
-            canonical_type="theorem",
-            display_number=str(index + 1),
-            raw_tex=row.statement,
-        )
-        for index, (tex_id, row) in enumerate(zip(tex_ids, llm_rows, strict=True))
-    )
 
     class Projection:
         def statement_text(self, statement: object) -> str:

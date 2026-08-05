@@ -26,10 +26,12 @@ from doc_processing.statement_span_validation import (
     classify_statement_span_offsets,
 )
 
-from .contracts import ExtractionPart
 from .prepared_statement_search import (
     PreparedStatementSearchContext,
     PreparedStatementSearchScope,
+    PreparedStatementSearchScopeKey,
+    StatementSearchSourceScope,
+    prepare_statement_search_scope,
 )
 from .statement_location import (
     LocatedSpan,
@@ -85,9 +87,6 @@ class NextStatementBoundaryIndex:
         return boundary
 
 
-StatementBoundaryScopeKey = tuple[str, str, int, int]
-
-
 @dataclass(slots=True, frozen=True)
 class _SuffixRecoveryWindow:
     search_start: int
@@ -136,35 +135,13 @@ def _match_location_fields(
     return "exact_normalized", evidence, evidence
 
 
-def _prepared_search_scope(
-    *,
-    extraction_part: ExtractionPart | None,
-    document_markdown: str,
-    context: PreparedStatementSearchContext,
-) -> PreparedStatementSearchScope:
-    if extraction_part is None:
-        return context.prepare_scope(
-            scope_id="document",
-            raw_text=document_markdown,
-            document_start=0,
-        )
-    return context.prepare_scope(
-        scope_id=f"part:{extraction_part.part_name}:{extraction_part.source_chunk_id}",
-        raw_text=extraction_part.source_text,
-        document_start=extraction_part.source_start,
-    )
-
-
 def _source_span_from_document_span(
-    extraction_part: ExtractionPart | None,
+    source_scope: StatementSearchSourceScope | None,
     document_span: tuple[int, int] | None,
 ) -> tuple[int, int] | None:
-    if extraction_part is None or document_span is None:
+    if source_scope is None:
         return None
-    start, end = document_span
-    if extraction_part.source_start <= start <= end <= extraction_part.source_end:
-        return start - extraction_part.source_start, end - extraction_part.source_start
-    return None
+    return source_scope.source_span(document_span)
 
 
 def _normalized_token_values(text: str) -> list[str]:
@@ -457,20 +434,20 @@ def build_next_statement_boundary_index(
     *,
     statements: Sequence[Mapping[str, object]],
     statement_spans: Sequence[LocatedSpan],
-    statement_scope_keys: Sequence[StatementBoundaryScopeKey] | None = None,
+    statement_scope_keys: Sequence[PreparedStatementSearchScopeKey] | None = None,
 ) -> NextStatementBoundaryIndex:
     if len(statements) != len(statement_spans):
         raise ValueError("statement boundary inputs must have equal lengths")
     if statement_scope_keys is None:
-        scope_keys: Sequence[StatementBoundaryScopeKey] = (
-            ("document", "document", 0, 0),
+        scope_keys: Sequence[PreparedStatementSearchScopeKey] = (
+            ("document", 0, 0),
         ) * len(statements)
     else:
         if len(statements) != len(statement_scope_keys):
             raise ValueError("statement boundary scope inputs must have equal lengths")
         scope_keys = statement_scope_keys
 
-    accepted_by_scope: dict[StatementBoundaryScopeKey, list[tuple[int, int]]] = {}
+    accepted_by_scope: dict[PreparedStatementSearchScopeKey, list[tuple[int, int]]] = {}
     for statement, span, scope_key in zip(
         statements, statement_spans, scope_keys, strict=True
     ):
@@ -492,7 +469,7 @@ def build_next_statement_boundary_index(
         _NextStatementBoundary(has_later_statement=False, start=None)
         for _ in statements
     ]
-    next_by_scope: dict[StatementBoundaryScopeKey, _NextStatementBoundary] = {}
+    next_by_scope: dict[PreparedStatementSearchScopeKey, _NextStatementBoundary] = {}
     for index in range(len(statements) - 1, -1, -1):
         scope_key = scope_keys[index]
         next_boundary = next_by_scope.get(
@@ -515,7 +492,7 @@ def build_next_statement_boundary_index(
 
 def _partial_statement_recovery_window(
     *,
-    extraction_part: ExtractionPart | None,
+    source_scope: StatementSearchSourceScope | None,
     document_markdown: str,
     statement_text: str,
     start: int,
@@ -524,8 +501,8 @@ def _partial_statement_recovery_window(
     next_statement_boundary: _NextStatementBoundary,
 ) -> _SuffixRecoveryWindow | None:
     search_boundaries: list[int] = []
-    if extraction_part is not None:
-        search_boundaries.append(extraction_part.source_end)
+    if source_scope is not None:
+        search_boundaries.append(source_scope.document_end)
     if proof_start is not None and proof_start >= end:
         search_boundaries.append(proof_start)
     if next_statement_boundary.start is not None:
@@ -569,7 +546,7 @@ def _partial_statement_recovery_window(
 
 def recover_partial_statement_span(
     *,
-    extraction_part: ExtractionPart | None,
+    source_scope: StatementSearchSourceScope | None,
     document_markdown: str,
     statement_text: str,
     statement_span: LocatedSpan,
@@ -599,7 +576,7 @@ def recover_partial_statement_span(
         return statement_span
 
     recovery_window = _partial_statement_recovery_window(
-        extraction_part=extraction_part,
+        source_scope=source_scope,
         document_markdown=document_markdown,
         statement_text=statement_text,
         start=start,
@@ -613,7 +590,7 @@ def recover_partial_statement_span(
     def accept_first(candidates: list[_SuffixAnchorCandidate]) -> LocatedSpan | None:
         for candidate in candidates:
             recovered_span = _accepted_recovered_statement_span(
-                extraction_part=extraction_part,
+                source_scope=source_scope,
                 document_markdown=document_markdown,
                 statement_text=statement_text,
                 start=start,
@@ -670,7 +647,7 @@ def recover_partial_statement_span(
 
 def _accepted_recovered_statement_span(
     *,
-    extraction_part: ExtractionPart | None,
+    source_scope: StatementSearchSourceScope | None,
     document_markdown: str,
     statement_text: str,
     start: int,
@@ -691,13 +668,13 @@ def _accepted_recovered_statement_span(
 
     candidate_span = (start, anchor_end)
     if (
-        extraction_part is not None
-        and _source_span_from_document_span(extraction_part, candidate_span) is None
+        source_scope is not None
+        and _source_span_from_document_span(source_scope, candidate_span) is None
     ):
         return None
 
     candidate_located_span = LocatedSpan(
-        source_span=_source_span_from_document_span(extraction_part, candidate_span),
+        source_span=_source_span_from_document_span(source_scope, candidate_span),
         document_span=candidate_span,
         location_method="aligned_two_sided",
         start_evidence="prefix_anchor",
@@ -716,7 +693,7 @@ def _accepted_recovered_statement_span(
 
 def locate_standalone_proof_span(
     *,
-    extraction_part: ExtractionPart | None,
+    source_scope: StatementSearchSourceScope | None,
     document_markdown: str,
     proof_text: str,
     statement_span: LocatedSpan,
@@ -729,10 +706,10 @@ def locate_standalone_proof_span(
         return LocatedSpan(source_span=None, document_span=None)
     context = search_context or PreparedStatementSearchContext()
     query = context.prepare_query(proof_text)
-    scope = prepared_scope or _prepared_search_scope(
-        extraction_part=extraction_part,
+    scope = prepared_scope or prepare_statement_search_scope(
+        context,
         document_markdown=document_markdown,
-        context=context,
+        source_scope=source_scope,
     )
     candidate_result = enumerate_proof_recovery_candidates(
         scope,
@@ -740,11 +717,11 @@ def locate_standalone_proof_span(
         search_context=context,
     )
     global_occurrence_count = len(candidate_result.candidates)
-    if extraction_part is not None and not candidate_result.candidates:
-        document_scope = _prepared_search_scope(
-            extraction_part=None,
+    if source_scope is not None and not candidate_result.candidates:
+        document_scope = prepare_statement_search_scope(
+            context,
             document_markdown=document_markdown,
-            context=context,
+            source_scope=None,
         )
         global_occurrence_count = len(
             {

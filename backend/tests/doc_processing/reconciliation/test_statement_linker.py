@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 
 import pytest
 
 from doc_processing.matching.content import PreparedStatementContent
-from doc_processing.matching import statement_alignment as alignment_module
+from doc_processing.matching.statement_identity import collect_statement_pair_evidence
 from doc_processing.matching.statement_alignment import (
     DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
     STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
@@ -16,10 +17,12 @@ from doc_processing.matching.statement_alignment import (
 )
 from doc_processing.reconciliation import statement_linker as linker_module
 from doc_processing.reconciliation.statement_linker import (
+    MAX_LINK_COMMAND_OBSERVATIONS,
     STATEMENT_LINKER_VERSION,
     StatementLinkDecision,
     StatementLinkLlmRow,
     StatementLinkTexRow,
+    construct_accepted_statement_link,
     link_statements as _link_statements,
 )
 from doc_processing.tex_source.contracts import (
@@ -92,6 +95,82 @@ def test_exact_unique_statement_links_without_a_second_match_class() -> None:
     assert decision.scores.ordered_similarity == 1.0
     assert decision.tie_break_id == "tex-a|part-1#0"
     assert decision.linker_version == STATEMENT_LINKER_VERSION
+
+
+def test_all_accepted_link_methods_share_canonical_bounded_policy() -> None:
+    body = "alpha beta gamma delta epsilon zeta eta theta"
+    commands = tuple(f"unknown-{index:02d}" for index in range(24))
+    source = PreparedStatementContent(body, (), commands)
+    candidate = PreparedStatementContent(body, (), commands)
+    raw_source = PreparedStatementContent(body, (), tuple(reversed(commands)))
+    evidence = collect_statement_pair_evidence(
+        source,
+        candidate,
+        raw_command_source=raw_source,
+    )
+    authority = _authoritative_number("4.2")
+
+    accepted = (
+        construct_accepted_statement_link(
+            tex_id="tex-a",
+            llm_stable_id="part-1#0",
+            evidence=evidence,
+            link_method="definitive_alignment",
+            assignment_method="exact_anchor",
+            order_disposition="trusted_monotonic",
+            correction_margin=1.0,
+            number_authority=authority,
+            tex_canonical_type="theorem",
+            ocr_heading_type="Theorem",
+            ocr_heading_label="4.2",
+        ),
+        construct_accepted_statement_link(
+            tex_id="tex-a",
+            llm_stable_id="part-1#0",
+            evidence=evidence,
+            link_method="merged_row_recovery",
+            number_authority=authority,
+            tex_canonical_type="theorem",
+            ocr_heading_type="Theorem",
+            ocr_heading_label="4.2",
+        ),
+        construct_accepted_statement_link(
+            tex_id="tex-a",
+            llm_stable_id="part-1#0",
+            evidence=evidence,
+            link_method="reference_recovery",
+            number_authority=authority,
+            tex_canonical_type="theorem",
+            ocr_heading_type="Theorem",
+            ocr_heading_label="4.2",
+        ),
+    )
+
+    for result in accepted:
+        decision = result.decision
+        command_evidence = decision.command_evidence
+        assert decision.exact_safe == evidence.exact_safe_equal
+        assert decision.scores == evidence.scores
+        assert decision.tie_break_id == "tex-a|part-1#0"
+        assert command_evidence is not None
+        assert command_evidence.category == evidence.command_evidence.category
+        for signature in (
+            command_evidence.source_signature,
+            command_evidence.candidate_signature,
+            command_evidence.raw_source_signature,
+        ):
+            assert signature is not None
+            assert len(signature.unknown_commands) == MAX_LINK_COMMAND_OBSERVATIONS
+        assert result.ocr_heading_type == "theorem"
+        assert result.ocr_heading_label == "4.2"
+        assert result.correction_eligibility.type_correction_eligible is True
+        assert result.correction_eligibility.label_correction_eligible is True
+
+    with pytest.raises(ValueError, match="command evidence must be bounded"):
+        replace(
+            accepted[0].decision,
+            command_evidence=evidence.command_evidence,
+        )
 
 
 def test_unique_exact_identity_can_link_despite_unequal_author_labels() -> None:
@@ -335,14 +414,6 @@ def test_production_adapter_invokes_the_definitive_core_once(
         pytest.fail("disabled matcher diagnostics performed measurement work")
 
     monkeypatch.setattr(linker_module, "perf_counter", unexpected_measurement)
-    monkeypatch.setattr(alignment_module, "perf_counter", unexpected_measurement)
-    monkeypatch.setattr(
-        alignment_module.tracemalloc, "is_tracing", unexpected_measurement
-    )
-    monkeypatch.setattr(alignment_module.tracemalloc, "start", unexpected_measurement)
-    monkeypatch.setattr(
-        alignment_module.tracemalloc, "get_traced_memory", unexpected_measurement
-    )
 
     def observed_align(
         source_rows: tuple[OrderedStatementRow, ...],
@@ -351,22 +422,16 @@ def test_production_adapter_invokes_the_definitive_core_once(
         order_contract: InputOrderContract,
         policy: StatementAlignmentPolicy,
         collect_diagnostics: bool,
-        measure_memory: bool,
-        measure_timings: bool,
     ) -> StatementAlignmentResult:
         calls.append((source_rows, candidate_rows, policy))
         assert order_contract == "trusted"
         assert collect_diagnostics is False
-        assert measure_memory is False
-        assert measure_timings is False
         return real_align(
             source_rows,
             candidate_rows,
             order_contract="trusted",
             policy=policy,
             collect_diagnostics=collect_diagnostics,
-            measure_memory=measure_memory,
-            measure_timings=measure_timings,
         )
 
     monkeypatch.setattr(linker_module, "align_statements", observed_align)

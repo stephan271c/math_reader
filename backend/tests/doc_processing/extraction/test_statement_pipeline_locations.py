@@ -845,7 +845,7 @@ def test_suffix_recovery_window_excludes_far_exact_suffix_candidate() -> None:
     document_markdown = "\n".join([prefix_line, *far_filler, suffix_line])
 
     recovery_window = _partial_statement_recovery_window(
-        extraction_part=None,
+        source_scope=None,
         document_markdown=document_markdown,
         statement_text=statement_text,
         start=0,

@@ -577,7 +577,6 @@ def _compute_trusted_statement_block_positions(
         for region in regions:
             if not isinstance(region, Mapping):
                 continue
-            context.bbox_ownership_counts.regions_scanned += 1
             global_index = region.get("global_block_index")
             if (
                 isinstance(global_index, int)
@@ -616,7 +615,6 @@ def _compute_trusted_statement_block_positions(
             except ValueError:
                 continue
             for position in bbox_index["page_to_blocks"].get(page, []):
-                context.bbox_ownership_counts.block_overlap_checks += 1
                 block = blocks[position]
                 block_rect = scale_ocr_1000_bbox_to_page(
                     block["bbox_2d"],
@@ -645,13 +643,11 @@ def prepare_statement_ocr_ownership(context: ResolutionContext) -> None:
     positions_by_statement: dict[int, frozenset[int]] = {}
     owners_by_position: dict[int, list[int]] = {}
     for statement in context.statements:
-        context.bbox_ownership_counts.statements_scanned += 1
         statement_index = statement["index"]
         positions = _compute_trusted_statement_block_positions(statement, context)
         positions_by_statement[statement_index] = positions
         for position in sorted(positions):
             owners_by_position.setdefault(position, []).append(statement_index)
-            context.bbox_ownership_counts.ownership_links += 1
 
     context.statement_block_positions = positions_by_statement
     context.block_statement_owners = {

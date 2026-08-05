@@ -588,7 +588,7 @@ def _authority_cohort(
     ):
         return "ambiguous_match"
     final_index = dict(result.tex_to_final_index).get(tex_index)
-    if final_index is not None and result.statement_identity_decisions:
+    if final_index is not None:
         identity = result.statement_identity_decisions[final_index]
         if identity.reason == "ocr_contradiction":
             return "ocr_contradiction"

@@ -5,17 +5,19 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import json
-import math
 from pathlib import Path
 from time import perf_counter
 
+from doc_processing.extraction.prepared_statement_search import (
+    PreparedStatementSearchContext,
+)
 from doc_processing.extraction.statement_offsets import (
     StatementSemiGlobalAlignment,
     _converged_proof_endpoint_alignment,
     align_token_sequences_semi_global,
+    classify_proof_recovery_search_tier,
 )
 from doc_processing.matching.evidence import _ordered_match_and_edit_counts
-from doc_processing.matching.tokens import find_token_sequence_matches
 
 from .benchmark_statement_alignment_dp import AlignmentCase, load_alignment_cases
 from .dp_reference import (
@@ -33,36 +35,14 @@ def _span(
 
 
 def _long_proof_search_tier(case: AlignmentCase) -> str:
-    if find_token_sequence_matches(case.candidate, case.query):
-        return "full_exact"
-    for token_count in (8, 6, 4, 3):
-        prefixes = find_token_sequence_matches(
-            case.candidate,
-            case.query[:token_count],
-        )
-        suffixes = find_token_sequence_matches(
-            case.candidate,
-            case.query[-token_count:],
-        )
-        for prefix_start, prefix_end in prefixes:
-            for suffix_start, suffix_end in suffixes:
-                if (
-                    suffix_start < prefix_end
-                    or suffix_end - prefix_start > len(case.query) * 3 + 24
-                ):
-                    continue
-                evidence = _ordered_match_and_edit_counts(
-                    case.query,
-                    case.candidate[prefix_start:suffix_end],
-                )
-                if evidence[0] >= max(
-                    token_count * 2,
-                    math.ceil(len(case.query) * 0.55),
-                ):
-                    return "boundary_exact"
-    if _converged_proof_endpoint_alignment(case.query, case.candidate) is not None:
-        return "fuzzy_endpoints"
-    return "full_fallback"
+    context = PreparedStatementSearchContext()
+    scope = context.prepare_scope(
+        scope_id=case.case_id,
+        raw_text=" ".join(case.candidate),
+        document_start=0,
+    )
+    query = context.prepare_query(" ".join(case.query))
+    return classify_proof_recovery_search_tier(scope, query)
 
 
 def benchmark_numba_and_proof_endpoints(

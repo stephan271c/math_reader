@@ -815,12 +815,6 @@ def compact_used_by_reference(ref: Mapping[str, Any]) -> UsedByReferencePayload:
     return compact
 
 
-def _compact_reference_key(
-    reference: Mapping[str, Any],
-) -> tuple[tuple[str, object], ...]:
-    return tuple(sorted(compact_used_by_reference(reference).items()))
-
-
 def _validate_forward_inverse_coherence(
     statement_by_index: Mapping[int, InternalReferenceResolverStatementPayload],
     references_by_source: Mapping[int, Sequence[ResolvedReferencePair]],
@@ -834,7 +828,7 @@ def _validate_forward_inverse_coherence(
         for reference, state in pairs:
             if state is None:
                 continue
-            compact_key = _compact_reference_key(reference)
+            compact_key = tuple(sorted(compact_used_by_reference(reference).items()))
             for target_index in state.indices:
                 if target_index != source_index:
                     expected[(source_index, target_index, compact_key)] += 1

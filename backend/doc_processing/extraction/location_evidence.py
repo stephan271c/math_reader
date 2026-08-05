@@ -32,6 +32,7 @@ from .prepared_statement_search import (
     PreparedStatementSearchContext,
     PreparedStatementSearchQuery,
     PreparedStatementSearchScope,
+    prepared_scope_key,
 )
 from .statement_offsets import StatementRecoveryCandidate
 
@@ -209,12 +210,6 @@ def normalize_statement_location_atoms(
             ),
         )
     )
-
-
-def prepared_scope_key(
-    scope: PreparedStatementSearchScope,
-) -> tuple[str, int, int]:
-    return scope.scope_id, scope.document_start, scope.document_end
 
 
 def _minimum_atom_support(query_token_count: int) -> int:
@@ -638,7 +633,6 @@ __all__ = [
     "atoms_for_selected_candidate",
     "normalize_statement_location_atoms",
     "project_part_local_proof_atoms",
-    "prepared_scope_key",
     "resolve_part_local_atom_conflicts",
     "statement_location_is_canonical",
     "statement_location_payload",

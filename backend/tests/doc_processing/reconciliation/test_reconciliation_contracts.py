@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from inspect import Parameter, signature
 import math
 
 import pytest
@@ -17,6 +18,7 @@ from doc_processing.reconciliation import (
     MergedRowRecoveryDecision,
     MergedRowSegmentEvidence,
     ReconciliationPolicy,
+    ReconciliationResult,
     reconcile_statements,
 )
 from doc_processing.reconciliation._state import (
@@ -426,6 +428,111 @@ def test_result_rejects_nullable_final_system_number() -> None:
         replace(result, statements=(malformed,))  # type: ignore[arg-type]
 
 
+def test_result_requires_identity_decisions_as_a_structural_field() -> None:
+    identity_parameter = signature(ReconciliationResult).parameters[
+        "statement_identity_decisions"
+    ]
+
+    assert identity_parameter.default is Parameter.empty
+
+
+def test_result_rejects_missing_or_extra_identity_coverage() -> None:
+    first = "Every compact metric space has a finite epsilon net."
+    second = "Every finite metric space is compact."
+    result = reconcile_statements(
+        [_llm(first, 0), _llm(second, 1)],
+        markdown_text=f"{first}\n{second}",
+        tex_result=None,
+    )
+
+    with pytest.raises(ValueError, match="cover the union exactly once"):
+        replace(result, statement_identity_decisions=())
+    with pytest.raises(ValueError, match="cover the union exactly once"):
+        replace(
+            result,
+            statement_identity_decisions=(result.statement_identity_decisions[0],),
+        )
+    with pytest.raises(ValueError, match="cover the union exactly once"):
+        replace(
+            result,
+            statement_identity_decisions=(
+                *result.statement_identity_decisions,
+                result.statement_identity_decisions[-1],
+            ),
+        )
+
+
+def test_result_rejects_mistyped_reordered_or_duplicate_identities() -> None:
+    first = "Every compact metric space has a finite epsilon net."
+    second = "Every finite metric space is compact."
+    result = reconcile_statements(
+        [_llm(first, 0), _llm(second, 1)],
+        markdown_text=f"{first}\n{second}",
+        tex_result=None,
+    )
+    identities = result.statement_identity_decisions
+
+    with pytest.raises(ValueError, match="cover the union exactly once"):
+        replace(result, statement_identity_decisions=(object(), identities[1]))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="out of final statement order"):
+        replace(result, statement_identity_decisions=tuple(reversed(identities)))
+    with pytest.raises(ValueError, match="LLM identities must be unique"):
+        replace(
+            result,
+            statement_identity_decisions=(
+                identities[0],
+                replace(identities[1], llm_stable_id=identities[0].llm_stable_id),
+            ),
+        )
+
+
+def test_result_rejects_published_type_or_label_disagreement() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+    result = reconcile_statements(
+        [_llm(text, 0, statement_type="Theorem", author_label="4.5")],
+        markdown_text=text,
+        tex_result=None,
+    )
+    statement = dict(result.statements[0])
+
+    with pytest.raises(ValueError, match="published statement identity disagrees"):
+        replace(result, statements=({**statement, "type": "Lemma"},))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="published statement identity disagrees"):
+        replace(result, statements=({**statement, "author_label": "4.6"},))  # type: ignore[arg-type]
+
+
+def test_empty_result_with_empty_identity_coverage_remains_valid() -> None:
+    result = ReconciliationResult(
+        statements=(),
+        statement_text_origins=(),
+        tex_to_final_index=(),
+        link_decisions=(),
+        body_repair_decisions=(),
+        proof_decisions=(),
+        statement_identity_decisions=(),
+    )
+
+    assert result.statements == ()
+    assert result.statement_identity_decisions == ()
+
+
+def test_production_result_paths_publish_complete_identity_coverage() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+    source = _llm(text, 0, statement_type="Theorem", author_label="4.5")
+    without_tex = reconcile_statements([source], markdown_text=text, tex_result=None)
+    with_tex = reconcile_statements(
+        [source],
+        markdown_text=text,
+        tex_result=_tex((_statement(0, text, display_number="4.5"),)),
+    )
+
+    for result in (without_tex, with_tex):
+        assert len(result.statement_identity_decisions) == len(result.statements) == 1
+        identity = result.statement_identity_decisions[0]
+        assert identity.canonical_type == "theorem"
+        assert identity.canonical_author_label == result.statements[0]["author_label"]
+
+
 @pytest.mark.parametrize(
     "span",
     [
@@ -593,6 +700,13 @@ def test_result_rejects_statement_and_proof_owner_mutations() -> None:
         replace(
             result,
             link_decisions=(replace(result.link_decisions[0], llm_stable_id=None),),
+        )
+    with pytest.raises(ValueError, match="incomplete evidence"):
+        replace(
+            result,
+            link_decisions=(
+                replace(result.link_decisions[0], correction_eligibility=None),
+            ),
         )
     with pytest.raises(ValueError, match="cover every linked pair"):
         replace(result, body_repair_decisions=())

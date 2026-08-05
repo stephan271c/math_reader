@@ -4,16 +4,21 @@ from dataclasses import replace
 
 import pytest
 
-from doc_processing.extraction.contracts import ExtractionPart
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
+    StatementSearchSourceScope,
 )
 from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
+from doc_processing.matching.content import PreparedStatementContent
+from doc_processing.matching.statement_identity import collect_statement_pair_evidence
 from doc_processing.references.tex_overlay import (
     project_reconciled_tex_statement_reference_edges,
 )
 from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statements
 from doc_processing.reconciliation.reconciler import _reconcile_admitted_statements
+from doc_processing.reconciliation.statement_linker import (
+    MAX_LINK_COMMAND_OBSERVATIONS,
+)
 from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import (
     TexExtractionResult,
@@ -61,14 +66,12 @@ def _tex_with_statement_reference(
     )
 
 
-def _part(markdown: str) -> ExtractionPart:
-    return ExtractionPart(
-        part_name="part.json",
-        source_chunk_id="part",
-        source_text=markdown,
-        source_start=0,
-        source_end=len(markdown),
-        payload={"response": []},
+def _part(markdown: str) -> StatementSearchSourceScope:
+    return StatementSearchSourceScope(
+        scope_id="part:part.json:part",
+        raw_text=markdown,
+        document_start=0,
+        document_end=len(markdown),
     )
 
 
@@ -134,6 +137,74 @@ def test_reference_backed_pass_aliases_strong_unclaimed_llm_statement() -> None:
     )
     assert projection.decisions[0].decision == "projected"
     assert projection.statements[0]["references"][0]["resolved_index"] == 1
+
+
+def test_reference_alias_bounds_many_commands_without_changing_admission() -> None:
+    source_body = "Every finite metric space is compact."
+    command_names = tuple(
+        f"unknown{chr(97 + index // 26)}{chr(97 + index % 26)}" for index in range(24)
+    )
+    markers = tuple(f"marker{index}" for index in range(len(command_names)))
+    tex_target_body = "alpha beta gamma delta epsilon zeta eta theta " + " ".join(
+        f"\\{command}{{{marker}}}"
+        for command, marker in zip(command_names, markers, strict=True)
+    )
+    llm_target_body = (
+        "alpha beta gamma delta epsilon zeta eta theta "
+        + " ".join(markers)
+        + " "
+        + " ".join(f"explanation{index}" for index in range(40))
+    )
+    source = _statement(0, source_body, display_number="1")
+    target = _statement(1, tex_target_body, display_number="2")
+    markdown = f"# Theorem 1\n{source_body}\n# Theorem 2\n{llm_target_body}"
+
+    result = reconcile_statements(
+        [
+            _llm(source_body, 0, author_label="1"),
+            _llm(llm_target_body, 1, author_label="2"),
+        ],
+        markdown_text=markdown,
+        tex_result=_tex_with_statement_reference(source, target),
+        llm_spans={
+            0: (
+                markdown.index(source_body),
+                markdown.index(source_body) + len(source_body),
+            ),
+            1: (
+                markdown.index(llm_target_body),
+                markdown.index(llm_target_body) + len(llm_target_body),
+            ),
+        },
+    )
+
+    [recovery] = result.reference_recovery_decisions
+    link = result.link_decisions[1]
+    expected = collect_statement_pair_evidence(
+        PreparedStatementContent.from_text(tex_target_body),
+        PreparedStatementContent.from_text(llm_target_body),
+        raw_command_source=PreparedStatementContent.from_text(tex_target_body),
+    )
+    assert expected.command_evidence.source_signature is not None
+    assert expected.command_evidence.raw_source_signature is not None
+    assert len(expected.command_evidence.source_signature.unknown_commands) == 24
+    assert len(expected.command_evidence.raw_source_signature.unknown_commands) == 24
+    assert recovery.action == "aliased"
+    assert link.link_method == "reference_recovery"
+    assert link.exact_safe == expected.exact_safe_equal
+    assert link.scores == expected.scores
+    assert link.command_evidence is not None
+    assert link.command_evidence.category == expected.command_evidence.category
+    assert link.command_evidence.source_signature is not None
+    assert link.command_evidence.raw_source_signature is not None
+    assert (
+        len(link.command_evidence.source_signature.unknown_commands)
+        == MAX_LINK_COMMAND_OBSERVATIONS
+    )
+    assert (
+        len(link.command_evidence.raw_source_signature.unknown_commands)
+        == MAX_LINK_COMMAND_OBSERVATIONS
+    )
 
 
 def test_reference_alias_repairs_a_truncated_llm_body_from_display_projection() -> None:
@@ -283,7 +354,7 @@ def test_exact_proof_reference_support_ignores_fragment_location() -> None:
     ]
     carried = _pre_reconciliation_locations(
         inputs,
-        statement_part_contexts={0: _part(markdown), 1: _part(markdown)},
+        statement_source_scopes={0: _part(markdown), 1: _part(markdown)},
         document_markdown=markdown,
         search_context=PreparedStatementSearchContext(),
     )
@@ -381,6 +452,40 @@ def test_unlocated_reference_alias_clears_rejected_ocr_heading_identity() -> Non
     assert eligibility is not None
     assert eligibility.ocr_type_contradiction is False
     assert eligibility.ocr_label_contradiction is False
+
+
+def test_located_reference_alias_rejects_heading_outside_prepared_scope() -> None:
+    source_body = "Every finite metric space is compact."
+    tex_target_body = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
+    llm_target_body = (
+        f"{tex_target_body} and this explanatory paragraph records the useful "
+        "consequence for later applications"
+    )
+    source = _statement(0, source_body, display_number="1")
+    target = _statement(1, tex_target_body, display_number="2")
+    markdown = f"# Theorem 1\n{source_body}\n# Lemma 99\n{llm_target_body}"
+    target_start = markdown.index(llm_target_body)
+
+    result = _reconcile_part(
+        [
+            _llm(source_body, 0, author_label="1"),
+            _llm(llm_target_body, 1, author_label="2"),
+        ],
+        markdown_text=markdown,
+        tex_result=_tex_with_statement_reference(source, target),
+        part_start=target_start,
+    )
+
+    [recovery] = result.reference_recovery_decisions
+    link = result.link_decisions[1]
+    identity = result.statement_identity_decisions[1]
+    assert recovery.action == "aliased"
+    assert 1 in dict(result.statement_locations)
+    assert link.correction_eligibility is not None
+    assert link.correction_eligibility.ocr_heading_type is None
+    assert link.correction_eligibility.ocr_heading_label is None
+    assert identity.ocr_heading_type is None
+    assert identity.ocr_heading_label is None
 
 
 def test_disabled_admission_cannot_supply_reference_support() -> None:

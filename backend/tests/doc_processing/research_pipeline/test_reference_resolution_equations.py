@@ -267,6 +267,8 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
         )
 
         prepare_statement_ocr_ownership(context)
+        positions_by_statement = context.statement_block_positions
+        owners_by_position = context.block_statement_owners
         prepare_statement_ocr_ownership(context)
 
         self.assertEqual(
@@ -274,6 +276,9 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
             {0: frozenset({0}), 1: frozenset({1})},
         )
         self.assertEqual(context.block_statement_owners, {0: (0,), 1: (1,)})
+        self.assertIs(context.statement_block_positions, positions_by_statement)
+        self.assertIs(context.block_statement_owners, owners_by_position)
+        self.assertTrue(context.bbox_ownership_prepared)
         self.assertEqual(
             _bbox_owner_candidates(
                 [{"global_block_index": 1}],
@@ -281,10 +286,6 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
             ),
             [1],
         )
-        self.assertEqual(context.bbox_ownership_counts.statements_scanned, 2)
-        self.assertEqual(context.bbox_ownership_counts.regions_scanned, 2)
-        self.assertEqual(context.bbox_ownership_counts.block_overlap_checks, 0)
-        self.assertEqual(context.bbox_ownership_counts.ownership_links, 2)
 
     def test_match_equation_label_to_bboxes_prefers_near_then_global(self) -> None:
         bbox_index = make_bbox_index()

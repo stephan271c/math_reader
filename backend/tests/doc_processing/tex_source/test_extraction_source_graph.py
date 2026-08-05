@@ -1037,6 +1037,34 @@ def test_alias_normalization_retains_exact_raw_spans(tmp_path: Path) -> None:
         assert raw[mention.span.char_start : mention.span.char_end] == mention.raw_tex
 
 
+def test_reachable_files_keep_their_own_prepared_statement_coordinates(
+    tmp_path: Path,
+) -> None:
+    main = (
+        "\\documentclass{article}\n\\input{child}\n"
+        "\\begin{theorem}Main body.\\end{theorem}\n"
+    )
+    child = (
+        "\\newcommand{\\bl}{\\begin{lemma}}\n"
+        "\\newcommand{\\el}{\\end{lemma}}\n"
+        "\\bl Child body.\\el\n"
+    )
+    (tmp_path / "main.tex").write_text(main, encoding="utf-8")
+    (tmp_path / "child.tex").write_text(child, encoding="utf-8")
+
+    prepared = tex_extraction_module.prepare_tex_directory(tmp_path)
+
+    assert prepared is not None
+    assert {fact.source_file_rel for fact in prepared.statement_facts} == {
+        "main.tex",
+        "child.tex",
+    }
+    for fact in prepared.statement_facts:
+        source = prepared.source_texts[fact.source_file_rel]
+        assert source[slice(*fact.statement_span)] == fact.statement
+        assert source[slice(*fact.environment_span)].startswith(("\\begin", "\\bl"))
+
+
 def test_independently_discovered_owned_proof_keeps_references(tmp_path: Path) -> None:
     (tmp_path / "main.tex").write_text(
         "\\documentclass{article}\n"

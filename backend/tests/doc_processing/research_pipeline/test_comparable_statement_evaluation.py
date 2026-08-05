@@ -38,6 +38,9 @@ from doc_processing.research_pipeline.s06_analysis.production_statement_repair_r
     load_labels,
     load_papers,
 )
+from doc_processing.research_pipeline.s06_analysis.statement_alignment_replay import (
+    align_statements_with_replayed_evidence,
+)
 
 
 FIXTURE_ROOT = (
@@ -162,7 +165,7 @@ def test_complete_replay_labels_become_exhaustive_exact_target_truth() -> None:
     assert negative.candidate_search_exhaustive is True
 
 
-def test_production_replay_calls_the_canonical_matcher_once(
+def test_production_replay_calls_the_research_adapter_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from doc_processing.research_pipeline.s06_analysis import (
@@ -172,14 +175,14 @@ def test_production_replay_calls_the_canonical_matcher_once(
     paper = _paper()
     equivalent = _paper()
     manifest = build_evidence_manifest(paper)
-    canonical = evaluation.align_statements
+    canonical = evaluation.align_statements_with_replayed_evidence
     calls: list[object] = []
 
     def counted(*args: object, **kwargs: object) -> object:
         calls.append(kwargs.get("order_contract"))
         return canonical(*args, **kwargs)
 
-    monkeypatch.setattr(evaluation, "align_statements", counted)
+    monkeypatch.setattr(evaluation, "align_statements_with_replayed_evidence", counted)
 
     replay = run_production_replay(paper, manifest)
 
@@ -243,6 +246,91 @@ def test_shared_core_reuses_manifest_without_recollecting_evidence(
 
     assert first.assignments == second.assignments
     assert first.evidence_manifest_sha256 == manifest.sha256
+
+
+@pytest.mark.parametrize("corruption", ["missing", "extra"])
+def test_research_replay_rejects_incomplete_pair_universe(corruption: str) -> None:
+    paper = _paper()
+    manifest = build_evidence_manifest(paper)
+    records = list(manifest.records)
+    integrity = list(manifest.evidence_integrity)
+    if corruption == "missing":
+        records.pop()
+        integrity.pop()
+    else:
+        records.append(("unknown-source", "unknown-candidate", records[0][2]))
+        integrity.append(("unknown-source", "unknown-candidate", "0" * 64))
+        records.sort(key=lambda row: (row[0], row[1]))
+        integrity.sort(key=lambda row: (row[0], row[1]))
+    corrupted = replace(
+        manifest,
+        records=tuple(records),
+        evidence_integrity=tuple(integrity),
+    )
+
+    with pytest.raises(ValueError, match="pair universe"):
+        run_production_replay(paper, corrupted)
+
+
+def test_research_replay_rejects_mistyped_evidence() -> None:
+    paper = _paper()
+    manifest = build_evidence_manifest(paper)
+    evidence: dict[tuple[str, str], object] = dict(manifest.by_pair)
+    evidence[next(iter(evidence))] = object()
+
+    with pytest.raises(TypeError, match="must be typed"):
+        align_statements_with_replayed_evidence(
+            paper.source_rows(),
+            paper.llm_rows(),
+            source_manifest=manifest.source_manifest,
+            candidate_manifest=manifest.candidate_manifest,
+            evidence_by_pair=evidence,  # type: ignore[arg-type]
+            evidence_integrity=manifest.evidence_integrity,
+            order_contract="untrusted",
+        )
+
+
+def test_research_replay_rejects_typed_evidence_swapped_between_valid_pairs() -> None:
+    paper = _paper()
+    manifest = build_evidence_manifest(paper)
+    evidence = dict(manifest.by_pair)
+    first, second = tuple(evidence)[:2]
+    evidence[first], evidence[second] = evidence[second], evidence[first]
+
+    with pytest.raises(ValueError, match="wrong prepared rows"):
+        align_statements_with_replayed_evidence(
+            paper.source_rows(),
+            paper.llm_rows(),
+            source_manifest=manifest.source_manifest,
+            candidate_manifest=manifest.candidate_manifest,
+            evidence_by_pair=evidence,
+            evidence_integrity=manifest.evidence_integrity,
+            order_contract="untrusted",
+        )
+
+
+@pytest.mark.parametrize("corruption", ["stable_id", "content_sha256"])
+def test_research_replay_rejects_identity_or_content_manifest_mismatch(
+    corruption: str,
+) -> None:
+    paper = _paper()
+    manifest = build_evidence_manifest(paper)
+    first = manifest.source_manifest[0]
+    changed = replace(
+        first,
+        **(
+            {"stable_id": "wrong-source"}
+            if corruption == "stable_id"
+            else {"content_sha256": "0" * 64}
+        ),
+    )
+    corrupted = replace(
+        manifest,
+        source_manifest=(changed, *manifest.source_manifest[1:]),
+    )
+
+    with pytest.raises(ValueError, match="prepared row manifest"):
+        run_production_replay(paper, corrupted)
 
 
 def test_matcher_only_rejects_changed_ordered_inputs_but_extraction_lane_records_change() -> (

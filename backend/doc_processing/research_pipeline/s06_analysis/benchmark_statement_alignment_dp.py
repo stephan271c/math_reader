@@ -12,7 +12,6 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 import json
-import math
 from pathlib import Path
 from typing import Any
 
@@ -21,9 +20,9 @@ from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchQuery,
     PreparedStatementSearchScope,
 )
-
-
-_MIN_EXACT_FRAGMENT_TOKENS = 6
+from doc_processing.extraction.statement_offsets import (
+    select_statement_alignment_windows,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,56 +60,18 @@ def _alignment_cases_for_query(
     query: PreparedStatementSearchQuery,
     max_candidates: int,
 ) -> Iterable[AlignmentCase]:
-    query_values = query.token_values
-    if len(query_values) < 3 or not scope.token_values:
-        return
-    token_end = len(scope.token_values)
-    anchor_options = [
-        (len(positions), query_index, positions)
-        for query_index, value in enumerate(query_values)
-        if (
-            positions := scope.posting_positions(
-                value,
-                start_token=0,
-                end_token=token_end,
-            )
-        )
-    ]
-    if not anchor_options:
-        return
-    _count, query_anchor_index, anchor_indices = min(anchor_options)
-    slack = max(8, len(query_values) // 2)
-    query_counts = Counter(query_values)
-    minimum_group_support = max(3, math.ceil(len(query_values) * 0.45))
-    minimum_fragment_support = min(
-        8,
-        max(6, math.ceil(len(query_values) * 0.20)),
+    selection = select_statement_alignment_windows(
+        scope,
+        query,
+        max_candidates=max_candidates,
     )
-    minimum_alignment_support = (
-        min(minimum_group_support, minimum_fragment_support)
-        if len(query_values) >= _MIN_EXACT_FRAGMENT_TOKENS
-        else minimum_group_support
-    )
-    seen_windows: set[tuple[int, int]] = set()
-    for occurrence_index, anchor_index in enumerate(anchor_indices[:max_candidates]):
-        window_start = max(0, anchor_index - query_anchor_index - slack)
-        window_end = min(
-            token_end,
-            window_start + len(query_values) * 2 + slack * 2,
-        )
-        if (window_start, window_end) in seen_windows:
-            continue
-        seen_windows.add((window_start, window_end))
-        window_values = scope.token_values[window_start:window_end]
-        window_overlap = sum((query_counts & Counter(window_values)).values())
-        if window_overlap < minimum_alignment_support:
-            continue
+    for window in selection.windows:
         yield AlignmentCase(
-            case_id=f"{case_prefix}:{source_kind}:{occurrence_index}",
+            case_id=(f"{case_prefix}:{source_kind}:{window.anchor_occurrence_index}"),
             paper_id=paper_id,
             source_kind=source_kind,
-            query=query_values,
-            candidate=window_values,
+            query=query.token_values,
+            candidate=window.token_values,
         )
 
 

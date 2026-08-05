@@ -12,7 +12,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from .prepared_statement_search import PreparedStatementSearchScope
+from .prepared_statement_search import (
+    PreparedStatementSearchScope,
+    prepared_scope_key,
+)
 from .statement_offsets import (
     StatementRecoveryCandidate,
     StatementRecoveryCandidateResult,
@@ -93,12 +96,6 @@ class _Proposal:
 class _OwnerProposals:
     request: ProofOwnerRequest
     proposals: tuple[_Proposal, ...]
-
-
-def _scope_key(
-    scope: PreparedStatementSearchScope,
-) -> tuple[str, int, int]:
-    return scope.scope_id, scope.document_start, scope.document_end
 
 
 def _evidence_key(
@@ -387,7 +384,9 @@ def assign_part_local_proofs(
         if request.owner_index in seen_indices:
             raise ValueError("proof owner indexes must be unique")
         seen_indices.add(request.owner_index)
-        grouped.setdefault(_scope_key(request.prepared_scope), []).append(request)
+        grouped.setdefault(prepared_scope_key(request.prepared_scope), []).append(
+            request
+        )
     by_index: dict[int, ProofOwnerDecision] = {}
     for scoped_requests in grouped.values():
         by_index.update(

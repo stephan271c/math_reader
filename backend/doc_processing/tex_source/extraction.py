@@ -62,8 +62,9 @@ from .latex_parser.reference_linking import build_tex_reference_target_index
 from .latex_parser.reference_object_facts import ParsedReferenceObjectFact
 from .latex_parser.statement_extraction import (
     ParsedStatementFact,
+    PreparedStatementParseInput,
     _collect_blocked_spans,
-    parse_statement_facts,
+    parse_prepared_statement_facts,
 )
 from .latex_utils.references.bibliography import extract_bibliography_registry
 from .latex_utils.references.mentions import extract_reference_mentions_from_text
@@ -1274,13 +1275,16 @@ def prepare_tex_directory(
     }
 
     statement_type_discovery = discover_statement_environment_types(source_texts)
-    statement_env_names = list(statement_type_discovery.environment_names)
-    statement_env_to_type = {
-        name: decision.canonical_type
-        for name, decision in statement_type_discovery.decisions.items()
-    }
+    statement_environment_names = statement_type_discovery.environment_names
     normalized_sources: dict[str, NormalizedLatexSource] = {}
     normalized_texts: dict[str, str] = {}
+    structural_scans: dict[str, LatexDocumentScan] = {}
+    statement_facts: list[ParsedStatementFact] = []
+    structural_environment_names = [
+        *statement_environment_names,
+        "proof",
+        *EQUATION_ENV_NAMES,
+    ]
     for relative in graph.reachable_files:
         raw_text = source_texts.get(relative)
         if raw_text is None:
@@ -1288,37 +1292,25 @@ def prepare_tex_directory(
         # Alias normalization analyzes raw text to create a new coordinate system;
         # that bounded raw-source work cannot reuse the normalized scan below.
         normalized_source = normalize_latex_structure_aliases_with_map(
-            raw_text, statement_env_names
+            raw_text, statement_environment_names
+        )
+        structural_scan = scan_latex_document(
+            normalized_source.text, structural_environment_names
         )
         normalized_sources[relative] = normalized_source
         normalized_texts[relative] = normalized_source.text
-    structural_environment_names = [
-        *statement_env_names,
-        "proof",
-        *EQUATION_ENV_NAMES,
-    ]
-    structural_scans = {
-        relative: scan_latex_document(content, structural_environment_names)
-        for relative, content in normalized_texts.items()
-    }
-    statement_facts: list[ParsedStatementFact] = []
-    for relative in graph.reachable_files:
-        raw_text = source_texts.get(relative)
-        if raw_text is None:
-            continue
-        normalized_source = normalized_sources[relative]
+        structural_scans[relative] = structural_scan
         statement_facts.extend(
-            parse_statement_facts(
-                raw_text,
-                Path(relative),
-                normalized_content=normalized_source.text,
-                normalized_to_raw=normalized_source.raw_boundaries,
-                source_file_rel=relative,
-                statement_env_names=statement_env_names,
-                statement_env_to_type=statement_env_to_type,
-                statement_type_decisions=statement_type_discovery.decisions,
-                raw_line_starts=source_line_starts[relative],
-                structural_scan=structural_scans[relative],
+            parse_prepared_statement_facts(
+                PreparedStatementParseInput(
+                    raw_source=raw_text,
+                    tex_file=Path(relative),
+                    source_file_rel=relative,
+                    environment_discovery=statement_type_discovery,
+                    raw_line_starts=source_line_starts[relative],
+                    normalized_source=normalized_source,
+                    structural_scan=structural_scan,
+                )
             )
         )
     statement_facts = _expand_statement_rows(
@@ -1548,14 +1540,6 @@ def _enriched_reference_facts(
     return enriched
 
 
-def _finalized_proofs(
-    prepared: PreparedTexAnalysis,
-    statements: tuple[TexStatement, ...],
-) -> tuple[TexProofCandidate, ...]:
-    del statements
-    return prepared.proof_candidates
-
-
 def _finalized_statement_reference_facts(
     prepared: PreparedTexAnalysis,
     statements: tuple[TexStatement, ...],
@@ -1601,7 +1585,7 @@ def finalize_tex_analysis(
         active_label_definition_counts=prepared.active_label_definition_counts,
         selected_root=graph.selected_root,
     )
-    proofs = _finalized_proofs(prepared, statements)
+    proofs = prepared.proof_candidates
     parser_source_texts = {
         **prepared.source_texts,
         **prepared.bibliography_source_texts,

@@ -12,11 +12,9 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections import deque
 from collections.abc import Mapping, Sequence, Set
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import hashlib
 import json
-from time import perf_counter
-import tracemalloc
 from typing import Literal
 
 from .content import (
@@ -57,7 +55,7 @@ AbstentionReason = Literal[
     "unordered_component_oversized",
     "unordered_component_ambiguous",
 ]
-StatementEvidenceByPair = Mapping[tuple[str, str], StatementPairEvidence]
+_StatementEvidenceByPair = Mapping[tuple[str, str], StatementPairEvidence]
 ExcludedStatementPairs = Set[tuple[str, str]]
 
 
@@ -210,35 +208,6 @@ class UnlinkedStatementRow:
 
 
 @dataclass(frozen=True, slots=True)
-class StatementAlignmentPhaseTimings:
-    anchor_seconds: float = 0.0
-    retrieval_seconds: float = 0.0
-    evidence_seconds: float = 0.0
-    assignment_seconds: float = 0.0
-    component_discovery_seconds: float = 0.0
-
-    @property
-    def elapsed_seconds(self) -> float:
-        return (
-            self.anchor_seconds
-            + self.retrieval_seconds
-            + self.evidence_seconds
-            + self.assignment_seconds
-            + self.component_discovery_seconds
-        )
-
-    def to_payload(self) -> dict[str, float]:
-        return {
-            "anchor_seconds": self.anchor_seconds,
-            "retrieval_seconds": self.retrieval_seconds,
-            "evidence_seconds": self.evidence_seconds,
-            "assignment_seconds": self.assignment_seconds,
-            "component_discovery_seconds": self.component_discovery_seconds,
-            "elapsed_seconds": self.elapsed_seconds,
-        }
-
-
-@dataclass(frozen=True, slots=True)
 class StatementAlignmentStatistics:
     source_row_count: int
     candidate_row_count: int
@@ -252,8 +221,6 @@ class StatementAlignmentStatistics:
     evaluated_pair_count: int
     admissible_edge_count: int
     abstained_component_count: int
-    peak_matcher_bytes: int
-    phases: StatementAlignmentPhaseTimings
     abstention_reasons: tuple[AbstentionReason, ...]
 
     def to_payload(self) -> dict[str, object]:
@@ -275,16 +242,10 @@ class StatementAlignmentStatistics:
             "abstention_reasons": list(self.abstention_reasons),
         }
 
-    def measurement_payload(self) -> dict[str, object]:
-        return {
-            "peak_matcher_bytes": self.peak_matcher_bytes,
-            "phases": self.phases.to_payload(),
-        }
-
 
 @dataclass(frozen=True, slots=True)
 class StatementAlignmentObservation:
-    """Optional deterministic and measured detail for one alignment run."""
+    """Optional bounded deterministic detail for one alignment run."""
 
     statistics: StatementAlignmentStatistics
     policy_digest: str
@@ -523,7 +484,7 @@ def _unique_exact_edges(
 def _collect_evidence(
     source: OrderedStatementRow,
     candidate: OrderedStatementRow,
-    evidence_by_pair: StatementEvidenceByPair | None,
+    evidence_by_pair: _StatementEvidenceByPair | None,
     *,
     overlap_count: int | None = None,
 ) -> StatementPairEvidence:
@@ -631,22 +592,14 @@ def _retrieve_and_score(
     source_offset: int,
     candidate_offset: int,
     policy: StatementAlignmentPolicy,
-    evidence_by_pair: StatementEvidenceByPair | None,
+    evidence_by_pair: _StatementEvidenceByPair | None,
     excluded_pairs: ExcludedStatementPairs,
-    measure_timings: bool,
 ) -> tuple[
     tuple[_AdmissibleEdge, ...],
     int,
-    float,
-    float,
 ]:
-    retrieval_started = perf_counter() if measure_timings else None
     local_pairs = _complete_candidate_overlaps(sources, candidates, policy=policy)
-    retrieval_seconds = (
-        perf_counter() - retrieval_started if retrieval_started is not None else 0.0
-    )
 
-    evidence_started = perf_counter() if measure_timings else None
     edges: list[_AdmissibleEdge] = []
     for (source_position, candidate_position), overlap in sorted(local_pairs.items()):
         source = sources[source_position]
@@ -669,15 +622,7 @@ def _retrieve_and_score(
                     evidence,
                 )
             )
-    evidence_seconds = (
-        perf_counter() - evidence_started if evidence_started is not None else 0.0
-    )
-    return (
-        tuple(edges),
-        len(local_pairs),
-        retrieval_seconds,
-        evidence_seconds,
-    )
+    return tuple(edges), len(local_pairs)
 
 
 def _chain_edge_indices(
@@ -1005,10 +950,8 @@ def _trusted_alignment(
     *,
     anchors: tuple[tuple[int, int], ...],
     policy: StatementAlignmentPolicy,
-    evidence_by_pair: StatementEvidenceByPair | None,
+    evidence_by_pair: _StatementEvidenceByPair | None,
     excluded_pairs: ExcludedStatementPairs,
-    anchor_seconds: float,
-    measure_timings: bool,
     collect_diagnostics: bool,
 ) -> StatementAlignmentResult:
     selected: list[SelectedStatementEdge] = []
@@ -1016,7 +959,6 @@ def _trusted_alignment(
     admitted_pairs: set[tuple[int, int]] = set()
     largest_gap_pair_count = 0
     monotonic_segment_count = 0
-    retrieval_seconds = evidence_seconds = assignment_seconds = 0.0
 
     boundaries = [(-1, -1), *anchors, (len(sources), len(candidates))]
     for previous, current in zip(boundaries, boundaries[1:], strict=False):
@@ -1029,12 +971,7 @@ def _trusted_alignment(
         )
         if gap_sources and gap_candidates:
             monotonic_segment_count += 1
-        (
-            edges,
-            gap_retrieved_pair_count,
-            retrieval_elapsed,
-            evidence_elapsed,
-        ) = _retrieve_and_score(
+        edges, gap_retrieved_pair_count = _retrieve_and_score(
             gap_sources,
             gap_candidates,
             source_offset=source_start,
@@ -1042,18 +979,12 @@ def _trusted_alignment(
             policy=policy,
             evidence_by_pair=evidence_by_pair,
             excluded_pairs=excluded_pairs,
-            measure_timings=measure_timings,
         )
         retrieved_pair_count += gap_retrieved_pair_count
         admitted_pairs.update(
             (edge.source_position, edge.candidate_position) for edge in edges
         )
-        retrieval_seconds += retrieval_elapsed
-        evidence_seconds += evidence_elapsed
-        assignment_started = perf_counter() if measure_timings else None
         assigned = _sparse_monotonic_assignment(edges, len(candidates))
-        if assignment_started is not None:
-            assignment_seconds += perf_counter() - assignment_started
         selected.extend(
             _selected_edge(edge, "monotonic_assignment") for edge in assigned
         )
@@ -1063,15 +994,12 @@ def _trusted_alignment(
         source = sources[current[0]]
         candidate = candidates[current[1]]
         overlap = multiset_overlap_count(source.content, candidate.content)
-        evidence_started = perf_counter() if measure_timings else None
         evidence = _collect_evidence(
             source,
             candidate,
             evidence_by_pair,
             overlap_count=overlap,
         )
-        if evidence_started is not None:
-            evidence_seconds += perf_counter() - evidence_started
         if not evidence.exact_safe_equal:
             raise AssertionError("exact anchor lost exact-safe equality")
         retrieved_pair_count += 1
@@ -1103,13 +1031,6 @@ def _trusted_alignment(
             evaluated_pair_count=retrieved_pair_count,
             admissible_edge_count=len(admitted_pairs),
             abstained_component_count=0,
-            peak_matcher_bytes=0,
-            phases=StatementAlignmentPhaseTimings(
-                anchor_seconds,
-                retrieval_seconds,
-                evidence_seconds,
-                assignment_seconds,
-            ),
             abstention_reasons=(),
         )
         observation = StatementAlignmentObservation(
@@ -1140,18 +1061,11 @@ def _order_independent_alignment(
     crossing_order_contract: bool,
     policy: StatementAlignmentPolicy,
     config: StatementAlignmentConfig,
-    evidence_by_pair: StatementEvidenceByPair | None,
+    evidence_by_pair: _StatementEvidenceByPair | None,
     excluded_pairs: ExcludedStatementPairs,
-    anchor_seconds: float,
-    measure_timings: bool,
     collect_diagnostics: bool,
 ) -> StatementAlignmentResult:
-    (
-        edges,
-        retrieved_pair_count,
-        retrieval_seconds,
-        evidence_seconds,
-    ) = _retrieve_and_score(
+    edges, retrieved_pair_count = _retrieve_and_score(
         sources,
         candidates,
         source_offset=0,
@@ -1159,14 +1073,9 @@ def _order_independent_alignment(
         policy=policy,
         evidence_by_pair=evidence_by_pair,
         excluded_pairs=excluded_pairs,
-        measure_timings=measure_timings,
     )
     admitted_pairs = {(edge.source_position, edge.candidate_position) for edge in edges}
-    component_started = perf_counter() if measure_timings else None
     components = _component_edges(edges, config)
-    component_discovery_seconds = (
-        perf_counter() - component_started if component_started is not None else 0.0
-    )
     selected: list[SelectedStatementEdge] = []
     source_abstentions: dict[int, AbstentionReason] = {}
     candidate_abstentions: dict[int, AbstentionReason] = {}
@@ -1174,7 +1083,6 @@ def _order_independent_alignment(
         [] if collect_diagnostics else None
     )
     abstained_component_count = 0
-    assignment_started = perf_counter() if measure_timings else None
     for component in components:
         component_sources = component.source_positions
         component_candidates = component.candidate_positions
@@ -1208,9 +1116,6 @@ def _order_independent_alignment(
         selected.extend(
             _selected_edge(edge, "unordered_assignment") for edge in component_selected
         )
-    assignment_seconds = (
-        perf_counter() - assignment_started if assignment_started is not None else 0.0
-    )
     selected.sort(key=lambda edge: (edge.source_sequence_index, edge.source_id))
     observation = None
     if collect_diagnostics:
@@ -1230,14 +1135,6 @@ def _order_independent_alignment(
             evaluated_pair_count=retrieved_pair_count,
             admissible_edge_count=len(edges),
             abstained_component_count=abstained_component_count,
-            peak_matcher_bytes=0,
-            phases=StatementAlignmentPhaseTimings(
-                anchor_seconds=anchor_seconds,
-                retrieval_seconds=retrieval_seconds,
-                evidence_seconds=evidence_seconds,
-                assignment_seconds=assignment_seconds,
-                component_discovery_seconds=component_discovery_seconds,
-            ),
             abstention_reasons=tuple(abstention_reasons),
         )
         observation = StatementAlignmentObservation(
@@ -1265,21 +1162,17 @@ def _order_independent_alignment(
     )
 
 
-def align_statements(
+def _align_statements(
     source_rows: Sequence[OrderedStatementRow],
     candidate_rows: Sequence[OrderedStatementRow],
     *,
     order_contract: InputOrderContract,
     policy: StatementAlignmentPolicy = DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
     config: StatementAlignmentConfig = StatementAlignmentConfig(),
-    evidence_by_pair: StatementEvidenceByPair | None = None,
+    evidence_by_pair: _StatementEvidenceByPair | None,
     excluded_pairs: ExcludedStatementPairs = frozenset(),
     collect_diagnostics: bool = True,
-    measure_memory: bool = True,
-    measure_timings: bool = True,
 ) -> StatementAlignmentResult:
-    """Run the definitive sparse matcher under an explicit order contract."""
-
     if order_contract not in ("trusted", "untrusted"):
         raise ValueError("statement alignment requires an explicit order contract")
     if not isinstance(policy, StatementAlignmentPolicy):
@@ -1288,10 +1181,6 @@ def align_statements(
         raise TypeError("statement alignment config must be typed")
     if not isinstance(collect_diagnostics, bool):
         raise TypeError("statement alignment diagnostic collection must be boolean")
-    if not isinstance(measure_memory, bool):
-        raise TypeError("statement alignment memory measurement must be boolean")
-    if not isinstance(measure_timings, bool):
-        raise TypeError("statement alignment timing measurement must be boolean")
     if not isinstance(excluded_pairs, Set) or any(
         not isinstance(pair, tuple)
         or len(pair) != 2
@@ -1300,66 +1189,57 @@ def align_statements(
     ):
         raise TypeError("excluded statement pairs must contain stable identity pairs")
 
-    measure_memory = collect_diagnostics and measure_memory
-    measure_timings = collect_diagnostics and measure_timings
-    started_tracing = measure_memory and not tracemalloc.is_tracing()
-    if started_tracing:
-        tracemalloc.start()
-    starting_current = tracemalloc.get_traced_memory()[0] if measure_memory else 0
-    try:
-        anchor_started = perf_counter() if measure_timings else None
-        sources = _ordered_rows(source_rows, "source")
-        candidates = _ordered_rows(candidate_rows, "candidate")
-        unique_exact_edges = _unique_exact_edges(sources, candidates, excluded_pairs)
-        monotonic_exact_edges = _longest_monotonic_exact_edges(unique_exact_edges)
-        crossing_count = len(unique_exact_edges) - len(monotonic_exact_edges)
-        anchor_seconds = (
-            perf_counter() - anchor_started if anchor_started is not None else 0.0
+    sources = _ordered_rows(source_rows, "source")
+    candidates = _ordered_rows(candidate_rows, "candidate")
+    unique_exact_edges = _unique_exact_edges(sources, candidates, excluded_pairs)
+    monotonic_exact_edges = _longest_monotonic_exact_edges(unique_exact_edges)
+    crossing_count = len(unique_exact_edges) - len(monotonic_exact_edges)
+    if order_contract == "trusted" and crossing_count == 0:
+        return _trusted_alignment(
+            sources,
+            candidates,
+            anchors=unique_exact_edges,
+            policy=policy,
+            evidence_by_pair=evidence_by_pair,
+            excluded_pairs=excluded_pairs,
+            collect_diagnostics=collect_diagnostics,
         )
-        if order_contract == "trusted" and crossing_count == 0:
-            result = _trusted_alignment(
-                sources,
-                candidates,
-                anchors=unique_exact_edges,
-                policy=policy,
-                evidence_by_pair=evidence_by_pair,
-                excluded_pairs=excluded_pairs,
-                anchor_seconds=anchor_seconds,
-                measure_timings=measure_timings,
-                collect_diagnostics=collect_diagnostics,
-            )
-        else:
-            result = _order_independent_alignment(
-                sources,
-                candidates,
-                unique_exact_edges=unique_exact_edges,
-                crossing_count=crossing_count,
-                crossing_order_contract=order_contract == "trusted",
-                policy=policy,
-                config=config,
-                evidence_by_pair=evidence_by_pair,
-                excluded_pairs=excluded_pairs,
-                anchor_seconds=anchor_seconds,
-                measure_timings=measure_timings,
-                collect_diagnostics=collect_diagnostics,
-            )
-        if measure_memory:
-            _, peak = tracemalloc.get_traced_memory()
-            peak_bytes = max(0, peak - starting_current)
-            observation = result._require_observation()
-            result = replace(
-                result,
-                observation=replace(
-                    observation,
-                    statistics=replace(
-                        observation.statistics, peak_matcher_bytes=peak_bytes
-                    ),
-                ),
-            )
-        return result
-    finally:
-        if started_tracing:
-            tracemalloc.stop()
+    return _order_independent_alignment(
+        sources,
+        candidates,
+        unique_exact_edges=unique_exact_edges,
+        crossing_count=crossing_count,
+        crossing_order_contract=order_contract == "trusted",
+        policy=policy,
+        config=config,
+        evidence_by_pair=evidence_by_pair,
+        excluded_pairs=excluded_pairs,
+        collect_diagnostics=collect_diagnostics,
+    )
+
+
+def align_statements(
+    source_rows: Sequence[OrderedStatementRow],
+    candidate_rows: Sequence[OrderedStatementRow],
+    *,
+    order_contract: InputOrderContract,
+    policy: StatementAlignmentPolicy = DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
+    config: StatementAlignmentConfig = StatementAlignmentConfig(),
+    excluded_pairs: ExcludedStatementPairs = frozenset(),
+    collect_diagnostics: bool = True,
+) -> StatementAlignmentResult:
+    """Match rows after deriving all pair evidence from their prepared content."""
+
+    return _align_statements(
+        source_rows,
+        candidate_rows,
+        order_contract=order_contract,
+        policy=policy,
+        config=config,
+        evidence_by_pair=None,
+        excluded_pairs=excluded_pairs,
+        collect_diagnostics=collect_diagnostics,
+    )
 
 
 __all__ = [
@@ -1375,12 +1255,10 @@ __all__ = [
     "SelectedStatementEdge",
     "SequenceSide",
     "StatementAlignmentConfig",
-    "StatementAlignmentPhaseTimings",
     "StatementAlignmentObservation",
     "StatementAlignmentPolicy",
     "StatementAlignmentResult",
     "StatementAlignmentStatistics",
-    "StatementEvidenceByPair",
     "UnlinkedStatementRow",
     "align_statements",
 ]

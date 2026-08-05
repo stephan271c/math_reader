@@ -13,7 +13,7 @@ import re
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import NoReturn
 
@@ -56,16 +56,6 @@ class _ProjectionError(Exception):
         self.diagnostic = TexDisplayDiagnostic(code, detail)
 
 
-@dataclass(slots=True)
-class TexDisplayScopeWorkCounters:
-    """Deterministic work accounting for include-aware display preparation."""
-
-    scope_preparations: int = 0
-    definition_collection_scans: int = 0
-    source_structural_scans: int = 0
-    active_definition_queries: int = 0
-
-
 @dataclass(frozen=True, slots=True)
 class _PreparedSourceSegment:
     source_file: str
@@ -89,7 +79,6 @@ class _PreparedTexDisplayScope:
     segments_by_order: Mapping[int, _PreparedSourceSegment]
     definitions_by_name: Mapping[str, _DefinitionHistory]
     invalid_from_order: int | None
-    counters: TexDisplayScopeWorkCounters = field(compare=False, repr=False)
 
     def active_definitions(
         self,
@@ -122,7 +111,6 @@ class _PreparedTexDisplayScope:
             prior_count = bisect_left(history.offsets, owner_offset)
             if prior_count == 1 and history.approved[0]:
                 active[name] = history.definitions[0]
-        self.counters.active_definition_queries += 1
         return MappingProxyType(active)
 
 
@@ -818,9 +806,7 @@ def _top_level_definition_starts(
 def _prepare_display_scope(
     source_texts: Mapping[str, str],
     graph: SourceGraph,
-    counters: TexDisplayScopeWorkCounters,
 ) -> _PreparedTexDisplayScope:
-    counters.scope_preparations += 1
     expanded_parts: list[str] = []
     segments_by_order: dict[int, _PreparedSourceSegment] = {}
     expanded_offset = 0
@@ -845,9 +831,7 @@ def _prepare_display_scope(
         expanded_offset += len(text) + 1
 
     expanded_text = "".join(expanded_parts)
-    counters.definition_collection_scans += 1
     collected = tuple(collect_latex_definitions(expanded_text))
-    counters.source_structural_scans += 1
     top_level_starts = _top_level_definition_starts(expanded_text, collected)
     definitions_by_name: defaultdict[str, list[LatexDefinition]] = defaultdict(list)
     for definition in collected:
@@ -871,7 +855,6 @@ def _prepare_display_scope(
         segments_by_order=MappingProxyType(segments_by_order),
         definitions_by_name=MappingProxyType(histories),
         invalid_from_order=invalid_from_order,
-        counters=counters,
     )
 
 
@@ -931,12 +914,10 @@ def build_tex_statement_display_projections(
     source_texts: Mapping[str, str],
     source_graph: SourceGraph,
     matching_projection: RenderedTexMatchingProjection | None = None,
-    work_counters: TexDisplayScopeWorkCounters | None = None,
 ) -> Mapping[str, TexStatementDisplayProjection]:
     """Build projections while include-ordered source and graph facts coexist."""
     _validate_display_context(tex_result, source_graph)
-    counters = work_counters or TexDisplayScopeWorkCounters()
-    display_scope = _prepare_display_scope(source_texts, source_graph, counters)
+    display_scope = _prepare_display_scope(source_texts, source_graph)
     references = matching_projection or build_rendered_tex_matching_projection(
         tex_result
     )
@@ -959,13 +940,11 @@ def build_tex_proof_display_projections(
     source_texts: Mapping[str, str],
     source_graph: SourceGraph,
     matching_projection: RenderedTexMatchingProjection | None = None,
-    work_counters: TexDisplayScopeWorkCounters | None = None,
 ) -> Mapping[str, TexStatementDisplayProjection]:
     """Build proof projections with the same bounded renderer as statements."""
 
     _validate_display_context(tex_result, source_graph)
-    counters = work_counters or TexDisplayScopeWorkCounters()
-    display_scope = _prepare_display_scope(source_texts, source_graph, counters)
+    display_scope = _prepare_display_scope(source_texts, source_graph)
     references = matching_projection or build_rendered_tex_matching_projection(
         tex_result
     )
@@ -1001,7 +980,6 @@ def build_tex_display_projections(
     source_texts: Mapping[str, str],
     source_graph: SourceGraph,
     matching_projection: RenderedTexMatchingProjection | None = None,
-    work_counters: TexDisplayScopeWorkCounters | None = None,
 ) -> tuple[
     Mapping[str, TexStatementDisplayProjection],
     Mapping[str, TexStatementDisplayProjection],
@@ -1009,8 +987,7 @@ def build_tex_display_projections(
     """Project statements and proofs through one immutable prepared source scope."""
 
     _validate_display_context(tex_result, source_graph)
-    counters = work_counters or TexDisplayScopeWorkCounters()
-    display_scope = _prepare_display_scope(source_texts, source_graph, counters)
+    display_scope = _prepare_display_scope(source_texts, source_graph)
     references = matching_projection or build_rendered_tex_matching_projection(
         tex_result
     )
@@ -1042,7 +1019,6 @@ def build_tex_display_projections(
 __all__ = [
     "TEX_DISPLAY_PROJECTOR_VERSION",
     "TexDisplayProjectionContextError",
-    "TexDisplayScopeWorkCounters",
     "TexDisplayDiagnostic",
     "TexStatementDisplayProjection",
     "build_tex_display_projections",

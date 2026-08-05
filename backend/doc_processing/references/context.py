@@ -12,16 +12,6 @@ from .contracts import InternalReferenceResolverStatementPayload
 StatementRegistryNamespace = Literal["author_label", "system_number"]
 
 
-@dataclass(slots=True)
-class OcrOwnershipPreparationCounts:
-    """Deterministic work performed while preparing OCR ownership indexes."""
-
-    statements_scanned: int = 0
-    regions_scanned: int = 0
-    block_overlap_checks: int = 0
-    ownership_links: int = 0
-
-
 @dataclass(frozen=True, slots=True)
 class StatementIdentityIndexes:
     """Disjoint statement-name indexes with explicit query provenance."""
@@ -43,17 +33,6 @@ class StatementIdentityIndexes:
 
 
 @dataclass(slots=True)
-class AbsoluteReferenceWorkCounts:
-    """Deterministic request-local work counts for candidate equivalence."""
-
-    prepared_content_builds: int = 0
-    semantic_pair_evaluations: int = 0
-    semantic_pair_cache_hits: int = 0
-    semantic_cluster_builds: int = 0
-    semantic_cluster_cache_hits: int = 0
-
-
-@dataclass(slots=True)
 class ResolutionContext:
     """Shared resolver state built once per document traversal.
 
@@ -72,18 +51,12 @@ class ResolutionContext:
     statement_block_positions: dict[int, frozenset[int]] = field(default_factory=dict)
     block_statement_owners: dict[int, tuple[int, ...]] = field(default_factory=dict)
     bbox_ownership_prepared: bool = False
-    bbox_ownership_counts: OcrOwnershipPreparationCounts = field(
-        default_factory=OcrOwnershipPreparationCounts
-    )
     statement_content_cache: dict[int, PreparedStatementContent] = field(
         default_factory=dict
     )
     semantic_occurrence_cache: dict[tuple[int, int], bool] = field(default_factory=dict)
     semantic_cluster_cache: dict[tuple[int, ...], tuple[tuple[int, ...], ...]] = field(
         default_factory=dict
-    )
-    absolute_reference_work_counts: AbsoluteReferenceWorkCounts = field(
-        default_factory=AbsoluteReferenceWorkCounts
     )
 
     def existing_statement_indices(
@@ -107,5 +80,4 @@ class ResolutionContext:
             str(statement.get("statement") or "")
         )
         self.statement_content_cache[index] = prepared
-        self.absolute_reference_work_counts.prepared_content_builds += 1
         return prepared

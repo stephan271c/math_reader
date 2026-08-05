@@ -4,10 +4,10 @@ from dataclasses import replace
 from pathlib import Path
 from collections.abc import Sequence
 
-from doc_processing.extraction.contracts import ExtractionPart
 from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
+    StatementSearchSourceScope,
 )
 from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
 from doc_processing.latex_utils.references.normalization import (
@@ -73,17 +73,15 @@ def reconcile_with_part_scope(
 
     rows = list(statements)
     resolved_part_end = len(markdown_text) if part_end is None else part_end
-    part = ExtractionPart(
-        part_name="part.json",
-        source_chunk_id="part",
-        source_text=markdown_text[part_start:resolved_part_end],
-        source_start=part_start,
-        source_end=resolved_part_end,
-        payload={"response": []},
+    part = StatementSearchSourceScope(
+        scope_id="part:part.json:part",
+        raw_text=markdown_text[part_start:resolved_part_end],
+        document_start=part_start,
+        document_end=resolved_part_end,
     )
     carried = _pre_reconciliation_locations(
         rows,
-        statement_part_contexts={row.index: part for row in rows},
+        statement_source_scopes={row.index: part for row in rows},
         document_markdown=markdown_text,
         search_context=PreparedStatementSearchContext(),
     )

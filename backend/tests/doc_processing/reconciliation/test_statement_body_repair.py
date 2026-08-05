@@ -21,6 +21,7 @@ from doc_processing.reconciliation.statement_body_repair import (
 from doc_processing.reconciliation.statement_linker import (
     STATEMENT_LINKER_VERSION,
     StatementLinkDecision,
+    statement_correction_eligibility,
 )
 from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import TexStatementDisplayProjection
@@ -44,15 +45,34 @@ def _linked(
 ) -> StatementLinkDecision:
     tex_content = _prepared(tex)
     llm_content = _prepared(llm)
+    exact_safe = tex_content.exact_key == llm_content.exact_key
+    scores = score_content(tex_content, llm_content)
+    command_evidence = classify_command_evidence(tex_content, llm_content)
+    eligibility = statement_correction_eligibility(
+        tex_id="tex-row-0",
+        llm_stable_id=llm_id,
+        link_method="definitive_alignment",
+        assignment_method=None,
+        order_disposition=None,
+        exact_safe=exact_safe,
+        scores=scores,
+        command_evidence=command_evidence,
+        correction_margin=None,
+        number_authority=None,
+        tex_canonical_type=None,
+        ocr_heading_type=None,
+        ocr_heading_label=None,
+    )
     return StatementLinkDecision(
         tex_id="tex-row-0",
         outcome="linked",
         llm_stable_id=llm_id,
-        exact_safe=tex_content.exact_key == llm_content.exact_key,
-        scores=score_content(tex_content, llm_content),
+        exact_safe=exact_safe,
+        scores=scores,
         tie_break_id=f"tex-row-0|{llm_id}",
-        command_evidence=classify_command_evidence(tex_content, llm_content),
+        command_evidence=command_evidence,
         reason=None,
+        correction_eligibility=eligibility,
     )
 
 

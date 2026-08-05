@@ -7,8 +7,10 @@ arguments, but it never expands macros or computes environment names.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import re
+from types import MappingProxyType
 from typing import Literal
 
 from doc_processing.latex_utils.statements.types import (
@@ -57,8 +59,29 @@ class StatementTypeDecision:
 @dataclass(frozen=True, slots=True)
 class StatementEnvironmentDiscovery:
     environment_names: tuple[str, ...]
-    decisions: dict[str, StatementTypeDecision]
+    decisions: Mapping[str, StatementTypeDecision]
     unsupported_syntax_count: int = 0
+
+    def __post_init__(self) -> None:
+        if len(set(self.environment_names)) != len(self.environment_names) or any(
+            not name or name != name.strip() for name in self.environment_names
+        ):
+            raise ValueError("statement environment discovery has invalid names")
+        decisions = dict(self.decisions)
+        if set(decisions) != set(self.environment_names):
+            raise ValueError(
+                "statement environment decisions must cover the discovered registry"
+            )
+        for name, decision in decisions.items():
+            if decision.source_environment != name:
+                raise ValueError(
+                    "statement environment decision has a mismatched source identity"
+                )
+            if decision != resolve_source_statement_type(name, decision.declared_title):
+                raise ValueError("statement environment decision violates type policy")
+        if self.unsupported_syntax_count < 0:
+            raise ValueError("unsupported statement syntax count cannot be negative")
+        object.__setattr__(self, "decisions", MappingProxyType(decisions))
 
 
 def _read_group(

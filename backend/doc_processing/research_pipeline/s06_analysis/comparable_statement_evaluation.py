@@ -25,7 +25,6 @@ from doc_processing.matching.statement_alignment import (
     STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
     InputOrderContract,
     OrderedStatementRow,
-    align_statements,
 )
 from doc_processing.matching.statement_identity import (
     STATEMENT_PAIR_EVIDENCE_VERSION,
@@ -53,6 +52,12 @@ from doc_processing.research_pipeline.s06_analysis.production_statement_repair_r
     ReplayPaper,
     tex_result_from_replay,
 )
+from doc_processing.research_pipeline.s06_analysis.statement_alignment_replay import (
+    ReplayedStatementRow,
+    align_statements_with_replayed_evidence,
+    replayed_evidence_integrity,
+    replayed_statement_rows,
+)
 from doc_processing.tex_source.rendered_text import (
     build_rendered_tex_matching_projection,
 )
@@ -60,7 +65,7 @@ from doc_processing.tex_source.rendered_text import (
 
 SCHEMA_VERSION = "comparable-statement-evaluation-v2"
 PREPARED_PAPER_VERSION = "prepared-statement-paper-v1"
-EVIDENCE_MANIFEST_VERSION = "statement-evidence-manifest-v1"
+EVIDENCE_MANIFEST_VERSION = "statement-evidence-manifest-v2"
 TRUTH_VERSION = "statement-exact-target-truth-v2"
 SELECTED_ASSIGNMENT_MANIFEST_VERSION = "selected-statement-assignment-manifest-v1"
 
@@ -474,7 +479,10 @@ class EvidenceManifest:
 
     paper_id: str
     ordered_input_sha256: str
+    source_manifest: tuple[ReplayedStatementRow, ...]
+    candidate_manifest: tuple[ReplayedStatementRow, ...]
     records: tuple[tuple[str, str, StatementPairEvidence], ...]
+    evidence_integrity: tuple[tuple[str, str, str], ...]
     version: str = EVIDENCE_MANIFEST_VERSION
     _by_pair: Mapping[tuple[str, str], StatementPairEvidence] = field(
         init=False, repr=False, compare=False
@@ -491,6 +499,14 @@ class EvidenceManifest:
             for *_, evidence in self.records
         ):
             raise TypeError("evidence manifest requires typed pair evidence")
+        integrity_keys = [
+            (source, candidate)
+            for source, candidate, _digest_value in self.evidence_integrity
+        ]
+        if integrity_keys != keys or any(
+            len(digest) != 64 for *_, digest in self.evidence_integrity
+        ):
+            raise ValueError("evidence integrity must cover the sorted pair universe")
         object.__setattr__(
             self,
             "_by_pair",
@@ -507,17 +523,24 @@ class EvidenceManifest:
         return self._by_pair
 
     def to_payload(self) -> dict[str, object]:
+        integrity_by_pair = {
+            (source, candidate): digest
+            for source, candidate, digest in self.evidence_integrity
+        }
         return {
             "version": self.version,
             "paper_id": self.paper_id,
             "ordered_input_sha256": self.ordered_input_sha256,
             "preparation_version": STATEMENT_PREPARATION_VERSION,
             "evidence_version": STATEMENT_PAIR_EVIDENCE_VERSION,
+            "source_manifest": [row.to_payload() for row in self.source_manifest],
+            "candidate_manifest": [row.to_payload() for row in self.candidate_manifest],
             "records": [
                 {
                     "source_id": source,
                     "candidate_id": candidate,
                     "evidence": evidence.to_payload(),
+                    "integrity_sha256": integrity_by_pair[(source, candidate)],
                 }
                 for source, candidate, evidence in self.records
             ],
@@ -529,6 +552,10 @@ class EvidenceManifest:
 
 
 def build_evidence_manifest(paper: PreparedPaper) -> EvidenceManifest:
+    source_rows = paper.source_rows()
+    candidate_rows = paper.llm_rows()
+    source_manifest = replayed_statement_rows(source_rows)
+    candidate_manifest = replayed_statement_rows(candidate_rows)
     records = tuple(
         sorted(
             (
@@ -542,16 +569,24 @@ def build_evidence_manifest(paper: PreparedPaper) -> EvidenceManifest:
                         raw_command_source=source.raw_command_content,
                     ),
                 )
-                for source in paper.source_rows()
-                for candidate in paper.llm_rows()
+                for source in source_rows
+                for candidate in candidate_rows
             ),
             key=lambda row: (row[0], row[1]),
         )
     )
+    by_pair = {(source, candidate): evidence for source, candidate, evidence in records}
     return EvidenceManifest(
         paper_id=paper.paper_id,
         ordered_input_sha256=paper.ordered_input_sha256,
+        source_manifest=source_manifest,
+        candidate_manifest=candidate_manifest,
         records=records,
+        evidence_integrity=replayed_evidence_integrity(
+            source_manifest,
+            candidate_manifest,
+            by_pair,
+        ),
     )
 
 
@@ -630,11 +665,14 @@ def run_shared_core_policy(
         manifest.ordered_input_sha256 != paper.ordered_input_sha256
     ):
         raise ValueError("evidence manifest does not match prepared ordered inputs")
-    alignment = align_statements(
+    alignment = align_statements_with_replayed_evidence(
         paper.source_rows(),
         paper.llm_rows(),
         order_contract=paper.order.matcher_contract,
+        source_manifest=manifest.source_manifest,
+        candidate_manifest=manifest.candidate_manifest,
         evidence_by_pair=manifest.by_pair,
+        evidence_integrity=manifest.evidence_integrity,
     )
     assignments = _assignments_from_alignment(paper, alignment.selected_edges)
     order = paper.order.to_payload(
@@ -662,7 +700,7 @@ def run_production_replay(
     paper: PreparedPaper,
     manifest: EvidenceManifest,
 ) -> PolicyRun:
-    """Replay production through its one canonical matcher entry point."""
+    """Replay precomputed evidence through the selected assignment core."""
 
     return run_shared_core_policy(
         paper,

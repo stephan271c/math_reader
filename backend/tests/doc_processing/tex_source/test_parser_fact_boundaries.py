@@ -1,3 +1,5 @@
+from dataclasses import replace
+import inspect
 from pathlib import Path
 from typing import cast
 
@@ -36,6 +38,13 @@ from doc_processing.tex_source.latex_utils.references import (
 from doc_processing.tex_source.latex_utils.references.bibliography import (
     extract_bibliography_registry,
 )
+from doc_processing.tex_source.latex_utils.statements.aliases import (
+    normalize_latex_structure_aliases_with_map,
+)
+from doc_processing.tex_source.latex_utils.statements.context import line_positions
+from doc_processing.tex_source.latex_utils.statements.discovery import (
+    discover_statement_environment_types,
+)
 from doc_processing.tex_source.source_graph import (
     SourceCoordinateIndex,
     _mask_source_graph_comments,
@@ -44,6 +53,10 @@ from doc_processing.tex_source.latex_utils.syntax.comments import (
     CommentIndex,
     is_position_commented,
 )
+from doc_processing.tex_source.latex_utils.syntax.environments import (
+    scan_latex_document,
+)
+from doc_processing.tex_source.latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 
 
 def test_comment_index_preserves_line_prefix_membership() -> None:
@@ -438,7 +451,130 @@ def test_shared_statement_parser_has_no_legacy_dictionary_api() -> None:
     assert not hasattr(fact, "legacy_payload")
 
 
-def test_statement_parser_uses_ordered_proof_and_blocked_span_indexes() -> None:
+def _prepared_statement_input(
+    tex: str,
+    *,
+    source_file_rel: str = "main.tex",
+):
+    discovery = discover_statement_environment_types({})
+    normalized = normalize_latex_structure_aliases_with_map(
+        tex, discovery.environment_names
+    )
+    _, line_starts = line_positions(tex)
+    scan = scan_latex_document(
+        normalized.text,
+        [*discovery.environment_names, "proof", *EQUATION_ENV_NAMES],
+    )
+    return statement_extraction.PreparedStatementParseInput(
+        raw_source=tex,
+        tex_file=Path(source_file_rel),
+        source_file_rel=source_file_rel,
+        environment_discovery=discovery,
+        raw_line_starts=tuple(line_starts),
+        normalized_source=normalized,
+        structural_scan=scan,
+    )
+
+
+def test_raw_and_prepared_statement_parsing_are_fact_equivalent() -> None:
+    tex = (
+        "% \\begin{lemma}Commented.\\end{lemma}\n"
+        "\\newcommand{\\bt}{\\begin{theorem}}\n"
+        "\\newcommand{\\et}{\\end{theorem}}\n"
+        "\\bt\\label{thm:one}Claim "
+        "\\begin{equation}x=y\\label{eq:one}\\end{equation}.\\et\n"
+        "\\begin{proof}Proof.\\end{proof}"
+    )
+
+    raw = statement_extraction.parse_statement_facts(tex, Path("main.tex"))
+    prepared = statement_extraction.parse_prepared_statement_facts(
+        _prepared_statement_input(tex)
+    )
+
+    assert prepared == raw
+    assert prepared[0].statement_labels == ("thm:one",)
+    assert prepared[0].proof_span is not None
+    assert prepared[0].contained_equations[0].labels == ("eq:one",)
+
+
+def test_statement_parser_has_no_partial_prepared_parameters() -> None:
+    parameters = inspect.signature(
+        statement_extraction.parse_statement_facts
+    ).parameters
+
+    assert set(parameters) == {"tex_content", "tex_file"}
+    assert {
+        "normalized_content",
+        "normalized_to_raw",
+        "statement_env_names",
+        "statement_env_to_type",
+        "statement_type_decisions",
+        "raw_line_starts",
+        "structural_scan",
+    }.isdisjoint(parameters)
+
+
+@pytest.mark.parametrize(
+    "raw_boundaries",
+    [
+        pytest.param((0,), id="wrong-length"),
+        pytest.param((0, 2, 1), id="nonmonotone"),
+        pytest.param((0, 1, 99), id="out-of-range"),
+    ],
+)
+def test_invalid_normalized_boundary_maps_fail_before_parsing(
+    raw_boundaries: tuple[int, ...],
+) -> None:
+    normalized = _prepared_statement_input("ab").normalized_source
+
+    with pytest.raises(ValueError, match="boundary|projection"):
+        replace(normalized, raw_boundaries=raw_boundaries)
+
+
+def test_prepared_statement_input_rejects_wrong_source_projection() -> None:
+    first = _prepared_statement_input(
+        r"\begin{theorem}First.\end{theorem}", source_file_rel="first.tex"
+    )
+    second = _prepared_statement_input(
+        r"\begin{theorem}Other.\end{theorem}", source_file_rel="second.tex"
+    )
+
+    with pytest.raises(ValueError, match="different raw TeX"):
+        replace(first, normalized_source=second.normalized_source)
+
+
+def test_prepared_statement_input_rejects_scan_from_another_source() -> None:
+    first = _prepared_statement_input(
+        r"\begin{theorem}First.\end{theorem}", source_file_rel="first.tex"
+    )
+    second = _prepared_statement_input(
+        r"\begin{theorem}Other.\end{theorem}", source_file_rel="second.tex"
+    )
+
+    with pytest.raises(ValueError, match="structural scan"):
+        replace(first, structural_scan=second.structural_scan)
+
+
+def test_prepared_statement_input_rejects_mismatched_discovery_policy() -> None:
+    prepared = _prepared_statement_input(r"\begin{theorem}Body.\end{theorem}")
+    custom_discovery = discover_statement_environment_types(
+        {"main.tex": r"\newtheorem{gadget}{Gadget}"}
+    )
+
+    with pytest.raises(ValueError, match="environment policy"):
+        replace(prepared, environment_discovery=custom_discovery)
+
+
+def test_prepared_statement_input_rejects_wrong_raw_line_index() -> None:
+    prepared = _prepared_statement_input(
+        "first line\n" r"\begin{theorem}Body.\end{theorem}"
+    )
+
+    with pytest.raises(ValueError, match="raw line starts"):
+        replace(prepared, raw_line_starts=(0,))
+
+
+def test_statement_parser_preserves_ordered_statement_and_proof_facts() -> None:
     statement_count = 40
     tex = "\n".join(
         (
@@ -450,20 +586,20 @@ def test_statement_parser_uses_ordered_proof_and_blocked_span_indexes() -> None:
         )
         for index in range(statement_count)
     )
-    counters = statement_extraction.StatementParserWorkCounters()
-
     facts = statement_extraction.parse_statement_facts(
         tex,
         Path("main.tex"),
-        work_counters=counters,
     )
 
     assert len(facts) == statement_count
     assert all(fact.proof is not None for fact in facts)
-    assert counters.proof_successor_queries == statement_count
-    assert counters.statement_successor_queries == statement_count
-    assert counters.blocked_spans_visited == statement_count
-    assert counters.blocked_overlap_queries == statement_count * 2
+    assert [fact.statement for fact in facts] == [
+        f"Statement {index}." for index in range(statement_count)
+    ]
+    assert [fact.proof for fact in facts] == [
+        rf"\begin{{proof}}Proof {index}.\end{{proof}}"
+        for index in range(statement_count)
+    ]
 
 
 def test_aux_bibliography_identity_is_independent_of_unrelated_targets(

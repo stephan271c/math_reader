@@ -93,7 +93,7 @@ def _base_stage(
         ),
         reconciliation=reconciliation,
         statements=reconciliation.statements,
-        statement_part_contexts={},
+        statement_source_scopes={},
         parts_processed=1,
         parts_skipped=0,
         provenance_by_final_index={},
@@ -389,10 +389,6 @@ def test_real_stage_functions_return_declared_types_and_restore_locations(
         extraction,
         markdown_text=markdown,
     )
-    prepared_counts = (
-        structural.statement_search_context.counters.scope_preparations,
-        structural.statement_search_context.counters.query_preparations,
-    )
 
     def reject_repeated_proof_search(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("geometry repeated an already prepared proof search")
@@ -422,12 +418,8 @@ def test_real_stage_functions_return_declared_types_and_restore_locations(
     assert isinstance(structural, StructuralReconciliationStageResult)
     assert structural.extraction is extraction
     assert set(structural.statement_location_results) == {0, 1}
-    assert prepared_counts == (1, 3)
-    assert (
-        structural.statement_search_context.counters.scope_preparations,
-        structural.statement_search_context.counters.query_preparations,
-    ) == prepared_counts
     assert isinstance(geometry, GeometryEnrichmentStageResult)
+    assert geometry.structural is structural
     assert isinstance(base, BaseReferenceGraphStageResult)
     assert isinstance(projection, TexReferenceProjectionStageResult)
     assert isinstance(publication, StatementPublicationStageResult)

@@ -345,12 +345,10 @@ def test_statement_label_extraction(tex: str, expected_label: str) -> None:
 
 def test_statement_emits_source_file_rel() -> None:
     tex = r"\begin{theorem}\label{thm:x}Body.\end{theorem}"
-    statements = parse_statement_facts(
-        tex, Path("subdir/paper.tex"), source_file_rel="subdir/paper.tex"
-    )
+    statements = parse_statement_facts(tex, Path("paper.tex"))
 
     assert statements[0].source_file == "paper.tex"
-    assert statements[0].source_file_rel == "subdir/paper.tex"
+    assert statements[0].source_file_rel == "paper.tex"
 
 
 def test_line_number_lookup_matches_expected_boundaries() -> None:

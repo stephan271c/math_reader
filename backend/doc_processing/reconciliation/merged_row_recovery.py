@@ -24,11 +24,10 @@ from .contracts import (
 )
 from .location import OcrLocationIndex
 from .statement_linker import (
-    StatementLinkDecision,
-    _bounded_command_evidence,
     canonical_author_label,
-    statement_correction_eligibility,
+    construct_accepted_statement_link,
 )
+from .statement_heading import localized_statement_heading
 from .statement_identity import resolve_statement_identity
 
 
@@ -170,53 +169,25 @@ def _apply_split(
         command_source=owner.normalized,
         raw_command_source=PreparedStatementContent.from_text(owner.statement.raw_tex),
     )
-    command_evidence = _bounded_command_evidence(pair.command_evidence)
-    heading = location_index.enclosing_statement_heading(
-        owner_span.start, owner_span.end
-    )
     scope = (
         llm.location_result.prepared_scope if llm.location_result is not None else None
     )
-    if heading is not None and (
-        scope is None
-        or (
-            scope.document_start <= owner_span.start
-            and owner_span.end <= scope.document_end
-            and scope.document_start <= heading.start < scope.document_end
-        )
-    ):
-        heading_type = heading.statement_type
-        heading_label = heading.label
-    else:
-        heading_type = None
-        heading_label = None
-    eligibility = statement_correction_eligibility(
+    heading_type, heading_label = localized_statement_heading(
+        span=owner_span,
+        prepared_scope=scope,
+        location_index=location_index,
+    )
+    accepted_link = construct_accepted_statement_link(
         tex_id=owner.statement.tex_id,
         llm_stable_id=llm.stable_id,
+        evidence=pair,
         link_method="merged_row_recovery",
-        assignment_method=None,
-        order_disposition=None,
-        exact_safe=pair.exact_safe_equal,
-        scores=pair.scores,
-        command_evidence=command_evidence,
-        correction_margin=None,
         number_authority=owner.statement.number_authority,
         tex_canonical_type=owner.statement.canonical_type,
         ocr_heading_type=heading_type,
         ocr_heading_label=heading_label,
     )
-    link = StatementLinkDecision(
-        tex_id=owner.statement.tex_id,
-        outcome="linked",
-        llm_stable_id=llm.stable_id,
-        exact_safe=pair.exact_safe_equal,
-        scores=pair.scores,
-        tie_break_id=f"{owner.statement.tex_id}|{llm.stable_id}",
-        command_evidence=command_evidence,
-        reason=None,
-        correction_eligibility=eligibility,
-        link_method="merged_row_recovery",
-    )
+    link = accepted_link.decision
     location = CanonicalStatementLocation.from_exact_document_span(
         markdown_text, owner_span
     )
@@ -228,15 +199,13 @@ def _apply_split(
     owner.link_decision = link
     owner.identity_decision = resolve_statement_identity(
         statement=owner.statement,
-        link=link,
+        correction_eligibility=accepted_link.correction_eligibility,
         llm_stable_id=llm.stable_id,
         original_llm_type=shortened.type,
         original_llm_author_label=shortened.author_label,
-        ocr_heading_type=heading_type,
-        ocr_heading_label=heading_label,
     )
-    owner.ocr_heading_type = heading_type
-    owner.ocr_heading_label = heading_label
+    owner.ocr_heading_type = accepted_link.ocr_heading_type
+    owner.ocr_heading_label = accepted_link.ocr_heading_label
     owner.canonical_location = location
     owner.decision = replace(
         owner.decision,

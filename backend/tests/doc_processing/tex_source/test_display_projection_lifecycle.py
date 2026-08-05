@@ -4,11 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from doc_processing.tex_source import display_projection, rendered_text
 from doc_processing.tex_source import (
-    RenderedTexMatchingProjection,
     TexDisplayDiagnostic,
-    TexExtractionResult,
     TexStatementDisplayProjection,
     extract_tex_directory,
 )
@@ -47,9 +44,8 @@ The set $\R$ is complete.
         result.statement_display_projections[statement.tex_id] = projection  # type: ignore[index]
 
 
-def test_finalization_prepares_rendered_matching_projection_once(
+def test_finalization_attaches_immutable_rendered_matching_projection(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write(
         tmp_path / "main.tex",
@@ -65,31 +61,8 @@ The referenced result.
 \end{document}
 """,
     )
-    original_builder = rendered_text.build_rendered_tex_matching_projection
-    build_calls = 0
-
-    def counted_builder(
-        tex_result: TexExtractionResult,
-    ) -> RenderedTexMatchingProjection:
-        nonlocal build_calls
-        build_calls += 1
-        return original_builder(tex_result)
-
-    def reject_display_rebuild(_tex_result: object) -> object:
-        raise AssertionError("display projection rebuilt prepared matching text")
-
-    monkeypatch.setattr(
-        rendered_text, "build_rendered_tex_matching_projection", counted_builder
-    )
-    monkeypatch.setattr(
-        display_projection,
-        "build_rendered_tex_matching_projection",
-        reject_display_rebuild,
-    )
-
     result = extract_tex_directory(tmp_path)
 
-    assert build_calls == 1
     matching = result.rendered_matching_projection
     assert matching is not None
     assert matching.statement_text(result.statements[0]).startswith("By Theorem~")
@@ -97,9 +70,8 @@ The referenced result.
         matching.statement_text_by_id[result.statements[0].tex_id] = "changed"  # type: ignore[index]
 
 
-def test_finalization_prepares_one_display_scope_for_statements_and_proofs(
+def test_finalization_projects_statements_and_proofs_with_shared_definitions(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write(
         tmp_path / "main.tex",
@@ -112,23 +84,16 @@ def test_finalization_prepares_one_display_scope_for_statements_and_proofs(
 \end{document}
 """,
     )
-    original_collect = display_projection.collect_latex_definitions
-    collection_calls = 0
-
-    def counted_collect(text: str):
-        nonlocal collection_calls
-        collection_calls += 1
-        return original_collect(text)
-
-    monkeypatch.setattr(
-        display_projection, "collect_latex_definitions", counted_collect
-    )
-
     result = extract_tex_directory(tmp_path)
 
-    assert result.statements
-    assert result.proof_candidates
-    assert collection_calls == 1
+    [statement] = result.statements
+    [proof] = result.proof_candidates
+    statement_projection = result.statement_display_projections[statement.tex_id]
+    proof_projection = result.proof_display_projections[proof.proof_id]
+    assert statement_projection.status == "rendered"
+    assert statement_projection.markdown == r"The set $\mathbb{R}$ is complete."
+    assert proof_projection.status == "rendered"
+    assert proof_projection.markdown == r"Completeness follows over $\mathbb{R}$."
 
 
 def test_finalization_retains_best_effort_text_for_used_complex_macro(

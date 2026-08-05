@@ -6,10 +6,10 @@ from dataclasses import replace
 import pytest
 
 import doc_processing.reconciliation.proof_reconciliation as proof_reconciliation_module
-from doc_processing.extraction.contracts import ExtractionPart
 from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
+    StatementSearchSourceScope,
 )
 from doc_processing.extraction.proof_assignment import proof_candidate_hazard_spans
 from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
@@ -47,14 +47,12 @@ from tests.doc_processing.reconciliation.scenarios import (
 )
 
 
-def _part(markdown: str) -> ExtractionPart:
-    return ExtractionPart(
-        part_name="part.json",
-        source_chunk_id="part",
-        source_text=markdown,
-        source_start=0,
-        source_end=len(markdown),
-        payload={"response": []},
+def _part(markdown: str) -> StatementSearchSourceScope:
+    return StatementSearchSourceScope(
+        scope_id="part:part.json:part",
+        raw_text=markdown,
+        document_start=0,
+        document_end=len(markdown),
     )
 
 
@@ -70,7 +68,7 @@ def _reconcile_with_part_scope(
     rows = list(statements)
     carried = _pre_reconciliation_locations(
         rows,
-        statement_part_contexts={row.index: _part(markdown_text) for row in rows},
+        statement_source_scopes={row.index: _part(markdown_text) for row in rows},
         document_markdown=markdown_text,
         search_context=PreparedStatementSearchContext(),
     )
@@ -161,7 +159,7 @@ def test_recovered_statement_boundary_retains_unique_carried_proof() -> None:
     llm = _llm(first, 0, proof=proof_text)
     carried = _pre_reconciliation_locations(
         [llm],
-        statement_part_contexts={0: _part(markdown)},
+        statement_source_scopes={0: _part(markdown)},
         document_markdown=markdown,
         search_context=PreparedStatementSearchContext(),
     )[0]
@@ -196,7 +194,7 @@ def test_tex_proof_ocr_search_is_bounded_to_owner_part() -> None:
     llm = _llm(owner_text, 0)
     carried = _pre_reconciliation_locations(
         [llm],
-        statement_part_contexts={0: _part(owner_text)},
+        statement_source_scopes={0: _part(owner_text)},
         document_markdown=markdown,
         search_context=PreparedStatementSearchContext(),
     )[0]
@@ -225,7 +223,7 @@ def test_tex_proof_ocr_search_uses_owner_part_scope() -> None:
     llm = _llm(owner_text, 0)
     carried = _pre_reconciliation_locations(
         [llm],
-        statement_part_contexts={0: _part(markdown)},
+        statement_source_scopes={0: _part(markdown)},
         document_markdown=markdown,
         search_context=PreparedStatementSearchContext(),
     )[0]
@@ -261,7 +259,7 @@ def test_preserved_llm_proof_uses_its_own_exact_carried_location() -> None:
     llm = _llm(owner_text, 0, proof=llm_proof)
     carried = _pre_reconciliation_locations(
         [llm],
-        statement_part_contexts={0: _part(markdown)},
+        statement_source_scopes={0: _part(markdown)},
         document_markdown=markdown,
         search_context=PreparedStatementSearchContext(),
     )[0]
@@ -292,7 +290,7 @@ def test_empty_carried_proof_evidence_skips_reconciliation_search(
     llm = _llm(statement, 0, proof=proof_text)
     carried = _pre_reconciliation_locations(
         [llm],
-        statement_part_contexts={0: _part(statement)},
+        statement_source_scopes={0: _part(statement)},
         document_markdown=statement,
         search_context=PreparedStatementSearchContext(),
     )[0]
@@ -333,7 +331,7 @@ def test_mixed_profile_ambiguity_preserves_every_carried_hazard() -> None:
     llm = _llm(statement, 0, proof=proof_text)
     carried = _pre_reconciliation_locations(
         [llm],
-        statement_part_contexts={0: _part(markdown)},
+        statement_source_scopes={0: _part(markdown)},
         document_markdown=markdown,
         search_context=PreparedStatementSearchContext(),
     )[0]
@@ -373,7 +371,7 @@ def test_document_scope_lazy_ambiguity_preserves_every_carried_hazard() -> None:
     llm = _llm(statement, 0, proof=proof_text)
     carried = _pre_reconciliation_locations(
         [llm],
-        statement_part_contexts={},
+        statement_source_scopes={},
         document_markdown=markdown,
         search_context=PreparedStatementSearchContext(),
     )[0]

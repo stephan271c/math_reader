@@ -16,6 +16,7 @@ from doc_processing.reconciliation.contracts import (
 from doc_processing.reconciliation.statement_body_repair import (
     StatementBodyRepairDecision,
 )
+from doc_processing.reconciliation.statement_identity import resolve_statement_identity
 from doc_processing.reconciliation.statement_linker import (
     StatementLinkLlmRow,
     StatementLinkTexRow,
@@ -138,6 +139,8 @@ def _final_statement(
         "equations": [],
         "references": references or [],
         "index": index,
+        "part_file": "part.json",
+        "part_statement_index": index,
     }
 
 
@@ -157,15 +160,21 @@ def _reconciliation(
                 StatementLinkTexRow(
                     tex_id=statement.tex_id,
                     content=PreparedStatementContent.from_text(statement.raw_tex),
+                    canonical_type=statement.canonical_type,
+                    number_authority=statement.number_authority,
                 )
                 for statement in tex_result.statements
             ),
             tuple(
                 StatementLinkLlmRow(
-                    llm_stable_id=f"llm-final-{final_index}",
+                    llm_stable_id=f"part.json#{final_index}",
                     content=PreparedStatementContent.from_text(
                         tex_result.statements[tex_index].raw_tex
                     ),
+                    author_label=final[final_index]["author_label"],
+                    canonical_type=final[final_index]["type"],
+                    ocr_heading_type=final[final_index]["type"],
+                    ocr_heading_label=final[final_index]["author_label"],
                 )
                 for tex_index, final_index in sorted(selected_mapping.items())
             ),
@@ -184,6 +193,34 @@ def _reconciliation(
         for decision in link_decisions
         if decision.outcome == "linked" and decision.llm_stable_id is not None
     )
+    tex_index_by_final = {
+        final_index: tex_index for tex_index, final_index in selected_mapping.items()
+    }
+    identities = []
+    for final_index, final_statement in enumerate(final):
+        tex_index = tex_index_by_final.get(final_index)
+        if tex_index is None:
+            identities.append(
+                resolve_statement_identity(
+                    statement=None,
+                    correction_eligibility=None,
+                    llm_stable_id=f"part.json#{final_index}",
+                    original_llm_type=final_statement["type"],
+                    original_llm_author_label=final_statement["author_label"],
+                )
+            )
+            continue
+        link = link_decisions[tex_index]
+        assert link.correction_eligibility is not None
+        identities.append(
+            resolve_statement_identity(
+                statement=tex_result.statements[tex_index],
+                correction_eligibility=link.correction_eligibility,
+                llm_stable_id=f"part.json#{final_index}",
+                original_llm_type=final_statement["type"],
+                original_llm_author_label=final_statement["author_label"],
+            )
+        )
     return ReconciliationResult(
         statements=final,  # type: ignore[arg-type]
         statement_text_origins=("llm",) * len(final),
@@ -191,6 +228,7 @@ def _reconciliation(
         link_decisions=link_decisions,
         body_repair_decisions=body_repair_decisions,
         proof_decisions=proof_decisions,
+        statement_identity_decisions=tuple(identities),
     )
 
 

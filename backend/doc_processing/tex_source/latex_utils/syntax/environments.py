@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import hashlib
 from typing import Iterable
 
 from .comments import CommentIndex, is_position_commented
@@ -54,19 +55,26 @@ class LatexEnvironmentSpan:
         return tex_content[self.body_start : self.body_end]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LatexDocumentScan:
     """Shared structural index used by statement and proof extractors."""
 
-    environments: list[LatexEnvironmentSpan]
-    definition_spans: list[tuple[int, int]]
-    math_spans: list[tuple[int, int]]
-    protected_spans: list[tuple[int, int]]
-    blocked_spans: list[tuple[int, int]]
+    source_sha256: str
+    environment_names: tuple[str, ...]
+    environments: tuple[LatexEnvironmentSpan, ...]
+    definition_spans: tuple[tuple[int, int], ...]
+    math_spans: tuple[tuple[int, int], ...]
+    protected_spans: tuple[tuple[int, int], ...]
+    blocked_spans: tuple[tuple[int, int], ...]
     comment_index: CommentIndex
 
     def is_commented(self, pos: int) -> bool:
         return self.comment_index.contains(pos)
+
+    def matches(self, source_sha256: str, environment_names: Iterable[str]) -> bool:
+        return self.source_sha256 == source_sha256 and self.environment_names == tuple(
+            _normalized_environment_names(environment_names)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,11 +366,15 @@ def scan_latex_document(
         environments.append(span)
 
     return LatexDocumentScan(
-        environments=environments,
-        definition_spans=definition_spans,
-        math_spans=math_spans,
-        protected_spans=protected_spans,
-        blocked_spans=merge_spans(definition_spans + protected_spans + math_spans),
+        source_sha256=hashlib.sha256(tex_content.encode("utf-8")).hexdigest(),
+        environment_names=tuple(names),
+        environments=tuple(environments),
+        definition_spans=tuple(definition_spans),
+        math_spans=tuple(math_spans),
+        protected_spans=tuple(protected_spans),
+        blocked_spans=tuple(
+            merge_spans(definition_spans + protected_spans + math_spans)
+        ),
         comment_index=comment_index,
     )
 

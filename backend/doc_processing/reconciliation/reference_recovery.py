@@ -14,12 +14,14 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
 )
-from doc_processing.matching.command_evidence import classify_command_evidence
 from doc_processing.matching.content import (
     ContentGateThresholds,
-    ContentMatchScores,
     PreparedStatementContent,
     score_content,
+)
+from doc_processing.matching.statement_identity import (
+    StatementPairEvidence,
+    collect_statement_pair_evidence,
 )
 from doc_processing.text_spans import TextSpan, spans_overlap
 from doc_processing.tex_source.contracts import TexExtractionResult
@@ -39,9 +41,9 @@ from .intervals import SpanIndex, conflicting_span_indices
 from .location import OcrLocationIndex, structured_location_candidates
 from .proof_reconciliation import ProofLocationEvidence
 from .statement_linker import (
-    StatementLinkDecision,
-    statement_correction_eligibility,
+    construct_accepted_statement_link,
 )
+from .statement_heading import localized_statement_heading
 from .statement_identity import StatementIdentityDecision, resolve_statement_identity
 
 
@@ -70,6 +72,28 @@ class _PendingReferenceRecovery:
 @dataclass(frozen=True, slots=True)
 class _ReferenceRecoveryPlan:
     pending: tuple[_PendingReferenceRecovery, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _ReferenceAliasCandidate:
+    llm: _LlmRow
+    evidence: StatementPairEvidence
+
+    @property
+    def strength(self) -> float:
+        scores = self.evidence.scores
+        return (
+            scores.multiset_recall
+            + scores.multiset_precision
+            + scores.ordered_similarity
+        ) / 3
+
+
+@dataclass(frozen=True, slots=True)
+class _ReferenceAlias:
+    llm: _LlmRow
+    evidence: StatementPairEvidence
+    kind: Literal["superset", "truncated"]
 
 
 def _reference_backed_target_support(
@@ -201,8 +225,8 @@ def _reference_alias_scores(
     include_claimed: bool,
     claimed_aliases: set[int],
     require_same_type: bool,
-) -> list[tuple[float, ContentMatchScores, _LlmRow]]:
-    candidates: list[tuple[float, ContentMatchScores, _LlmRow]] = []
+) -> list[_ReferenceAliasCandidate]:
+    candidates: list[_ReferenceAliasCandidate] = []
     tex_type = _identity_decision(tex).canonical_type
     raw_tex = PreparedStatementContent.from_text(tex.statement.raw_tex)
     for llm in llm_rows:
@@ -213,27 +237,22 @@ def _reference_alias_scores(
             or not _labels_are_compatible(tex, llm)
         ):
             continue
-        scores = score_content(tex.normalized, llm.normalized)
-        commands = classify_command_evidence(
+        evidence = collect_statement_pair_evidence(
             tex.normalized,
             llm.normalized,
-            raw_source=raw_tex,
+            command_source=tex.normalized,
+            raw_command_source=raw_tex,
         )
-        if commands.category == "explicit_semantic_operator_conflict":
+        if evidence.command_evidence.category == "explicit_semantic_operator_conflict":
             continue
-        composite = (
-            scores.multiset_recall
-            + scores.multiset_precision
-            + scores.ordered_similarity
-        ) / 3
-        candidates.append((composite, scores, llm))
+        candidates.append(_ReferenceAliasCandidate(llm=llm, evidence=evidence))
     return sorted(
         candidates,
         key=lambda item: (
-            -item[0],
-            -item[1].multiset_recall,
-            -item[1].multiset_precision,
-            item[2].position,
+            -item.strength,
+            -item.evidence.scores.multiset_recall,
+            -item.evidence.scores.multiset_precision,
+            item.llm.position,
         ),
     )
 
@@ -246,7 +265,7 @@ def _reference_alias_candidates(
     include_claimed: bool,
     claimed_aliases: set[int],
     require_same_type: bool,
-) -> list[tuple[float, ContentMatchScores, _LlmRow]]:
+) -> list[_ReferenceAliasCandidate]:
     candidates = _reference_alias_scores(
         tex,
         llm_rows,
@@ -258,7 +277,7 @@ def _reference_alias_candidates(
         candidate
         for candidate in candidates
         if _llm_is_monotone_alias_candidate(
-            tex_rows, tex.position, candidate[2].position
+            tex_rows, tex.position, candidate.llm.position
         )
     ]
 
@@ -269,7 +288,7 @@ def _plan_reference_alias(
     llm_rows: Sequence[_LlmRow],
     *,
     claimed_aliases: set[int],
-) -> tuple[_LlmRow, ContentMatchScores, Literal["superset", "truncated"]] | None:
+) -> _ReferenceAlias | None:
     candidates = _reference_alias_candidates(
         tex,
         tex_rows,
@@ -281,20 +300,20 @@ def _plan_reference_alias(
     if not candidates:
         return None
     best = candidates[0]
-    margin = best[0] - candidates[1][0] if len(candidates) > 1 else 1.0
+    margin = best.strength - candidates[1].strength if len(candidates) > 1 else 1.0
     if margin < _REFERENCE_RECOVERY_MIN_MARGIN:
         return None
-    scores = best[1]
+    scores = best.evidence.scores
     if _REFERENCE_ALIAS_GENERAL_GATE.accepts(
         scores
     ) or _REFERENCE_ALIAS_CONTAINMENT_GATE.accepts(scores):
-        return best[2], scores, "superset"
+        return _ReferenceAlias(best.llm, best.evidence, "superset")
     if (
         tex.display_text is not None
         and tex.display_status in {"rendered", "best_effort"}
         and _REFERENCE_ALIAS_TRUNCATED_GATE.accepts(scores)
     ):
-        return best[2], scores, "truncated"
+        return _ReferenceAlias(best.llm, best.evidence, "truncated")
     return None
 
 
@@ -340,7 +359,7 @@ def _possible_existing_llm_duplicate(
     )
     if not candidates:
         return False
-    scores = candidates[0][1]
+    scores = candidates[0].evidence.scores
     return (
         scores.overlap_count >= 6
         and scores.multiset_recall >= 0.80
@@ -489,7 +508,9 @@ def plan_reference_recoveries(
             claimed_aliases=claimed_aliases,
         )
         if alias is not None:
-            llm, scores, alias_kind = alias
+            llm = alias.llm
+            evidence = alias.evidence
+            scores = evidence.scores
             canonical_location = _reference_alias_location(
                 row,
                 llm,
@@ -498,68 +519,31 @@ def plan_reference_recoveries(
                 proof_spans=proof_spans,
             )
             claimed_aliases.add(llm.position)
-            commands = classify_command_evidence(
-                row.normalized,
-                llm.normalized,
-                raw_source=PreparedStatementContent.from_text(row.statement.raw_tex),
+            scope = (
+                llm.location_result.prepared_scope
+                if llm.location_result is not None
+                else None
             )
-            heading_type: str | None = None
-            heading_label: str | None = None
-            if canonical_location is not None:
-                span = canonical_location.span
-                heading = location_index.enclosing_statement_heading(
-                    span.start, span.end
-                )
-                scope = (
-                    llm.location_result.prepared_scope
-                    if llm.location_result is not None
-                    else None
-                )
-                if heading is not None and (
-                    scope is None
-                    or (
-                        scope.document_start <= span.start
-                        and span.end <= scope.document_end
-                        and scope.document_start <= heading.start < scope.document_end
-                    )
-                ):
-                    heading_type = heading.statement_type
-                    heading_label = heading.label
-            row.ocr_heading_type = heading_type
-            row.ocr_heading_label = heading_label
-            eligibility = statement_correction_eligibility(
+            heading_type, heading_label = localized_statement_heading(
+                span=(
+                    canonical_location.span if canonical_location is not None else None
+                ),
+                prepared_scope=scope,
+                location_index=location_index,
+            )
+            accepted_link = construct_accepted_statement_link(
                 tex_id=row.statement.tex_id,
                 llm_stable_id=llm.stable_id,
+                evidence=evidence,
                 link_method="reference_recovery",
-                assignment_method=None,
-                order_disposition=None,
-                exact_safe=(
-                    row.normalized.exact_key is not None
-                    and row.normalized.exact_key == llm.normalized.exact_key
-                ),
-                scores=scores,
-                command_evidence=commands,
-                correction_margin=None,
                 number_authority=row.statement.number_authority,
                 tex_canonical_type=row.statement.canonical_type,
                 ocr_heading_type=heading_type,
                 ocr_heading_label=heading_label,
             )
-            row.link_decision = StatementLinkDecision(
-                tex_id=row.statement.tex_id,
-                outcome="linked",
-                llm_stable_id=llm.stable_id,
-                exact_safe=(
-                    row.normalized.exact_key is not None
-                    and row.normalized.exact_key == llm.normalized.exact_key
-                ),
-                scores=scores,
-                tie_break_id=f"{row.statement.tex_id}|{llm.stable_id}",
-                command_evidence=commands,
-                reason=None,
-                correction_eligibility=eligibility,
-                link_method="reference_recovery",
-            )
+            row.ocr_heading_type = accepted_link.ocr_heading_type
+            row.ocr_heading_label = accepted_link.ocr_heading_label
+            row.link_decision = accepted_link.decision
             llm.tex_index = row.position
             row.canonical_location = canonical_location
             row.decision = replace(
@@ -574,12 +558,10 @@ def plan_reference_recoveries(
             )
             row.identity_decision = resolve_statement_identity(
                 statement=row.statement,
-                link=row.link_decision,
+                correction_eligibility=accepted_link.correction_eligibility,
                 llm_stable_id=llm.stable_id,
                 original_llm_type=llm.payload.type,
                 original_llm_author_label=llm.payload.author_label,
-                ocr_heading_type=heading_type,
-                ocr_heading_label=heading_label,
             )
             pending.append(
                 _PendingReferenceRecovery(
@@ -590,7 +572,7 @@ def plan_reference_recoveries(
                     reason=(
                         "resolved incoming reference identified an unclaimed, "
                         "monotone LLM statement with exact type and strong unique "
-                        f"{alias_kind} body identity"
+                        f"{alias.kind} body identity"
                         + (
                             "; reconciliation retained its usable OCR geometry"
                             if canonical_location is not None
@@ -718,14 +700,16 @@ def plan_reference_recoveries(
     )
 
 
-def _finalize_reference_recovery_decisions(
+def finalize_reference_recoveries(
     *,
-    pending: Sequence[_PendingReferenceRecovery],
     tex_rows: Sequence[_TexRow],
     mapping: Mapping[int, int],
+    plan: _ReferenceRecoveryPlan,
 ) -> tuple[ReferenceRecoveryDecision, ...]:
+    """Publish reference recovery decisions after identity was finalized once."""
+
     decisions: list[ReferenceRecoveryDecision] = []
-    for row in sorted(pending, key=lambda item: item.target_tex_index):
+    for row in sorted(plan.pending, key=lambda item: item.target_tex_index):
         decisions.append(
             ReferenceRecoveryDecision(
                 target_tex_index=row.target_tex_index,
@@ -741,21 +725,6 @@ def _finalize_reference_recovery_decisions(
             )
         )
     return tuple(decisions)
-
-
-def finalize_reference_recoveries(
-    *,
-    tex_rows: Sequence[_TexRow],
-    mapping: Mapping[int, int],
-    plan: _ReferenceRecoveryPlan,
-) -> tuple[ReferenceRecoveryDecision, ...]:
-    """Publish reference recovery decisions after identity was finalized once."""
-
-    return _finalize_reference_recovery_decisions(
-        pending=plan.pending,
-        tex_rows=tex_rows,
-        mapping=mapping,
-    )
 
 
 __all__ = ["finalize_reference_recoveries", "plan_reference_recoveries"]
