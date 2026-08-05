@@ -25,6 +25,10 @@ from app.documents.selection.statement_expansion import (
     expand_selection_to_statements,
     normalize_statement_part_span,
 )
+from app.statement_index.location_evidence import (
+    LocationEvidenceAtom,
+    StatementLocationEvidence,
+)
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
@@ -38,6 +42,7 @@ from doc_processing.selection.resolution import (
     SelectionLineRegion,
     SelectionOffsets,
 )
+from doc_processing.text_spans import TextSpan
 from tests.selection_result_builders import selection_resolution_result
 
 
@@ -376,6 +381,42 @@ def test_offset_scoring_combines_preceding_proof_and_statement() -> None:
     assert scored.has_overlap is True
     assert scored.can_expand(STATEMENT_EXPANSION_THRESHOLD) is True
     assert scored.can_expand(0.6) is False
+
+
+def test_offset_scoring_does_not_promote_location_atoms_to_canonical_hull() -> None:
+    statement = replace(
+        _statement_record(markdown_start_offset=40, markdown_end_offset=60),
+        statement_location=StatementLocationEvidence(
+            atoms=(
+                LocationEvidenceAtom(
+                    source_kind="statement",
+                    span=TextSpan(10, 20),
+                    method="weak_interval",
+                    start_evidence="matched_interval",
+                    end_evidence="matched_interval",
+                    fragment_shape="prefix",
+                    atomic_chunk_protection=True,
+                ),
+                LocationEvidenceAtom(
+                    source_kind="statement",
+                    span=TextSpan(80, 90),
+                    method="weak_interval",
+                    start_evidence="matched_interval",
+                    end_evidence="matched_interval",
+                    fragment_shape="suffix",
+                    source_order=1,
+                    atomic_chunk_protection=True,
+                ),
+            )
+        ),
+    )
+
+    scored = _score_statement_by_offsets(statement, start=10, end=20)
+
+    assert scored is not None
+    assert scored.coverage == 0.0
+    assert scored.expanded_offsets == SelectionOffsets(start=40, end=60)
+    assert scored.has_overlap is False
 
 
 def test_offset_scoring_rejects_coverage_just_below_shared_threshold() -> None:

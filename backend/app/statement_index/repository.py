@@ -7,7 +7,7 @@ or mechanically hydrated into app read models.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 from uuid import UUID
 
@@ -34,12 +34,16 @@ from app.statement_index.contracts import (
     StatementIndexStorageInvariantError,
 )
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from app.statement_index.location_evidence import (
+    STATEMENT_LOCATION_SCHEMA_VERSION,
+    StatementLocationEvidence,
+    StatementLocationEvidencePayload,
+)
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.sanitization import (
     AppResolvedStatements,
     StatementTextOrigin,
     body_repair_from_payload,
-    validate_statement_location_payload,
 )
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
@@ -82,6 +86,29 @@ def _hydrate_canonical_list[T](value: list[T] | None) -> list[T]:
     if not isinstance(value, list):
         raise TypeError("Canonical stored collection must decode to a list.")
     return value.copy()
+
+
+def _hydrate_statement_location(
+    value: object,
+    *,
+    statement_index: int,
+    field_name: str,
+) -> StatementLocationEvidence | None:
+    """Mechanically reconstruct admitted application-written v4 location JSON."""
+
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise TypeError("Canonical statement location must decode to an object.")
+    schema_version = value.get("schema_version")
+    if schema_version == STATEMENT_LOCATION_SCHEMA_VERSION:
+        return StatementLocationEvidence.from_canonical_payload(
+            cast(StatementLocationEvidencePayload, value)
+        )
+    raise ValueError(
+        f"Unsupported canonical {field_name} schema for statement_index="
+        f"{statement_index}."
+    )
 
 
 def _non_empty_text_column(column: Any):
@@ -367,9 +394,13 @@ class StatementIndexRepository:
                 DocumentStatement.markdown_start_offset,
                 DocumentStatement.markdown_end_offset,
                 DocumentStatement.pdf_regions_json,
+                DocumentStatement.line_regions_json,
+                DocumentStatement.statement_location_json,
                 DocumentStatement.proof_markdown_start_offset,
                 DocumentStatement.proof_markdown_end_offset,
                 DocumentStatement.proof_pdf_regions_json,
+                DocumentStatement.proof_line_regions_json,
+                DocumentStatement.proof_location_json,
             )
             .where(DocumentStatement.document_id == document_id)
             .where(_app_named_statement_filter())
@@ -386,6 +417,22 @@ class StatementIndexRepository:
                 )
                 proof_pdf_regions = hydrate_pdf_regions_from_canonical_payload(
                     _hydrate_canonical_list(row.proof_pdf_regions_json)
+                )
+                line_regions = hydrate_line_regions_from_canonical_payload(
+                    _hydrate_canonical_list(row.line_regions_json)
+                )
+                proof_line_regions = hydrate_line_regions_from_canonical_payload(
+                    _hydrate_canonical_list(row.proof_line_regions_json)
+                )
+                statement_location = _hydrate_statement_location(
+                    row.statement_location_json,
+                    statement_index=row.statement_index,
+                    field_name="statement_location",
+                )
+                proof_location = _hydrate_statement_location(
+                    row.proof_location_json,
+                    statement_index=row.statement_index,
+                    field_name="proof_location",
                 )
             except (AttributeError, KeyError, TypeError, ValueError) as exc:
                 raise StatementIndexStorageInvariantError(
@@ -408,6 +455,10 @@ class StatementIndexRepository:
                     proof_markdown_start_offset=row.proof_markdown_start_offset,
                     proof_markdown_end_offset=row.proof_markdown_end_offset,
                     proof_pdf_regions=proof_pdf_regions,
+                    line_regions=line_regions,
+                    proof_line_regions=proof_line_regions,
+                    statement_location=statement_location,
+                    proof_location=proof_location,
                 )
             )
         return output
@@ -577,19 +628,15 @@ def serialize_statement_index_record(
             statement.statement_text_origin,
         )
         body_repair = body_repair_from_payload(statement.body_repair_json)
-        statement_location = validate_statement_location_payload(
+        statement_location = _hydrate_statement_location(
             statement.statement_location_json,
             statement_index=statement.statement_index,
             field_name="statement_location",
-            canonical_offsets_present=(statement.markdown_start_offset is not None),
         )
-        proof_location = validate_statement_location_payload(
+        proof_location = _hydrate_statement_location(
             statement.proof_location_json,
             statement_index=statement.statement_index,
             field_name="proof_location",
-            canonical_offsets_present=(
-                statement.proof_markdown_start_offset is not None
-            ),
         )
     except (
         AttributeError,

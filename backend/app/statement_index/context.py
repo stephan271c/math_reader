@@ -8,13 +8,24 @@ from uuid import UUID
 
 from app.rag.retrieval_results import RetrievalResult
 from app.documents.regions import (
+    AppLineRegion,
+    AppPdfRegion,
+    CitationPreferredTarget,
+    page_indices_from_app_regions,
     preferred_citation_target,
 )
 from app.statement_index.contracts import StatementIndexContractError
+from app.statement_index.location_evidence import (
+    LocationEvidenceAtom,
+    LocationEvidenceSourceKind,
+    StatementLocationEvidence,
+)
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.schemas import (
+    CanonicalStatementSpan,
     StatementIndexRecord,
     StatementSearchRecord,
+    StatementSourceSpan,
     statement_page_indices,
     statement_source_span_lines,
     statement_source_span_offsets,
@@ -37,6 +48,82 @@ def statement_display_name(statement: StatementIndexRecord) -> str:
         statement.statement_type,
         statement.author_label,
         statement.system_number,
+    )
+
+
+def preferred_statement_citation_target(
+    statement: StatementIndexRecord,
+) -> CitationPreferredTarget | None:
+    """Choose one tight navigation target without enclosing separated atoms."""
+
+    for target in _part_citation_targets(
+        source_kind="statement",
+        source_span=statement.source_span,
+        evidence=statement.statement_location,
+        page_indices=statement_page_indices(statement.page_coverage),
+        line_regions=statement.line_regions,
+        pdf_regions=statement.pdf_regions,
+    ):
+        return target
+    for target in _part_citation_targets(
+        source_kind="proof",
+        source_span=statement.proof_source_span,
+        evidence=statement.proof_location,
+        page_indices=statement_page_indices(statement.proof_page_coverage),
+        line_regions=statement.proof_line_regions,
+        pdf_regions=statement.proof_pdf_regions,
+    ):
+        return target
+    return None
+
+
+def _part_citation_targets(
+    *,
+    source_kind: LocationEvidenceSourceKind,
+    source_span: StatementSourceSpan,
+    evidence: StatementLocationEvidence | None,
+    page_indices: list[int],
+    line_regions: Sequence[AppLineRegion],
+    pdf_regions: Sequence[AppPdfRegion],
+) -> list[CitationPreferredTarget]:
+    """Return viable targets from canonical rows and atom-local geometry."""
+
+    targets: list[CitationPreferredTarget] = []
+    row_target = preferred_citation_target(
+        page_indices=page_indices,
+        line_regions=line_regions,
+        pdf_regions=pdf_regions,
+    )
+    if isinstance(source_span, CanonicalStatementSpan) and row_target is not None:
+        targets.append(row_target)
+
+    if evidence is None:
+        return targets
+
+    atoms = tuple(
+        atom
+        for atom in evidence.atoms
+        if atom.source_kind == source_kind and atom.best_effort_eligible
+    )
+    ordered_atoms = sorted(atoms, key=lambda atom: 0 if atom.canonical else 1)
+    for atom in ordered_atoms:
+        target = _atom_citation_target(atom)
+        if target is not None and target not in targets:
+            targets.append(target)
+
+    return targets
+
+
+def _atom_citation_target(
+    atom: LocationEvidenceAtom,
+) -> CitationPreferredTarget | None:
+    return preferred_citation_target(
+        page_indices=page_indices_from_app_regions(
+            atom.line_regions,
+            atom.pdf_regions,
+        ),
+        line_regions=atom.line_regions,
+        pdf_regions=atom.pdf_regions,
     )
 
 
@@ -227,9 +314,5 @@ def statement_search_source_artifact(
         "title": record.document_title,
         "statementIndex": statement.statement_index,
         "name": statement_display_name(statement),
-        "target": preferred_citation_target(
-            page_indices=statement_page_indices(statement.page_coverage),
-            line_regions=statement.line_regions,
-            pdf_regions=statement.pdf_regions,
-        ),
+        "target": preferred_statement_citation_target(statement),
     }

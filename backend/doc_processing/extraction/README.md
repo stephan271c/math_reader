@@ -83,7 +83,33 @@ which loads current OCR/layout and optional TeX data, implements
 - Part-scoped statement or proof text cannot relocate into another chunk.
   Canonical offsets require validated location evidence; bounded best-effort
   evidence remains explicitly noncanonical and is subject to highlight safety.
-- Provider rows are source ordered. A raw or light-exact candidate that cannot
+- Provider statement assignment is monotonic only within each row's originating
+  `ExtractionPart` and prepared source scope. The ordering state resets for the
+  next originating part; document-wide evidence may diagnose a mismatch but
+  cannot relocate a row across that boundary.
+- One accepted alignment may retain multiple independently safe supported islands
+  as tight, ordered location atoms. Island admission and geometry resolution are
+  local: unsafe islands degrade without erasing safe siblings, and separated atoms
+  never establish a canonical or highlight envelope across unsupported Markdown.
+- Proof ownership and final geometry are independent of statement highlight
+  eligibility. A uniquely owned local proof may therefore retain its own offsets,
+  evidence, and PDF/line geometry when its provider statement is entirely
+  unlocated or its statement geometry later fails a statement-only safety check.
+  The row still displays the extracted statement body; the proof is only its
+  fallback marker.
+- Proof rows use the shared typed candidate tiers but a distinct, nonmonotonic
+  part-local joint assignment. A located owner searches from at most 20,000
+  characters before its anchor through the end of its originating part; an
+  unlocated owner may use the whole part. Evidence strength and an explicit
+  local proof heading can resolve contention, while neighboring statement
+  boundaries and provider row order do not bound or globally assign proofs.
+- Reconciliation preserves the proof candidate's real boundary method. Complete
+  validated exact and accepted two-sided matches may carry canonical proof and
+  automatic reference authority. Fragments, ambiguous/contended candidates, and
+  truncated searches remain partial or unlocated and cannot acquire that
+  authority.
+- Provider rows are expected to be source ordered within an originating part. A
+  raw or light-exact candidate that cannot
   be admitted monotonically remains terminal audit evidence and vetoes weaker
   token, structural, fuzzy, or semi-global substitutes. Hard-anchor admission is
   stricter than candidate presence; an order-incompatible row degrades locally

@@ -4,8 +4,8 @@ from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
 )
 from doc_processing.extraction.statement_offsets import (
-    enumerate_prepared_statement_recovery_span_matches,
-    find_prepared_statement_recovery_span_match,
+    enumerate_exact_fragment_span_matches,
+    enumerate_statement_recovery_candidates,
 )
 
 
@@ -18,209 +18,225 @@ class StatementOffsetsTests(unittest.TestCase):
         )
         return context, scope, context.prepare_query(text)
 
-    def _find(self, markdown: str, text: str, *, start_at: int = 0):
-        context, scope, query = self._prepared(markdown, text)
-        return find_prepared_statement_recovery_span_match(
-            scope, query, context=context, start_at=start_at
+    def test_typed_candidates_preserve_exact_profiles_and_bounds(self) -> None:
+        cases = (
+            ("Theorem alpha.", "Theorem alpha.", "light_exact", "direct"),
+            (
+                "Theorem\n alpha.",
+                "Theorem alpha.",
+                "light_exact",
+                "compact_whitespace",
+            ),
+            (
+                "Proposition. x ∈ A implies x² is bounded.",
+                r"Proposition. x \in A implies x^2 is bounded.",
+                "token_exact",
+                "normalized_full",
+            ),
         )
+        for markdown, statement, tier, strategy in cases:
+            with self.subTest(tier=tier, strategy=strategy):
+                _context, scope, query = self._prepared(markdown, statement)
+                result = enumerate_statement_recovery_candidates(
+                    scope,
+                    query,
+                    start_at=0,
+                    end_at=len(markdown),
+                    tiers=frozenset({"light_exact", "token_exact"}),
+                )
+                candidate = next(
+                    item for item in result.candidates if item.tier == tier
+                )
+                self.assertEqual(candidate.strategy, strategy)
+                self.assertEqual(candidate.span[0], 0)
+                self.assertLessEqual(candidate.span[1], len(markdown))
 
-    def _enumerate(
-        self,
-        markdown: str,
-        text: str,
-        *,
-        start_at: int = 0,
-        end_at: int | None = None,
-    ):
-        context, scope, query = self._prepared(markdown, text)
-        return enumerate_prepared_statement_recovery_span_matches(
+    def test_exact_fragments_are_symmetric_and_tight(self) -> None:
+        statement = " ".join(f"token{index}" for index in range(20))
+        fragment_ranges = {
+            "prefix": range(0, 8),
+            "suffix": range(12, 20),
+            "internal": range(6, 14),
+        }
+
+        for shape, token_range in fragment_ranges.items():
+            with self.subTest(shape=shape):
+                markdown = " ".join(f"token{index}" for index in token_range)
+                _context, scope, query = self._prepared(markdown, statement)
+
+                [match] = enumerate_exact_fragment_span_matches(scope, query)
+
+                self.assertEqual(match.span, (0, len(markdown)))
+                self.assertEqual(match.fragment_shape, shape)
+                self.assertEqual(match.supported_token_count, 8)
+                self.assertEqual(match.candidate_precision, 1.0)
+
+    def test_fuzzy_internal_fragment_trims_to_supported_raw_tokens(self) -> None:
+        statement = " ".join(f"token{index}" for index in range(20))
+        markdown = " ".join(
+            [
+                *(f"token{index}" for index in range(5, 10)),
+                "ocrnoise",
+                *(f"token{index}" for index in range(10, 16)),
+            ]
+        )
+        scoped_markdown = f"unrelated {markdown} trailing"
+        _context, scope, query = self._prepared(scoped_markdown, statement)
+
+        result = enumerate_statement_recovery_candidates(
             scope,
             query,
-            context=context,
-            start_at=start_at,
-            end_at=end_at,
+            tiers=frozenset({"fuzzy_fragment"}),
         )
+        [match] = result.candidates
 
-    def test_recovery_match_preserves_raw_span_through_whitespace_variation(
+        start = scoped_markdown.index("token5")
+        end = scoped_markdown.index(" trailing")
+        self.assertEqual(match.span, (start, end))
+        self.assertEqual(match.fragment_shape, "internal")
+        self.assertEqual(match.supported_token_count, 11)
+        assert match.candidate_precision is not None
+        self.assertGreaterEqual(match.candidate_precision, 0.85)
+
+    def test_all_tier_candidates_include_complete_two_sided_and_semi_global(
         self,
     ) -> None:
-        markdown = "Header\n\nIf f is smooth,\nthen f vanishes at 0.\n\nFooter"
-        statement = "If f is smooth, then"
-        match = self._find(markdown, statement)
-
-        assert match is not None
-        span = match.span
-        self.assertEqual(span, (8, 28))
-        self.assertEqual(markdown[span[0] : span[0] + 2], "If")
-        self.assertEqual(markdown[span[0] : span[1]], "If f is smooth,\nthen")
-
-    def test_recovery_match_preserves_case_insensitive_raw_span(self) -> None:
-        markdown = "Header\n\nIF F IS SMOOTH, THEN f vanishes at 0.\n\nFooter"
-        statement = "If f is smooth, then"
-        match = self._find(markdown, statement)
-
-        assert match is not None
-        span = match.span
-        self.assertEqual(markdown[span[0] : span[0] + 2], "IF")
-
-    def test_recovery_match_returns_none_for_blank_text(self) -> None:
-        self.assertIsNone(self._find("content", "   "))
-
-    def test_recovery_match_honors_start_at(self) -> None:
-        markdown = "Header\n\nRepeat statement.\n\nMiddle\n\nRepeat statement.\n"
-        statement = "Repeat statement."
-        first = self._find(markdown, statement)
-        assert first is not None
-
-        second = self._find(
-            markdown,
-            statement,
-            start_at=first.span[0] + 1,
+        statement_tokens = tuple(f"token{index}" for index in range(20))
+        markdown_tokens = (
+            *statement_tokens[:8],
+            "smallocrinsertion",
+            *statement_tokens[8:],
         )
-        assert second is not None
-        self.assertGreater(second.span[0], first.span[0])
+        markdown = " ".join(markdown_tokens)
+        _context, scope, query = self._prepared(markdown, " ".join(statement_tokens))
 
-    def test_recovery_match_prefers_raw_exact_over_earlier_case_match(self) -> None:
-        markdown = "THEOREM alpha.\nTheorem alpha."
+        result = enumerate_statement_recovery_candidates(scope, query)
 
-        match = self._find(markdown, "Theorem alpha.")
-
-        assert match is not None
-        self.assertEqual(match.strategy, "direct")
-        self.assertEqual(match.span, (15, len(markdown)))
-
-    def test_find_statement_recovery_span_match_marks_direct_match_as_not_prefix(
-        self,
-    ) -> None:
-        match = self._find("Header\nExact statement.\nFooter", "Exact statement.")
-
-        self.assertIsNotNone(match)
-        assert match is not None
-        self.assertEqual(match.span, (7, 23))
-        self.assertEqual(match.strategy, "direct")
-        self.assertFalse(match.is_prefix_fallback)
-
-    def test_find_statement_recovery_span_match_marks_compact_match_as_not_prefix(
-        self,
-    ) -> None:
-        match = self._find(
-            "Header\nIf f is smooth,\nthen f vanishes.\nFooter",
-            "If f is smooth, then f vanishes.",
+        tiers = {candidate.tier for candidate in result.candidates}
+        self.assertIn("two_sided", tiers)
+        self.assertIn("semi_global", tiers)
+        semi_global = next(
+            candidate
+            for candidate in result.candidates
+            if candidate.tier == "semi_global"
         )
+        self.assertEqual(semi_global.span, (0, len(markdown)))
+        self.assertEqual(semi_global.method, "aligned_two_sided")
+        self.assertEqual(semi_global.token_evidence.edits.insertions, 1)
+        self.assertFalse(semi_global.is_fragment)
 
-        self.assertIsNotNone(match)
-        assert match is not None
-        self.assertEqual(match.strategy, "compact_whitespace")
-        self.assertFalse(match.is_prefix_fallback)
-
-    def test_find_statement_recovery_span_match_marks_word_prefix_fallback(
+    def test_all_tier_candidates_retain_exact_and_fuzzy_fragment_facts(
         self,
     ) -> None:
-        statement_words = [f"word{idx}" for idx in range(1, 31)]
-        markdown_words = [
-            *statement_words[:24],
-            "different25",
-            *statement_words[25:],
+        statement = " ".join(f"token{index}" for index in range(20))
+        markdown = " ".join(
+            [
+                "unrelated",
+                *(f"token{index}" for index in range(5, 10)),
+                "ocrnoise",
+                *(f"token{index}" for index in range(10, 16)),
+                "trailing",
+            ]
+        )
+        _context, scope, query = self._prepared(markdown, statement)
+
+        result = enumerate_statement_recovery_candidates(scope, query)
+
+        exact = [
+            candidate
+            for candidate in result.candidates
+            if candidate.tier == "exact_fragment"
         ]
-
-        match = self._find(" ".join(markdown_words), " ".join(statement_words))
-
-        self.assertIsNotNone(match)
-        assert match is not None
-        self.assertEqual(match.strategy, "word_prefix_24")
-        self.assertTrue(match.is_prefix_fallback)
-
-    def test_find_statement_recovery_span_match_marks_character_prefix_fallback(
-        self,
-    ) -> None:
-        statement = f"{'a' * 70} suffix"
-        markdown = f"{'a' * 60} different"
-
-        match = self._find(markdown, statement)
-
-        self.assertIsNone(match)
-
-    def test_recovery_enumerator_matches_inside_bounds(
-        self,
-    ) -> None:
-        markdown = "Before. Target statement. After."
-
-        matches = self._enumerate(
-            markdown,
-            "Target statement.",
-            start_at=markdown.index("Target"),
-            end_at=markdown.index(" After"),
-        )
-
-        self.assertEqual(matches[0].span, (8, 25))
-
-    def test_recovery_enumerator_ignores_match_before_start(
-        self,
-    ) -> None:
-        markdown = "Repeat statement. Middle. Repeat statement."
-        second_start = markdown.rindex("Repeat")
-
-        matches = self._enumerate(
-            markdown,
-            "Repeat statement.",
-            start_at=second_start,
-            end_at=len(markdown),
-        )
-
-        self.assertEqual(matches[0].span, (second_start, len(markdown)))
-
-    def test_recovery_enumerator_ignores_match_after_end(
-        self,
-    ) -> None:
-        markdown = "Before. Target statement."
-
-        matches = self._enumerate(
-            markdown,
-            "Target statement.",
-            start_at=0,
-            end_at=markdown.index("Target"),
-        )
-
-        self.assertEqual(matches, ())
-
-    def test_recovery_enumerator_marks_prefix_at_window_edge(
-        self,
-    ) -> None:
-        statement_words = [f"word{idx}" for idx in range(1, 31)]
-        markdown = " ".join(statement_words[:24])
-
-        matches = self._enumerate(
-            markdown,
-            " ".join(statement_words),
-            start_at=0,
-            end_at=len(markdown),
-        )
-
-        self.assertTrue(matches[0].is_prefix_fallback)
-        self.assertEqual(matches[0].span[1], len(markdown.rstrip()))
-
-    def test_recovery_enumerator_marks_prefix_before_window_edge(
-        self,
-    ) -> None:
-        statement_words = [f"word{idx}" for idx in range(1, 31)]
-        markdown_words = [
-            *statement_words[:24],
-            "different25",
-            *statement_words[25:],
+        fuzzy = [
+            candidate
+            for candidate in result.candidates
+            if candidate.tier == "fuzzy_fragment"
         ]
-        markdown = " ".join(markdown_words)
-
-        matches = self._enumerate(
-            markdown,
-            " ".join(statement_words),
-            start_at=0,
-            end_at=len(markdown),
+        self.assertTrue(exact)
+        self.assertTrue(fuzzy)
+        self.assertTrue(all(candidate.is_fragment for candidate in (*exact, *fuzzy)))
+        self.assertTrue(
+            all(candidate.candidate_precision is not None for candidate in fuzzy)
         )
 
-        expected_end = len(" ".join(statement_words[:24]))
-        self.assertTrue(matches[0].is_prefix_fallback)
-        self.assertEqual(matches[0].span, (0, expected_end))
-        self.assertLess(matches[0].span[1], len(markdown.rstrip()))
+    def test_approximate_candidate_retains_ordered_sibling_islands(self) -> None:
+        statement_tokens = tuple(f"token{index}" for index in range(20))
+        markdown_tokens = (
+            *statement_tokens[:8],
+            "noise0",
+            "noise1",
+            "noise2",
+            "noise3",
+            *statement_tokens[12:],
+        )
+        markdown = " ".join(markdown_tokens)
+        _context, scope, query = self._prepared(markdown, " ".join(statement_tokens))
+
+        result = enumerate_statement_recovery_candidates(scope, query)
+        candidate = next(
+            item for item in result.candidates if item.tier == "semi_global"
+        )
+
+        assert candidate.alignment_group is not None
+        islands = candidate.alignment_group.supported_islands
+        self.assertEqual([island.source_order for island in islands], [0, 1])
+        self.assertEqual(islands[0].query_token_span, (0, 8))
+        self.assertEqual(islands[1].query_token_span, (12, 20))
+        self.assertLess(islands[0].span[1], islands[1].span[0])
+        self.assertEqual(
+            candidate.alignment_group_id,
+            candidate.alignment_group.source_token_span,
+        )
+
+    def test_truncation_is_scoped_to_approximate_tiers(self) -> None:
+        statement = "alpha beta gamma delta epsilon zeta eta theta iota"
+        markdown = f"{statement} separator {statement} separator {statement}"
+        _context, scope, query = self._prepared(markdown, statement)
+
+        result = enumerate_statement_recovery_candidates(
+            scope,
+            query,
+            max_approximate_candidates=1,
+        )
+
+        self.assertEqual(
+            result.truncated_tiers,
+            frozenset({"semi_global", "fuzzy_fragment"}),
+        )
+        exact = [
+            candidate
+            for candidate in result.candidates
+            if candidate.tier in {"light_exact", "token_exact"}
+        ]
+        approximate = [
+            candidate
+            for candidate in result.candidates
+            if candidate.tier in result.truncated_tiers
+        ]
+        self.assertTrue(exact)
+        self.assertTrue(approximate)
+        self.assertTrue(all(not candidate.tier_truncated for candidate in exact))
+        self.assertTrue(all(candidate.tier_truncated for candidate in approximate))
+
+    def test_selected_exact_tiers_do_not_run_or_inherit_approximate_work(
+        self,
+    ) -> None:
+        statement = "alpha beta gamma delta epsilon zeta eta theta iota"
+        markdown = f"{statement} separator {statement} separator {statement}"
+        _context, scope, query = self._prepared(markdown, statement)
+
+        result = enumerate_statement_recovery_candidates(
+            scope,
+            query,
+            max_approximate_candidates=1,
+            tiers=frozenset({"light_exact", "token_exact"}),
+        )
+
+        self.assertEqual(
+            {candidate.tier for candidate in result.candidates},
+            {"light_exact"},
+        )
+        self.assertFalse(result.candidate_truncated)
 
 
 if __name__ == "__main__":

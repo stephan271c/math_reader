@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
 
@@ -284,6 +284,10 @@ class RAGStatementSourceRecord:
     proof_markdown_end_offset: int | None
     proof_pdf_regions: list[AppPdfRegion]
     statement_text_origin: str = "llm"
+    line_regions: list[AppLineRegion] = field(default_factory=list)
+    proof_line_regions: list[AppLineRegion] = field(default_factory=list)
+    statement_location: StatementLocationEvidence | None = None
+    proof_location: StatementLocationEvidence | None = None
 
 
 @dataclass(slots=True, frozen=True)

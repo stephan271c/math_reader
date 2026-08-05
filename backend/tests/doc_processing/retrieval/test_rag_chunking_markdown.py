@@ -258,7 +258,7 @@ class TestRagMarkdownChunking(unittest.TestCase):
         self.assertEqual(statement_chunk["markdown_start_line"], 3)
         self.assertEqual(statement_chunk["markdown_end_line"], 4)
 
-    def test_build_rag_chunks_emits_lines_for_aligned_statement_proof_atomic_unit(
+    def test_build_rag_chunks_emits_lines_for_separate_statement_and_proof_atoms(
         self,
     ) -> None:
         statement = "Theorem 2.1. First line.\nSecond line."
@@ -286,13 +286,17 @@ class TestRagMarkdownChunking(unittest.TestCase):
             min_chunk_chars=0,
         )
 
-        atomic_chunk = next(
-            chunk for chunk in chunks if 22 in chunk["statement_indices"]
-        )
-        self.assertEqual(atomic_chunk["markdown_start_offset"], statement_start)
-        self.assertEqual(atomic_chunk["markdown_end_offset"], proof_end)
-        self.assertEqual(atomic_chunk["markdown_start_line"], 3)
-        self.assertEqual(atomic_chunk["markdown_end_line"], 6)
+        owner_chunks = [chunk for chunk in chunks if 22 in chunk["statement_indices"]]
+        self.assertEqual(len(owner_chunks), 2)
+        statement_chunk, proof_chunk = owner_chunks
+        self.assertEqual(statement_chunk["markdown_start_offset"], statement_start)
+        self.assertEqual(statement_chunk["markdown_end_offset"], statement_end)
+        self.assertEqual(statement_chunk["markdown_start_line"], 3)
+        self.assertEqual(statement_chunk["markdown_end_line"], 4)
+        self.assertEqual(proof_chunk["markdown_start_offset"], proof_start)
+        self.assertGreaterEqual(proof_chunk["markdown_end_offset"], proof_end)
+        self.assertEqual(proof_chunk["markdown_start_line"], 5)
+        self.assertEqual(proof_chunk["markdown_end_line"], 6)
 
     def test_statement_record_order_does_not_change_rag_output(self) -> None:
         statements = [

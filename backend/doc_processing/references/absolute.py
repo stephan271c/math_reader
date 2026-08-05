@@ -35,7 +35,7 @@ from .resolution_diagnostics import ABSOLUTE_RESOLUTION_DIAGNOSTIC_VERSION
 from .stats import ResolutionStats
 
 Direction = Literal["preceding", "following"]
-LocalityBasis = Literal["offset", "line", "index"]
+LocalityBasis = Literal["index"]
 
 _PRECEDING_CUE = re.compile(
     r"\b(?:previous|previously|preceding|above|earlier|prior|former)\b",
@@ -110,12 +110,6 @@ def _resolution_state_from_indices(
     )
 
 
-def _strict_int_or_none(value: object) -> int | None:
-    if isinstance(value, bool):
-        return None
-    return value if isinstance(value, int) else None
-
-
 def _statement_label(
     statement: InternalReferenceResolverStatementPayload,
     namespace: StatementRegistryNamespace,
@@ -138,54 +132,6 @@ def _typed_label_suffix_match(
     return parse_typed_label_suffix(raw_label) == (parsed_type, parsed_label)
 
 
-def _locations_overlap(
-    first: InternalReferenceResolverStatementPayload,
-    second: InternalReferenceResolverStatementPayload,
-) -> bool:
-    first_start = _strict_int_or_none(first.get("markdown_start_offset"))
-    first_end = _strict_int_or_none(first.get("markdown_end_offset"))
-    second_start = _strict_int_or_none(second.get("markdown_start_offset"))
-    second_end = _strict_int_or_none(second.get("markdown_end_offset"))
-    if None not in (first_start, first_end, second_start, second_end):
-        assert first_start is not None
-        assert first_end is not None
-        assert second_start is not None
-        assert second_end is not None
-        return first_start < second_end and second_start < first_end
-
-    first_start_line = _strict_int_or_none(first.get("markdown_start_line"))
-    first_end_line = _strict_int_or_none(first.get("markdown_end_line"))
-    second_start_line = _strict_int_or_none(second.get("markdown_start_line"))
-    second_end_line = _strict_int_or_none(second.get("markdown_end_line"))
-    if None in (
-        first_start_line,
-        first_end_line,
-        second_start_line,
-        second_end_line,
-    ):
-        return False
-    assert first_start_line is not None
-    assert first_end_line is not None
-    assert second_start_line is not None
-    assert second_end_line is not None
-    return first_start_line <= second_end_line and second_start_line <= first_end_line
-
-
-def _same_trustworthy_span(
-    first: InternalReferenceResolverStatementPayload,
-    second: InternalReferenceResolverStatementPayload,
-) -> bool:
-    first_span = (
-        _strict_int_or_none(first.get("markdown_start_offset")),
-        _strict_int_or_none(first.get("markdown_end_offset")),
-    )
-    second_span = (
-        _strict_int_or_none(second.get("markdown_start_offset")),
-        _strict_int_or_none(second.get("markdown_end_offset")),
-    )
-    return None not in first_span and first_span == second_span
-
-
 def _same_semantic_occurrence(
     first_index: int,
     second_index: int,
@@ -198,22 +144,11 @@ def _same_semantic_occurrence(
         return cached
 
     context.absolute_reference_work_counts.semantic_pair_evaluations += 1
-    first = context.statement_by_index[first_index]
-    second = context.statement_by_index[second_index]
-    if _same_trustworthy_span(first, second):
-        equivalent = True
-    elif bool(
-        (first_content := context.statement_norms.get(first_index, ""))
-        and first_content == context.statement_norms.get(second_index, "")
-        and _locations_overlap(first, second)
-    ):
-        equivalent = True
-    else:
-        equivalent = _same_proven_statement_proof_identity(
-            first_index,
-            second_index,
-            context,
-        )
+    equivalent = _same_proven_statement_proof_identity(
+        first_index,
+        second_index,
+        context,
+    )
     context.semantic_occurrence_cache[cache_key] = equivalent
     return equivalent
 
@@ -337,53 +272,6 @@ def _collapse_semantic_candidates(
     return clusters
 
 
-def _unique_text_position(haystack: object, needle: object) -> int | None:
-    if not isinstance(haystack, str) or not isinstance(needle, str) or not needle:
-        return None
-    folded_haystack = haystack.casefold()
-    folded_needle = needle.casefold()
-    first = folded_haystack.find(folded_needle)
-    if first < 0 or folded_haystack.find(folded_needle, first + 1) >= 0:
-        return None
-    return first
-
-
-def _mention_coordinate(
-    reference: dict[str, Any],
-    source_statement: InternalReferenceResolverStatementPayload,
-    *,
-    basis: Literal["offset", "line"],
-) -> tuple[int | None, str]:
-    raw = reference.get("raw")
-    for text_field, start_field, origin in (
-        (
-            "statement",
-            f"markdown_start_{'offset' if basis == 'offset' else 'line'}",
-            "derived_statement_mention",
-        ),
-        (
-            "proof",
-            f"proof_markdown_start_{'offset' if basis == 'offset' else 'line'}",
-            "derived_proof_mention",
-        ),
-    ):
-        relative_position = _unique_text_position(source_statement.get(text_field), raw)
-        base = _strict_int_or_none(source_statement.get(start_field))
-        if relative_position is None or base is None:
-            continue
-        if basis == "offset":
-            return base + relative_position, origin
-        source_text = source_statement.get(text_field)
-        assert isinstance(source_text, str)
-        return base + source_text[:relative_position].count("\n"), origin
-
-    fallback_field = (
-        "markdown_start_offset" if basis == "offset" else "markdown_start_line"
-    )
-    fallback = _strict_int_or_none(source_statement.get(fallback_field))
-    return fallback, "statement_start"
-
-
 def _common_locality(
     *,
     reference: dict[str, Any],
@@ -391,34 +279,7 @@ def _common_locality(
     clusters: tuple[_CandidateCluster, ...],
     statement_by_index: dict[int, InternalReferenceResolverStatementPayload],
 ) -> CandidateLocality:
-    source_offset, offset_origin = _mention_coordinate(
-        reference, source_statement, basis="offset"
-    )
-    candidate_offsets = [
-        _strict_int_or_none(
-            statement_by_index[cluster.representative_index].get(
-                "markdown_start_offset"
-            )
-        )
-        for cluster in clusters
-    ]
-    if source_offset is not None and all(
-        value is not None for value in candidate_offsets
-    ):
-        return CandidateLocality("offset", source_offset, offset_origin)
-
-    source_line, line_origin = _mention_coordinate(
-        reference, source_statement, basis="line"
-    )
-    candidate_lines = [
-        _strict_int_or_none(
-            statement_by_index[cluster.representative_index].get("markdown_start_line")
-        )
-        for cluster in clusters
-    ]
-    if source_line is not None and all(value is not None for value in candidate_lines):
-        return CandidateLocality("line", source_line, line_origin)
-
+    del reference, clusters, statement_by_index
     return CandidateLocality("index", source_statement["index"], "statement_index")
 
 
@@ -426,15 +287,11 @@ def _candidate_coordinate(
     statement: InternalReferenceResolverStatementPayload,
     basis: LocalityBasis,
 ) -> int:
-    if basis == "offset":
-        coordinate = _strict_int_or_none(statement.get("markdown_start_offset"))
-    elif basis == "line":
-        coordinate = _strict_int_or_none(statement.get("markdown_start_line"))
-    else:
-        coordinate = statement["index"]
-    if coordinate is None:
-        raise ValueError(f"candidate is missing selected locality basis {basis!r}")
-    return coordinate
+    if basis != "index":
+        raise ValueError(
+            f"statement reference locality must use indices, got {basis!r}"
+        )
+    return statement["index"]
 
 
 def _direction_cue(raw: object) -> Direction | None:

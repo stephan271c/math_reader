@@ -43,6 +43,7 @@ def test_statement_location_review_row_and_metrics_are_deterministic() -> None:
         row.as_dict(), sort_keys=True, separators=(",", ":")
     )
     assert row.as_dict()["consumer_eligibility"] == {
+        "atomic_chunk_protection": True,
         "best_effort_highlight": True,
         "canonical_offsets": True,
     }

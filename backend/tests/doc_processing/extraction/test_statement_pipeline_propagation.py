@@ -13,7 +13,6 @@ from doc_processing.extraction.statement_pipeline import (
     run_statement_pipeline,
     run_statement_pipeline_async,
 )
-from doc_processing.extraction.statement_spans import LocatedSpan
 from doc_processing.reconciliation import ReconciliationPolicy
 from doc_processing.tex_source.contracts import AuxCompilationResult
 from doc_processing.tex_source.extraction import extract_tex_directory
@@ -127,8 +126,7 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
     statements = payload["resolved_statements"]["statements"]
     lemma_one, theorem, duplicate_lemma_one, lemma_three = statements
 
-    assert lemma_one["used_by"] == []
-    assert duplicate_lemma_one["used_by"] == [
+    assert lemma_one["used_by"] == [
         {
             "statement_index": 1,
             "references": [
@@ -136,11 +134,12 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
                     "raw": "Lemma 1",
                     "kind": "absolute",
                     "resolved_type": "Lemma",
-                    "resolution_method": "duplicate_nearest_offset",
+                    "resolution_method": "duplicate_direction_tiebreak",
                 }
             ],
         }
     ]
+    assert duplicate_lemma_one["used_by"] == []
     assert theorem["used_by"] == []
     assert lemma_three["used_by"] == [
         {
@@ -161,7 +160,9 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
         "Lemma 99",
         "Injected out-of-range",
     ]
-    assert theorem["references"][0]["resolution_method"] == "duplicate_nearest_offset"
+    assert theorem["references"][0]["resolution_method"] == (
+        "duplicate_direction_tiebreak"
+    )
     assert theorem["references"][1]["resolved_index"] == 3
     assert theorem["references"][2]["resolution_method"] == "not_found"
 
@@ -255,6 +256,58 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
         assert "source_chunk" not in statement
         assert "source_offsets" not in statement
         assert "proof_source_offsets" not in statement
+
+
+async def test_statement_pipeline_keeps_reference_when_both_rows_are_unlocated() -> (
+    None
+):
+    markdown = "Unrelated OCR content without either extracted statement."
+    target = _statement_payload(
+        statement="Lemma 4.2. The semantic target is absent from OCR.",
+        statement_type="Lemma",
+    )
+    target.update(author_label="4.2", system_number="4.2")
+    source = _statement_payload(
+        statement="Theorem 4.5. The semantic source is absent from OCR.",
+        statement_type="Theorem",
+    )
+    source.update(
+        author_label="4.5",
+        system_number="4.5",
+        references=[
+            {
+                "raw": "Lemma 4.2",
+                "kind": "absolute",
+                "citation": None,
+                "target": "4.2",
+            }
+        ],
+    )
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(1, markdown)]],
+        ),
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[target, source],
+            )
+        ],
+    )
+
+    published_target, published_source = result.to_payload()["resolved_statements"][
+        "statements"
+    ]
+    assert published_target["markdown_start_offset"] is None
+    assert published_source["markdown_start_offset"] is None
+    assert published_source["references"][0]["resolved_index"] == 0
+    assert published_target["used_by"][0]["statement_index"] == 1
 
 
 def test_run_statement_pipeline_sync_forwards_layout_context_for_regions() -> None:
@@ -356,7 +409,7 @@ async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -
     assert "reference_audit" not in resolved_theorem
 
 
-async def test_statement_pipeline_attaches_proof_offsets_from_same_part(
+async def test_statement_pipeline_abstains_from_repeated_proof_in_same_part(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     statement_text = "Theorem 1. Every compact group is bounded."
@@ -370,18 +423,18 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part(
             _ocr_block(2, proof_text, bbox_2d=[10, 40, 200, 60]),
         ]
     ]
-    proof_location_calls = 0
-    original_locate_proof = region_enrichment_module.locate_proof_span
+    location_batch_calls = 0
+    original_locate_rows = region_enrichment_module.locate_statement_rows_joint
 
-    def counting_locate_proof(**kwargs):  # type: ignore[no-untyped-def]
-        nonlocal proof_location_calls
-        proof_location_calls += 1
-        return original_locate_proof(**kwargs)
+    def counting_locate_rows(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal location_batch_calls
+        location_batch_calls += 1
+        return original_locate_rows(*args, **kwargs)
 
     monkeypatch.setattr(
         region_enrichment_module,
-        "locate_proof_span",
-        counting_locate_proof,
+        "locate_statement_rows_joint",
+        counting_locate_rows,
     )
     result = await run_statement_pipeline_async(
         document_id="doc",
@@ -405,15 +458,13 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part(
     payload = result.to_payload()
     statement = payload["resolved_statements"]["statements"][0]
     statement_start = markdown.index(statement_text)
-    proof_start = markdown.rindex(proof_text)
-
     assert statement["markdown_start_offset"] == statement_start
     assert statement["markdown_end_offset"] == statement_start + len(statement_text)
-    assert statement["proof_markdown_start_offset"] == proof_start
-    assert statement["proof_markdown_end_offset"] == proof_start + len(proof_text)
+    assert statement["proof_markdown_start_offset"] is None
+    assert statement["proof_markdown_end_offset"] is None
     assert statement["pdf_regions"]
-    assert statement["proof_pdf_regions"]
-    assert proof_location_calls == 0
+    assert statement["proof_pdf_regions"] == []
+    assert location_batch_calls == 1
     assert "source_chunk" not in statement
     assert "source_offsets" not in statement
     assert "proof_source_offsets" not in statement
@@ -541,13 +592,18 @@ async def test_synthetic_proof_fixture_reuses_canonical_offsets_for_regions(
     )
     markdown = fixture["markdown"]
 
-    def reject_proof_relocation(**_kwargs: object) -> LocatedSpan:
-        raise AssertionError("region enrichment relocated a canonical proof span")
+    location_batch_calls = 0
+    original_locate_rows = region_enrichment_module.locate_statement_rows_joint
+
+    def counting_locate_rows(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal location_batch_calls
+        location_batch_calls += 1
+        return original_locate_rows(*args, **kwargs)
 
     monkeypatch.setattr(
         region_enrichment_module,
-        "locate_proof_span",
-        reject_proof_relocation,
+        "locate_statement_rows_joint",
+        counting_locate_rows,
     )
 
     result = await run_statement_pipeline_async(
@@ -581,3 +637,4 @@ async def test_synthetic_proof_fixture_reuses_canonical_offsets_for_regions(
     assert statements[0]["proof_markdown_start_offset"] == fixture["proof_span"][0]
     assert statements[0]["proof_markdown_end_offset"] == fixture["proof_span"][1]
     assert statements[0]["proof_pdf_regions"]
+    assert location_batch_calls == 1

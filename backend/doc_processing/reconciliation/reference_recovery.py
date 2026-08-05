@@ -23,7 +23,6 @@ from doc_processing.matching.content import (
 )
 from doc_processing.text_spans import TextSpan, spans_overlap
 from doc_processing.tex_source.contracts import TexExtractionResult
-from doc_processing.tex_source.rendered_text import RenderedTexMatchingProjection
 
 from ._recovery_support import _monotone_statement_bounds, _template_source
 from ._state import (
@@ -78,7 +77,7 @@ def _reference_backed_target_support(
     tex_rows: Sequence[_TexRow],
     *,
     represented_tex_indices: set[int],
-    accepted_proof_owners: Mapping[str, int],
+    resolved_proof_owners: Mapping[str, int],
 ) -> dict[int, _ReferenceSupport]:
     """Collect exact TeX reference edges whose source is already represented."""
 
@@ -94,7 +93,7 @@ def _reference_backed_target_support(
         if mention.owner_kind == "statement":
             source_index = statement_index_by_id[mention.owner_id]
         elif mention.owner_kind == "proof":
-            source_index = accepted_proof_owners.get(mention.owner_id)
+            source_index = resolved_proof_owners.get(mention.owner_id)
         else:
             raise RuntimeError(
                 f"canonical TeX mention {mention.mention_id!r} has unknown owner kind"
@@ -129,67 +128,27 @@ def _reference_backed_target_support(
     }
 
 
-def _accepted_reference_proof_owners(
+def _resolved_reference_proof_owners(
     *,
     tex_result: TexExtractionResult,
-    tex_rows: Sequence[_TexRow],
-    llm_rows: Sequence[_LlmRow],
     proof_locations: Mapping[str, ProofLocationEvidence],
-    policy: ReconciliationPolicy,
-    matching_projection: RenderedTexMatchingProjection,
 ) -> dict[str, int]:
-    """Identify proof owners that already meet attachment or completeness gates."""
+    """Project final proof ownership without consulting OCR location evidence."""
 
-    statement_spans = SpanIndex.build(
-        [(row.span, row.position) for row in llm_rows if row.span is not None]
-        + [
-            (row.recovery_span, len(llm_rows) + row.position)
-            for row in tex_rows
-            if row.recovery_span is not None
-        ]
-    )
-    accepted: dict[str, int] = {}
-    occupied_owners: set[int] = set()
+    resolved: dict[str, int] = {}
     for proof in sorted(
         tex_result.proof_candidates, key=lambda item: item.source_order
     ):
         evidence = proof_locations[proof.proof_id]
         owner_index = evidence.owner_tex_index
-        if owner_index is None or owner_index in occupied_owners:
+        if evidence.ownership.status != "resolved":
             continue
-        owner = tex_rows[owner_index]
-        llm_index = owner.decision.llm_index
-        existing_proof = (
-            llm_rows[llm_index].payload.proof if llm_index is not None else None
-        )
-        proof_content = PreparedStatementContent.from_text(
-            matching_projection.proof_text(proof)
-        )
-        if existing_proof and existing_proof.strip():
-            if policy.proof_gate.accepts(
-                score_content(
-                    proof_content,
-                    PreparedStatementContent.from_text(existing_proof),
-                )
-            ):
-                accepted[proof.proof_id] = owner_index
-                occupied_owners.add(owner_index)
-            continue
-        location = evidence.location
-        owner_span = (
-            owner.canonical_location.span
-            if owner.canonical_location is not None
-            else owner.recovery_span
-        )
-        if location is None or location.accepted is None or owner_span is None:
-            continue
-        candidate = location.accepted.candidate
-        proof_span = TextSpan(candidate.start, candidate.end)
-        if statement_spans.overlaps(proof_span):
-            continue
-        accepted[proof.proof_id] = owner_index
-        occupied_owners.add(owner_index)
-    return accepted
+        if owner_index is None:
+            raise RuntimeError(
+                f"resolved proof {proof.proof_id!r} is missing its TeX owner index"
+            )
+        resolved[proof.proof_id] = owner_index
+    return resolved
 
 
 def _labels_are_compatible(tex: _TexRow, llm: _LlmRow) -> bool:
@@ -466,7 +425,6 @@ def plan_reference_recoveries(
     proof_locations: Mapping[str, ProofLocationEvidence],
     policy: ReconciliationPolicy,
     location_index: OcrLocationIndex,
-    matching_projection: RenderedTexMatchingProjection,
 ) -> _ReferenceRecoveryPlan:
     """Plan reference aliases and admissions before body repair and union."""
 
@@ -474,13 +432,9 @@ def plan_reference_recoveries(
         return _ReferenceRecoveryPlan(())
     for row in tex_rows:
         _require_link_decision(row, phase="reference recovery planning")
-    accepted_proof_owners = _accepted_reference_proof_owners(
+    resolved_proof_owners = _resolved_reference_proof_owners(
         tex_result=tex_result,
-        tex_rows=tex_rows,
-        llm_rows=llm_rows,
         proof_locations=proof_locations,
-        policy=policy,
-        matching_projection=matching_projection,
     )
     represented_tex_indices = {
         row.position
@@ -492,7 +446,7 @@ def plan_reference_recoveries(
         tex_result,
         tex_rows,
         represented_tex_indices=represented_tex_indices,
-        accepted_proof_owners=accepted_proof_owners,
+        resolved_proof_owners=resolved_proof_owners,
     )
     pending: list[_PendingReferenceRecovery] = []
     claimed_aliases: set[int] = set()
@@ -700,7 +654,7 @@ def _apply_reference_type_corrections(
     statements: list[ReconciledStatementPayload],
     mapping: Mapping[int, int],
     pending: list[_PendingReferenceRecovery],
-    accepted_proof_owners: Mapping[str, int],
+    resolved_proof_owners: Mapping[str, int],
 ) -> None:
     """Correct a linked LLM type only under exact label and near-identity evidence."""
 
@@ -709,7 +663,7 @@ def _apply_reference_type_corrections(
         tex_result,
         tex_rows,
         represented_tex_indices=set(mapping),
-        accepted_proof_owners=accepted_proof_owners,
+        resolved_proof_owners=resolved_proof_owners,
     ).items():
         if target_index in decided_targets:
             continue
@@ -795,7 +749,7 @@ def finalize_reference_recoveries(
     statements: list[ReconciledStatementPayload],
     mapping: Mapping[int, int],
     plan: _ReferenceRecoveryPlan,
-    accepted_proof_owners: Mapping[str, int],
+    resolved_proof_owners: Mapping[str, int],
 ) -> tuple[ReferenceRecoveryDecision, ...]:
     """Apply final type repairs and publish the complete reference decisions."""
 
@@ -807,7 +761,7 @@ def finalize_reference_recoveries(
         statements=statements,
         mapping=mapping,
         pending=pending,
-        accepted_proof_owners=accepted_proof_owners,
+        resolved_proof_owners=resolved_proof_owners,
     )
     return _finalize_reference_recovery_decisions(
         pending=pending,

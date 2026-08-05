@@ -4,6 +4,7 @@ from uuid import UUID
 import pymupdf
 
 from app.documents.regions import AppLineRegion, AppPdfRegion
+from app.statement_index.location_evidence import StatementLocationEvidence
 from app.statement_index.schemas import (
     RAGStatementSourceRecord,
     StatementIndexRecord,
@@ -115,6 +116,8 @@ def make_statement_record(
     equations: list[str] | None = None,
     references: list[int] | None = None,
     used_by: list[int] | None = None,
+    statement_location: StatementLocationEvidence | None = None,
+    proof_location: StatementLocationEvidence | None = None,
 ) -> StatementIndexRecord:
     if (
         markdown_start_offset is not None
@@ -171,6 +174,8 @@ def make_statement_record(
         equations=list(equations or []),
         references=list(references or []),
         used_by=list(used_by or []),
+        statement_location=statement_location,
+        proof_location=proof_location,
     )
 
 
@@ -181,6 +186,14 @@ def make_rag_statement_source_record(
     statement_text_origin: str = "llm",
     markdown_start_offset: int | None = None,
     markdown_end_offset: int | None = None,
+    proof_markdown_start_offset: int | None = None,
+    proof_markdown_end_offset: int | None = None,
+    statement_location: StatementLocationEvidence | None = None,
+    proof_location: StatementLocationEvidence | None = None,
+    pdf_regions: list[AppPdfRegion] | None = None,
+    line_regions: list[AppLineRegion] | None = None,
+    proof_pdf_regions: list[AppPdfRegion] | None = None,
+    proof_line_regions: list[AppLineRegion] | None = None,
 ) -> RAGStatementSourceRecord:
     return RAGStatementSourceRecord(
         statement_index=statement_index,
@@ -190,11 +203,15 @@ def make_rag_statement_source_record(
         statement_text=statement_text,
         markdown_start_offset=markdown_start_offset,
         markdown_end_offset=markdown_end_offset,
-        pdf_regions=[],
-        proof_markdown_start_offset=None,
-        proof_markdown_end_offset=None,
-        proof_pdf_regions=[],
+        pdf_regions=list(pdf_regions or []),
+        proof_markdown_start_offset=proof_markdown_start_offset,
+        proof_markdown_end_offset=proof_markdown_end_offset,
+        proof_pdf_regions=list(proof_pdf_regions or []),
         statement_text_origin=statement_text_origin,
+        statement_location=statement_location,
+        proof_location=proof_location,
+        line_regions=list(line_regions or []),
+        proof_line_regions=list(proof_line_regions or []),
     )
 
 

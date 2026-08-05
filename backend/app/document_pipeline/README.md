@@ -49,10 +49,15 @@ resolution, runs `StatementExtractionService`, and admits the prepared RAG
 handoff. RAG work claims the matching durable run token and task identity before
 delegating to `RAGIndexingService`.
 
-Each phase returns `PipelineTaskOutcome.COMPLETED` or `SKIPPED` to the lifecycle
-wrapper. Missing documents, stale source output, or lost RAG ownership skip
-because that delivery no longer owns a failure transition. Unexpected failures
-are re-raised after the current authority records a user-visible failed state.
+Task deliveries report one of four outcome classes to the lifecycle wrapper:
+completed work, an ordinary skip, an explicit stale-generation skip, or a
+rejected delivery envelope. `SKIPPED` covers a missing document, stale source or
+status, and lost RAG ownership when that delivery no longer owns a failure
+transition. `SKIPPED_STALE_GENERATION` records a pipeline-generation mismatch.
+The `REJECTED_MISSING_*` and `REJECTED_MALFORMED_*` outcomes reject missing or
+invalid generation and RAG run-token headers before phase execution. Unexpected
+phase failures are re-raised after the current authority records a user-visible
+failed state.
 
 ### Pending statement republishing is best effort
 

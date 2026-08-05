@@ -410,12 +410,12 @@ async def test_real_stage_functions_return_declared_types_and_restore_locations(
         structural.statement_search_context.counters.query_preparations,
     )
 
-    def reject_repeated_proof_search(**_kwargs: object) -> None:
+    def reject_repeated_proof_search(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("geometry repeated an already prepared proof search")
 
     monkeypatch.setattr(
         region_enrichment_module,
-        "locate_proof_span",
+        "locate_statement_rows_joint",
         reject_repeated_proof_search,
     )
     geometry = run_geometry_enrichment_stage(

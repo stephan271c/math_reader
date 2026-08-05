@@ -747,6 +747,112 @@ test("running prefixes keep explicit sources live and defer full citation annota
   });
 });
 
+test("an incomplete current-document projection stays message-local and converges when annotations arrive", async () => {
+  const highlightContext: HighlightContextValue = {
+    clearTransientHighlightOwner: () => true,
+    highlightBackendDocumentRegions: async () => true,
+    reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+  };
+  const incompleteMessage: AssistantChatMessage = {
+    id: "assistant-incomplete-current-document",
+    role: "assistant",
+    metadata: {
+      citation_context: { current_pdf_document_id: "doc-current" },
+    },
+    parts: [
+      {
+        type: "text",
+        text: "Temporary Theorem 4.5 projection.",
+        state: "done",
+      },
+    ],
+  };
+  const unrelatedCompleteMessage: AssistantChatMessage = {
+    id: "assistant-complete-current-document",
+    role: "assistant",
+    metadata: {
+      citation_context: { current_pdf_document_id: "doc-other" },
+    },
+    parts: [
+      { type: "text", text: "Stable Lemma 2.1 projection.", state: "done" },
+      {
+        type: "data-statement-mention-annotations",
+        data: {
+          occurrences: [
+            {
+              text_part_index: 0,
+              start_utf16: 7,
+              end_utf16: 16,
+              overlap_group: null,
+              statement_index: 2,
+              statement_name: "Lemma 2.1",
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const propsFor = (
+    message: AssistantChatMessage,
+  ): AssistantMessageTestProps => ({ message });
+  const view = render(
+    assistantMessagesElement(highlightContext, [
+      propsFor(incompleteMessage),
+      propsFor(unrelatedCompleteMessage),
+    ]),
+  );
+
+  assert.ok(await view.findByText("Temporary Theorem 4.5 projection."));
+  assert.equal(view.queryByTitle("Theorem 4.5"), null);
+  assert.ok(await view.findByTitle("Lemma 2.1"));
+
+  view.rerender(
+    assistantMessagesElement(highlightContext, [
+      propsFor({
+        ...incompleteMessage,
+        parts: [
+          ...incompleteMessage.parts,
+          {
+            type: "data-statement-mention-annotations",
+            data: { occurrences: [] },
+          },
+        ],
+      }),
+      propsFor(unrelatedCompleteMessage),
+    ]),
+  );
+  assert.ok(await view.findByText("Temporary Theorem 4.5 projection."));
+  assert.equal(view.queryByTitle("Theorem 4.5"), null);
+
+  view.rerender(
+    assistantMessagesElement(highlightContext, [
+      propsFor({
+        ...incompleteMessage,
+        parts: [
+          ...incompleteMessage.parts,
+          {
+            type: "data-statement-mention-annotations",
+            data: {
+              occurrences: [
+                {
+                  text_part_index: 0,
+                  start_utf16: 10,
+                  end_utf16: 21,
+                  overlap_group: null,
+                  statement_index: 4,
+                  statement_name: "Theorem 4.5",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      propsFor(unrelatedCompleteMessage),
+    ]),
+  );
+  assert.ok(await view.findByTitle("Theorem 4.5"));
+});
+
 test("older citation hydration cannot focus after a newer click", async () => {
   const citationA = chunkCitationTarget({
     documentId: "document-a",

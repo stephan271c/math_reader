@@ -52,7 +52,6 @@ type MessageListContextValue = Readonly<{
 const MessageListContext = createContext<MessageListContextValue | null>(null);
 
 type ThreadRunPresentation = Readonly<{
-  canonicalHistoryPending: boolean;
   hasMoreOlderMessages: boolean;
   isRunning: boolean;
   isLoadingOlderMessages: boolean;
@@ -132,9 +131,6 @@ function RuntimeMessageList({
             if (message.role === "assistant") {
               return (
                 <RuntimeAssistantMessage
-                  canonicalHistoryPending={
-                    runPresentation.canonicalHistoryPending
-                  }
                   isRunning={runPresentation.isRunning}
                 />
               );
@@ -154,7 +150,6 @@ function useThreadRunPresentation(): ThreadRunPresentation {
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const presentation = useMathReaderChatThreadPresentation(localThreadId);
   return {
-    canonicalHistoryPending: presentation.canonicalHistoryPending,
     hasMoreOlderMessages: presentation.hasMoreOlderMessages,
     isRunning: parserIsRunning || presentation.activity === "running",
     isLoadingOlderMessages: presentation.isLoadingOlderMessages,
@@ -192,13 +187,7 @@ function RuntimeHumanMessage({ isRunning }: { isRunning: boolean }) {
   );
 }
 
-function RuntimeAssistantMessage({
-  canonicalHistoryPending,
-  isRunning,
-}: {
-  canonicalHistoryPending: boolean;
-  isRunning: boolean;
-}) {
+function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
   const context = useMessageListContext();
   const aui = useAui();
   const message = usePdfChatMessage();
@@ -221,7 +210,7 @@ function RuntimeAssistantMessage({
       }}
       messageId={message.id}
       message={message}
-      isLoading={isLast && (isRunning || canonicalHistoryPending)}
+      isLoading={isLast && isRunning}
       onFork={context.onFork}
       hideToolCalls={context.assistantRendering.hideToolCalls}
       showReasoning={context.assistantRendering.showReasoning}

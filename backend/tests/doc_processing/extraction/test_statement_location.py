@@ -1,31 +1,49 @@
 from __future__ import annotations
 
+import ast
+import inspect
 import json
+import textwrap
+from dataclasses import fields, replace
+from typing import get_type_hints
 
 import pytest
 
+from doc_processing.extraction.location_evidence import (
+    StatementLocationAtom,
+    apply_statement_highlight_safety_guard,
+    normalize_statement_location_atoms,
+    resolve_part_local_atom_conflicts,
+    statement_location_is_canonical,
+    statement_location_payload,
+)
 from doc_processing.extraction.statement_location import (
     CanonicalStatementLocation,
-    SHORT_MISMATCH_UNBOUNDED_ANOMALY,
+    _MonotonicSelectionState,
+    _select_monotonic,
     LocatedSpan,
     StatementLocationRequest,
     StatementRowLocationResult,
     StatementLocationWorkCounters,
-    apply_statement_highlight_safety_guard,
-    content_validation_payload,
     locate_statement_rows_joint,
     locate_statement_spans_joint,
-    statement_location_audit_payload,
-    statement_location_is_canonical,
 )
 from doc_processing.extraction.extraction_runner import ExtractionPart
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
     StatementSearchPreparationCounters,
 )
+from doc_processing.extraction.proof_assignment import proof_candidate_hazard_spans
+from doc_processing.extraction.statement_offsets import (
+    enumerate_statement_recovery_candidates,
+)
 from doc_processing.text_spans import TextSpan
 from doc_processing.matching.evidence import collect_token_evidence
-from doc_processing.statement_location_contracts import StatementLocationMethod
+from doc_processing.statement_location_contracts import (
+    MAX_LOCATION_EVIDENCE_ATOMS,
+    SHORT_MISMATCH_UNBOUNDED_ANOMALY,
+    StatementLocationMethod,
+)
 from doc_processing.statement_span_validation import (
     classify_statement_span_offsets,
     classify_statement_span_text,
@@ -63,7 +81,7 @@ def test_proof_occurrences_union_both_exact_profiles() -> None:
         work_counters=counters,
     )
 
-    assert result.proof_occurrence_spans == (
+    assert proof_candidate_hazard_spans(result.proof_candidate_result) == (
         (markdown.index(proof), markdown.index(proof) + len(proof)),
         (
             markdown.index(unicode_proof),
@@ -87,9 +105,55 @@ def test_proof_occurrence_found_by_both_profiles_is_deduplicated() -> None:
     )
 
     start = markdown.index(proof)
-    assert result.proof_occurrence_spans == ((start, start + len(proof)),)
+    assert proof_candidate_hazard_spans(result.proof_candidate_result) == (
+        (start, start + len(proof)),
+    )
     assert counters.proof_light_exact_queries == 1
     assert counters.proof_token_exact_queries == 1
+
+
+def test_proof_rows_are_jointly_assigned_to_two_explicit_local_headings() -> None:
+    first = "Theorem 1. The first conclusion holds."
+    second = "Theorem 2. The second conclusion holds."
+    proof = "The shared derivation supplies all required identities."
+    markdown = "\n\n".join(
+        [
+            first,
+            "# Proof of Theorem 1",
+            proof,
+            second,
+            "# Proof of Theorem 2",
+            proof,
+        ]
+    )
+    part = ExtractionPart(
+        part_name="chunk.json",
+        source_chunk_id="chunk",
+        source_text=markdown,
+        source_start=0,
+        source_end=len(markdown),
+        payload=_normalized_payload(source_file="chunk.md", response=[]),
+    )
+
+    rows = locate_statement_rows_joint(
+        [
+            StatementLocationRequest(first, part, proof, "Theorem", "1"),
+            StatementLocationRequest(second, part, proof, "Theorem", "2"),
+        ],
+        document_markdown=markdown,
+    )
+
+    assert rows[0].proof_location is not None
+    assert rows[1].proof_location is not None
+    assert rows[0].proof_location.document_span == (
+        markdown.index(proof),
+        markdown.index(proof) + len(proof),
+    )
+    second_proof_start = markdown.rindex(proof)
+    assert rows[1].proof_location.document_span == (
+        second_proof_start,
+        second_proof_start + len(proof),
+    )
 
 
 def test_joint_location_prepares_shared_scope_and_query_once() -> None:
@@ -255,8 +319,10 @@ def test_statement_row_location_result_retains_shared_location_evidence() -> Non
         statement_text=statement,
     )
     canonical = CanonicalStatementLocation(location, validation)
-    proof_start = 20 + source.index("Proof.")
-    proof_end = 20 + len(source)
+    proof_candidates = enumerate_statement_recovery_candidates(
+        scope,
+        context.prepare_query("Proof. Immediate."),
+    )
 
     result = StatementRowLocationResult(
         statement_text=statement,
@@ -264,15 +330,17 @@ def test_statement_row_location_result_retains_shared_location_evidence() -> Non
         validation=validation,
         canonical_location=canonical,
         prepared_scope=scope,
-        proof_occurrence_spans=((proof_start, proof_end),),
+        proof_candidate_result=proof_candidates,
     )
 
     assert result.location is location
     assert result.validation is validation
     assert result.canonical_location is canonical
     assert result.prepared_scope is scope
-    assert result.proof_occurrence_spans == ((proof_start, proof_end),)
-    assert not hasattr(result, "proof_occurrence_starts")
+    assert proof_candidate_hazard_spans(result.proof_candidate_result) == (
+        (20 + source.index("Proof."), 20 + len(source)),
+    )
+    assert not hasattr(result, "proof_occurrence_spans")
     assert result.abstention_reason is None
     with pytest.raises(AttributeError):
         result.abstention_reason = "late_abstention"  # type: ignore[misc]
@@ -365,82 +433,6 @@ def test_statement_row_location_result_rejects_inconsistent_canonical_projection
         )
 
 
-@pytest.mark.parametrize(
-    "proof_spans",
-    [
-        ((27, 28), (24, 25)),
-        ((24, 25), (24, 25)),
-        ((27, 24),),
-        ((19, 20),),
-        ((41, 43),),
-    ],
-)
-def test_statement_row_location_result_rejects_invalid_proof_occurrence_spans(
-    proof_spans: tuple[tuple[int, int], ...],
-) -> None:
-    context = PreparedStatementSearchContext()
-    scope = context.prepare_scope(
-        scope_id="part:intro:0",
-        raw_text="twenty characters....",
-        document_start=20,
-    )
-    location = LocatedSpan(source_span=None, document_span=None)
-    validation = classify_statement_span_offsets(
-        document_markdown=scope.raw_text,
-        statement_text="absent",
-        start=None,
-        end=None,
-    )
-
-    with pytest.raises(ValueError, match="proof occurrence spans"):
-        StatementRowLocationResult(
-            statement_text="absent",
-            location=location,
-            validation=validation,
-            canonical_location=None,
-            prepared_scope=scope,
-            proof_occurrence_spans=proof_spans,
-            abstention_reason="statement_unlocated",
-        )
-
-
-@pytest.mark.parametrize(
-    "proof_spans",
-    [
-        ((24, True),),
-        ((24, 25.0),),
-        ((24, "25"),),
-    ],
-)
-def test_statement_row_location_result_rejects_non_integer_proof_endpoints(
-    proof_spans: object,
-) -> None:
-    context = PreparedStatementSearchContext()
-    scope = context.prepare_scope(
-        scope_id="part:intro:0",
-        raw_text="twenty characters....",
-        document_start=20,
-    )
-    location = LocatedSpan(source_span=None, document_span=None)
-    validation = classify_statement_span_offsets(
-        document_markdown=scope.raw_text,
-        statement_text="absent",
-        start=None,
-        end=None,
-    )
-
-    with pytest.raises(ValueError, match="integer endpoints"):
-        StatementRowLocationResult(
-            statement_text="absent",
-            location=location,
-            validation=validation,
-            canonical_location=None,
-            prepared_scope=scope,
-            proof_occurrence_spans=proof_spans,  # type: ignore[arg-type]
-            abstention_reason="statement_unlocated",
-        )
-
-
 def test_identical_rows_and_occurrences_remain_ambiguous() -> None:
     statement = "Lemma. Every compact metric space is complete."
     markdown = f"{statement}\n\nInterlude.\n\n{statement}"
@@ -482,6 +474,23 @@ def test_crossing_unique_exact_anchors_degrade_monotonically() -> None:
     assert located[0].alternatives[0].start == len(first) + 2
     assert located[1].document_span == (0, len(first))
     assert located[1].location_method == "exact_raw"
+
+
+def test_monotonic_location_states_do_not_retain_suffix_paths() -> None:
+    tree = ast.parse(textwrap.dedent(inspect.getsource(_select_monotonic)))
+    solve = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "solve"
+    )
+
+    assert tuple(field.name for field in fields(_MonotonicSelectionState)) == (
+        "objective",
+        "candidate",
+        "next_offset",
+    )
+    assert get_type_hints(_MonotonicSelectionState)["objective"] == tuple[int, ...]
+    assert ast.unparse(solve.returns) == "_MonotonicSelectionState"
 
 
 def test_order_incompatible_strong_exact_evidence_vetoes_weaker_tiers() -> None:
@@ -663,6 +672,117 @@ def test_repeated_prefix_rows_and_paragraphs_remain_ambiguous() -> None:
     assert all(item.tie_count >= 2 for item in located)
 
 
+@pytest.mark.parametrize(
+    ("shape", "token_range", "expected_evidence"),
+    [
+        ("prefix", range(0, 8), ("ordered_alignment", "matched_interval")),
+        ("suffix", range(12, 20), ("matched_interval", "ordered_alignment")),
+        ("internal", range(6, 14), ("ordered_alignment", "ordered_alignment")),
+    ],
+)
+def test_exact_statement_fragments_are_tight_unique_and_noncanonical(
+    shape: str,
+    token_range: range,
+    expected_evidence: tuple[str, str],
+) -> None:
+    statement = " ".join(f"token{index}" for index in range(20))
+    fragment = " ".join(f"token{index}" for index in token_range)
+    markdown = f"unrelated paragraph\n\n{fragment}\n\ntrailing paragraph"
+
+    [result] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, None)],
+        document_markdown=markdown,
+    )
+
+    start = markdown.index(fragment)
+    assert result.location.document_span == (start, start + len(fragment))
+    assert result.location.location_method == "weak_interval"
+    assert (
+        result.location.start_evidence,
+        result.location.end_evidence,
+    ) == expected_evidence
+    assert result.location.tie_count == 1
+    assert result.canonical_location is None
+    assert result.validation.kind == "partial"
+
+
+def test_fuzzy_internal_fragment_recovers_tight_raw_boundaries() -> None:
+    statement = " ".join(f"token{index}" for index in range(20))
+    fragment = " ".join(
+        [
+            *(f"token{index}" for index in range(5, 10)),
+            "ocrnoise",
+            *(f"token{index}" for index in range(10, 16)),
+        ]
+    )
+    markdown = f"unrelated\n\n{fragment}\n\ntrailing"
+
+    [result] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, None)],
+        document_markdown=markdown,
+    )
+
+    start = markdown.index(fragment)
+    assert result.location.document_span == (start, start + len(fragment))
+    assert result.location.location_method == "weak_interval"
+    assert result.location.start_evidence == "ordered_alignment"
+    assert result.location.end_evidence == "ordered_alignment"
+    assert result.location.token_evidence is not None
+    assert result.location.token_evidence.candidate_precision >= 0.85
+    assert result.canonical_location is None
+
+
+def test_duplicate_fuzzy_fragments_and_contended_owners_abstain() -> None:
+    shared = " ".join(
+        [
+            *(f"shared{index}" for index in range(5)),
+            "ocrnoise",
+            *(f"shared{index}" for index in range(5, 11)),
+        ]
+    )
+    first = " ".join(
+        [
+            *(f"first{index}" for index in range(5)),
+            *(f"shared{index}" for index in range(11)),
+            *(f"tail{index}" for index in range(4)),
+        ]
+    )
+    second = " ".join(
+        [
+            *(f"second{index}" for index in range(5)),
+            *(f"shared{index}" for index in range(11)),
+            *(f"end{index}" for index in range(4)),
+        ]
+    )
+
+    [duplicate] = _locate(f"{shared}\n\n{shared}", first)
+    contended = _locate(shared, first, second)
+
+    assert duplicate.document_span is None
+    assert duplicate.tie_count >= 2
+    assert [item.document_span for item in contended] == [None, None]
+
+
+def test_complete_high_ratio_alignment_with_small_insertion_stays_canonical() -> None:
+    # Unique Unicode suffixes prevent SequenceMatcher's character-level autojunk
+    # heuristic from mistaking the synthetic repeated ASCII prefix for evidence.
+    query_tokens = [f"a{chr(0x400 + index)}" for index in range(90)]
+    source_tokens = [*query_tokens[:45], "ocr", "heading", "noise", *query_tokens[45:]]
+    statement = " ".join(query_tokens)
+    markdown = " ".join(source_tokens)
+
+    [result] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, None)],
+        document_markdown=markdown,
+    )
+
+    assert result.location.document_span == (0, len(markdown))
+    assert result.location.location_method == "aligned_two_sided"
+    assert result.validation.kind == "fuzzy"
+    assert result.validation.accepted
+    assert result.canonical_location is not None
+
+
 def test_two_sided_alignment_recovers_source_clause_omitted_in_middle() -> None:
     markdown = (
         "Lemma. alpha beta gamma source-only middle clause one two three "
@@ -767,10 +887,11 @@ def test_known_proof_boundary_prevents_two_sided_candidate_crossing() -> None:
 
     assert location.document_span is not None
     assert location.document_span[1] <= markdown.index(proof)
-    assert location.end_evidence == "proof_boundary"
+    assert location.location_method == "weak_interval"
+    assert location.end_evidence == "matched_interval"
 
 
-def test_location_and_content_validation_serialize_as_independent_results() -> None:
+def test_current_location_payload_serializes_only_v4_atoms() -> None:
     markdown = "Lemma alpha beta omitted source clause final omega."
     llm_text = "Lemma alpha beta final omega."
     [location] = _locate(markdown, llm_text)
@@ -782,18 +903,415 @@ def test_location_and_content_validation_serialize_as_independent_results() -> N
         end=location.document_span[1],
     )
 
-    payload = statement_location_audit_payload(location, validation)
+    payload = statement_location_payload(location, validation)
 
-    assert payload["schema_version"] == "statement-location-audit-v2"
-    assert payload["located_span"]["start"] == 0
-    assert payload["consumer_eligibility"]["best_effort_highlight"] is False
-    assert payload["consumer_eligibility"]["canonical_offsets"] is False
-    assert payload["located_span"]["anomalies"] == [SHORT_MISMATCH_UNBOUNDED_ANOMALY]
-    assert content_validation_payload(validation)["classification"] in {
-        "over_wide",
-        "mismatch",
+    assert payload == {
+        "schema_version": "statement-location-v4",
+        "policy_id": "statement-location-ordered-v1",
+        "atoms": [],
     }
+    assert validation.kind == "mismatch"
     assert json.loads(json.dumps(payload, sort_keys=True)) == payload
+
+
+def test_two_supported_statement_islands_are_retained_without_their_gap() -> None:
+    statement = " ".join(f"token{index}" for index in range(20))
+    markdown = " ".join(
+        [
+            *(f"token{index}" for index in range(8)),
+            "noise0",
+            "noise1",
+            "noise2",
+            "noise3",
+            *(f"token{index}" for index in range(12, 20)),
+        ]
+    )
+
+    [row] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, None)],
+        document_markdown=markdown,
+    )
+
+    assert row.canonical_location is None
+    assert [atom.fragment_shape for atom in row.statement_atoms] == [
+        "prefix",
+        "suffix",
+    ]
+    assert [atom.source_order for atom in row.statement_atoms] == [0, 1]
+    assert [atom.span for atom in row.statement_atoms] == [
+        TextSpan(0, markdown.index(" noise0")),
+        TextSpan(markdown.index("token12"), len(markdown)),
+    ]
+    assert all(atom.atomic_chunk_protection for atom in row.statement_atoms)
+    assert row.statement_atoms[0].span.end < row.statement_atoms[1].span.start
+    payload = statement_location_payload(
+        row.location,
+        row.validation,
+        atoms=row.statement_atoms,
+    )
+    assert [atom["span"] for atom in payload["atoms"]] == [
+        {"start_offset": 0, "end_offset": markdown.index(" noise0")},
+        {"start_offset": markdown.index("token12"), "end_offset": len(markdown)},
+    ]
+    assert all(atom["atomic_chunk_protection"] for atom in payload["atoms"])
+
+
+def test_two_supported_proof_islands_are_retained_without_their_gap() -> None:
+    statement = "Theorem 1. Alpha holds."
+    proof = " ".join(f"token{index}" for index in range(20))
+    proof_fragment = " ".join(
+        [
+            *(f"token{index}" for index in range(8)),
+            "noise0",
+            "noise1",
+            "noise2",
+            "noise3",
+            *(f"token{index}" for index in range(12, 20)),
+        ]
+    )
+    markdown = f"{statement}\n\n{proof_fragment}"
+
+    [row] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, None, proof)],
+        document_markdown=markdown,
+    )
+
+    assert row.proof_location is not None
+    assert [atom.source_kind for atom in row.proof_atoms] == ["proof", "proof"]
+    assert [atom.fragment_shape for atom in row.proof_atoms] == ["prefix", "suffix"]
+    assert [atom.source_order for atom in row.proof_atoms] == [0, 1]
+    assert row.proof_atoms[0].span.end < row.proof_atoms[1].span.start
+    assert all(atom.atomic_chunk_protection for atom in row.proof_atoms)
+
+
+def test_three_supported_islands_remain_tight_and_source_ordered() -> None:
+    statement = " ".join(f"token{index}" for index in range(30))
+    markdown = " ".join(
+        [
+            *(f"token{index}" for index in range(8)),
+            "noise0",
+            "noise1",
+            "noise2",
+            *(f"token{index}" for index in range(11, 19)),
+            "noise3",
+            "noise4",
+            "noise5",
+            *(f"token{index}" for index in range(22, 30)),
+        ]
+    )
+
+    [row] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, None)],
+        document_markdown=markdown,
+    )
+
+    assert row.canonical_location is None
+    assert [atom.fragment_shape for atom in row.statement_atoms] == [
+        "prefix",
+        "internal",
+        "suffix",
+    ]
+    assert [atom.source_order for atom in row.statement_atoms] == [0, 1, 2]
+    assert all(atom.atomic_chunk_protection for atom in row.statement_atoms)
+    assert all(
+        first.span.end < second.span.start
+        for first, second in zip(row.statement_atoms, row.statement_atoms[1:])
+    )
+
+
+def test_ambiguous_internal_island_is_omitted_without_erasing_safe_siblings() -> None:
+    statement = " ".join(f"token{index}" for index in range(30))
+    repeated_internal = [f"token{index}" for index in range(11, 19)]
+    markdown = " ".join(
+        [
+            *(f"token{index}" for index in range(8)),
+            "noise0",
+            "noise1",
+            "noise2",
+            *repeated_internal,
+            "noise3",
+            "noise4",
+            "noise5",
+            *(f"token{index}" for index in range(22, 30)),
+            "tailnoise",
+            *repeated_internal,
+        ]
+    )
+
+    [row] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, None)],
+        document_markdown=markdown,
+    )
+
+    assert [atom.fragment_shape for atom in row.statement_atoms] == [
+        "prefix",
+        "suffix",
+    ]
+    assert [atom.source_order for atom in row.statement_atoms] == [0, 2]
+    assert all(atom.atomic_chunk_protection for atom in row.statement_atoms)
+
+
+def _atom_conflict_row(
+    *,
+    scope,
+    statement_text: str,
+    statement_atom: StatementLocationAtom | None = None,
+    proof_text: str | None = None,
+    proof_atom: StatementLocationAtom | None = None,
+) -> StatementRowLocationResult:
+    location = LocatedSpan(
+        source_span=(
+            (
+                statement_atom.span.start - scope.document_start,
+                statement_atom.span.end - scope.document_start,
+            )
+            if statement_atom is not None
+            else None
+        ),
+        document_span=(
+            (statement_atom.span.start, statement_atom.span.end)
+            if statement_atom is not None
+            else None
+        ),
+        location_method=statement_atom.method
+        if statement_atom is not None
+        else "unlocated",
+        start_evidence=(
+            statement_atom.start_evidence if statement_atom is not None else "none"
+        ),
+        end_evidence=(
+            statement_atom.end_evidence if statement_atom is not None else "none"
+        ),
+    )
+    validation = classify_statement_span_offsets(
+        document_markdown=scope.raw_text,
+        statement_text=statement_text,
+        start=location.document_span[0] if location.document_span else None,
+        end=location.document_span[1] if location.document_span else None,
+    )
+    canonical = CanonicalStatementLocation.admit(location, validation)
+    return StatementRowLocationResult(
+        statement_text=statement_text,
+        location=location,
+        validation=validation,
+        canonical_location=canonical,
+        prepared_scope=scope,
+        proof_text=proof_text,
+        statement_atoms=(statement_atom,) if statement_atom is not None else (),
+        proof_atoms=(proof_atom,) if proof_atom is not None else (),
+    )
+
+
+def _canonical_statement_atom(start: int, end: int) -> StatementLocationAtom:
+    return StatementLocationAtom(
+        source_kind="statement",
+        span=TextSpan(start, end),
+        method="exact_raw",
+        start_evidence="raw_exact",
+        end_evidence="raw_exact",
+        canonical=True,
+        fragment_shape=None,
+        source_order=0,
+        tie_count=0,
+    )
+
+
+def _weak_proof_atom(start: int, end: int) -> StatementLocationAtom:
+    return StatementLocationAtom(
+        source_kind="proof",
+        span=TextSpan(start, end),
+        method="weak_interval",
+        start_evidence="ordered_alignment",
+        end_evidence="ordered_alignment",
+        canonical=False,
+        fragment_shape=None,
+        source_order=0,
+    )
+
+
+def test_same_part_canonical_statement_subtracts_only_supported_proof_overlap() -> None:
+    left = "p0 p1 p2 p3 p4 p5"
+    statement = "Theorem two canonical statement"
+    right = "p6 p7 p8 p9 p10 p11"
+    markdown = f"{left} {statement} {right}"
+    context = PreparedStatementSearchContext()
+    scope = context.prepare_scope(
+        scope_id="part:shared:0",
+        raw_text=markdown,
+        document_start=0,
+    )
+    statement_start = markdown.index(statement)
+    statement_end = statement_start + len(statement)
+    proof_row = _atom_conflict_row(
+        scope=scope,
+        statement_text="Unlocated proof owner.",
+        proof_text=f"{left} {right}",
+        proof_atom=_weak_proof_atom(0, len(markdown)),
+    )
+    statement_row = _atom_conflict_row(
+        scope=scope,
+        statement_text=statement,
+        statement_atom=_canonical_statement_atom(statement_start, statement_end),
+    )
+
+    resolved = resolve_part_local_atom_conflicts(
+        [proof_row, statement_row],
+        context=context,
+    )
+
+    assert [atom.span for atom in resolved[0].proof_atoms] == [
+        TextSpan(0, statement_start),
+        TextSpan(statement_end, len(markdown)),
+    ]
+    assert [atom.fragment_shape for atom in resolved[0].proof_atoms] == [
+        "prefix",
+        "suffix",
+    ]
+    assert resolved[1].statement_atoms == (statement_row.statement_atoms[0],)
+
+
+def test_cross_part_overlapping_atoms_do_not_contend() -> None:
+    left = "p0 p1 p2 p3 p4 p5"
+    statement = "Theorem two canonical statement"
+    right = "p6 p7 p8 p9 p10 p11"
+    markdown = f"{left} {statement} {right}"
+    context = PreparedStatementSearchContext()
+    proof_scope = context.prepare_scope(
+        scope_id="part:proof:0",
+        raw_text=markdown,
+        document_start=0,
+    )
+    statement_scope = context.prepare_scope(
+        scope_id="part:statement:1",
+        raw_text=markdown,
+        document_start=0,
+    )
+    statement_start = markdown.index(statement)
+    statement_end = statement_start + len(statement)
+    proof_atom = _weak_proof_atom(0, len(markdown))
+    proof_row = _atom_conflict_row(
+        scope=proof_scope,
+        statement_text="Unlocated proof owner.",
+        proof_text=f"{left} {right}",
+        proof_atom=proof_atom,
+    )
+    statement_row = _atom_conflict_row(
+        scope=statement_scope,
+        statement_text=statement,
+        statement_atom=_canonical_statement_atom(statement_start, statement_end),
+    )
+
+    resolved = resolve_part_local_atom_conflicts(
+        [proof_row, statement_row],
+        context=context,
+    )
+
+    assert resolved[0].proof_atoms == (proof_atom,)
+    assert resolved[1].statement_atoms == statement_row.statement_atoms
+
+
+def test_unsupported_proof_residual_is_omitted_without_erasing_safe_sibling() -> None:
+    left = "p0 p1 p2 p3 p4"
+    statement = "Theorem two canonical statement"
+    right = "p5 p6 p7 p8 p9 p10"
+    markdown = f"{left} {statement} {right}"
+    context = PreparedStatementSearchContext()
+    scope = context.prepare_scope(
+        scope_id="part:shared:0",
+        raw_text=markdown,
+        document_start=0,
+    )
+    statement_start = markdown.index(statement)
+    statement_end = statement_start + len(statement)
+    proof_row = _atom_conflict_row(
+        scope=scope,
+        statement_text="Unlocated proof owner.",
+        proof_text=f"{left} {right}",
+        proof_atom=_weak_proof_atom(0, len(markdown)),
+    )
+    statement_row = _atom_conflict_row(
+        scope=scope,
+        statement_text=statement,
+        statement_atom=_canonical_statement_atom(statement_start, statement_end),
+    )
+
+    resolved = resolve_part_local_atom_conflicts(
+        [proof_row, statement_row],
+        context=context,
+    )
+
+    assert [atom.span for atom in resolved[0].proof_atoms] == [
+        TextSpan(statement_end, len(markdown))
+    ]
+
+
+def test_full_coverage_omits_weak_proof_but_same_owner_overlap_is_unchanged() -> None:
+    markdown = "p0 p1 p2 p3 p4 p5"
+    context = PreparedStatementSearchContext()
+    scope = context.prepare_scope(
+        scope_id="part:shared:0",
+        raw_text=markdown,
+        document_start=0,
+    )
+    proof_atom = _weak_proof_atom(0, len(markdown))
+    statement_atom = _canonical_statement_atom(0, len(markdown))
+    proof_row = _atom_conflict_row(
+        scope=scope,
+        statement_text="Unlocated proof owner.",
+        proof_text=markdown,
+        proof_atom=proof_atom,
+    )
+    statement_row = _atom_conflict_row(
+        scope=scope,
+        statement_text=markdown,
+        statement_atom=statement_atom,
+    )
+    same_owner = _atom_conflict_row(
+        scope=scope,
+        statement_text=markdown,
+        statement_atom=statement_atom,
+        proof_text=markdown,
+        proof_atom=proof_atom,
+    )
+
+    different_owners = resolve_part_local_atom_conflicts(
+        [proof_row, statement_row],
+        context=context,
+    )
+    own_overlap = resolve_part_local_atom_conflicts([same_owner], context=context)
+
+    assert different_owners[0].proof_atoms == ()
+    assert different_owners[1].statement_atoms == (statement_atom,)
+    assert own_overlap[0].proof_atoms == (proof_atom,)
+
+
+def test_atom_overflow_retains_canonical_then_source_order_without_raising(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    atoms = [
+        StatementLocationAtom(
+            source_kind="statement",
+            span=TextSpan(index * 2, index * 2 + 1),
+            method="weak_interval",
+            start_evidence="matched_interval",
+            end_evidence="matched_interval",
+            canonical=False,
+            fragment_shape="internal",
+            source_order=index,
+        )
+        for index in range(MAX_LOCATION_EVIDENCE_ATOMS + 1)
+    ]
+    canonical = _canonical_statement_atom(100, 110)
+
+    with caplog.at_level("WARNING"):
+        retained = normalize_statement_location_atoms([*atoms, canonical])
+
+    assert len(retained) == MAX_LOCATION_EVIDENCE_ATOMS
+    assert canonical in retained
+    assert {atom.source_order for atom in retained if not atom.canonical} == set(
+        range(MAX_LOCATION_EVIDENCE_ATOMS - 1)
+    )
+    assert "overflow_count=2" in caplog.text
 
 
 def test_candidate_work_limit_is_observable() -> None:
@@ -841,9 +1359,8 @@ def test_short_mismatch_without_structural_bounds_retains_ineligible_span() -> N
     assert guarded.document_span == (0, 10)
     assert guarded.best_effort_eligible is False
     assert guarded.anomalies == (SHORT_MISMATCH_UNBOUNDED_ANOMALY,)
-    payload = statement_location_audit_payload(guarded, validation)
-    assert payload["located_span"]["start"] == 0
-    assert payload["consumer_eligibility"]["best_effort_highlight"] is False
+    payload = statement_location_payload(guarded, validation)
+    assert payload["atoms"] == []
 
 
 @pytest.mark.parametrize(
@@ -918,13 +1435,41 @@ def test_statement_highlight_guard_leaves_canonical_and_proof_policies_unchanged
 
     assert apply_statement_highlight_safety_guard(canonical, exact).best_effort_eligible
     assert statement_location_is_canonical(canonical, exact)
-    proof_payload = statement_location_audit_payload(
-        _guard_location(),
+    proof_location = _guard_location()
+    proof_atom = StatementLocationAtom(
+        source_kind="proof",
+        span=TextSpan(*proof_location.document_span),
+        method=proof_location.location_method,
+        start_evidence=proof_location.start_evidence,
+        end_evidence=proof_location.end_evidence,
+        canonical=False,
+        fragment_shape=None,
+        source_order=0,
+        tie_count=proof_location.tie_count,
+    )
+    proof_payload = statement_location_payload(
+        proof_location,
         mismatch,
         highlight_scope="proof",
+        atoms=(proof_atom,),
     )
-    assert proof_payload["consumer_eligibility"]["best_effort_highlight"] is True
-    assert (
-        SHORT_MISMATCH_UNBOUNDED_ANOMALY
-        not in proof_payload["located_span"]["anomalies"]
+    assert proof_payload["atoms"][0]["atomic_chunk_protection"] is True
+    assert proof_payload["atoms"][0]["anomalies"] == []
+
+
+def test_atomic_chunk_protection_requires_unique_untruncated_evidence() -> None:
+    tied = StatementLocationAtom(
+        source_kind="statement",
+        span=TextSpan(0, 10),
+        method="weak_interval",
+        start_evidence="ordered_alignment",
+        end_evidence="matched_interval",
+        canonical=False,
+        fragment_shape=None,
+        source_order=0,
+        tie_count=2,
     )
+    truncated = replace(tied, tie_count=1, candidate_truncated=True)
+
+    assert tied.atomic_chunk_protection is False
+    assert truncated.atomic_chunk_protection is False

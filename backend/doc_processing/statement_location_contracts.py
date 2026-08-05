@@ -8,6 +8,10 @@ from typing import Final, Literal, get_args
 
 StatementLocationPolicyId = Literal["statement-location-ordered-v1"]
 STATEMENT_LOCATION_POLICY_ID: Final = get_args(StatementLocationPolicyId)[0]
+StatementLocationSchemaVersion = Literal["statement-location-v4"]
+STATEMENT_LOCATION_SCHEMA_VERSION: Final = get_args(StatementLocationSchemaVersion)[0]
+MAX_LOCATION_EVIDENCE_ATOMS: Final = 16
+MAX_LOCATION_ATOM_REGIONS: Final = 64
 
 SHORT_MISMATCH_UNBOUNDED_ANOMALY: Final = "short_mismatch_without_structural_bounds"
 STRUCTURAL_PAGE_GAP_ANOMALY: Final = "structural_page_gap"
@@ -59,15 +63,41 @@ def is_best_effort_highlight_eligible(
     )
 
 
+def is_atomic_chunk_protection_eligible(
+    *,
+    span_present: bool,
+    method: StatementLocationMethod,
+    anomalies: Collection[str],
+    tie_count: int,
+    candidate_truncated: bool,
+) -> bool:
+    """Return whether final location evidence may protect one RAG atom."""
+
+    return (
+        is_best_effort_highlight_eligible(
+            span_present=span_present,
+            method=method,
+            anomalies=anomalies,
+        )
+        and tie_count <= 1
+        and not candidate_truncated
+    )
+
+
 __all__ = [
     "BEST_EFFORT_HIGHLIGHT_BLOCKING_ANOMALIES",
     "BOUNDARY_EVIDENCE_VALUES",
+    "MAX_LOCATION_ATOM_REGIONS",
+    "MAX_LOCATION_EVIDENCE_ATOMS",
     "SHORT_MISMATCH_UNBOUNDED_ANOMALY",
     "STATEMENT_LOCATION_METHODS",
     "STATEMENT_LOCATION_POLICY_ID",
+    "STATEMENT_LOCATION_SCHEMA_VERSION",
     "STRUCTURAL_PAGE_GAP_ANOMALY",
     "BoundaryEvidence",
     "StatementLocationMethod",
     "StatementLocationPolicyId",
+    "StatementLocationSchemaVersion",
+    "is_atomic_chunk_protection_eligible",
     "is_best_effort_highlight_eligible",
 ]

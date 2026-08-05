@@ -368,6 +368,12 @@ class ProofDecision:
         return self.decision in {"attached", "already_complete"}
 
     @property
+    def semantic_owner_resolved(self) -> bool:
+        """Return whether proof ownership can source semantic references."""
+
+        return self.ownership.status == "resolved" and self.owner_tex_index is not None
+
+    @property
     def owner_tex_id(self) -> str | None:
         return self.ownership.owner_statement_id
 

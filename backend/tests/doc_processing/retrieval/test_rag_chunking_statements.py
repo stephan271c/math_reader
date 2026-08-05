@@ -4,14 +4,20 @@ import json
 import unittest
 
 from app.documents.regions import AppLineRegion, AppPdfRegion
+from app.statement_index.location_evidence import (
+    LocationEvidenceAtom,
+    StatementLocationEvidence,
+)
 from app.statement_index.schemas import StatementIndexRecord
 from doc_processing.retrieval.contracts import RAGChunkingConfig
+from doc_processing.retrieval.parsed_statement_metadata import ParsedStatementMetadata
 from doc_processing.retrieval.rag_chunking import build_rag_chunks, run_rag_chunking
 from doc_processing.selection.shards import (
     AlignmentFragmentReadModel,
     AlignmentLineReadModel,
     SelectionAlignmentIndex,
 )
+from doc_processing.text_spans import TextSpan
 from tests.doc_processing.retrieval.rag_chunking_scenarios import (
     build_layout_context,
     build_pdf,
@@ -82,7 +88,7 @@ class TestRagStatementChunking(unittest.TestCase):
             config=RAGChunkingConfig(max_chars=200, min_chunk_chars=0),
         )
 
-        self.assertEqual(result.chunker.version, "2")
+        self.assertEqual(result.chunker.version, "3")
         self.assertEqual(len(result.chunks), 2)
         tex_chunk = result.chunks[-1]
         self.assertEqual(tex_chunk["chunk_id"], "statement_tex_000042")
@@ -352,6 +358,10 @@ class TestRagStatementChunking(unittest.TestCase):
             "Proof. Choose approximate eigenvectors and pass to a convergent "
             "subsequence to identify the required spectral value."
         )
+        gap = "\n\n".join(
+            f"Independent lemma {index} occupies the unsupported gap."
+            for index in range(6)
+        )
         markdown = "\n".join(
             [
                 "# Opening",
@@ -359,6 +369,8 @@ class TestRagStatementChunking(unittest.TestCase):
                 "Introductory text before the theorem gives the splitter room to work.",
                 "",
                 proof,
+                "",
+                gap,
                 "",
                 statement,
                 "",
@@ -407,30 +419,31 @@ class TestRagStatementChunking(unittest.TestCase):
             markdown,
             [statement_record],
             layout_context=build_layout_context(markdown),
-            max_chars=180,
+            max_chars=100,
             min_chunk_chars=0,
         )
 
         self.assertGreater(len(chunks), 1)
-        assert_span_is_atomic(
-            chunks,
-            proof_start,
-            statement_start + len(statement),
+        assert_span_is_atomic(chunks, proof_start, proof_start + len(proof))
+        assert_span_is_atomic(chunks, statement_start, statement_start + len(statement))
+        owner_chunks = [chunk for chunk in chunks if 12 in chunk["statement_indices"]]
+        self.assertEqual(len(owner_chunks), 2)
+        self.assertFalse(
+            any(
+                statement in chunk["text"] and proof in chunk["text"]
+                for chunk in chunks
+            )
         )
-        statement_chunk = next(
-            chunk for chunk in chunks if 12 in chunk["statement_indices"]
+        self.assertTrue(any(chunk["statement_indices"] == [] for chunk in chunks))
+        self.assertEqual(
+            {tuple(chunk["page_indices"]) for chunk in owner_chunks},
+            {(0,), (1,)},
         )
-        self.assertIn(statement, statement_chunk["text"])
-        self.assertIn(proof, statement_chunk["text"])
-        self.assertEqual(statement_chunk["statement_indices"], [12])
-        self.assertEqual(statement_chunk["page_indices"], [0, 1])
-        self.assertEqual(len(statement_chunk["pdf_regions"]), 2)
-        self.assertNotIn("statements", statement_chunk)
 
-    def test_build_rag_chunks_emits_oversized_statement_proof_atomic_unit(
+    def test_build_rag_chunks_emits_oversized_contiguous_proof_atom(
         self,
     ) -> None:
-        statement = "Lemma 5.1. " + " ".join(f"alpha{i}" for i in range(20))
+        statement = "Lemma 5.1. A short statement."
         proof = "Proof. " + " ".join(f"beta{i}" for i in range(20))
         markdown = f"{statement}\n\n{proof}"
         proof_start = markdown.index(proof)
@@ -454,11 +467,613 @@ class TestRagStatementChunking(unittest.TestCase):
             min_chunk_chars=0,
         )
 
-        self.assertEqual(len(chunks), 1)
-        self.assertEqual(chunks[0]["text"], markdown)
-        self.assertEqual(chunks[0]["statement_indices"], [5])
-        self.assertTrue(chunks[0]["oversized"])
-        self.assertNotIn("statements", chunks[0])
+        self.assertEqual(len(chunks), 2)
+        proof_chunk = next(chunk for chunk in chunks if proof in chunk["text"])
+        self.assertEqual(proof_chunk["text"], proof)
+        self.assertEqual(proof_chunk["statement_indices"], [5])
+        self.assertTrue(proof_chunk["oversized"])
+        assert_span_is_atomic(chunks, proof_start, proof_start + len(proof))
+
+    def test_best_effort_statement_and_proof_atoms_are_independent(self) -> None:
+        statement_fragment = "supported theorem fragment"
+        proof_fragment = "supported fuzzy proof fragment"
+        gap = "\n\n".join(f"Unrelated paragraph {index}." for index in range(8))
+        markdown = f"{statement_fragment}\n\n{gap}\n\n{proof_fragment}"
+        proof_start = markdown.index(proof_fragment)
+        record = make_rag_statement_source_record(
+            statement_index=52,
+            statement_text="A longer extracted theorem with omitted material.",
+            statement_location=StatementLocationEvidence(
+                atoms=(
+                    LocationEvidenceAtom(
+                        source_kind="statement",
+                        span=TextSpan(0, len(statement_fragment)),
+                        method="weak_interval",
+                        start_evidence="matched_interval",
+                        end_evidence="matched_interval",
+                        atomic_chunk_protection=True,
+                        pdf_regions=(AppPdfRegion(page_index=0, bbox_2d=(1, 2, 3, 4)),),
+                        line_regions=(
+                            AppLineRegion(
+                                page_index=0,
+                                bbox_2d=(1, 2, 3, 4),
+                                global_line_index=0,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            proof_location=StatementLocationEvidence(
+                atoms=(
+                    LocationEvidenceAtom(
+                        source_kind="proof",
+                        span=TextSpan(
+                            proof_start,
+                            proof_start + len(proof_fragment),
+                        ),
+                        method="weak_interval",
+                        start_evidence="matched_interval",
+                        end_evidence="matched_interval",
+                        atomic_chunk_protection=True,
+                        pdf_regions=(AppPdfRegion(page_index=1, bbox_2d=(5, 6, 7, 8)),),
+                        line_regions=(
+                            AppLineRegion(
+                                page_index=1,
+                                bbox_2d=(5, 6, 7, 8),
+                                global_line_index=1,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            pdf_regions=[AppPdfRegion(page_index=0, bbox_2d=(1, 2, 3, 4))],
+            line_regions=[
+                AppLineRegion(page_index=0, bbox_2d=(1, 2, 3, 4), global_line_index=0)
+            ],
+            proof_pdf_regions=[AppPdfRegion(page_index=1, bbox_2d=(5, 6, 7, 8))],
+            proof_line_regions=[
+                AppLineRegion(page_index=1, bbox_2d=(5, 6, 7, 8), global_line_index=1)
+            ],
+        )
+
+        chunks = build_rag_chunks(
+            markdown,
+            [record],
+            layout_context=build_layout_context(markdown),
+            max_chars=55,
+            min_chunk_chars=0,
+        )
+
+        assert_span_is_atomic(chunks, 0, len(statement_fragment))
+        assert_span_is_atomic(chunks, proof_start, proof_start + len(proof_fragment))
+        self.assertEqual(sum(52 in chunk["statement_indices"] for chunk in chunks), 2)
+        self.assertTrue(any(chunk["statement_indices"] == [] for chunk in chunks))
+        owner_chunks = [chunk for chunk in chunks if 52 in chunk["statement_indices"]]
+        self.assertEqual(
+            {tuple(chunk["page_indices"]) for chunk in owner_chunks},
+            {(0,), (1,)},
+        )
+        self.assertTrue(
+            all(
+                not chunk["pdf_regions"]
+                for chunk in chunks
+                if not chunk["statement_indices"]
+            )
+        )
+        self.assertIsNone(record.markdown_start_offset)
+        self.assertIsNone(record.proof_markdown_start_offset)
+
+    def test_two_statement_islands_stay_independent_with_atom_local_geometry(
+        self,
+    ) -> None:
+        first = "first supported theorem island"
+        second = "second supported theorem island"
+        gap = "\n\n".join(f"Ownerless middle paragraph {index}." for index in range(8))
+        markdown = f"{first}\n\n{gap}\n\n{second}"
+        second_start = markdown.index(second)
+        record = make_rag_statement_source_record(
+            statement_index=80,
+            statement_text="A provider theorem whose OCR has separated support.",
+            statement_location=StatementLocationEvidence(
+                atoms=(
+                    LocationEvidenceAtom(
+                        source_kind="statement",
+                        span=TextSpan(0, len(first)),
+                        method="aligned_two_sided",
+                        start_evidence="ordered_alignment",
+                        end_evidence="ordered_alignment",
+                        fragment_shape="prefix",
+                        source_order=0,
+                        atomic_chunk_protection=True,
+                        pdf_regions=(AppPdfRegion(page_index=0, bbox_2d=(1, 2, 3, 4)),),
+                    ),
+                    LocationEvidenceAtom(
+                        source_kind="statement",
+                        span=TextSpan(second_start, second_start + len(second)),
+                        method="aligned_two_sided",
+                        start_evidence="ordered_alignment",
+                        end_evidence="ordered_alignment",
+                        fragment_shape="suffix",
+                        source_order=1,
+                        atomic_chunk_protection=True,
+                        pdf_regions=(AppPdfRegion(page_index=1, bbox_2d=(5, 6, 7, 8)),),
+                    ),
+                )
+            ),
+        )
+
+        result = run_rag_chunking(
+            markdown_text=markdown,
+            statement_records=[record],
+            layout_context=build_layout_context(markdown),
+            config=RAGChunkingConfig(max_chars=45, min_chunk_chars=0),
+        )
+        chunks = list(result.chunks)
+
+        assert_span_is_atomic(chunks, 0, len(first))
+        assert_span_is_atomic(chunks, second_start, second_start + len(second))
+        owner_chunks = [chunk for chunk in chunks if 80 in chunk["statement_indices"]]
+        self.assertEqual(len(owner_chunks), 2)
+        self.assertEqual(
+            {tuple(chunk["page_indices"]) for chunk in owner_chunks},
+            {(0,), (1,)},
+        )
+        self.assertTrue(any(chunk["statement_indices"] == [] for chunk in chunks))
+        diagnostics = result.location_atoms.to_manifest_metadata()
+        self.assertEqual(diagnostics["statement_atom_count"], 2)
+        self.assertEqual(diagnostics["best_effort_atom_count"], 2)
+        self.assertEqual(diagnostics["multi_atom_row_count"], 1)
+        self.assertEqual(
+            diagnostics["protected_gap_chars_avoided"],
+            second_start - len(first),
+        )
+
+    def test_delayed_theorem_proof_does_not_own_intervening_lemmas(self) -> None:
+        theorem = "Theorem 4.5. Main theorem body."
+        lemmas = [
+            f"Lemma 4.{number}. Independent lemma body." for number in range(6, 10)
+        ]
+        proof = "Proof of Theorem 4.5. Delayed proof body."
+        pieces = [theorem]
+        for index, lemma in enumerate(lemmas):
+            pieces.extend([f"Intervening discussion {index} stays independent.", lemma])
+        pieces.append(proof)
+        markdown = "\n\n".join(pieces)
+        proof_start = markdown.index(proof)
+        theorem_record = make_rag_statement_source_record(
+            statement_index=45,
+            statement_text=theorem,
+            markdown_start_offset=0,
+            markdown_end_offset=len(theorem),
+            proof_location=StatementLocationEvidence(
+                atoms=(
+                    LocationEvidenceAtom(
+                        source_kind="proof",
+                        span=TextSpan(proof_start, proof_start + len(proof)),
+                        method="bounded_one_sided",
+                        start_evidence="proof_boundary",
+                        end_evidence="part_boundary",
+                        source_order=0,
+                        atomic_chunk_protection=True,
+                    ),
+                )
+            ),
+        )
+        lemma_records = [
+            make_rag_statement_source_record(
+                statement_index=number,
+                statement_text=lemma,
+                markdown_start_offset=markdown.index(lemma),
+                markdown_end_offset=markdown.index(lemma) + len(lemma),
+            )
+            for number, lemma in zip(range(46, 50), lemmas, strict=True)
+        ]
+
+        result = run_rag_chunking(
+            markdown_text=markdown,
+            statement_records=[theorem_record, *lemma_records],
+            layout_context=build_layout_context(markdown),
+            config=RAGChunkingConfig(max_chars=48, min_chunk_chars=0),
+        )
+        chunks = list(result.chunks)
+
+        theorem_owner_chunks = [
+            chunk for chunk in chunks if 45 in chunk["statement_indices"]
+        ]
+        self.assertEqual(len(theorem_owner_chunks), 2)
+        self.assertTrue(any(theorem in chunk["text"] for chunk in theorem_owner_chunks))
+        self.assertTrue(any(proof in chunk["text"] for chunk in theorem_owner_chunks))
+        for lemma in lemmas:
+            lemma_chunk = next(chunk for chunk in chunks if lemma in chunk["text"])
+            self.assertNotIn(45, lemma_chunk["statement_indices"])
+        self.assertEqual(result.location_atoms.canonical_atom_count, 5)
+        self.assertEqual(result.location_atoms.proof_atom_count, 1)
+        self.assertGreater(result.location_atoms.protected_gap_chars_avoided, 0)
+
+    def test_cross_part_overlapping_atoms_keep_both_persisted_owners(self) -> None:
+        fragment = "shared offsets from two independent extraction parts"
+        markdown = f"Opening.\n\n{fragment}\n\nClosing."
+        start = markdown.index(fragment)
+        span = TextSpan(start, start + len(fragment))
+        records = [
+            make_rag_statement_source_record(
+                statement_index=statement_index,
+                statement_text=f"Provider statement {statement_index}.",
+                proof_location=StatementLocationEvidence(
+                    atoms=(
+                        LocationEvidenceAtom(
+                            source_kind="proof",
+                            span=span,
+                            method="weak_interval",
+                            start_evidence="ordered_alignment",
+                            end_evidence="ordered_alignment",
+                            fragment_shape="internal",
+                            atomic_chunk_protection=True,
+                        ),
+                    )
+                ),
+            )
+            for statement_index in (90, 91)
+        ]
+
+        result = run_rag_chunking(
+            markdown_text=markdown,
+            statement_records=records,
+            layout_context=build_layout_context(markdown),
+            config=RAGChunkingConfig(max_chars=30, min_chunk_chars=0),
+        )
+
+        owner_chunk = next(
+            chunk for chunk in result.chunks if fragment in chunk["text"]
+        )
+        self.assertEqual(owner_chunk["statement_indices"], [90, 91])
+        self.assertEqual(result.location_atoms.proof_atom_count, 2)
+
+    def test_tex_search_chunk_and_ocr_atoms_are_independent_capabilities(self) -> None:
+        fragment = "OCR fragment supporting TeX theorem"
+        markdown = f"Opening.\n\n{fragment}\n\nClosing."
+        start = markdown.index(fragment)
+        record = make_rag_statement_source_record(
+            statement_index=81,
+            statement_text="**Theorem 81.** Provider TeX statement.",
+            statement_text_origin="tex",
+            statement_location=StatementLocationEvidence(
+                atoms=(
+                    LocationEvidenceAtom(
+                        source_kind="statement",
+                        span=TextSpan(start, start + len(fragment)),
+                        method="aligned_two_sided",
+                        start_evidence="ordered_alignment",
+                        end_evidence="ordered_alignment",
+                        fragment_shape="internal",
+                        atomic_chunk_protection=True,
+                    ),
+                )
+            ),
+        )
+
+        result = run_rag_chunking(
+            markdown_text=markdown,
+            statement_records=[record],
+            layout_context=build_layout_context(markdown),
+            config=RAGChunkingConfig(max_chars=30, min_chunk_chars=0),
+        )
+
+        self.assertTrue(
+            any(chunk["chunk_id"] == "statement_tex_000081" for chunk in result.chunks)
+        )
+        self.assertTrue(
+            any(
+                chunk["source_offsets"] is not None and 81 in chunk["statement_indices"]
+                for chunk in result.chunks
+            )
+        )
+        self.assertEqual(result.location_atoms.statement_atom_count, 1)
+
+    def test_tex_search_chunk_does_not_hide_a_canonical_ocr_proof(self) -> None:
+        proof = "Proof. Canonical OCR proof remains independently protected."
+        markdown = f"Opening.\n\n{proof}\n\nClosing."
+        start = markdown.index(proof)
+        record = make_rag_statement_source_record(
+            statement_index=82,
+            statement_text="**Theorem 82.** Provider TeX statement.",
+            statement_text_origin="tex",
+            proof_markdown_start_offset=start,
+            proof_markdown_end_offset=start + len(proof),
+        )
+
+        result = run_rag_chunking(
+            markdown_text=markdown,
+            statement_records=[record],
+            layout_context=build_layout_context(markdown),
+            config=RAGChunkingConfig(max_chars=35, min_chunk_chars=0),
+        )
+
+        self.assertTrue(
+            any(chunk["chunk_id"] == "statement_tex_000082" for chunk in result.chunks)
+        )
+        proof_chunk = next(chunk for chunk in result.chunks if proof in chunk["text"])
+        self.assertEqual(proof_chunk["statement_indices"], [82])
+        self.assertEqual(result.location_atoms.proof_atom_count, 1)
+
+    def test_unlocated_owner_associates_its_independent_proof_marker(self) -> None:
+        proof_marker = "supported proof marker for the absent theorem body"
+        markdown = f"Unrelated introduction.\n\n{proof_marker}\n\nUnrelated tail."
+        proof_start = markdown.index(proof_marker)
+        record = make_rag_statement_source_record(
+            statement_index=67,
+            statement_text="Theorem 67. Provider text absent from OCR.",
+            proof_location=StatementLocationEvidence(
+                atoms=(
+                    LocationEvidenceAtom(
+                        source_kind="proof",
+                        span=TextSpan(
+                            proof_start,
+                            proof_start + len(proof_marker),
+                        ),
+                        method="weak_interval",
+                        start_evidence="matched_interval",
+                        end_evidence="matched_interval",
+                        atomic_chunk_protection=True,
+                        pdf_regions=(AppPdfRegion(page_index=3, bbox_2d=(5, 6, 7, 8)),),
+                        line_regions=(
+                            AppLineRegion(
+                                page_index=3,
+                                bbox_2d=(5, 6, 7, 8),
+                                global_line_index=3,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            proof_pdf_regions=[AppPdfRegion(page_index=3, bbox_2d=(5, 6, 7, 8))],
+            proof_line_regions=[
+                AppLineRegion(
+                    page_index=3,
+                    bbox_2d=(5, 6, 7, 8),
+                    global_line_index=3,
+                )
+            ],
+        )
+
+        chunks = build_rag_chunks(
+            markdown,
+            [record],
+            layout_context=build_layout_context(markdown),
+            max_chars=35,
+            min_chunk_chars=0,
+        )
+
+        owner_chunks = [chunk for chunk in chunks if 67 in chunk["statement_indices"]]
+        self.assertEqual(len(owner_chunks), 1)
+        self.assertIn(proof_marker, owner_chunks[0]["text"])
+        self.assertEqual(owner_chunks[0]["page_indices"], [3])
+        self.assertIsNone(record.markdown_start_offset)
+        self.assertIsNone(record.proof_markdown_start_offset)
+
+    def test_ineligible_atom_does_not_protect_or_associate(self) -> None:
+        markdown = "A best-effort estimate is present but explicitly ineligible."
+        record = make_rag_statement_source_record(
+            statement_index=53,
+            statement_text="Different extracted text.",
+            statement_location=StatementLocationEvidence(
+                atoms=(
+                    LocationEvidenceAtom(
+                        source_kind="statement",
+                        span=TextSpan(2, 28),
+                        method="weak_interval",
+                        start_evidence="matched_interval",
+                        end_evidence="matched_interval",
+                        tie_count=2,
+                        atomic_chunk_protection=False,
+                    ),
+                ),
+            ),
+        )
+
+        chunks = build_rag_chunks(
+            markdown,
+            [record],
+            layout_context=build_layout_context(markdown),
+            max_chars=20,
+            min_chunk_chars=0,
+        )
+
+        self.assertTrue(all(chunk["statement_indices"] == [] for chunk in chunks))
+
+    def test_geometry_free_v4_fragment_does_not_inherit_row_geometry(self) -> None:
+        markdown = "Supported fragment beside unrelated row geometry."
+        fragment = TextSpan(0, len("Supported fragment"))
+        record = make_rag_statement_source_record(
+            statement_index=54,
+            statement_text="A longer provider statement.",
+            statement_location=StatementLocationEvidence(
+                atoms=(
+                    LocationEvidenceAtom(
+                        source_kind="statement",
+                        span=fragment,
+                        method="weak_interval",
+                        start_evidence="matched_interval",
+                        end_evidence="matched_interval",
+                        fragment_shape="prefix",
+                        atomic_chunk_protection=True,
+                    ),
+                ),
+            ),
+            pdf_regions=[AppPdfRegion(page_index=7, bbox_2d=(1, 2, 3, 4))],
+            line_regions=[
+                AppLineRegion(
+                    page_index=7,
+                    bbox_2d=(1, 2, 3, 4),
+                    global_line_index=7,
+                )
+            ],
+        )
+
+        metadata = ParsedStatementMetadata.from_record(
+            record,
+            document_markdown=markdown,
+        )
+
+        self.assertEqual(len(metadata.protected_atoms), 1)
+        self.assertEqual(metadata.protected_atoms[0].span, fragment)
+        self.assertEqual(metadata.protected_atoms[0].pdf_regions, ())
+        self.assertEqual(metadata.protected_atoms[0].line_regions, ())
+
+    def test_geometry_free_canonical_atom_keeps_row_projection_separate(self) -> None:
+        markdown = "Canonical statement with row-owned geometry."
+        span = TextSpan(0, len(markdown))
+        evidence_atom = LocationEvidenceAtom(
+            source_kind="statement",
+            span=span,
+            method="exact_raw",
+            start_evidence="raw_exact",
+            end_evidence="raw_exact",
+            canonical=True,
+            atomic_chunk_protection=True,
+        )
+        record = make_rag_statement_source_record(
+            statement_index=55,
+            statement_text=markdown,
+            markdown_start_offset=span.start,
+            markdown_end_offset=span.end,
+            statement_location=StatementLocationEvidence(atoms=(evidence_atom,)),
+            pdf_regions=[AppPdfRegion(page_index=7, bbox_2d=(1, 2, 3, 4))],
+            line_regions=[
+                AppLineRegion(
+                    page_index=7,
+                    bbox_2d=(1, 2, 3, 4),
+                    global_line_index=7,
+                )
+            ],
+        )
+
+        metadata = ParsedStatementMetadata.from_record(
+            record,
+            document_markdown=markdown,
+        )
+
+        self.assertEqual(evidence_atom.pdf_regions, ())
+        self.assertEqual(evidence_atom.line_regions, ())
+        self.assertEqual(len(metadata.protected_atoms), 1)
+        projected = metadata.protected_atoms[0]
+        self.assertEqual(projected.span, span)
+        self.assertTrue(projected.canonical)
+        self.assertFalse(projected.persisted_evidence)
+        self.assertEqual(projected.pdf_regions[0]["page_index"], 7)
+        self.assertEqual(projected.line_regions[0]["page_index"], 7)
+
+    def test_rejected_canonical_offsets_do_not_reopen_the_same_location_atom(
+        self,
+    ) -> None:
+        markdown = "Lemma 7. Different current Markdown text."
+        record = make_rag_statement_source_record(
+            statement_index=7,
+            statement_text="Lemma 7. Original canonical statement text.",
+            markdown_start_offset=0,
+            markdown_end_offset=len(markdown),
+            statement_location=StatementLocationEvidence(
+                atoms=(
+                    LocationEvidenceAtom(
+                        source_kind="statement",
+                        span=TextSpan(0, len(markdown)),
+                        method="exact_raw",
+                        start_evidence="raw_exact",
+                        end_evidence="raw_exact",
+                        canonical=True,
+                        atomic_chunk_protection=True,
+                    ),
+                )
+            ),
+        )
+
+        metadata = ParsedStatementMetadata.from_record(
+            record,
+            document_markdown=markdown,
+        )
+
+        self.assertFalse(metadata.statement_span_validation.accepted)
+        self.assertIsNone(metadata.statement_span)
+        self.assertEqual(metadata.protected_atoms, ())
+
+    def test_absent_canonical_offsets_retain_eligible_best_effort_atoms(self) -> None:
+        markdown = "Supported theorem fragment with surrounding OCR text."
+        fragment = TextSpan(0, len("Supported theorem fragment"))
+        record = make_rag_statement_source_record(
+            statement_index=8,
+            statement_text="A longer extracted theorem with omitted material.",
+            statement_location=StatementLocationEvidence(
+                atoms=(
+                    LocationEvidenceAtom(
+                        source_kind="statement",
+                        span=fragment,
+                        method="weak_interval",
+                        start_evidence="matched_interval",
+                        end_evidence="matched_interval",
+                        fragment_shape="prefix",
+                        atomic_chunk_protection=True,
+                    ),
+                )
+            ),
+        )
+
+        metadata = ParsedStatementMetadata.from_record(
+            record,
+            document_markdown=markdown,
+        )
+
+        self.assertEqual(
+            [(atom.span, atom.canonical) for atom in metadata.protected_atoms],
+            [(fragment, False)],
+        )
+
+    def test_rejected_canonical_offsets_retain_only_distinct_safe_fragments(
+        self,
+    ) -> None:
+        markdown = "Rejected canonical area. Independently supported suffix."
+        rejected = TextSpan(0, len("Rejected canonical area."))
+        fragment_start = markdown.index("Independently")
+        fragment = TextSpan(fragment_start, len(markdown))
+        record = make_rag_statement_source_record(
+            statement_index=9,
+            statement_text="Different extracted canonical statement.",
+            markdown_start_offset=rejected.start,
+            markdown_end_offset=rejected.end,
+            statement_location=StatementLocationEvidence(
+                atoms=(
+                    LocationEvidenceAtom(
+                        source_kind="statement",
+                        span=rejected,
+                        method="exact_raw",
+                        start_evidence="raw_exact",
+                        end_evidence="raw_exact",
+                        canonical=True,
+                        atomic_chunk_protection=True,
+                    ),
+                    LocationEvidenceAtom(
+                        source_kind="statement",
+                        span=fragment,
+                        method="weak_interval",
+                        start_evidence="matched_interval",
+                        end_evidence="matched_interval",
+                        fragment_shape="suffix",
+                        source_order=1,
+                        atomic_chunk_protection=True,
+                    ),
+                )
+            ),
+        )
+
+        metadata = ParsedStatementMetadata.from_record(
+            record,
+            document_markdown=markdown,
+        )
+
+        self.assertFalse(metadata.statement_span_validation.accepted)
+        self.assertEqual(
+            [(atom.span, atom.canonical) for atom in metadata.protected_atoms],
+            [(fragment, False)],
+        )
 
     def test_build_rag_chunks_does_not_emit_discarded_statement_graph(self) -> None:
         statement = "Proposition 3.4. The statement metadata is strict."
@@ -672,6 +1287,34 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertEqual(chunks[0]["statement_indices"], [1])
         self.assertEqual(chunks[0]["text"], ocr_statement)
 
+    def test_accepted_near_equivalent_statement_remains_atomic(self) -> None:
+        ocr_statement = (
+            r"Example 5.2.15. Let \underline {{a}}^{\prime} be the chosen object."
+        )
+        extracted_statement = (
+            r"Example 5.2.15. Let \underline {{a}}^\prime be the chosen object."
+        )
+        record = make_statement_record(
+            statement_index=5215,
+            statement_type="Example",
+            author_label="5.2.15",
+            statement_text=extracted_statement,
+            markdown_start_offset=0,
+            markdown_end_offset=len(ocr_statement),
+        )
+
+        chunks = build_rag_chunks(
+            ocr_statement,
+            [record],
+            layout_context=build_layout_context(ocr_statement),
+            max_chars=20,
+            min_chunk_chars=0,
+        )
+
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["statement_indices"], [5215])
+        self.assertTrue(chunks[0]["oversized"])
+
     def test_build_rag_chunks_rejects_ocr_spaced_latex_token_drift(self) -> None:
         ocr_statement = "Lemma 1. The invariant is \\mathrm{p d i m}_{R}."
         extracted_statement = "Lemma 1. The invariant is \\mathrm{p dim}_{R}."
@@ -810,7 +1453,7 @@ class TestRagStatementChunking(unittest.TestCase):
             [(4, "partial"), (5, "mismatch"), (6, "invalid_offsets")],
         )
         self.assertEqual(result.chunks[0]["statement_indices"], [1, 2, 3])
-        self.assertEqual(result.chunker.version, "2")
+        self.assertEqual(result.chunker.version, "3")
         self.assertEqual(result.chunker.config, config)
         self.assertEqual(
             result.chunker.config.to_manifest_config(),

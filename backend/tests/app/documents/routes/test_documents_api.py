@@ -9,10 +9,16 @@ from sqlalchemy import event
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
+from app.documents.regions import AppLineRegion
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
 from app.rag.models import DocumentChunk
+from app.statement_index.location_evidence import (
+    LocationEvidenceAtom,
+    StatementLocationEvidence,
+)
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from doc_processing.text_spans import TextSpan
 
 
 async def test_project_document_listing_selects_only_summary_scalars(
@@ -76,6 +82,8 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
             statement_text_origin="llm",
             body_repair_json=None,
             proof_text="Proof of Theorem 4.5.",
+            markdown_start_offset=0,
+            markdown_end_offset=len("Theorem 4.5. A useful result."),
             markdown_start_line=12,
             markdown_end_line=14,
             page_start_index=2,
@@ -199,6 +207,10 @@ async def test_get_document_statement_citation_target_bounds_line_geometry(
                 author_label="1",
                 system_number="T1",
                 statement_text="Theorem 1.",
+                markdown_start_offset=0,
+                markdown_end_offset=len("Theorem 1."),
+                markdown_start_line=1,
+                markdown_end_line=1,
                 line_regions_json=[
                     {
                         "page_index": index,
@@ -243,6 +255,10 @@ async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry
                 author_label="2",
                 system_number="L2",
                 statement_text="Lemma 2.",
+                markdown_start_offset=0,
+                markdown_end_offset=len("Lemma 2."),
+                markdown_start_line=1,
+                markdown_end_line=1,
                 page_start_index=1,
                 page_end_index=1,
                 page_indices_json=[1],
@@ -303,6 +319,10 @@ async def test_get_document_statement_citation_target_keeps_page_only_fallback_f
                 author_label="3",
                 system_number="L3",
                 statement_text="Lemma 3.",
+                markdown_start_offset=0,
+                markdown_end_offset=len("Lemma 3."),
+                markdown_start_line=1,
+                markdown_end_line=1,
                 page_start_index=4,
                 page_end_index=4,
                 page_indices_json=[4],
@@ -374,6 +394,231 @@ async def test_get_document_statement_citation_target_is_null_when_unlocated(
         "name": "Theorem 1",
         "target": None,
     }
+
+
+async def test_get_document_statement_citation_target_uses_owned_proof_atom(
+    client,
+    session_factory,
+) -> None:
+    proof_location = StatementLocationEvidence(
+        atoms=(
+            LocationEvidenceAtom(
+                source_kind="proof",
+                span=TextSpan(20, 40),
+                method="weak_interval",
+                start_evidence="matched_interval",
+                end_evidence="matched_interval",
+                atomic_chunk_protection=True,
+                line_regions=(
+                    AppLineRegion(
+                        page_index=5,
+                        bbox_2d=(11.0, 21.0, 31.0, 41.0),
+                    ),
+                ),
+            ),
+        )
+    )
+    async with session_factory() as session:
+        document = Document(
+            title="Proof fallback",
+            original_filename="proof-fallback.pdf",
+            file_size=8,
+            checksum_sha256="a" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentStatement(
+                document_id=document.id,
+                statement_index=9,
+                statement_type="Theorem",
+                author_label="9",
+                system_number="T9",
+                statement_text="The provider theorem remains the displayed body.",
+                proof_text="The located proof remains a navigation marker only.",
+                proof_page_start_index=5,
+                proof_page_end_index=5,
+                proof_page_indices_json=[5],
+                proof_pdf_regions_json=[{"page_index": 5, "bbox_2d": [10, 20, 30, 40]}],
+                proof_line_regions_json=[
+                    {"page_index": 5, "bbox_2d": [11, 21, 31, 41]}
+                ],
+                proof_location_json=proof_location.to_payload(),
+            )
+        )
+        await session.commit()
+        document_id = document.id
+
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/statements/9/citation-target"
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "document_id": str(document_id),
+        "statement_index": 9,
+        "name": "Theorem 9",
+        "target": {
+            "kind": "lines",
+            "regions": [{"page_index": 5, "bbox_2d": [11.0, 21.0, 31.0, 41.0]}],
+        },
+    }
+
+
+async def test_get_document_statement_citation_target_uses_first_eligible_atom_without_merging(
+    client,
+    session_factory,
+) -> None:
+    statement_location = StatementLocationEvidence(
+        atoms=(
+            LocationEvidenceAtom(
+                source_kind="statement",
+                span=TextSpan(10, 20),
+                method="weak_interval",
+                start_evidence="matched_interval",
+                end_evidence="matched_interval",
+                fragment_shape="prefix",
+                source_order=0,
+                atomic_chunk_protection=True,
+                line_regions=(
+                    AppLineRegion(page_index=2, bbox_2d=(10.0, 20.0, 30.0, 40.0)),
+                ),
+            ),
+            LocationEvidenceAtom(
+                source_kind="statement",
+                span=TextSpan(60, 70),
+                method="weak_interval",
+                start_evidence="matched_interval",
+                end_evidence="matched_interval",
+                fragment_shape="suffix",
+                source_order=1,
+                atomic_chunk_protection=True,
+                line_regions=(
+                    AppLineRegion(page_index=6, bbox_2d=(11.0, 21.0, 31.0, 41.0)),
+                ),
+            ),
+        )
+    )
+    proof_location = StatementLocationEvidence(
+        atoms=(
+            LocationEvidenceAtom(
+                source_kind="proof",
+                span=TextSpan(90, 100),
+                method="weak_interval",
+                start_evidence="matched_interval",
+                end_evidence="matched_interval",
+                fragment_shape="internal",
+                atomic_chunk_protection=True,
+                line_regions=(
+                    AppLineRegion(page_index=8, bbox_2d=(12.0, 22.0, 32.0, 42.0)),
+                ),
+            ),
+        )
+    )
+    async with session_factory() as session:
+        document = Document(
+            title="Separated atom navigation",
+            original_filename="separated-atoms.pdf",
+            file_size=8,
+            checksum_sha256="b" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentStatement(
+                document_id=document.id,
+                statement_index=10,
+                statement_type="Theorem",
+                author_label="10",
+                system_number="T10",
+                statement_text="The displayed theorem remains provider text.",
+                proof_text="A later proof marker.",
+                page_start_index=4,
+                page_end_index=4,
+                page_indices_json=[4],
+                line_regions_json=[
+                    {"page_index": 4, "bbox_2d": [1, 2, 3, 4]},
+                ],
+                statement_location_json=statement_location.to_payload(),
+                proof_location_json=proof_location.to_payload(),
+            )
+        )
+        await session.commit()
+        document_id = document.id
+
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/statements/10/citation-target"
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "document_id": str(document_id),
+        "statement_index": 10,
+        "name": "Theorem 10",
+        "target": {
+            "kind": "lines",
+            "regions": [
+                {"page_index": 2, "bbox_2d": [10.0, 20.0, 30.0, 40.0]},
+            ],
+        },
+    }
+
+
+async def test_geometry_free_v4_fragment_does_not_inherit_row_geometry(
+    client,
+    session_factory,
+) -> None:
+    statement_location = StatementLocationEvidence(
+        atoms=(
+            LocationEvidenceAtom(
+                source_kind="statement",
+                span=TextSpan(10, 20),
+                method="weak_interval",
+                start_evidence="matched_interval",
+                end_evidence="matched_interval",
+                fragment_shape="prefix",
+                atomic_chunk_protection=True,
+            ),
+        )
+    )
+    async with session_factory() as session:
+        document = Document(
+            title="Geometry-free fragment",
+            original_filename="geometry-free-fragment.pdf",
+            file_size=8,
+            checksum_sha256="c" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentStatement(
+                document_id=document.id,
+                statement_index=11,
+                statement_type="Theorem",
+                author_label="11",
+                system_number="T11",
+                statement_text="A provider statement with fragment evidence.",
+                page_start_index=4,
+                page_end_index=4,
+                page_indices_json=[4],
+                line_regions_json=[
+                    {"page_index": 4, "bbox_2d": [1, 2, 3, 4]},
+                ],
+                statement_location_json=statement_location.to_payload(),
+            )
+        )
+        await session.commit()
+        document_id = document.id
+
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/statements/11/citation-target"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["target"] is None
 
 
 async def test_get_document_statement_citation_target_returns_404_for_missing_statement(

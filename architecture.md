@@ -643,6 +643,14 @@ Generated data directories, caches, dependency folders, and large experiment out
   initial state and after each committed part. The frontend displays exact
   `X/Y parts` progress, including the completed count retained after interruption.
 - After all paid parts exist, reference enrichment reruns as a fast atomic step.
+  Statement matching is monotonic within each originating extraction part and
+  resets between parts. Proof evidence uses the same typed candidate tiers but
+  one nonmonotonic, part-local joint assignment; outside-part occurrences are
+  diagnostics rather than relocation authority. Canonical statement/proof
+  offsets remain the only OCR slicing authority, while independently admitted
+  best-effort atoms retain tight navigation, geometry, and RAG boundaries. A
+  uniquely owned proof atom may be the fallback marker for an unlocated statement
+  without replacing its text or granting statement offsets.
   Resolved statements, offsets/regions, forward references, reverse `used_by`
   links, equations, and labels are published together as
   `DocumentStatement`/`DocumentStatementLabel` rows.
@@ -651,6 +659,15 @@ Generated data directories, caches, dependency folders, and large experiment out
 6. RAG indexing:
 - `process_document_rag_task` sets `indexing_pending`.
 - `RAGIndexingService.run_rag_chunking(...)` reads the hydrated OCR/line-index artifact and reconstructs resolved statements from `StatementIndexService`.
+- Statement-index admission validates canonical-column and versioned multi-atom
+  agreement once against current Markdown. A rejected canonical span cannot
+  return through a mirrored estimate, although independently safe fragments may
+  survive. Repository reads then trust and mechanically hydrate the canonical
+  application-written SQL state.
+- Chunk planning protects each admitted statement or proof atom independently.
+  Separated fuzzy islands and delayed proofs never create an enclosing protected
+  gap; for example, a proof of Theorem 4.5 after Lemmas 4.6--4.9 does not associate
+  the intervening lemma material with Theorem 4.5.
 - Runtime chunk planning is fast and deterministic, so it is recomputed rather
   than checkpointed. One embedding-plan cache key covers the plan and embedding
   contract. A changed key invalidates incomplete embedding checkpoints.

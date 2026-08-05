@@ -43,7 +43,7 @@ function installFetchMock(t: { after: (fn: () => void) => void }) {
   return calls;
 }
 
-test("statement citation hydration fetches a compact target once and never loads a catalog", async (t) => {
+test("statement citation hydration keeps statement identity when geometry comes from its proof fallback", async (t) => {
   const calls = installFetchMock(t);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -90,6 +90,10 @@ test("statement citation hydration fetches a compact target once and never loads
   assert.deepEqual(second.pageIndices, [4]);
   assert.deepEqual(first.regions, [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }]);
   assert.deepEqual(second.regions, first.regions);
+  assert.equal(first.id, "doc-1:statement:3");
+  assert.equal(first.label, "Theorem A");
+  assert.equal(first.name, "Theorem A");
+  assert.equal(first.snippet, null);
   assert.deepEqual(calls, [
     "GET /api/v1/documents/doc-1/statements/3/citation-target",
   ]);

@@ -286,6 +286,9 @@ class RagIndexingResult(BaseModel):
     chunker: rag_contracts.RagChunkerSnapshot
     statement_span_validation: rag_contracts.RagStatementSpanValidationSnapshot
     chunks: tuple[RagChunkDraft, ...]
+    location_atoms: rag_contracts.RagLocationAtomDiagnosticsSnapshot = Field(
+        default_factory=rag_contracts.RagLocationAtomDiagnosticsSnapshot.empty
+    )
 
     @field_validator("ocr_revision", mode="before")
     @classmethod
@@ -313,6 +316,7 @@ class RagIndexingResult(BaseModel):
             "statement_span_validation": (
                 self.statement_span_validation.to_manifest_metadata()
             ),
+            "location_atoms": self.location_atoms.to_manifest_metadata(),
         }
 
     def with_embeddings(
@@ -332,6 +336,7 @@ class RagIndexingResult(BaseModel):
             chunker=self.chunker,
             statement_span_validation=self.statement_span_validation,
             chunks=embedded_chunks,
+            location_atoms=self.location_atoms,
         )
 
 

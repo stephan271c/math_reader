@@ -22,6 +22,7 @@ from doc_processing.matching.content import (
 )
 from doc_processing.matching.tokens import TokenizedText
 from doc_processing.text_spans import trim_text_span
+from doc_processing.statement_location_contracts import StatementLocationMethod
 
 from .contracts import ReconciliationPolicy
 
@@ -45,12 +46,15 @@ _PROOF_OWNER_RE = re.compile(
     re.IGNORECASE,
 )
 
-CandidateKind = Literal[
-    "heading",
-    "edge_tokens",
-    "exact_tokens",
-    "internal_tokens",
-]
+CandidateKind = (
+    Literal[
+        "heading",
+        "edge_tokens",
+        "exact_tokens",
+        "internal_tokens",
+    ]
+    | StatementLocationMethod
+)
 OcrLocationEvidenceGrade = Literal["complete", "partial", "weak", "none"]
 
 _MAX_INTERNAL_SEEDS = 64

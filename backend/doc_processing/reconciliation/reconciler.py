@@ -1002,7 +1002,6 @@ def _reconcile_statements(
         proof_locations=proof_locations,
         policy=selected_policy,
         location_index=location_index,
-        matching_projection=matching_projection,
     )
     link_decisions = tuple(
         _require_link_decision(row, phase="reconciliation result assembly")
@@ -1043,10 +1042,10 @@ def _reconcile_statements(
         statements=union,
         mapping=mapping,
         plan=pending_reference_recoveries,
-        accepted_proof_owners={
+        resolved_proof_owners={
             row.proof_id: cast(int, row.owner_tex_index)
             for row in proof_decisions
-            if row.accepted and row.owner_tex_index is not None
+            if row.semantic_owner_resolved
         },
     )
     return ReconciliationResult(

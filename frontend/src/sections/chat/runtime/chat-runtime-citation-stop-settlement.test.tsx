@@ -8,6 +8,7 @@ import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import {
   appendRun,
   boundedWait,
+  historyMessage,
   projectA,
   renderRuntimeHarness,
   threadA,
@@ -61,6 +62,83 @@ test(
         harness.container.textContent ?? "",
         /Partial answer without annotations/,
       );
+      assert.ok(
+        within(harness.container).getByRole("button", {
+          name: "Retry response",
+        }),
+      );
+      assert.equal(
+        within(harness.container).queryByRole("status", {
+          name: "Assistant is responding",
+        }),
+        null,
+      );
     }, boundedWait);
+
+    const canonicalAssistant = {
+      ...historyMessage(
+        threadA,
+        "canonical-assistant",
+        "ai",
+        "Canonical Theorem 4.5 answer.",
+      ),
+      metadata_json: {
+        citation_context: { current_pdf_document_id: "doc-1" },
+        ui_parts: [
+          {
+            type: "text" as const,
+            text: "Canonical Theorem 4.5 answer.",
+            state: "done" as const,
+          },
+          {
+            type: "data-statement-mention-annotations" as const,
+            data: {
+              occurrences: [
+                {
+                  text_part_index: 0,
+                  start_utf16: 10,
+                  end_utf16: 21,
+                  overlap_group: null,
+                  statement_index: 4,
+                  statement_name: "Theorem 4.5",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    };
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: 2,
+        messages: [
+          historyMessage(
+            threadA,
+            "server-human-1",
+            "human",
+            "Cancel this current-document answer",
+          ),
+          canonicalAssistant,
+        ],
+      });
+    });
+
+    assert.ok(
+      await within(harness.container).findByTitle("Theorem 4.5", undefined, {
+        timeout: boundedWait.timeout,
+      }),
+    );
+    assert.equal(
+      within(harness.container).queryByRole("status", {
+        name: "Assistant is responding",
+      }),
+      null,
+    );
+    assert.ok(
+      within(harness.container).getByRole("button", {
+        name: "Regenerate response",
+      }),
+    );
   },
 );

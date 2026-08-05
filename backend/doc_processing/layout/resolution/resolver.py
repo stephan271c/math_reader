@@ -23,6 +23,7 @@ from ..layout_region_types import (
     PdfBlockRegion,
     PdfRegion,
     TextDocumentFragmentSpan,
+    line_to_region,
     merge_line_regions,
     merge_pdf_block_regions,
 )
@@ -129,6 +130,13 @@ class LayoutRegionResolver:
             raise LayoutModeError("PDF-backed layout requires a PDF line index.")
         self.document_markdown = document_markdown
         self.pdf_line_index = pdf_line_index
+        self._pdf_lines_by_global_index = {
+            line.global_line_index: line for line in pdf_line_index.lines
+        }
+        self._pdf_lines_by_local_index = {
+            (line.page_index, line.block_index, line.line_index): line
+            for line in pdf_line_index.lines
+        }
         self.bbox_index: DocumentBboxIndex | None = bbox_index
         self.alignment_index = alignment_index
         self.pdf_page_meta = required_page_meta_by_index(pdf_line_index)
@@ -142,6 +150,36 @@ class LayoutRegionResolver:
             )
         )
         self.fragment_span_index = SpanOverlapIndex.build(self.document_fragment_spans)
+
+    def _resolved_fallback_line_regions(
+        self,
+        regions: Sequence[LineRegion],
+    ) -> list[LineRegion]:
+        """Fill persisted line identities from the canonical PDF line index."""
+
+        output: list[LineRegion] = []
+        for region in regions:
+            page_index = region.get("page_index")
+            if not isinstance(page_index, int) or isinstance(page_index, bool):
+                continue
+            if "bbox_2d" in region:
+                output.append(region)
+                continue
+            line = None
+            global_line_index = region.get("global_line_index")
+            if global_line_index is not None:
+                line = self._pdf_lines_by_global_index.get(global_line_index)
+            elif "block_index" in region and "line_index" in region:
+                line = self._pdf_lines_by_local_index.get(
+                    (
+                        page_index,
+                        region["block_index"],
+                        region["line_index"],
+                    )
+                )
+            if line is not None and line.page_index == page_index:
+                output.append(line_to_region(line, geometry_relation="line_region"))
+        return merge_line_regions([output])
 
     def regions_for_text(
         self,
@@ -255,6 +293,7 @@ class LayoutRegionResolver:
         max_block_span: int,
         topk: int,
         fallback_pdf_regions: Sequence[PdfRegion] = (),
+        fallback_line_regions: Sequence[LineRegion] = (),
     ) -> ResolvedLayoutSpanRegions:
         aligned_pdf_regions, aligned_line_regions = self._aligned_regions_for_span(
             start,
@@ -293,6 +332,8 @@ class LayoutRegionResolver:
             for fragment in overlapping_fragments
             if fragment.line_regions
         )
+        if not line_regions and fallback_line_regions:
+            line_regions = self._resolved_fallback_line_regions(fallback_line_regions)
         if not line_regions and pdf_regions and fallback_text:
             line_regions = match_text_to_line_regions(
                 fallback_text,

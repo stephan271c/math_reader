@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 import hashlib
-import math
 from typing import Any, cast
 
 from app.db.sanitization import strip_nul_chars
@@ -23,7 +22,10 @@ from app.documents.regions import (
     pdf_regions_to_payload,
 )
 from app.statement_index.contracts import StatementIndexContractError
-from app.statement_index.location_evidence import StatementLocationEvidence
+from app.statement_index.location_evidence import (
+    LocationEvidenceSourceKind,
+    StatementLocationEvidence,
+)
 from app.statement_index.names import (
     canonical_statement_label,
     canonical_statement_type,
@@ -34,16 +36,6 @@ from doc_processing.reconciliation.statement_body_repair import (
     STATEMENT_BODY_REPAIR_VERSION,
 )
 from doc_processing.reconciliation.statement_linker import STATEMENT_LINKER_VERSION
-from doc_processing.statement_location_contracts import (
-    BOUNDARY_EVIDENCE_VALUES,
-    STATEMENT_LOCATION_METHODS,
-    STATEMENT_LOCATION_POLICY_ID,
-    BoundaryEvidence,
-    StatementLocationMethod,
-    is_best_effort_highlight_eligible,
-)
-from doc_processing.text_spans import TextSpan
-
 
 APP_STATEMENT_FIELDS = frozenset(
     {
@@ -466,9 +458,9 @@ def validate_statement_location_payload(
     *,
     statement_index: int,
     field_name: str,
-    canonical_offsets_present: bool | None = None,
+    canonical_offsets: tuple[int, int] | None = None,
 ) -> StatementLocationEvidence | None:
-    """Decode compact evidence or narrow a historical pipeline audit envelope."""
+    """Admit only the current compact v4 location-evidence payload."""
     if value is None:
         return None
     if not isinstance(value, dict):
@@ -476,378 +468,16 @@ def validate_statement_location_payload(
             f"Statement payload {field_name} must be an object or None for "
             f"statement_index={statement_index}."
         )
-    compact_fields = {
-        "schema_version",
-        "policy_id",
-        "estimated_span",
-        "method",
-        "boundary_evidence",
-        "anomalies",
-    }
-    if set(value) == compact_fields:
-        return StatementLocationEvidence.from_compact_payload(
-            value,
-            statement_index=statement_index,
-            field_name=field_name,
-        )
-    expected_fields = {
-        "schema_version",
-        "policy_id",
-        "normalization_profile_id",
-        "located_span",
-        "content_validation",
-        "consumer_eligibility",
-    }
-    if set(value) != expected_fields:
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} has an invalid field vocabulary for "
-            f"statement_index={statement_index}."
-        )
-    audit_schema_version = value.get("schema_version")
-    if audit_schema_version not in {
-        "statement-location-audit-v1",
-        "statement-location-audit-v2",
-    }:
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} has an unsupported schema version for "
-            f"statement_index={statement_index}."
-        )
-    if (
-        value.get("policy_id") != STATEMENT_LOCATION_POLICY_ID
-        or value.get("normalization_profile_id") != "statement-offset-tokens-v1"
-    ):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} has unsupported policy identifiers "
-            f"for statement_index={statement_index}."
-        )
-    located_span = value.get("located_span")
-    content_validation = value.get("content_validation")
-    eligibility = value.get("consumer_eligibility")
-    if not isinstance(located_span, dict) or not isinstance(content_validation, dict):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} requires location and content objects "
-            f"for statement_index={statement_index}."
-        )
-    located_fields = {
-        "alternatives",
-        "anomalies",
-        "candidate_truncated",
-        "diagnostics",
-        "end",
-        "end_evidence",
-        "location_method",
-        "start",
-        "start_evidence",
-        "structural_bounds",
-        "tie_count",
-    }
-    if set(located_span) != located_fields:
-        raise StatementIndexContractError(
-            f"Statement payload {field_name}.located_span has an invalid field "
-            f"vocabulary for statement_index={statement_index}."
-        )
-    method = located_span.get("location_method")
-    if method not in STATEMENT_LOCATION_METHODS:
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} location method is invalid for "
-            f"statement_index={statement_index}."
-        )
-    if (
-        located_span.get("start_evidence") not in BOUNDARY_EVIDENCE_VALUES
-        or located_span.get("end_evidence") not in BOUNDARY_EVIDENCE_VALUES
-    ):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} boundary evidence is invalid for "
-            f"statement_index={statement_index}."
-        )
-    if not isinstance(located_span.get("candidate_truncated"), bool):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} candidate_truncated must be boolean "
-            f"for statement_index={statement_index}."
-        )
-    tie_count = strict_int_or_none(located_span.get("tie_count"))
-    if tie_count is None or tie_count < 0:
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} tie_count must be non-negative for "
-            f"statement_index={statement_index}."
-        )
-    if not isinstance(eligibility, dict) or set(eligibility) != {
-        "best_effort_highlight",
-        "canonical_offsets",
-    }:
-        raise StatementIndexContractError(
-            f"Statement payload {field_name}.consumer_eligibility is invalid for "
-            f"statement_index={statement_index}."
-        )
-    if any(not isinstance(value, bool) for value in eligibility.values()):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} eligibility values must be booleans "
-            f"for statement_index={statement_index}."
-        )
-    start = located_span.get("start")
-    end = located_span.get("end")
-    if (start is None) != (end is None):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} estimated offsets must both be present "
-            f"or absent for statement_index={statement_index}."
-        )
-    if start is not None and (
-        strict_int_or_none(start) is None
-        or strict_int_or_none(end) is None
-        or start < 0
-        or start >= end
-    ):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} estimated offsets must be an ordered "
-            f"half-open span for statement_index={statement_index}."
-        )
-    if method == "unlocated" and start is not None:
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} unlocated evidence cannot carry offsets "
-            f"for statement_index={statement_index}."
-        )
-    if method != "unlocated" and start is None:
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} located evidence requires offsets for "
-            f"statement_index={statement_index}."
-        )
-    structural_bounds = located_span.get("structural_bounds")
-    if structural_bounds is not None:
-        if not isinstance(structural_bounds, dict) or set(structural_bounds) != {
-            "start",
-            "end",
-        }:
-            raise StatementIndexContractError(
-                f"Statement payload {field_name} structural bounds are invalid for "
-                f"statement_index={statement_index}."
-            )
-        bound_start = strict_int_or_none(structural_bounds.get("start"))
-        bound_end = strict_int_or_none(structural_bounds.get("end"))
-        if (
-            bound_start is None
-            or bound_end is None
-            or bound_start < 0
-            or bound_start > bound_end
-            or (
-                start is not None
-                and (start < bound_start or end is None or end > bound_end)
-            )
-        ):
-            raise StatementIndexContractError(
-                f"Statement payload {field_name} structural bounds must contain the "
-                f"located span for statement_index={statement_index}."
-            )
-    diagnostics = located_span.get("diagnostics")
-    diagnostic_fields = {
-        "edit_count",
-        "matched_ordered_tokens",
-        "missing_source_tokens",
-        "source_token_count",
-        "unexplained_markdown_tokens",
-    }
-    if not isinstance(diagnostics, dict) or set(diagnostics) != diagnostic_fields:
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} diagnostics have an invalid field "
-            f"vocabulary for statement_index={statement_index}."
-        )
-    if any(
-        (item := strict_int_or_none(diagnostics.get(diagnostic))) is None or item < 0
-        for diagnostic in diagnostic_fields
-    ):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} diagnostics must be non-negative "
-            f"integers for statement_index={statement_index}."
-        )
-    anomalies = located_span.get("anomalies")
-    if (
-        not isinstance(anomalies, list)
-        or any(not isinstance(anomaly, str) or not anomaly for anomaly in anomalies)
-        or len(set(anomalies)) != len(anomalies)
-    ):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} anomalies must be unique non-empty "
-            f"strings for statement_index={statement_index}."
-        )
-    alternatives = located_span.get("alternatives")
-    historical_alternative_fields = frozenset(
-        {
-            "edit_count",
-            "end",
-            "matched_ordered_tokens",
-            "method",
-            "start",
-        }
+    expected_source_kind: LocationEvidenceSourceKind = (
+        "proof" if field_name == "proof_location" else "statement"
     )
-    compact_alternative_fields = frozenset({"end", "method", "start"})
-    if not isinstance(alternatives, list):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} alternatives must be a list for "
-            f"statement_index={statement_index}."
-        )
-    for alternative in alternatives:
-        if not isinstance(alternative, dict) or frozenset(alternative) not in {
-            historical_alternative_fields,
-            compact_alternative_fields,
-        }:
-            raise StatementIndexContractError(
-                f"Statement payload {field_name} alternative vocabulary is invalid "
-                f"for statement_index={statement_index}."
-            )
-        expected_alternative_fields = (
-            historical_alternative_fields
-            if audit_schema_version == "statement-location-audit-v1"
-            else compact_alternative_fields
-        )
-        if frozenset(alternative) != expected_alternative_fields:
-            raise StatementIndexContractError(
-                f"Statement payload {field_name} alternative vocabulary disagrees "
-                f"with its audit schema for statement_index={statement_index}."
-            )
-        alternative_start = strict_int_or_none(alternative.get("start"))
-        alternative_end = strict_int_or_none(alternative.get("end"))
-        if (
-            alternative.get("method") not in STATEMENT_LOCATION_METHODS
-            or alternative_start is None
-            or alternative_end is None
-            or alternative_start < 0
-            or alternative_start >= alternative_end
-        ):
-            raise StatementIndexContractError(
-                f"Statement payload {field_name} alternative evidence is invalid "
-                f"for statement_index={statement_index}."
-            )
-        if set(alternative) == historical_alternative_fields:
-            alternative_edits = strict_int_or_none(alternative.get("edit_count"))
-            alternative_matches = strict_int_or_none(
-                alternative.get("matched_ordered_tokens")
-            )
-            if (
-                alternative_edits is None
-                or alternative_edits < 0
-                or alternative_matches is None
-                or alternative_matches < 0
-            ):
-                raise StatementIndexContractError(
-                    f"Statement payload {field_name} historical alternative "
-                    f"diagnostics are invalid for statement_index={statement_index}."
-                )
-    content_fields = {
-        "accepted",
-        "candidate_precision",
-        "character_similarity",
-        "classification",
-        "length_ratio",
-        "reason",
-        "source_recall",
-        "strict_validation_kind",
-    }
-    if set(content_validation) != content_fields:
-        raise StatementIndexContractError(
-            f"Statement payload {field_name}.content_validation has an invalid field "
-            f"vocabulary for statement_index={statement_index}."
-        )
-    classification = content_validation.get("classification")
-    if classification not in {
-        "exact",
-        "normalized",
-        "near_equivalent",
-        "partial",
-        "omitted",
-        "over_wide",
-        "mismatch",
-    }:
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} content classification is invalid for "
-            f"statement_index={statement_index}."
-        )
-    accepted = content_validation.get("accepted")
-    if not isinstance(accepted, bool) or accepted != (
-        classification in {"exact", "normalized", "near_equivalent"}
-    ):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} accepted flag disagrees with content "
-            f"classification for statement_index={statement_index}."
-        )
-    if content_validation.get("strict_validation_kind") not in {
-        "exact",
-        "compact_whitespace",
-        "fuzzy",
-        "partial",
-        "mismatch",
-        "invalid_offsets",
-    }:
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} strict validation kind is invalid for "
-            f"statement_index={statement_index}."
-        )
-    for ratio_field in (
-        "candidate_precision",
-        "character_similarity",
-        "source_recall",
-    ):
-        ratio = content_validation.get(ratio_field)
-        if ratio is not None and (
-            isinstance(ratio, bool)
-            or not isinstance(ratio, (int, float))
-            or not math.isfinite(ratio)
-            or not 0 <= ratio <= 1
-        ):
-            raise StatementIndexContractError(
-                f"Statement payload {field_name}.{ratio_field} must be within [0,1] "
-                f"for statement_index={statement_index}."
-            )
-    length_ratio = content_validation.get("length_ratio")
-    if length_ratio is not None and (
-        isinstance(length_ratio, bool)
-        or not isinstance(length_ratio, (int, float))
-        or not math.isfinite(length_ratio)
-        or length_ratio < 0
-    ):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name}.length_ratio must be non-negative for "
-            f"statement_index={statement_index}."
-        )
-    reason = content_validation.get("reason")
-    if reason is not None and (not isinstance(reason, str) or not reason):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name}.reason must be a non-empty string or "
-            f"None for statement_index={statement_index}."
-        )
-    expected_best_effort = is_best_effort_highlight_eligible(
-        span_present=start is not None,
-        method=cast(StatementLocationMethod, method),
-        anomalies=anomalies,
-    )
-    expected_canonical = (
-        start is not None
-        and method in {"exact_raw", "exact_normalized", "aligned_two_sided"}
-        and accepted
-    )
-    if (
-        eligibility["best_effort_highlight"] != expected_best_effort
-        or eligibility["canonical_offsets"] != expected_canonical
-    ):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} eligibility disagrees with its evidence "
-            f"for statement_index={statement_index}."
-        )
-    if (
-        canonical_offsets_present is not None
-        and eligibility["canonical_offsets"] != canonical_offsets_present
-    ):
-        raise StatementIndexContractError(
-            f"Statement payload {field_name} canonical eligibility must agree with "
-            f"canonical offsets for statement_index={statement_index}."
-        )
-    estimated_span = (
-        TextSpan(start, end) if start is not None and end is not None else None
-    )
-    return StatementLocationEvidence(
-        estimated_span=estimated_span,
-        method=cast(StatementLocationMethod, method),
-        start_evidence=cast(BoundaryEvidence, located_span["start_evidence"]),
-        end_evidence=cast(BoundaryEvidence, located_span["end_evidence"]),
-        anomalies=tuple(cast(list[str], anomalies)),
+    return StatementLocationEvidence.from_compact_payload(
+        value,
+        statement_index=statement_index,
+        field_name=field_name,
+        expected_source_kind=expected_source_kind,
+        canonical_offsets=canonical_offsets,
+        canonical_offsets_known=True,
     )
 
 
@@ -1096,16 +726,26 @@ def _sanitize_statement(
         sanitized_statement.get("statement_location"),
         statement_index=statement_index,
         field_name="statement_location",
-        canonical_offsets_present=(
-            sanitized_statement.get("markdown_start_offset") is not None
+        canonical_offsets=(
+            (
+                cast(int, sanitized_statement["markdown_start_offset"]),
+                cast(int, sanitized_statement["markdown_end_offset"]),
+            )
+            if sanitized_statement.get("markdown_start_offset") is not None
+            else None
         ),
     )
     proof_location = validate_statement_location_payload(
         sanitized_statement.get("proof_location"),
         statement_index=statement_index,
         field_name="proof_location",
-        canonical_offsets_present=(
-            sanitized_statement.get("proof_markdown_start_offset") is not None
+        canonical_offsets=(
+            (
+                cast(int, sanitized_statement["proof_markdown_start_offset"]),
+                cast(int, sanitized_statement["proof_markdown_end_offset"]),
+            )
+            if sanitized_statement.get("proof_markdown_start_offset") is not None
+            else None
         ),
     )
     projection_fields = frozenset(sanitized_statement)

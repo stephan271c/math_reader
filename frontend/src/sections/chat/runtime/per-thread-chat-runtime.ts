@@ -1,10 +1,6 @@
 "use client";
 
-import {
-  getExternalStoreMessages,
-  useAuiState,
-  type AppendMessage,
-} from "@assistant-ui/react";
+import { useAuiState, type AppendMessage } from "@assistant-ui/react";
 import {
   useChatRuntime,
   type UseChatRuntimeOptions,
@@ -64,22 +60,6 @@ import type {
 
 const INCOMPLETE_RESPONSE_NOTICE =
   "The assistant did not complete a response. You can retry this message.";
-
-function canonicalProjectionFingerprint(
-  messages: readonly PdfChatMessage[],
-): string {
-  return JSON.stringify(
-    messages.map((message) => [
-      message.id,
-      message.role,
-      message.role !== "assistant" ||
-        !message.metadata?.citation_context?.current_pdf_document_id ||
-        message.parts.some(
-          (part) => part.type === "data-statement-mention-annotations",
-        ),
-    ]),
-  );
-}
 
 export function responseLostIdleSettlement(
   startCanonicalRevision: number | undefined,
@@ -147,13 +127,6 @@ export function usePerThreadChatRuntime({
     return typeof value === "string" ? value : undefined;
   });
   const isRunning = useAuiState((state) => state.thread.isRunning);
-  const runtimeHistoryFingerprint = useAuiState((state) =>
-    canonicalProjectionFingerprint(
-      state.thread.messages.flatMap((message) =>
-        getExternalStoreMessages<PdfChatMessage>(message),
-      ),
-    ),
-  );
   const [[initialApiUrl, initialProjectId]] = useState(
     () => [apiUrl, projectId] as const,
   );
@@ -191,9 +164,6 @@ export function usePerThreadChatRuntime({
   const observedCanonicalId = resumableScope?.threadId ?? null;
   const observedApiUrl = resumableScope?.apiUrl ?? ownedApiUrl;
   const [observationState] = useState(() => new ChatThreadObservationState());
-  const [canonicalHistoryImportCount, markCanonicalHistoryImported] =
-    useState(0);
-  const [canonicalHistoryPending, setCanonicalHistoryPending] = useState(false);
   const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
   const messagesQuery = useThreadMessages(observedApiUrl, observedCanonicalId, {
     enabled: observedCanonicalId !== null,
@@ -225,6 +195,7 @@ export function usePerThreadChatRuntime({
     | undefined
   >(undefined);
   const ownedSubmissionRef = useRef(false);
+  const ownedSubmissionStopRequestedRef = useRef(false);
   const ownedAnchorMutationScopeRef = useRef<ChatAnchorMutationScope>({
     kind: "unknown",
   });
@@ -329,6 +300,7 @@ export function usePerThreadChatRuntime({
     },
     onSubmissionStarted(scope) {
       ownedSubmissionRef.current = true;
+      ownedSubmissionStopRequestedRef.current = false;
       selectionGeometryFreshnessInvalidatedRef.current = false;
       const handoff = handoffSubmissionRef.current;
       if (handoff) {
@@ -344,7 +316,6 @@ export function usePerThreadChatRuntime({
       consumePendingCreatedThreadNavigation(localThreadId, scope.threadId);
     },
     onSubmissionPreparationFailed(scope) {
-      setCanonicalHistoryPending(false);
       const handoff = handoffSubmissionRef.current;
       if (!handoff) return;
       reportSubmissionSettlement({
@@ -359,7 +330,6 @@ export function usePerThreadChatRuntime({
     onSubmissionResponse(scope, response) {
       const handoff = handoffSubmissionRef.current;
       if (!response.ok) {
-        setCanonicalHistoryPending(false);
         if (handoff) {
           reportSubmissionSettlement({
             apiUrl: scope.apiUrl,
@@ -423,14 +393,13 @@ export function usePerThreadChatRuntime({
       resumableSession.hasPendingOrActiveStreamCapability(),
     [isRunning, resumableSession],
   );
-  const stopActiveRun = useCallback(
-    () =>
-      resumableSession.stop(() => {
-        setCanonicalHistoryPending(true);
-        runtime.thread.cancelRun();
-      }),
-    [resumableSession, runtime],
-  );
+  const stopActiveRun = useCallback(() => {
+    if (ownedSubmissionRef.current) {
+      ownedSubmissionStopRequestedRef.current = true;
+      incompleteCheckRef.current = undefined;
+    }
+    return resumableSession.stop(() => runtime.thread.cancelRun());
+  }, [resumableSession, runtime]);
 
   const loadOlderMessages = useCallback(async () => {
     if (!observedCanonicalId || isLoadingOlderMessages) return;
@@ -471,7 +440,6 @@ export function usePerThreadChatRuntime({
   useEffect(() => {
     presentationStore.set(localThreadId, {
       activity: observationSnapshot.observation?.activity ?? "idle",
-      canonicalHistoryPending,
       hasMoreOlderMessages: messagesQuery.data?.hasMoreOlder ?? false,
       isLoadingOlderMessages,
       loadOlderMessages,
@@ -479,7 +447,6 @@ export function usePerThreadChatRuntime({
       streamConnection,
     });
   }, [
-    canonicalHistoryPending,
     localThreadId,
     isLoadingOlderMessages,
     loadOlderMessages,
@@ -494,30 +461,6 @@ export function usePerThreadChatRuntime({
     () => () => presentationStore.delete(localThreadId),
     [localThreadId, presentationStore],
   );
-
-  useEffect(() => {
-    const history = messagesQuery.data;
-    if (
-      !canonicalHistoryPending ||
-      !canonicalHistoryImportCount ||
-      !history ||
-      importedHistoryRef.current?.history !== history ||
-      runtimeHistoryFingerprint !==
-        canonicalProjectionFingerprint(history.messages)
-    ) {
-      return;
-    }
-    const timeout = globalThis.setTimeout(
-      () => setCanonicalHistoryPending(false),
-      0,
-    );
-    return () => globalThis.clearTimeout(timeout);
-  }, [
-    canonicalHistoryImportCount,
-    canonicalHistoryPending,
-    messagesQuery.data,
-    runtimeHistoryFingerprint,
-  ]);
 
   useEffect(() => {
     if (!remoteCanonicalId || !ownedProjectId) return;
@@ -558,7 +501,6 @@ export function usePerThreadChatRuntime({
         }
       }
       if (isRunning && !resumableSession.hasPendingOrActiveStreamCapability()) {
-        setCanonicalHistoryPending(true);
         runtime.thread.cancelRun();
       }
       return;
@@ -566,13 +508,14 @@ export function usePerThreadChatRuntime({
     if (observationState.getSnapshot().observation !== observation) return;
     if (mustAwaitRunningOrParserSettlement()) return;
 
-    if (ownedSubmissionRef.current) setCanonicalHistoryPending(true);
     resumableSession.acceptIdleObservation(observation.threadId);
     if (isRunning) runtime.thread.cancelRun();
     const ownedSubmissionWasRunning = sawRunningObservationRef.current;
+    const ownedSubmissionWasStopped = ownedSubmissionStopRequestedRef.current;
     const handoffSubmission = handoffSubmissionRef.current;
     handoffSubmissionRef.current = undefined;
     ownedSubmissionRef.current = false;
+    ownedSubmissionStopRequestedRef.current = false;
     if (!ownedSubmissionWasRunning) {
       if (handoffSubmission?.state === "response-lost") {
         const responseLossSequence =
@@ -605,10 +548,12 @@ export function usePerThreadChatRuntime({
       return;
     }
     sawRunningObservationRef.current = false;
-    incompleteCheckRef.current = {
-      revision: observation.canonicalRevision,
-      sequence: observationSnapshot.sequence,
-    };
+    incompleteCheckRef.current = ownedSubmissionWasStopped
+      ? undefined
+      : {
+          revision: observation.canonicalRevision,
+          sequence: observationSnapshot.sequence,
+        };
     void invalidateOwnedSelectionGeometry(observation.threadId);
     ownedAnchorMutationScopeRef.current = { kind: "unknown" };
     ownedSelectionHighlightMutationScopeRef.current = { kind: "unknown" };
@@ -742,7 +687,6 @@ export function usePerThreadChatRuntime({
         sequence: observationSnapshot.sequence,
       };
       initialHydrationImportedRef.current = true;
-      markCanonicalHistoryImported((count) => count + 1);
       resumableSession.releaseHydration("ready");
     };
     if (initialHydrationCanImport) {

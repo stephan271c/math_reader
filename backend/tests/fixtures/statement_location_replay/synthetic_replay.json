@@ -1,0 +1,59 @@
+{
+  "fixture_schema_version": 1,
+  "chunk_limit": 30000,
+  "source_lines": [
+    "Synthetic Notes",
+    "Definition 1. A glim is regular when every face is blue.",
+    "Theorem 2. Every regular glim has a blue face.",
+    "Proof. This follows directly from Definition 1.",
+    "Example 3. By Theorem 2, a blue cube is a regular glim.",
+    "End of synthetic test document."
+  ],
+  "markdown": "Synthetic Notes\n\nDefinition 1. A glim is regular when every face is blue.\n\nTheorem 2. Every regular glim has a blue face.\n\nProof. This follows directly from Definition 1.\n\nExample 3. By Theorem 2, a blue cube is a regular glim.\n\nEnd of synthetic test document.\n",
+  "extraction_response": [
+    {
+      "type": "Definition",
+      "author_label": "1",
+      "system_number": "1",
+      "inferred": false,
+      "statement": "Definition 1. A glim is regular when every face is blue.",
+      "proof": null,
+      "equations": [],
+      "references": []
+    },
+    {
+      "type": "Theorem",
+      "author_label": "2",
+      "system_number": "2",
+      "inferred": false,
+      "statement": "Theorem 2. Every regular glim has a blue face.",
+      "proof": "Proof. This follows directly from Definition 1.",
+      "equations": [],
+      "references": [
+        {
+          "raw": "Definition 1",
+          "kind": "absolute",
+          "citation": null,
+          "target": "1"
+        }
+      ]
+    },
+    {
+      "type": "Example",
+      "author_label": "3",
+      "system_number": "3",
+      "inferred": false,
+      "statement": "Example 3. By Theorem 2, a blue cube is a regular glim.",
+      "proof": null,
+      "equations": [],
+      "references": [
+        {
+          "raw": "Theorem 2",
+          "kind": "absolute",
+          "citation": null,
+          "target": "2"
+        }
+      ]
+    }
+  ]
+}

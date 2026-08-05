@@ -1917,7 +1917,7 @@ def test_proof_edge_uses_reconciliation_owner_not_extraction_owner() -> None:
         "owner_not_represented",
     ],
 )
-def test_rejected_proof_decisions_contribute_no_edge(
+def test_proof_location_decisions_do_not_control_semantic_edge(
     decision_kind: ProofDecisionKind,
 ) -> None:
     target = _target(0)
@@ -1947,8 +1947,43 @@ def test_rejected_proof_decisions_contribute_no_edge(
         reconciliation=_reconciliation(tex_result, proof_decisions=(proof_decision,)),
     )
 
+    assert result.decisions[0].decision == "projected"
+    assert result.statements[1]["references"][0]["resolved_index"] == 0
+
+
+def test_unresolved_proof_ownership_contributes_no_edge() -> None:
+    target = _target(0)
+    proof = _proof()
+    mention = _mention(
+        source=1,
+        target=target,
+        owner_kind="proof",
+        owner_id=proof.proof_id,
+    )
+    tex_result = _tex_result(mention, targets=(target,), proofs=(proof,))
+    proof_decision = ProofDecision(
+        proof_id=proof.proof_id,
+        ownership=ProofOwnershipResolution(
+            status="failed",
+            claim_kind="visible",
+            failure="ambiguous",
+            raw_claim="Theorem 2",
+            claim_type="theorem",
+            claim_number="2",
+        ),
+        owner_tex_index=None,
+        decision="ambiguous",
+        owner_final_index=None,
+        location_method=None,
+    )
+
+    result = _project(
+        tex_result,
+        reconciliation=_reconciliation(tex_result, proof_decisions=(proof_decision,)),
+    )
+
     assert result.decisions[0].decision == "proof_not_accepted"
-    assert result.statements[1]["references"] == []
+    assert all(not statement["references"] for statement in result.statements)
 
 
 @pytest.mark.parametrize("status", ["unlinked", "ambiguous", "out_of_scope"])

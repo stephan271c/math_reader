@@ -9,7 +9,9 @@ from doc_processing.extraction.extraction_runner import ExtractionPart
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
 )
+from doc_processing.extraction.proof_assignment import proof_candidate_hazard_spans
 from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
+from doc_processing.extraction.statement_location import LocatedSpan
 from doc_processing.latex_utils.references.normalization import SourceLabelKey
 from doc_processing.matching.content import (
     ContentGateThresholds,
@@ -50,7 +52,74 @@ def _part(markdown: str) -> ExtractionPart:
     )
 
 
-def test_recovered_statement_boundary_invalidates_carried_proof() -> None:
+def test_carried_complete_exact_proof_keeps_real_method_and_authority() -> None:
+    proof_text = "The complete proof follows from sequential compactness."
+    location = LocatedSpan(
+        source_span=(0, len(proof_text)),
+        document_span=(0, len(proof_text)),
+        location_method="exact_raw",
+        start_evidence="raw_exact",
+        end_evidence="raw_exact",
+    )
+
+    decision = proof_reconciliation_module._proof_location_decision(
+        location,
+        proof_text=proof_text,
+        markdown_text=proof_text,
+    )
+
+    assert decision.evidence_grade == "complete"
+    assert decision.accepted is not None
+    assert decision.accepted.candidate.method == "exact_raw"
+
+
+def test_carried_complete_near_equivalent_proof_keeps_alignment_method() -> None:
+    tokens = [f"t{chr(0x400 + index)}" for index in range(90)]
+    proof_text = " ".join(tokens)
+    markdown = " ".join([*tokens[:45], "ocr", "heading", "noise", *tokens[45:]])
+    location = LocatedSpan(
+        source_span=(0, len(markdown)),
+        document_span=(0, len(markdown)),
+        location_method="aligned_two_sided",
+        start_evidence="ordered_alignment",
+        end_evidence="ordered_alignment",
+    )
+
+    decision = proof_reconciliation_module._proof_location_decision(
+        location,
+        proof_text=proof_text,
+        markdown_text=markdown,
+    )
+
+    assert decision.evidence_grade == "complete"
+    assert decision.accepted is not None
+    assert decision.accepted.candidate.method == "aligned_two_sided"
+
+
+def test_carried_proof_fragment_remains_partial_and_nonaccepted() -> None:
+    fragment = "middle calculation supplies all required stable identities"
+    proof_text = f"Omitted opening. {fragment}. Omitted conclusion."
+    location = LocatedSpan(
+        source_span=(0, len(fragment)),
+        document_span=(0, len(fragment)),
+        location_method="weak_interval",
+        start_evidence="matched_interval",
+        end_evidence="matched_interval",
+    )
+
+    decision = proof_reconciliation_module._proof_location_decision(
+        location,
+        proof_text=proof_text,
+        markdown_text=fragment,
+    )
+
+    assert decision.evidence_grade == "partial"
+    assert decision.accepted is None
+    assert decision.best is not None
+    assert decision.best.candidate.method == "weak_interval"
+
+
+def test_recovered_statement_boundary_retains_unique_carried_proof() -> None:
     first = "Every compact metric space is complete."
     recovered = "Every finite metric space is compact."
     proof_text = "The conclusion follows from sequential compactness."
@@ -79,8 +148,11 @@ def test_recovered_statement_boundary_invalidates_carried_proof() -> None:
 
     assert len(result.statements) == 2
     assert result.proof_decisions[0].decision == "already_complete"
-    assert result.proof_decisions[0].markdown_start_offset is None
-    assert result.proof_decisions[0].markdown_end_offset is None
+    proof_start = markdown.index(proof_text)
+    assert result.proof_decisions[0].markdown_start_offset == proof_start
+    assert result.proof_decisions[0].markdown_end_offset == proof_start + len(
+        proof_text
+    )
 
 
 def test_empty_carried_proof_evidence_skips_reconciliation_search(
@@ -95,7 +167,7 @@ def test_empty_carried_proof_evidence_skips_reconciliation_search(
         document_markdown=statement,
         search_context=PreparedStatementSearchContext(),
     )[0]
-    assert carried.proof_occurrence_spans == ()
+    assert carried.proof_candidate_result.candidates == ()
 
     calls = 0
 
@@ -139,7 +211,7 @@ def test_mixed_profile_ambiguity_preserves_every_carried_hazard() -> None:
     assert carried.proof_location is not None
     assert carried.proof_location.document_span is None
     assert carried.proof_location.tie_count == 2
-    assert carried.proof_location.anomalies == ("proof_following_ambiguous",)
+    assert carried.proof_location.anomalies == ("proof_candidate_ambiguous",)
     llm_rows = proof_reconciliation_module._LlmRow(
         position=0,
         payload=llm,
@@ -159,7 +231,10 @@ def test_mixed_profile_ambiguity_preserves_every_carried_hazard() -> None:
         location_index=build_ocr_location_index(markdown),
     )
 
-    assert hazards == tuple(TextSpan(*span) for span in carried.proof_occurrence_spans)
+    assert hazards == tuple(
+        TextSpan(*span)
+        for span in proof_candidate_hazard_spans(carried.proof_candidate_result)
+    )
 
 
 def test_document_scope_lazy_ambiguity_preserves_every_carried_hazard() -> None:
@@ -173,8 +248,10 @@ def test_document_scope_lazy_ambiguity_preserves_every_carried_hazard() -> None:
         document_markdown=markdown,
         search_context=PreparedStatementSearchContext(),
     )[0]
-    assert carried.proof_location is None
-    assert len(carried.proof_occurrence_spans) == 2
+    assert carried.proof_location is not None
+    assert carried.proof_location.document_span is None
+    assert carried.proof_location.anomalies == ("proof_candidate_ambiguous",)
+    assert len(proof_candidate_hazard_spans(carried.proof_candidate_result)) == 2
     llm_row = proof_reconciliation_module._LlmRow(
         position=0,
         payload=llm,
@@ -194,7 +271,10 @@ def test_document_scope_lazy_ambiguity_preserves_every_carried_hazard() -> None:
         location_index=build_ocr_location_index(markdown),
     )
 
-    assert hazards == tuple(TextSpan(*span) for span in carried.proof_occurrence_spans)
+    assert hazards == tuple(
+        TextSpan(*span)
+        for span in proof_candidate_hazard_spans(carried.proof_candidate_result)
+    )
 
 
 def test_headingless_proof_without_proven_owner_is_dropped() -> None:
@@ -282,7 +362,7 @@ def test_proof_before_typed_owner_is_attached_from_bounded_ocr_interval() -> Non
     assert result.statements[0]["proof"] == proof_text
 
 
-def test_proof_span_containing_llm_only_statement_is_rejected() -> None:
+def test_proof_span_may_contain_llm_only_statement() -> None:
     owner_text = "Every compact metric space is complete."
     embedded = "Every finite metric space is compact."
     proof_text = f"First observe that {embedded} This completes the requested argument."
@@ -298,8 +378,8 @@ def test_proof_span_containing_llm_only_statement_is_rejected() -> None:
             1: (embedded_start, embedded_start + len(embedded)),
         },
     )
-    assert result.proof_decisions[0].decision == "unmatched"
-    assert "abstained" in (result.proof_decisions[0].reason or "")
+    assert result.proof_decisions[0].decision == "attached"
+    assert result.proof_decisions[0].markdown_start_offset == markdown.index(proof_text)
 
 
 @pytest.mark.parametrize("recovery_enabled", [False, True])
@@ -429,7 +509,7 @@ def test_complete_existing_llm_proof_is_retained_without_duplication() -> None:
     assert result.statements[0]["proof"] == proof_text
 
 
-def test_complete_existing_llm_proof_drops_location_overlapping_a_statement() -> None:
+def test_complete_existing_llm_proof_keeps_location_overlapping_a_statement() -> None:
     owner_text = "Every compact metric space is complete."
     embedded = "Every finite metric space is compact."
     proof_text = f"First observe that {embedded} This completes the argument."
@@ -454,9 +534,9 @@ def test_complete_existing_llm_proof_drops_location_overlapping_a_statement() ->
 
     decision = result.proof_decisions[0]
     assert decision.decision == "already_complete"
-    assert decision.location_method is None
-    assert decision.markdown_start_offset is None
-    assert decision.markdown_end_offset is None
+    assert decision.location_method == "heading"
+    assert decision.markdown_start_offset == markdown.index(proof_text)
+    assert decision.markdown_end_offset == len(markdown)
     assert result.statements[0]["proof"] == proof_text
 
 
@@ -591,7 +671,7 @@ def test_visible_claim_abstains_when_final_author_label_is_ambiguous() -> None:
     assert "ambiguous" in (result.proof_decisions[0].reason or "")
 
 
-def test_explicit_numbered_proof_cannot_cross_intervening_statement() -> None:
+def test_explicit_numbered_proof_crosses_intervening_statement() -> None:
     first = _statement(0, "Every compact metric space is complete.", display_number="1")
     second = _statement(1, "Every finite metric space is compact.", display_number="2")
     proof_text = "Sequential compactness supplies the required Cauchy subsequence."
@@ -627,8 +707,12 @@ def test_explicit_numbered_proof_cannot_cross_intervening_statement() -> None:
         },
     )
     assert result.proof_decisions[0].owner_tex_index == 0
-    assert result.proof_decisions[0].decision == "unmatched"
-    assert "abstained" in (result.proof_decisions[0].reason or "")
+    assert result.proof_decisions[0].decision == "attached"
+    proof_start = markdown.index(proof_text)
+    assert result.proof_decisions[0].markdown_start_offset == proof_start
+    assert result.proof_decisions[0].markdown_end_offset == proof_start + len(
+        proof_text
+    )
 
 
 def test_preceding_ocr_proof_reference_projects_from_decided_owner() -> None:

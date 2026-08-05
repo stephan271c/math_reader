@@ -110,15 +110,12 @@ class PreparedStatementSearchQuery:
     raw_text: str
     light: LightExactProjection
     offset_tokens: StatementOffsetTokens
+    token_values: tuple[str, ...]
     profile_id: str
 
     @property
     def light_text(self) -> str:
         return self.light.text
-
-    @property
-    def token_values(self) -> tuple[str, ...]:
-        return self.offset_tokens.values
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +127,7 @@ class PreparedStatementSearchScope:
     document_start: int
     light: LightExactProjection
     offset_tokens: StatementOffsetTokens
+    token_values: tuple[str, ...]
     postings: Mapping[str, tuple[int, ...]]
     token_starts: tuple[int, ...]
     token_ends: tuple[int, ...]
@@ -141,10 +139,6 @@ class PreparedStatementSearchScope:
     @property
     def document_end(self) -> int:
         return self.document_start + len(self.raw_text)
-
-    @property
-    def token_values(self) -> tuple[str, ...]:
-        return self.offset_tokens.values
 
     def projected_bounds(self, raw_start: int, raw_end: int) -> tuple[int, int]:
         self._counters.bounded_projection_queries += 1
@@ -215,8 +209,9 @@ class PreparedStatementSearchContext:
         if existing is not None:
             return existing
         offset_tokens = StatementOffsetTokens.from_text(raw_text)
+        token_values = offset_tokens.values
         postings: dict[str, list[int]] = {}
-        for index, value in enumerate(offset_tokens.values):
+        for index, value in enumerate(token_values):
             postings.setdefault(value, []).append(index)
         scope = PreparedStatementSearchScope(
             scope_id=scope_id,
@@ -224,6 +219,7 @@ class PreparedStatementSearchContext:
             document_start=document_start,
             light=_light_projection(raw_text),
             offset_tokens=offset_tokens,
+            token_values=token_values,
             postings=MappingProxyType(
                 {value: tuple(indices) for value, indices in postings.items()}
             ),
@@ -242,10 +238,12 @@ class PreparedStatementSearchContext:
         existing = self._queries.get(key)
         if existing is not None:
             return existing
+        offset_tokens = StatementOffsetTokens.from_text(text)
         query = PreparedStatementSearchQuery(
             raw_text=text,
             light=_light_projection(text),
-            offset_tokens=StatementOffsetTokens.from_text(text),
+            offset_tokens=offset_tokens,
+            token_values=offset_tokens.values,
             profile_id=profile_id,
         )
         self._queries[key] = query

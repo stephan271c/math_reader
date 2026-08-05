@@ -943,10 +943,17 @@ test(
       initialProjectId: projectA,
       initialThreadId: threadA,
       renderChatPanel: true,
+      renderToaster: true,
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await submitComposer(harness, "Stop this run");
     await waitForStream(harness, threadA);
+    await act(async () => {
+      harness.stream(threadA).pushText("Discarded partial response");
+    });
+    await waitFor(() => {
+      assert.match(selectedMessageText(runtime), /Discarded partial response/);
+    }, boundedWait);
     const invalidationsBeforeStop = harness.invalidatedQueryKeys.length;
 
     await act(async () => {
@@ -972,6 +979,18 @@ test(
       harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
       expectedSettlementInvalidations(apiUrl, projectA, threadA),
     );
+    await waitFor(() => {
+      assert.doesNotMatch(
+        selectedMessageText(runtime),
+        /Discarded partial response/,
+      );
+      assert.equal(
+        within(document.body).queryByText(
+          "The assistant did not complete a response. You can retry this message.",
+        ),
+        null,
+      );
+    }, boundedWait);
   },
 );
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pytest
 
-import doc_processing.extraction.statement_offsets as statement_offsets_module
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
     StatementSearchPreparationCounters,
@@ -10,7 +9,6 @@ from doc_processing.extraction.prepared_statement_search import (
 from doc_processing.extraction.statement_offsets import (
     enumerate_light_exact_span_matches,
     enumerate_offset_token_exact_span_matches,
-    find_prepared_statement_recovery_span_match,
 )
 
 
@@ -110,6 +108,19 @@ def test_bounded_queries_reuse_projection_and_tokens() -> None:
     assert counters.bounded_token_queries == 1
 
 
+def test_prepared_views_materialize_token_values_once_for_hot_search_loops() -> None:
+    context = PreparedStatementSearchContext()
+    scope = context.prepare_scope(
+        scope_id="document",
+        raw_text="alpha beta gamma " * 100,
+        document_start=0,
+    )
+    query = context.prepare_query("alpha beta gamma")
+
+    assert scope.token_values is scope.token_values
+    assert query.token_values is query.token_values
+
+
 @pytest.mark.parametrize(
     ("source", "query", "strategy"),
     [
@@ -150,62 +161,6 @@ def test_offset_token_evidence_remains_separate_from_light_exact() -> None:
     assert len(token_matches) == 1
     assert token_matches[0].span == (0, len(source) - 1)
     assert token_matches[0].strategy == "normalized_full"
-
-
-def test_best_candidate_light_exact_skips_lower_tiers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    context = PreparedStatementSearchContext()
-    scope = context.prepare_scope(
-        scope_id="document", raw_text="Exact statement.", document_start=0
-    )
-    monkeypatch.setattr(
-        statement_offsets_module,
-        "enumerate_offset_token_exact_span_matches",
-        lambda *_args, **_kwargs: pytest.fail("light exact evaluated token fallback"),
-    )
-    monkeypatch.setattr(
-        statement_offsets_module,
-        "enumerate_prefix_recovery_span_matches",
-        lambda *_args, **_kwargs: pytest.fail(
-            "light exact evaluated structural prefix fallback"
-        ),
-    )
-
-    match = find_prepared_statement_recovery_span_match(
-        scope,
-        context.prepare_query("Exact statement."),
-        context=context,
-    )
-
-    assert match is not None
-    assert match.strategy == "direct"
-
-
-def test_best_candidate_token_exact_skips_prefix_tier(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = "Proposition. x ∈ A implies x² is bounded."
-    context = PreparedStatementSearchContext()
-    scope = context.prepare_scope(
-        scope_id="document", raw_text=source, document_start=0
-    )
-    monkeypatch.setattr(
-        statement_offsets_module,
-        "enumerate_prefix_recovery_span_matches",
-        lambda *_args, **_kwargs: pytest.fail(
-            "token exact evaluated structural prefix fallback"
-        ),
-    )
-
-    match = find_prepared_statement_recovery_span_match(
-        scope,
-        context.prepare_query(r"Proposition. x \in A implies x^2 is bounded."),
-        context=context,
-    )
-
-    assert match is not None
-    assert match.strategy == "normalized_full"
 
 
 @pytest.mark.parametrize(

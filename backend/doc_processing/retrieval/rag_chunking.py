@@ -1,6 +1,8 @@
 """Build persisted RAG chunk payloads from markdown, statements, and layout.
 
-Chunk dictionaries are the handoff to the app retrieval layer. They preserve
+Chunk dictionaries are the handoff to the app retrieval layer. Independent
+canonical and eligible best-effort location atoms protect only their supported
+statement/proof spans; gaps between atoms retain ordinary chunk boundaries. Chunks preserve
 zero-based half-open markdown offsets for citations, expose one-based markdown
 line numbers for UI citation metadata, and carry normalized text used by
 PostgreSQL FTS or explicit dev/test fallbacks downstream.
@@ -9,20 +11,23 @@ PostgreSQL FTS or explicit dev/test fallbacks downstream.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, TypeVar
 
 from app.statement_index.schemas import RAGStatementSourceRecord, StatementIndexRecord
 from .contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
+    RagLocationAtomDiagnosticsSnapshot,
+    RagLocationAtomSizeDistribution,
     RagSkippedStatementSpanExample,
     RagStatementSpanMatchCounts,
     RagStatementSpanValidationSnapshot,
 )
 from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
 from doc_processing.layout.layout_region_types import (
-    PdfRegion,
+    LineRegion,
+    merge_line_regions,
     merge_pdf_regions,
 )
 from doc_processing.markdown.planning import (
@@ -32,7 +37,9 @@ from doc_processing.markdown.planning import (
 )
 from doc_processing.retrieval.parsed_statement_metadata import (
     ParsedStatementMetadata,
+    ProtectedLocationAtom,
     parse_statement_metadata_from_records,
+    statement_record_proof_source_offsets,
     statement_record_source_offsets,
 )
 from doc_processing.retrieval.region_normalization import (
@@ -43,26 +50,14 @@ from doc_processing.retrieval.search_normalization import normalize_search_text
 from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
 from doc_processing.text_spans import (
     SupportsSpanBounds,
-    TextSpan,
     half_open_span_line_numbers,
     line_start_offsets,
-    spans_overlap,
 )
 
-CHUNKER_VERSION = "2"
+CHUNKER_VERSION = "3"
 _BOUNDARY_PRIORITY = DEFAULT_BOUNDARY_PRIORITY
 _SKIPPED_EXAMPLE_LIMIT = 10
 _IntervalT = TypeVar("_IntervalT")
-
-
-@dataclass(frozen=True, slots=True)
-class StatementInterval:
-    """Accepted statement/proof span protected from chunk boundary splitting."""
-
-    statement_index: int
-    statement_span: TextSpan
-    proof_span: TextSpan | None
-    protected_span: TextSpan
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +67,9 @@ class RAGChunkBuildResult:
     chunker: RagChunkerSnapshot
     chunks: tuple[dict[str, Any], ...]
     statement_span_validation: RagStatementSpanValidationSnapshot
+    location_atoms: RagLocationAtomDiagnosticsSnapshot = field(
+        default_factory=RagLocationAtomDiagnosticsSnapshot.empty
+    )
 
 
 def _is_tex_statement_without_ocr_span(
@@ -87,6 +85,22 @@ def _is_tex_statement_without_ocr_span(
         and markdown_start_offset is None
         and markdown_end_offset is None
     )
+
+
+def _has_ocr_location_atom(
+    statement: StatementIndexRecord | RAGStatementSourceRecord,
+) -> bool:
+    """Return whether a row can contribute a protected OCR location atom."""
+
+    proof_start, proof_end = statement_record_proof_source_offsets(statement)
+    if proof_start is not None and proof_end is not None:
+        return True
+    for evidence in (statement.statement_location, statement.proof_location):
+        if evidence is None:
+            continue
+        if any(atom.atomic_chunk_protection for atom in evidence.atoms):
+            return True
+    return False
 
 
 def _tex_statement_chunks(
@@ -177,38 +191,85 @@ def _statement_span_validation_manifest(
     )
 
 
-def _statement_intervals(
+def _statement_location_atoms(
     statement_metadata: Sequence[ParsedStatementMetadata],
-) -> list[StatementInterval]:
-    intervals: list[StatementInterval] = []
+) -> list[ProtectedLocationAtom]:
+    """Flatten independently supported statement/proof evidence atoms."""
 
-    for metadata in statement_metadata:
-        span_validation = metadata.statement_span_validation
-        if not span_validation.accepted:
-            continue
+    return sorted(
+        (atom for metadata in statement_metadata for atom in metadata.protected_atoms),
+        key=lambda atom: (
+            atom.span.start,
+            atom.span.end,
+            atom.owner_statement_index,
+            atom.source_kind,
+        ),
+    )
 
-        statement_span = metadata.statement_span
-        assert statement_span is not None
 
-        proof_span = metadata.proof_span
-        protected_span = statement_span
-        if proof_span is not None:
-            # The chunker may split around a statement/proof pair, but not inside it.
-            protected_span = TextSpan(
-                min(statement_span.start, proof_span.start),
-                max(statement_span.end, proof_span.end),
-            )
+def _location_atom_diagnostics(
+    atoms: Sequence[ProtectedLocationAtom],
+    *,
+    max_chars: int,
+) -> RagLocationAtomDiagnosticsSnapshot:
+    """Summarize retained atoms without widening spans or recording text."""
 
-        intervals.append(
-            StatementInterval(
-                statement_index=metadata.index,
-                statement_span=statement_span,
-                proof_span=proof_span,
-                protected_span=protected_span,
-            )
+    size_counts = {
+        "up_to_100": 0,
+        "from_101_to_500": 0,
+        "from_501_to_1000": 0,
+        "from_1001_to_4000": 0,
+        "over_4000": 0,
+    }
+    atoms_by_owner: dict[int, list[ProtectedLocationAtom]] = {}
+    for atom in atoms:
+        size = atom.span.end - atom.span.start
+        if size <= 100:
+            bucket = "up_to_100"
+        elif size <= 500:
+            bucket = "from_101_to_500"
+        elif size <= 1_000:
+            bucket = "from_501_to_1000"
+        elif size <= 4_000:
+            bucket = "from_1001_to_4000"
+        else:
+            bucket = "over_4000"
+        size_counts[bucket] += 1
+        atoms_by_owner.setdefault(atom.owner_statement_index, []).append(atom)
+
+    protected_gap_chars_avoided = 0
+    for owner_atoms in atoms_by_owner.values():
+        ordered = sorted(
+            ((atom.span.start, atom.span.end) for atom in owner_atoms),
         )
+        if len(ordered) < 2:
+            continue
+        union_length = 0
+        union_start, union_end = ordered[0]
+        for start, end in ordered[1:]:
+            if start <= union_end:
+                union_end = max(union_end, end)
+                continue
+            union_length += union_end - union_start
+            union_start, union_end = start, end
+        union_length += union_end - union_start
+        hull_end = max(end for _start, end in ordered)
+        protected_gap_chars_avoided += hull_end - ordered[0][0] - union_length
 
-    return intervals
+    return RagLocationAtomDiagnosticsSnapshot(
+        canonical_atom_count=sum(atom.canonical for atom in atoms),
+        best_effort_atom_count=sum(not atom.canonical for atom in atoms),
+        statement_atom_count=sum(atom.source_kind == "statement" for atom in atoms),
+        proof_atom_count=sum(atom.source_kind == "proof" for atom in atoms),
+        multi_atom_row_count=sum(
+            len(owner_atoms) > 1 for owner_atoms in atoms_by_owner.values()
+        ),
+        oversized_contiguous_atom_count=sum(
+            atom.span.end - atom.span.start > max_chars for atom in atoms
+        ),
+        protected_gap_chars_avoided=protected_gap_chars_avoided,
+        size_distribution=RagLocationAtomSizeDistribution(**size_counts),
+    )
 
 
 def _sweep_overlaps(
@@ -264,18 +325,16 @@ def run_rag_chunking(
         statement
         for statement in statement_records
         if not _is_tex_statement_without_ocr_span(statement)
+        or _has_ocr_location_atom(statement)
     ]
     statement_metadata = parse_statement_metadata_from_records(
         ocr_statement_records,
         document_markdown=text,
     )
-    statement_intervals = _statement_intervals(statement_metadata)
-    statement_intervals.sort(
-        key=lambda interval: (
-            interval.protected_span.start,
-            interval.protected_span.end,
-            interval.statement_index,
-        )
+    statement_atoms = _statement_location_atoms(statement_metadata)
+    location_atoms = _location_atom_diagnostics(
+        statement_atoms,
+        max_chars=config.max_chars,
     )
     statement_span_validation = _statement_span_validation_manifest(statement_metadata)
     if not text.strip():
@@ -283,18 +342,22 @@ def run_rag_chunking(
             chunker=chunker,
             chunks=tuple(tex_statement_chunks),
             statement_span_validation=statement_span_validation,
+            location_atoms=location_atoms,
         )
 
     statement_protected_spans = [
         ProtectedSpan(
-            interval.protected_span.start,
-            interval.protected_span.end,
-            "statement_proof" if interval.proof_span is not None else "statement",
+            atom.span.start,
+            atom.span.end,
+            f"{atom.source_kind}_{'canonical' if atom.canonical else 'best_effort'}",
             {
-                "statement_index": interval.statement_index,
+                "statement_index": atom.owner_statement_index,
+                "source_kind": atom.source_kind,
+                "evidence_tier": atom.evidence_tier,
+                "canonical": atom.canonical,
             },
         )
-        for interval in statement_intervals
+        for atom in statement_atoms
     ]
     chunk_plan = build_chunk_plan(
         text,
@@ -312,8 +375,8 @@ def run_rag_chunking(
     line_starts = line_start_offsets(text)
     statement_overlaps_by_chunk = _sweep_overlaps(
         spans,
-        statement_intervals,
-        span_for_interval=lambda interval: interval.protected_span,
+        statement_atoms,
+        span_for_interval=lambda atom: atom.span,
     )
     math_overlaps_by_chunk = _sweep_overlaps(
         spans,
@@ -322,16 +385,9 @@ def run_rag_chunking(
     )
 
     chunks: list[dict[str, Any]] = []
-    statement_regions_by_index: dict[int, list[PdfRegion]] = {}
-    proof_regions_by_index: dict[int, list[PdfRegion]] = {}
-    for metadata in statement_metadata:
-        index = metadata.index
-        statement_regions_by_index[index] = list(metadata.pdf_regions)
-        proof_regions_by_index[index] = list(metadata.proof_pdf_regions)
-
     for idx, (
         span,
-        overlapping_statement_intervals,
+        overlapping_statement_atoms,
         overlapping_math_intervals,
     ) in enumerate(
         zip(spans, statement_overlaps_by_chunk, math_overlaps_by_chunk, strict=True),
@@ -345,22 +401,18 @@ def run_rag_chunking(
         )
         overlapping_math = [interval.kind for interval in overlapping_math_intervals]
         statement_indices = sorted(
-            {interval.statement_index for interval in overlapping_statement_intervals}
+            {atom.owner_statement_index for atom in overlapping_statement_atoms}
         )
-        fallback_region_groups: list[list[PdfRegion]] = []
-        for interval in overlapping_statement_intervals:
-            if spans_overlap(interval.statement_span, span):
-                fallback_region_groups.append(
-                    statement_regions_by_index.get(interval.statement_index, [])
-                )
-            if interval.proof_span is not None and spans_overlap(
-                interval.proof_span, span
-            ):
-                fallback_region_groups.append(
-                    proof_regions_by_index.get(interval.statement_index, [])
-                )
+        fallback_region_groups = [
+            atom.pdf_regions for atom in overlapping_statement_atoms if atom.pdf_regions
+        ]
         fallback_pdf_regions = merge_pdf_regions(
             region_group for region_group in fallback_region_groups
+        )
+        fallback_line_regions: list[LineRegion] = merge_line_regions(
+            atom.line_regions
+            for atom in overlapping_statement_atoms
+            if atom.line_regions
         )
         resolved_regions = layout_context.region_resolver.resolve_regions_for_span(
             span.start,
@@ -369,6 +421,7 @@ def run_rag_chunking(
             max_block_span=max(1, len(statement_indices) or 1),
             topk=1,
             fallback_pdf_regions=fallback_pdf_regions,
+            fallback_line_regions=fallback_line_regions,
         )
         pdf_regions_for_chunk = list(resolved_regions.pdf_regions)
         line_regions = list(resolved_regions.line_regions)
@@ -402,6 +455,7 @@ def run_rag_chunking(
         chunker=chunker,
         chunks=tuple(chunks),
         statement_span_validation=statement_span_validation,
+        location_atoms=location_atoms,
     )
 
 

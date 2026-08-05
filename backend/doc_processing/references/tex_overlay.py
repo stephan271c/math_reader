@@ -488,8 +488,9 @@ def project_reconciled_tex_equation_evidence(
             source_tex_index = statement_index_by_id[mention.owner_id]
         else:
             proof = proof_decisions.get(mention.owner_id)
-            if proof is None or not proof.accepted or proof.owner_tex_index is None:
+            if proof is None or not proof.semantic_owner_resolved:
                 continue
+            assert proof.owner_tex_index is not None
             source_tex_index = proof.owner_tex_index
         source_final_index = mapping.get(source_tex_index)
         if source_final_index is None or not 0 <= source_final_index < len(statements):
@@ -693,7 +694,7 @@ def build_tex_edges(
                     f"reconciliation is missing proof decision {mention.owner_id!r}"
                 )
             source_tex_index = proof_decision.owner_tex_index
-            if not proof_decision.accepted or source_tex_index is None:
+            if not proof_decision.semantic_owner_resolved:
                 items.append(
                     TexEdgeDecision(
                         mention_id=mention.mention_id,
@@ -701,13 +702,11 @@ def build_tex_edges(
                         decision="proof_not_accepted",
                         source_tex_index=source_tex_index,
                         source_final_index=proof_decision.owner_final_index,
-                        reason=(
-                            "proof ownership or OCR attachment was not accepted by "
-                            "reconciliation"
-                        ),
+                        reason="proof ownership was not resolved by reconciliation",
                     )
                 )
                 continue
+            assert source_tex_index is not None
 
         source_final_index = mapping.get(source_tex_index)
         if source_final_index is None:

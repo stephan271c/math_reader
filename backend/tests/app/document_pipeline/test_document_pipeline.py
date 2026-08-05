@@ -341,6 +341,10 @@ async def test_document_pipeline_service_rejects_malformed_statements_before_rep
         ocr_markdown="# Doc\n\nStatement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        expected_generation_id = document.pipeline_generation_id
 
     async def fake_run_statement_pipeline_async(**kwargs):
         del kwargs
@@ -379,6 +383,7 @@ async def test_document_pipeline_service_rejects_malformed_statements_before_rep
             settings=get_settings(),
         ).run_statement_extraction(
             document_id=document_id,
+            expected_generation_id=expected_generation_id,
             config=StatementPipelineConfig(),
         )
 

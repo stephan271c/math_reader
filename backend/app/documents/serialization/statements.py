@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from app.documents.regions import preferred_citation_target
 from app.documents.schemas import (
     DocumentStatementCitationTarget,
     DocumentStatementCitationTargetRead,
@@ -11,11 +10,11 @@ from app.documents.schemas import (
     LineRegion,
     PdfRegion,
 )
-from app.statement_index.context import statement_display_name
-from app.statement_index.schemas import (
-    StatementIndexRecord,
-    statement_page_indices,
+from app.statement_index.context import (
+    preferred_statement_citation_target,
+    statement_display_name,
 )
+from app.statement_index.schemas import StatementIndexRecord
 
 
 def serialize_statement_citation_target(
@@ -23,11 +22,7 @@ def serialize_statement_citation_target(
 ) -> DocumentStatementCitationTargetRead:
     """Project one statement to its preferred UI navigation geometry."""
 
-    target_payload = preferred_citation_target(
-        page_indices=statement_page_indices(statement.page_coverage),
-        line_regions=statement.line_regions,
-        pdf_regions=statement.pdf_regions,
-    )
+    target_payload = preferred_statement_citation_target(statement)
     target: DocumentStatementCitationTarget | None
     if target_payload is None:
         target = None

@@ -372,12 +372,6 @@ async def _run_llm_extraction(
             fields=cache_fields,
         )
 
-    client = get_client(
-        api_key=config.api_key,
-        base_url=config.base_url,
-        custom_llm_provider=config.custom_llm_provider,
-        reasoning_effort=config.reasoning_effort,
-    )
     completed = cached_count
     last_reported = 0
     progress_failed = False
@@ -409,27 +403,39 @@ async def _run_llm_extraction(
                 progress_failed = True
                 raise
 
-    try:
-        if (
-            cached_count
-            and progress_callback is not None
-            and is_progress_milestone(
-                last_reported=last_reported,
-                completed=cached_count,
-                total=len(chunks),
-            )
-        ):
-            await report_required_progress(
-                progress_callback=progress_callback,
-                observer=observer,
-                completed=cached_count,
-                total=len(chunks),
-            )
-            last_reported = cached_count
+    if (
+        cached_count
+        and progress_callback is not None
+        and is_progress_milestone(
+            last_reported=last_reported,
+            completed=cached_count,
+            total=len(chunks),
+        )
+    ):
+        await report_required_progress(
+            progress_callback=progress_callback,
+            observer=observer,
+            completed=cached_count,
+            total=len(chunks),
+        )
+        last_reported = cached_count
 
-        chunks_to_extract = [
-            chunk for chunk in chunks if chunk.chunk_id not in cached_payloads
+    chunks_to_extract = [
+        chunk for chunk in chunks if chunk.chunk_id not in cached_payloads
+    ]
+    if not chunks_to_extract:
+        return [
+            _extraction_part_from_payload(chunk, cached_payloads[chunk.chunk_id])
+            for chunk in chunks
         ]
+
+    client = get_client(
+        api_key=config.api_key,
+        base_url=config.base_url,
+        custom_llm_provider=config.custom_llm_provider,
+        reasoning_effort=config.reasoning_effort,
+    )
+    try:
         planned_chunk_indices = {
             chunk.chunk_id: position for position, chunk in enumerate(chunks, start=1)
         }

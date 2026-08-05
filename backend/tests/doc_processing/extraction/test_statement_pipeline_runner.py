@@ -32,7 +32,6 @@ from doc_processing.extraction.statement_pipeline import (
 from doc_processing.extraction.statement_spans import (
     LocatedSpan,
     build_next_statement_boundary_index,
-    build_previous_statement_boundary_index,
 )
 from doc_processing.reconciliation import ReconciliationPolicy
 from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSION
@@ -194,33 +193,6 @@ def test_indexed_next_statement_boundary_skips_unlocated_later_statement() -> No
 
     assert boundary.has_later_statement is False
     assert boundary.start is None
-
-
-def test_indexed_previous_statement_boundary_skips_unlocated_earlier_statement() -> (
-    None
-):
-    statements: list[Mapping[str, object]] = [
-        {"statement": "Earlier statement"},
-        {"statement": "Current statement"},
-    ]
-    spans = [
-        LocatedSpan(source_span=None, document_span=None),
-        LocatedSpan(
-            source_span=None,
-            document_span=(20, 37),
-            location_method="exact_raw",
-            start_evidence="raw_exact",
-            end_evidence="raw_exact",
-        ),
-    ]
-
-    boundary = build_previous_statement_boundary_index(
-        statements=statements,
-        statement_spans=spans,
-    ).before(1, start_at=20)
-
-    assert boundary.has_earlier_statement is False
-    assert boundary.end is None
 
 
 async def test_live_pipeline_classifies_admitted_statement_location_once(
@@ -654,6 +626,36 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
         "cached",
         "Second chunk.",
     ]
+
+
+async def test_llm_extraction_full_cache_hit_never_constructs_provider(
+    monkeypatch,
+) -> None:
+    payload = _normalized_payload(
+        source_file="chunk_001.md",
+        response=[_statement_payload(statement="cached")],
+    )
+
+    class _FullCache:
+        async def load_parts(self, *, run_key, chunks):
+            return {"chunk_001": payload}
+
+    def fail_provider_construction(**_kwargs):
+        raise AssertionError("a complete cache replay must not construct a provider")
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        fail_provider_construction,
+    )
+    [part] = await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "Cached chunk.", 0, 13, {})],
+        ExtractionConfig(),
+        markdown_text="Cached chunk.",
+        chunk_limit=30_000,
+        extraction_cache=_FullCache(),
+    )
+
+    assert part.payload == payload
 
 
 async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(

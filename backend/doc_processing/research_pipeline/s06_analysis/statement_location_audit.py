@@ -11,10 +11,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import cast
 
-from doc_processing.extraction.statement_location import (
-    LocatedSpan,
+from doc_processing.extraction.location_evidence import (
     apply_statement_highlight_safety_guard,
     statement_location_is_canonical,
+)
+from doc_processing.extraction.statement_location import LocatedSpan
+from doc_processing.statement_location_contracts import (
+    is_atomic_chunk_protection_eligible,
 )
 from doc_processing.statement_span_validation import StatementSpanValidation
 
@@ -139,6 +142,13 @@ class StatementLocationReviewRow:
         return {
             "challenger": guarded.as_location_dict(),
             "consumer_eligibility": {
+                "atomic_chunk_protection": is_atomic_chunk_protection_eligible(
+                    span_present=guarded.document_span is not None,
+                    method=guarded.location_method,
+                    anomalies=guarded.anomalies,
+                    tie_count=guarded.tie_count,
+                    candidate_truncated=guarded.candidate_truncated,
+                ),
                 "best_effort_highlight": guarded.best_effort_eligible,
                 "canonical_offsets": statement_location_is_canonical(
                     self.challenger,

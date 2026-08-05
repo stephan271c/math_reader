@@ -4,10 +4,16 @@ from dataclasses import replace
 
 import pytest
 
+from doc_processing.extraction.extraction_runner import ExtractionPart
+from doc_processing.extraction.prepared_statement_search import (
+    PreparedStatementSearchContext,
+)
+from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
 from doc_processing.references.tex_overlay import (
     project_reconciled_tex_statement_reference_edges,
 )
 from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statements
+from doc_processing.reconciliation.reconciler import _reconcile_admitted_statements
 from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import (
     TexExtractionResult,
@@ -51,6 +57,17 @@ def _tex_with_statement_reference(
         _tex((source, target_statement)),
         reference_mentions=(mention,),
         reference_targets=(target,),
+    )
+
+
+def _part(markdown: str) -> ExtractionPart:
+    return ExtractionPart(
+        part_name="part.json",
+        source_chunk_id="part",
+        source_text=markdown,
+        source_start=0,
+        source_end=len(markdown),
+        payload={"response": []},
     )
 
 
@@ -214,6 +231,83 @@ def test_accepted_proof_reference_can_support_a_strict_target_alias() -> None:
         row for row in result.proof_decisions if row.proof_id == proof.proof_id
     )
     assert proof_decision.accepted
+
+
+def test_exact_proof_reference_support_ignores_fragment_location() -> None:
+    source_body = "Every finite metric space is compact."
+    proof_fragment = "choose finitely many balls which cover the space"
+    proof_body = (
+        "Omitted opening argument. "
+        f"{proof_fragment}. "
+        "Omitted conclusion establishing compactness directly."
+    )
+    tex_target_body = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
+    llm_target_body = (
+        f"{tex_target_body} with an explanatory consequence and several unrelated "
+        "observations about spaces and maps"
+    )
+    source = _statement(0, source_body, display_number="1")
+    target_statement = _statement(1, tex_target_body, display_number="2")
+    proof = _proof(0, proof_body, owner_id=source.tex_id)
+    target = TexReferenceTarget(
+        target_id="fragment-proof-target",
+        target_kind="statement",
+        latex_label=target_statement.latex_label,
+        display_number=target_statement.display_number,
+        statement_id=target_statement.tex_id,
+    )
+    mention = TexReferenceMention(
+        mention_id="fragment-proof-mention",
+        owner_kind="proof",
+        owner_id=proof.proof_id,
+        raw_tex=r"\ref{thm:1}",
+        command="ref",
+        labels=("thm:1",),
+        span=_span(40),
+        resolution_status="linked",
+        target_ids=(target.target_id,),
+    )
+    tex_result = replace(
+        _tex((source, target_statement), (proof,)),
+        reference_mentions=(mention,),
+        reference_targets=(target,),
+    )
+    markdown = (
+        f"# Theorem 1\n{source_body}\n# Proof\n{proof_fragment}\n"
+        f"# Theorem 2\n{llm_target_body}"
+    )
+    inputs = [
+        _llm(source_body, 0, author_label="1", proof=proof_body),
+        _llm(llm_target_body, 1, author_label="2"),
+    ]
+    carried = _pre_reconciliation_locations(
+        inputs,
+        statement_part_contexts={0: _part(markdown), 1: _part(markdown)},
+        document_markdown=markdown,
+        search_context=PreparedStatementSearchContext(),
+    )
+
+    result = _reconcile_admitted_statements(
+        inputs,
+        markdown_text=markdown,
+        tex_result=tex_result,
+        llm_locations={
+            index: location.canonical_location for index, location in carried.items()
+        },
+        llm_location_results=carried,
+    )
+
+    assert carried[0].proof_location is not None
+    assert carried[0].proof_location.location_method == "weak_interval"
+    [reference_decision] = result.reference_recovery_decisions
+    assert reference_decision.action == "aliased"
+    assert reference_decision.supporting_mention_ids == (mention.mention_id,)
+    proof_decision = next(
+        row for row in result.proof_decisions if row.proof_id == proof.proof_id
+    )
+    assert proof_decision.semantic_owner_resolved
+    assert proof_decision.markdown_start_offset is None
+    assert proof_decision.markdown_end_offset is None
 
 
 def test_reference_alias_does_not_require_reconciliation_geometry() -> None:

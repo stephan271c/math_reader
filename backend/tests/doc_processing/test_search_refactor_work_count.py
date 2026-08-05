@@ -21,6 +21,7 @@ from app.statement_index.builder import (
 )
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.extraction.proof_assignment import proof_candidate_hazard_spans
 from doc_processing.extraction.statement_location import StatementLocationWorkCounters
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
@@ -301,19 +302,26 @@ def _reconciliation_snapshot(summary: object) -> object:
 def _location_snapshot(location: object) -> object:
     if not isinstance(location, dict):
         return None
-    located = location.get("located_span")
-    eligibility = location.get("consumer_eligibility")
-    if not isinstance(located, dict) or not isinstance(eligibility, dict):
+    atoms = location.get("atoms")
+    if not isinstance(atoms, list):
         return None
-    return {
-        "canonical_offsets": eligibility.get("canonical_offsets"),
-        "best_effort_highlight": eligibility.get("best_effort_highlight"),
-        "method": located.get("location_method"),
-        "start": located.get("start"),
-        "end": located.get("end"),
-        "tie_count": located.get("tie_count"),
-        "anomalies": located.get("anomalies"),
-    }
+    return [
+        {
+            "anomalies": atom.get("anomalies"),
+            "atomic_chunk_protection": atom.get("atomic_chunk_protection"),
+            "boundary_evidence": atom.get("boundary_evidence"),
+            "candidate_truncated": atom.get("candidate_truncated"),
+            "canonical": atom.get("canonical"),
+            "fragment_shape": atom.get("fragment_shape"),
+            "method": atom.get("method"),
+            "source_kind": atom.get("source_kind"),
+            "source_order": atom.get("source_order"),
+            "span": atom.get("span"),
+            "tie_count": atom.get("tie_count"),
+        }
+        for atom in atoms
+        if isinstance(atom, dict)
+    ]
 
 
 def _semantic_snapshot(run: dict[str, Any]) -> dict[str, object]:
@@ -409,7 +417,10 @@ def _semantic_snapshot(run: dict[str, Any]) -> dict[str, object]:
                     for item in result.location.alternatives
                 ],
                 "proof_occurrences": [
-                    list(span) for span in result.proof_occurrence_spans
+                    list(span)
+                    for span in proof_candidate_hazard_spans(
+                        result.proof_candidate_result
+                    )
                 ],
             }
             for index, result in sorted(structural.statement_location_results.items())
@@ -610,12 +621,28 @@ async def test_representative_production_pipeline_matches_reviewed_golden_twice(
         == 2
     )
     assert statements[2]["proof_offsets"][1] < statements[2]["statement_offsets"][0]
-    assert statements[0]["proof_offsets"] == [None, None]
-    assert statements[3]["statement_location"]["tie_count"] == 2
-    assert statements[4]["statement_location"]["tie_count"] == 1
+    assert statements[0]["proof_offsets"] == [132, 211]
+    [first_statement_atom] = statements[0]["statement_location"]
+    assert first_statement_atom["source_kind"] == "statement"
+    assert first_statement_atom["canonical"] is True
+    assert first_statement_atom["span"] == {
+        "start_offset": 12,
+        "end_offset": 66,
+    }
+    [first_proof_atom] = statements[0]["proof_location"]
+    assert first_proof_atom["source_kind"] == "proof"
+    assert first_proof_atom["canonical"] is True
+    assert statements[3]["statement_location"] == []
+    assert statements[4]["statement_location"] == []
+    assert first_snapshot["rag"][0]["source_offsets"]["end"] == 130
+    assert first_snapshot["rag"][1]["source_offsets"]["start"] == 132
+    row_evidence = first_snapshot["row_location_evidence"]
+    assert row_evidence[3]["tie_count"] == 2
+    assert row_evidence[4]["tie_count"] == 1
     totals = first_snapshot["summary"]["reconciliation"]["reference_projection_totals"]
     assert totals["corroborated_existing_edges"] == 2
     assert totals["equation_targets_retained"] == 1
+    assert totals["self_targets_dropped"] == 1
     owned_indices = {
         index for chunk in first_snapshot["rag"] for index in chunk["statement_indices"]
     }

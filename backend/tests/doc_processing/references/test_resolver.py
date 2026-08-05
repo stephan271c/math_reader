@@ -449,7 +449,7 @@ def test_resolve_references_preserves_assumption_primary_after_equation_link(
     assert resolved_ref["equation_link"]["linked_statement_indices"] == [20]
 
 
-def test_resolve_references_prefers_closest_markdown_offset_over_index() -> None:
+def test_resolve_references_ignores_closest_markdown_offset() -> None:
     statements = [
         _resolver_statement(
             index=0, statement="Nearby lemma.", markdown_start_offset=990
@@ -486,10 +486,12 @@ def test_resolve_references_prefers_closest_markdown_offset_over_index() -> None
         bbox_anchor_topk=3,
     )
 
-    assert result.statements[2]["references"][0]["resolved_index"] == 0
+    reference = result.statements[2]["references"][0]
+    assert reference["resolved_index"] == 1
+    assert reference["resolution_method"] == "duplicate_nearest_index"
 
 
-def test_resolve_references_prefers_closest_markdown_offset_without_ambiguity() -> None:
+def test_resolve_references_uses_index_with_complete_markdown_offsets() -> None:
     statements = [
         _resolver_statement(
             index=0,
@@ -529,8 +531,8 @@ def test_resolve_references_prefers_closest_markdown_offset_without_ambiguity() 
     )
 
     resolved_ref = result.statements[2]["references"][0]
-    assert resolved_ref["resolved_index"] == 0
-    assert resolved_ref["resolution_method"] == "duplicate_nearest_offset"
+    assert resolved_ref["resolved_index"] == 1
+    assert resolved_ref["resolution_method"] == "duplicate_nearest_index"
     diagnostic = _resolution_diagnostic(resolved_ref)
     assert set(diagnostic) == {
         "schema_version",
@@ -540,7 +542,7 @@ def test_resolve_references_prefers_closest_markdown_offset_without_ambiguity() 
         "outcome",
         "candidates",
     }
-    assert diagnostic["outcome"]["selected_index"] == 0
+    assert diagnostic["outcome"]["selected_index"] == 1
     assert "selected" not in diagnostic["candidates"][0]
     assert set(diagnostic["candidates"][0]) == {
         "index",
@@ -553,7 +555,7 @@ def test_resolve_references_prefers_closest_markdown_offset_without_ambiguity() 
     }
 
 
-def test_exact_distance_tie_prefers_preceding_candidate_with_diagnostics() -> None:
+def test_index_locality_ignores_equal_ocr_distance() -> None:
     statements = [
         _resolver_statement(
             index=0, statement="First lemma.", markdown_start_offset=100
@@ -591,14 +593,11 @@ def test_exact_distance_tie_prefers_preceding_candidate_with_diagnostics() -> No
     )
 
     resolved_ref = result.statements[2]["references"][0]
-    assert resolved_ref["resolved_index"] == 0
-    assert resolved_ref["resolution_method"] == "duplicate_direction_tiebreak"
+    assert resolved_ref["resolved_index"] == 1
+    assert resolved_ref["resolution_method"] == "duplicate_nearest_index"
     diagnostic = _resolution_diagnostic(resolved_ref)
-    assert diagnostic["mention_context"]["locality_basis"] == "offset"
-    assert diagnostic["outcome"]["tie_breaker"] == "preceding_on_equal_distance"
-    for candidate in diagnostic["candidates"]:
-        assert abs(candidate["signed_distance"]) == 100
-        assert "native_distance" not in candidate
+    assert diagnostic["mention_context"]["locality_basis"] == "index"
+    assert diagnostic["outcome"]["tie_breaker"] is None
 
 
 def test_visible_author_label_namespace_wins_over_near_generated_number() -> None:
@@ -710,7 +709,7 @@ def test_remapped_target_identity_resolves_without_reusing_stale_target() -> Non
     )
 
 
-def test_remapped_target_candidates_share_semantic_identity_collapse() -> None:
+def test_remapped_target_candidates_do_not_collapse_from_shared_ocr_span() -> None:
     statements = [
         _resolver_statement(
             index=0,
@@ -759,9 +758,11 @@ def test_remapped_target_candidates_share_semantic_identity_collapse() -> None:
 
     reference = result.statements[2]["references"][0]
     diagnostic = _resolution_diagnostic(reference)
-    assert reference["resolved_index"] == 0
-    assert reference["resolution_method"] == "exact_remapped_target"
-    assert diagnostic["candidates"][0]["semantic_cluster_indices"] == [0, 1]
+    assert reference["resolved_index"] == 1
+    assert reference["resolution_method"] == "duplicate_nearest_index"
+    assert [
+        candidate["semantic_cluster_indices"] for candidate in diagnostic["candidates"]
+    ] == [[1], [0]]
 
 
 def test_generated_number_is_an_explicit_fallback_namespace() -> None:
@@ -866,7 +867,7 @@ def test_author_self_only_does_not_fall_through_to_generated_number() -> None:
     assert result.statements[1]["used_by"] == []
 
 
-def test_duplicate_record_of_source_occurrence_is_removed_as_semantic_self() -> None:
+def test_shared_ocr_span_does_not_make_distinct_row_a_semantic_self() -> None:
     statements = [
         _resolver_statement(
             index=0,
@@ -893,12 +894,12 @@ def test_duplicate_record_of_source_occurrence_is_removed_as_semantic_self() -> 
     )
 
     reference = result.statements[0]["references"][0]
-    assert reference["resolved_index"] is None
-    assert reference["resolution_method"] == "self_only"
-    assert result.statements[1]["used_by"] == []
+    assert reference["resolved_index"] == 1
+    assert reference["resolution_method"] == "exact_unique_author_label"
+    assert result.statements[1]["used_by"][0]["statement_index"] == 0
 
 
-def test_remapped_target_duplicate_of_source_is_removed_as_semantic_self() -> None:
+def test_shared_ocr_span_does_not_erase_remapped_target_identity() -> None:
     target_identity = {
         "namespace": "chunk_system_number",
         "source_part": "part.json",
@@ -943,12 +944,12 @@ def test_remapped_target_duplicate_of_source_is_removed_as_semantic_self() -> No
     )
 
     reference = result.statements[0]["references"][0]
-    assert reference["resolved_index"] is None
-    assert reference["resolution_method"] == "self_only"
-    assert result.statements[1]["used_by"] == []
+    assert reference["resolved_index"] == 1
+    assert reference["resolution_method"] == "exact_remapped_target"
+    assert result.statements[1]["used_by"][0]["statement_index"] == 0
 
 
-def test_same_span_candidates_collapse_before_locality() -> None:
+def test_same_span_candidates_remain_distinct_semantic_identities() -> None:
     statements = [
         _resolver_statement(
             index=0,
@@ -981,10 +982,12 @@ def test_same_span_candidates_collapse_before_locality() -> None:
     )
 
     reference = result.statements[2]["references"][0]
-    assert reference["resolved_index"] == 0
-    assert reference["resolution_method"] == "exact_unique_author_label"
+    assert reference["resolved_index"] == 1
+    assert reference["resolution_method"] == "duplicate_nearest_index"
     diagnostic = _resolution_diagnostic(reference)
-    assert diagnostic["candidates"][0]["semantic_cluster_indices"] == [0, 1]
+    assert [
+        candidate["semantic_cluster_indices"] for candidate in diagnostic["candidates"]
+    ] == [[1], [0]]
 
 
 def test_structured_statement_and_proof_restatement_collapse_before_locality() -> None:
@@ -1112,13 +1115,13 @@ def test_identical_text_at_distinct_locations_does_not_prove_equivalence() -> No
     reference = result.statements[2]["references"][0]
     diagnostic = _resolution_diagnostic(reference)
     assert reference["resolved_index"] == 1
-    assert reference["resolution_method"] == "duplicate_nearest_offset"
+    assert reference["resolution_method"] == "duplicate_nearest_index"
     assert [
         candidate["semantic_cluster_indices"] for candidate in diagnostic["candidates"]
     ] == [[1], [0]]
 
 
-def test_duplicate_locality_uses_one_line_basis_when_any_offset_is_missing() -> None:
+def test_duplicate_locality_ignores_partial_ocr_coordinates() -> None:
     statements = [
         _resolver_statement(
             index=0,
@@ -1152,14 +1155,15 @@ def test_duplicate_locality_uses_one_line_basis_when_any_offset_is_missing() -> 
     )
 
     reference = result.statements[2]["references"][0]
-    assert reference["resolved_index"] == 0
-    assert reference["resolution_method"] == "duplicate_nearest_line"
+    assert reference["resolved_index"] == 1
+    assert reference["resolution_method"] == "duplicate_nearest_index"
     assert (
-        _resolution_diagnostic(reference)["mention_context"]["locality_basis"] == "line"
+        _resolution_diagnostic(reference)["mention_context"]["locality_basis"]
+        == "index"
     )
 
 
-def test_unique_statement_mention_drives_locality_without_synthetic_fields() -> None:
+def test_synthetic_mention_coordinates_do_not_drive_locality() -> None:
     statements = [
         _resolver_statement(index=0, markdown_start_offset=100),
         _resolver_statement(index=1, markdown_start_offset=250),
@@ -1192,9 +1196,9 @@ def test_unique_statement_mention_drives_locality_without_synthetic_fields() -> 
     )
 
     reference = result.statements[2]["references"][0]
-    assert reference["resolved_index"] == 0
+    assert reference["resolved_index"] == 1
     assert _resolution_diagnostic(reference)["mention_context"]["locality_origin"] == (
-        "derived_statement_mention"
+        "statement_index"
     )
     assert "mention_markdown_offset" not in reference
     assert "mention_markdown_line" not in reference
@@ -1203,7 +1207,7 @@ def test_unique_statement_mention_drives_locality_without_synthetic_fields() -> 
 def test_explicit_following_direction_controls_duplicate_choice() -> None:
     statements = [
         _resolver_statement(index=0, markdown_start_offset=190),
-        _resolver_statement(index=1, markdown_start_offset=260),
+        _resolver_statement(index=3, markdown_start_offset=260),
         _resolver_statement(
             index=2,
             type="Theorem",
@@ -1230,7 +1234,7 @@ def test_explicit_following_direction_controls_duplicate_choice() -> None:
     )
 
     reference = result.statements[2]["references"][0]
-    assert reference["resolved_index"] == 1
+    assert reference["resolved_index"] == 3
     assert reference["resolution_method"] == "duplicate_direction_tiebreak"
     diagnostic = _resolution_diagnostic(reference)
     assert diagnostic["mention_context"]["direction"] == "following"
@@ -1244,7 +1248,7 @@ def test_explicit_following_direction_controls_duplicate_choice() -> None:
 def test_explicit_previous_direction_can_choose_farther_preceding_duplicate() -> None:
     statements = [
         _resolver_statement(index=0, markdown_start_offset=100),
-        _resolver_statement(index=1, markdown_start_offset=210),
+        _resolver_statement(index=3, markdown_start_offset=210),
         _resolver_statement(
             index=2,
             type="Theorem",
@@ -1276,10 +1280,10 @@ def test_explicit_previous_direction_can_choose_farther_preceding_duplicate() ->
     assert reference["resolution_method"] == "duplicate_direction_tiebreak"
     diagnostic = _resolution_diagnostic(reference)
     assert diagnostic["mention_context"]["direction"] == "preceding"
-    assert diagnostic["outcome"]["runner_up_gap"] == -90
+    assert diagnostic["outcome"]["runner_up_gap"] == -1
 
 
-def test_equal_same_direction_distances_use_stable_document_order() -> None:
+def test_equal_ocr_coordinates_do_not_create_a_semantic_tie() -> None:
     statements = [
         _resolver_statement(index=0, markdown_start_line=5),
         _resolver_statement(index=1, markdown_start_line=5),
@@ -1304,12 +1308,10 @@ def test_equal_same_direction_distances_use_stable_document_order() -> None:
     )
 
     reference = result.statements[2]["references"][0]
-    assert reference["resolved_index"] == 0
-    assert reference["resolution_method"] == "deterministic_tie_break"
+    assert reference["resolved_index"] == 1
+    assert reference["resolution_method"] == "duplicate_nearest_index"
     assert "resolution_confidence" not in reference
-    assert _resolution_diagnostic(reference)["outcome"]["tie_breaker"] == (
-        "stable_document_order"
-    )
+    assert _resolution_diagnostic(reference)["outcome"]["tie_breaker"] is None
 
 
 def test_missing_offsets_and_lines_fall_back_uniformly_to_indices() -> None:
@@ -1341,6 +1343,55 @@ def test_missing_offsets_and_lines_fall_back_uniformly_to_indices() -> None:
         _resolution_diagnostic(reference)["mention_context"]["locality_basis"]
         == "index"
     )
+
+
+def test_duplicate_statement_graph_is_independent_of_ocr_location() -> None:
+    semantic_rows = [
+        _resolver_statement(index=0, statement="First Lemma 1 occurrence."),
+        _resolver_statement(index=1, statement="Second Lemma 1 occurrence."),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            author_label="2",
+            system_number="2",
+            statement="Theorem 2 uses Lemma 1.",
+            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+        ),
+    ]
+    location_variants = (
+        ((900, 930), (100, 130), (1000, 1040)),
+        ((100, 130), (900, 930), (500, 540)),
+        (None, None, None),
+        ((900, 930), (100, 130), None),
+        (None, None, (500, 540)),
+        ((900, None), (None, 130), (500, None)),
+    )
+    graph_snapshots: list[tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]] = []
+    for spans in location_variants:
+        statements = [dict(row) for row in semantic_rows]
+        for statement, span in zip(statements, spans, strict=True):
+            if span is not None:
+                statement["markdown_start_offset"] = span[0]
+                statement["markdown_end_offset"] = span[1]
+        result = resolve_references(
+            statements,
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+        graph_snapshots.append(
+            (
+                [statement["references"] for statement in result.statements],
+                [statement["used_by"] for statement in result.statements],
+            )
+        )
+
+    assert graph_snapshots[1:] == graph_snapshots[:1] * (len(location_variants) - 1)
+    reference = graph_snapshots[0][0][2][0]
+    assert reference["resolved_index"] == 1
+    assert reference["resolution_method"] == "duplicate_nearest_index"
 
 
 def test_external_citation_locator_never_creates_same_document_edge() -> None:

@@ -18,6 +18,8 @@ from app.rag.drafts import (
 from doc_processing.retrieval.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
+    RagLocationAtomDiagnosticsSnapshot,
+    RagLocationAtomSizeDistribution,
     RagSkippedStatementSpanExample,
     RagStatementSpanMatchCounts,
     RagStatementSpanValidationSnapshot,
@@ -897,10 +899,71 @@ def test_rag_indexing_result_freezes_nested_values_and_serializes_manifest() -> 
             },
             "skipped_examples": [],
         },
+        "location_atoms": {
+            "canonical_atom_count": 0,
+            "best_effort_atom_count": 0,
+            "statement_atom_count": 0,
+            "proof_atom_count": 0,
+            "multi_atom_row_count": 0,
+            "oversized_contiguous_atom_count": 0,
+            "protected_gap_chars_avoided": 0,
+            "size_distribution": {
+                "up_to_100": 0,
+                "from_101_to_500": 0,
+                "from_501_to_1000": 0,
+                "from_1001_to_4000": 0,
+                "over_4000": 0,
+            },
+        },
     }
     assert chunk.model_dump(mode="json")["page_indices"] == [1]
     assert chunk.model_dump(mode="json")["statement_indices"] == [0, 2]
     assert chunk.model_dump(mode="json")["math_spans"] == ["x"]
+
+
+def test_location_atom_diagnostics_are_strict_and_serialize_to_manifest() -> None:
+    diagnostics = RagLocationAtomDiagnosticsSnapshot(
+        canonical_atom_count=2,
+        best_effort_atom_count=3,
+        statement_atom_count=4,
+        proof_atom_count=1,
+        multi_atom_row_count=2,
+        oversized_contiguous_atom_count=1,
+        protected_gap_chars_avoided=847,
+        size_distribution=RagLocationAtomSizeDistribution(
+            up_to_100=3,
+            from_101_to_500=1,
+            over_4000=1,
+        ),
+    )
+    result = RagIndexingResult(
+        document_id=_DOCUMENT_ID,
+        ocr_revision=1,
+        chunker=_CHUNKER,
+        statement_span_validation=_STATEMENT_SPAN_VALIDATION,
+        chunks=(),
+        location_atoms=diagnostics,
+    )
+
+    assert result.to_manifest_metadata()["location_atoms"] == {
+        "canonical_atom_count": 2,
+        "best_effort_atom_count": 3,
+        "statement_atom_count": 4,
+        "proof_atom_count": 1,
+        "multi_atom_row_count": 2,
+        "oversized_contiguous_atom_count": 1,
+        "protected_gap_chars_avoided": 847,
+        "size_distribution": {
+            "up_to_100": 3,
+            "from_101_to_500": 1,
+            "from_501_to_1000": 0,
+            "from_1001_to_4000": 0,
+            "over_4000": 1,
+        },
+    }
+
+    with pytest.raises(ValidationError):
+        RagLocationAtomDiagnosticsSnapshot(canonical_atom_count=True)
 
 
 def test_rag_manifest_uses_canonical_config_projection() -> None:
