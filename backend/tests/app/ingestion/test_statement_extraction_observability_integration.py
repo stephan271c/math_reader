@@ -365,6 +365,123 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert '{"response": []}' not in persisted_json
 
 
+async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    source_text = "Theorem 1. Every retry has separate accounting."
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=source_text,
+        blocks=canonical_ocr_payload(source_text, index=1),
+    )
+    provider_calls = 0
+
+    class _Completion:
+        def __init__(self, content: str) -> None:
+            self.content = content
+
+        def model_dump(self) -> dict[str, object]:
+            return {
+                "model": "provider/model",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": self.content},
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 3,
+                    "completion_tokens": 2,
+                    "total_tokens": 5,
+                },
+            }
+
+    async def fake_acompletion(**kwargs):
+        nonlocal provider_calls
+        del kwargs
+        provider_calls += 1
+        return _Completion(
+            "raw-secret-not-json" if provider_calls == 1 else '{"response": []}'
+        )
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
+    )
+
+    statement_count = await StatementExtractionService(
+        session_factory,
+        settings=Settings(
+            _env_file=None,
+            pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
+            diagnostic_event_persistence_enabled=True,
+        ),
+    ).run_statement_extraction(
+        document_id=document_id,
+        expected_generation_id=await _generation(session_factory, document_id),
+        config=StatementPipelineConfig(
+            extraction=ExtractionConfig(
+                api_key="api-key-should-not-persist",
+                base_url="https://example.test",
+                custom_llm_provider="openrouter",
+                model="provider/model",
+                concurrency=1,
+                delay_seconds=0,
+                delay_after_request=0,
+            )
+        ),
+    )
+
+    assert statement_count == 0
+    assert provider_calls == 2
+    usage_events = await _llm_usage_events(session_factory, document_id)
+    assert len(usage_events) == 2
+    assert len({event.llm_call_id for event in usage_events}) == 2
+    assert all(event.success is True for event in usage_events)
+
+    stage_events = await _statement_observability_events(session_factory, document_id)
+    output_attempts = [
+        event for event in stage_events if ".output_attempt." in event.event_type
+    ]
+    assert [
+        (event.status, event.payload_json["output_attempt"])
+        for event in output_attempts
+    ] == [
+        ("failed", 1),
+        ("completed", 2),
+    ]
+    assert output_attempts[0].payload_json["output_classification"] == (
+        "malformed_json"
+    )
+    assert output_attempts[0].payload_json["cache_persisted"] is False
+    assert output_attempts[1].payload_json["output_classification"] == "accepted"
+    assert output_attempts[1].payload_json["parse_provenance"] == "whole_response"
+    assert output_attempts[1].payload_json["parsed_top_level_type"] == "object"
+    assert output_attempts[1].payload_json["raw_candidate_count"] == 0
+    assert output_attempts[1].payload_json["admitted_candidate_count"] == 0
+    assert output_attempts[1].payload_json["repaired_optional_candidate_count"] == 0
+    assert output_attempts[1].payload_json["cache_persisted"] is True
+    assert {event.payload_json["llm_call_id"] for event in output_attempts} == {
+        event.llm_call_id for event in usage_events
+    }
+    terminal_event = _single_terminal_chunk_event(stage_events)
+    assert (
+        terminal_event.payload_json["llm_call_id"]
+        == output_attempts[1].payload_json["llm_call_id"]
+    )
+
+    persisted_text = _persisted_payload_text(
+        usage_events=usage_events,
+        stage_events=stage_events,
+    )
+    assert "raw-secret-not-json" not in persisted_text
+    assert source_text not in persisted_text
+    assert "api-key-should-not-persist" not in persisted_text
+
+
 async def test_statement_extraction_off_keeps_llm_usage_without_stage_events(
     session_factory,
     monkeypatch: pytest.MonkeyPatch,

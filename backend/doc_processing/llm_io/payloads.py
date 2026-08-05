@@ -10,9 +10,70 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 
 _MISSING = object()
+
+
+class ProviderJsonProvenance(StrEnum):
+    """How a JSON value was recovered from one complete provider message."""
+
+    WHOLE_RESPONSE = "whole_response"
+    SUPPORTED_FENCE = "supported_fence"
+    REPAIRED_RESPONSE = "repaired_response"
+    REPAIRED_FENCE = "repaired_fence"
+    INNER_CANDIDATE = "inner_candidate"
+
+
+class ProviderJsonParseFailure(StrEnum):
+    NO_CONTENT = "no_content"
+    MALFORMED_JSON = "malformed_json"
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedProviderJson:
+    """Parsed provider JSON that retains whether surrounding output was valid."""
+
+    value: Any
+    provenance: ProviderJsonProvenance
+    raw_response_chars: int
+
+    @property
+    def top_level_type(self) -> str:
+        return _json_type_name(self.value)
+
+
+class ProviderJsonParseError(ValueError):
+    """Provider message content could not produce a complete JSON document."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: ProviderJsonParseFailure,
+        raw_response_chars: int | None,
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.raw_response_chars = raw_response_chars
+
+
+def _json_type_name(value: Any) -> str:
+    if value is None:
+        return "null"
+    if type(value) is bool:
+        return "boolean"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return "number"
+    return type(value).__name__
 
 
 def fix_invalid_escapes(text: str) -> str:
@@ -230,19 +291,101 @@ def extract_response_text(payload: dict[str, Any]) -> str | None:
     return _message_content_to_text(message.get("content"))
 
 
-def parse_provider_completion_payload(completion: dict[str, Any]) -> dict[str, Any]:
-    """Parse a provider completion into metadata plus parsed response payload."""
+def _parse_json_candidate(candidate: str) -> tuple[Any, bool]:
+    try:
+        return json.loads(candidate), False
+    except json.JSONDecodeError:
+        return json.loads(fix_invalid_escapes(candidate)), True
+
+
+def parse_provider_completion_json(
+    completion: dict[str, Any],
+) -> ParsedProviderJson:
+    """Parse provider JSON without losing whole-message versus salvage provenance."""
+
     if not isinstance(completion, dict):
-        raise ValueError("'raw_completion' must be a provider completion object")
+        raise ProviderJsonParseError(
+            "'raw_completion' must be a provider completion object",
+            reason=ProviderJsonParseFailure.NO_CONTENT,
+            raw_response_chars=None,
+        )
 
     raw_response_text = extract_response_text(completion)
     if not isinstance(raw_response_text, str):
-        raise ValueError("Could not extract valid JSON from completion message content")
+        raise ProviderJsonParseError(
+            "Could not extract completion message content",
+            reason=ProviderJsonParseFailure.NO_CONTENT,
+            raw_response_chars=None,
+        )
 
-    extracted_json = extract_json_from_text(raw_response_text)
-    if extracted_json is None:
-        raise ValueError("Could not extract valid JSON from response text")
-    parsed = json.loads(extracted_json)
+    raw_response_chars = len(raw_response_text)
+    stripped = raw_response_text.strip()
+    if not stripped:
+        raise ProviderJsonParseError(
+            "Completion message content is blank",
+            reason=ProviderJsonParseFailure.NO_CONTENT,
+            raw_response_chars=raw_response_chars,
+        )
+
+    try:
+        value, repaired = _parse_json_candidate(stripped)
+    except json.JSONDecodeError:
+        pass
+    else:
+        return ParsedProviderJson(
+            value=value,
+            provenance=(
+                ProviderJsonProvenance.REPAIRED_RESPONSE
+                if repaired
+                else ProviderJsonProvenance.WHOLE_RESPONSE
+            ),
+            raw_response_chars=raw_response_chars,
+        )
+
+    fence_match = re.fullmatch(
+        r"```(?:json)?\s*\n?(.*?)\n?```",
+        stripped,
+        re.DOTALL | re.IGNORECASE,
+    )
+    if fence_match is not None:
+        candidate = fence_match.group(1).strip()
+        try:
+            value, repaired = _parse_json_candidate(candidate)
+        except json.JSONDecodeError:
+            pass
+        else:
+            return ParsedProviderJson(
+                value=value,
+                provenance=(
+                    ProviderJsonProvenance.REPAIRED_FENCE
+                    if repaired
+                    else ProviderJsonProvenance.SUPPORTED_FENCE
+                ),
+                raw_response_chars=raw_response_chars,
+            )
+
+    extracted_json = extract_json_from_text(stripped)
+    if extracted_json is not None:
+        return ParsedProviderJson(
+            value=json.loads(extracted_json),
+            provenance=ProviderJsonProvenance.INNER_CANDIDATE,
+            raw_response_chars=raw_response_chars,
+        )
+
+    raise ProviderJsonParseError(
+        "Could not extract valid JSON from response text",
+        reason=ProviderJsonParseFailure.MALFORMED_JSON,
+        raw_response_chars=raw_response_chars,
+    )
+
+
+def parse_provider_completion_payload(
+    completion: dict[str, Any],
+    *,
+    parsed_json: ParsedProviderJson | None = None,
+) -> dict[str, Any]:
+    """Parse a provider completion into metadata plus parsed response payload."""
+    parsed_json = parsed_json or parse_provider_completion_json(completion)
 
     first_choice = _first_provider_completion_choice(completion)
     raw_message = first_choice.get("message")
@@ -262,8 +405,8 @@ def parse_provider_completion_payload(completion: dict[str, Any]) -> dict[str, A
         "usage": usage,
         "finish_reason": finish_reason,
         "reasoning": reasoning,
-        "raw_response_chars": len(raw_response_text),
-        "response": parsed,
+        "raw_response_chars": parsed_json.raw_response_chars,
+        "response": parsed_json.value,
     }
 
 

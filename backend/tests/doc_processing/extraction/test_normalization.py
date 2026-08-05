@@ -10,7 +10,10 @@ import pytest
 from doc_processing.extraction.contracts import DEFAULT_EXTRACTION_PROMPT_FILE
 from doc_processing.extraction.normalization import (
     EXTRACTION_STATEMENT_TYPES,
+    ExtractionOutputContractError,
+    ExtractionOutputFailureReason,
     as_normalized_extraction_payload,
+    classify_extraction_completion,
     normalize_extraction_completion,
 )
 from doc_processing.latex_utils.statements.types import STATEMENT_ENVIRONMENTS
@@ -132,6 +135,116 @@ def test_normalized_extraction_completion_accepts_response_object() -> None:
     assert normalized["response"] == [_statement()]
 
 
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param([], id="bare-array"),
+        pytest.param({"response": []}, id="response-envelope"),
+    ],
+)
+def test_valid_empty_response_is_successful(response: object) -> None:
+    normalized = normalize_extraction_completion(
+        Path("chunk.md"),
+        _completion(response),
+    )
+
+    assert normalized["response"] == []
+
+
+def test_complete_singleton_requires_first_attempt_retry_but_is_accepted_second() -> (
+    None
+):
+    completion = _completion(_statement())
+
+    with pytest.raises(ExtractionOutputContractError) as exc_info:
+        normalize_extraction_completion(Path("chunk.md"), completion)
+
+    assert (
+        exc_info.value.reason is ExtractionOutputFailureReason.SINGLETON_REQUIRES_RETRY
+    )
+    assert normalize_extraction_completion(
+        Path("chunk.md"),
+        completion,
+        allow_singleton=True,
+    )["response"] == [_statement()]
+
+
+def test_truncated_array_inner_statement_is_malformed_not_singleton() -> None:
+    statement = json.dumps(_statement())
+    completion = _completion([])
+    completion["choices"][0]["message"]["content"] = f'[{statement}, {{"type":'
+
+    with pytest.raises(ExtractionOutputContractError) as exc_info:
+        normalize_extraction_completion(
+            Path("chunk.md"),
+            completion,
+            allow_singleton=True,
+        )
+
+    assert exc_info.value.reason is ExtractionOutputFailureReason.MALFORMED_JSON
+    assert exc_info.value.parse_provenance == "inner_candidate"
+    assert exc_info.value.parsed_top_level_type == "object"
+
+
+def test_inner_response_envelope_diagnostics_count_statement_candidates() -> None:
+    completion = _completion([])
+    envelope = json.dumps({"response": [_statement()]})
+    completion["choices"][0]["message"]["content"] = f"prefix {envelope} trailing"
+
+    with pytest.raises(ExtractionOutputContractError) as exc_info:
+        normalize_extraction_completion(Path("chunk.md"), completion)
+
+    assert exc_info.value.reason is ExtractionOutputFailureReason.MALFORMED_JSON
+    assert exc_info.value.raw_candidate_count == 1
+    assert exc_info.value.admitted_candidate_count == 1
+
+
+def test_invalid_json_escape_is_retryable_instead_of_silently_repaired() -> None:
+    completion = _completion([_statement(statement=r"Theorem. $\alpha$.")])
+    content = completion["choices"][0]["message"]["content"]
+    completion["choices"][0]["message"]["content"] = content.replace(
+        r"\\alpha",
+        r"\alpha",
+    )
+
+    with pytest.raises(ExtractionOutputContractError) as exc_info:
+        normalize_extraction_completion(Path("chunk.md"), completion)
+
+    assert exc_info.value.reason is ExtractionOutputFailureReason.MALFORMED_JSON
+    assert exc_info.value.parse_provenance == "repaired_response"
+
+
+def test_invalid_json_escape_in_fence_is_retryable() -> None:
+    completion = _completion([_statement(statement=r"Theorem. $\alpha$.")])
+    content = completion["choices"][0]["message"]["content"].replace(
+        r"\\alpha",
+        r"\alpha",
+    )
+    completion["choices"][0]["message"]["content"] = f"```json\n{content}\n```"
+
+    with pytest.raises(ExtractionOutputContractError) as exc_info:
+        normalize_extraction_completion(Path("chunk.md"), completion)
+
+    assert exc_info.value.reason is ExtractionOutputFailureReason.MALFORMED_JSON
+    assert exc_info.value.parse_provenance == "repaired_fence"
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "tool_calls"])
+def test_incomplete_finish_reason_rejects_parseable_prefix(
+    finish_reason: str,
+) -> None:
+    completion = _completion([_statement()])
+    completion["choices"][0]["finish_reason"] = finish_reason
+
+    with pytest.raises(ExtractionOutputContractError) as exc_info:
+        normalize_extraction_completion(Path("chunk.md"), completion)
+
+    assert (
+        exc_info.value.reason is ExtractionOutputFailureReason.INCOMPLETE_FINISH_REASON
+    )
+    assert exc_info.value.finish_reason == finish_reason
+
+
 def test_as_normalized_extraction_payload_accepts_canonical_payload() -> None:
     payload = _normalized_payload()
 
@@ -223,16 +336,19 @@ def test_invalid_response_envelope_remains_strict() -> None:
         )
 
 
-def test_malformed_candidate_is_discarded_without_reordering_valid_candidates() -> None:
+def test_partially_invalid_candidates_fail_atomically() -> None:
     first = _statement(system_number="1")
     last = _statement(type="Lemma", system_number="3")
 
-    normalized = normalize_extraction_completion(
-        Path("chunk.md"),
-        _completion([first, _statement(type="Invalid"), last]),
-    )
+    with pytest.raises(ExtractionOutputContractError) as exc_info:
+        normalize_extraction_completion(
+            Path("chunk.md"),
+            _completion([first, _statement(type="Invalid"), last]),
+        )
 
-    assert normalized["response"] == [first, last]
+    assert exc_info.value.reason is ExtractionOutputFailureReason.INVALID_CANDIDATES
+    assert exc_info.value.raw_candidate_count == 3
+    assert exc_info.value.admitted_candidate_count == 2
 
 
 def test_malformed_optional_fields_are_emptied_locally() -> None:
@@ -243,7 +359,7 @@ def test_malformed_optional_fields_are_emptied_locally() -> None:
         "target": "1",
     }
 
-    normalized = normalize_extraction_completion(
+    attempt = classify_extraction_completion(
         Path("chunk.md"),
         _completion(
             [
@@ -252,6 +368,7 @@ def test_malformed_optional_fields_are_emptied_locally() -> None:
                     system_number=[],
                     proof={"unexpected": True},
                     equations=["x = 1", 2],
+                    unexpected_extra="ignored",
                     references=[
                         valid_reference,
                         {**valid_reference, "kind": "invalid"},
@@ -261,6 +378,8 @@ def test_malformed_optional_fields_are_emptied_locally() -> None:
         ),
     )
 
+    normalized = attempt.payload
+    assert attempt.repaired_optional_candidate_count == 1
     statement = normalized["response"][0]
     assert statement["author_label"] is None
     assert statement["system_number"] is None
@@ -269,19 +388,22 @@ def test_malformed_optional_fields_are_emptied_locally() -> None:
     assert statement["references"] == []
 
 
-def test_all_invalid_candidates_normalize_to_empty_response() -> None:
-    normalized = normalize_extraction_completion(
-        Path("chunk.md"),
-        _completion(
-            [
-                _statement(type="Invalid"),
-                _statement(type=["Theorem"]),
-                "not an object",
-            ]
-        ),
-    )
+def test_all_invalid_candidates_are_not_treated_as_valid_empty_output() -> None:
+    with pytest.raises(ExtractionOutputContractError) as exc_info:
+        normalize_extraction_completion(
+            Path("chunk.md"),
+            _completion(
+                [
+                    _statement(type="Invalid"),
+                    _statement(type=["Theorem"]),
+                    "not an object",
+                ]
+            ),
+        )
 
-    assert normalized["response"] == []
+    assert exc_info.value.reason is ExtractionOutputFailureReason.INVALID_CANDIDATES
+    assert exc_info.value.raw_candidate_count == 3
+    assert exc_info.value.admitted_candidate_count == 0
 
 
 def test_statement_type_validation_uses_canonical_registry_adapter() -> None:
@@ -297,11 +419,12 @@ def test_statement_type_validation_uses_canonical_registry_adapter() -> None:
     assert normalized["response"][0]["type"] == "Theorem"
     assert normalized["response"][1]["type"] == "Other"
 
-    invalid = normalize_extraction_completion(
-        Path("chunk.md"),
-        _completion([_statement(type="theorem")]),
-    )
-    assert invalid["response"] == []
+    with pytest.raises(ExtractionOutputContractError) as exc_info:
+        normalize_extraction_completion(
+            Path("chunk.md"),
+            _completion([_statement(type="theorem")]),
+        )
+    assert exc_info.value.reason is ExtractionOutputFailureReason.INVALID_CANDIDATES
 
 
 def test_extraction_prompt_is_canonical_subset_without_neutral_other() -> None:

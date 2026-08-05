@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 from collections.abc import Mapping
@@ -22,6 +23,7 @@ from doc_processing.extraction.extraction_runner import (
     build_extraction_run_key,
     run_live_extraction_async,
 )
+from doc_processing.extraction.normalization import ExtractionOutputContractError
 from doc_processing.extraction.parts import (
     ExtractionPartPayloadError,
     FlattenedStatement,
@@ -53,6 +55,43 @@ from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     _statement_payload,
     build_test_extraction_stage_result,
 )
+
+
+def _provider_completion(
+    response: object,
+    *,
+    finish_reason: str = "stop",
+) -> dict[str, object]:
+    return {
+        "model": "provider-model",
+        "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+        "choices": [
+            {
+                "message": {"content": json.dumps(response)},
+                "finish_reason": finish_reason,
+            }
+        ],
+    }
+
+
+class _NoopExtractionClient:
+    async def close(self) -> None:
+        return None
+
+
+class _RecordingExtractionCache:
+    def __init__(self) -> None:
+        self.stored: dict[str, dict] = {}
+        self.writes: list[str] = []
+
+    async def load_parts(self, *, run_key, chunks):
+        del run_key, chunks
+        return dict(self.stored)
+
+    async def store_part(self, *, run_key, chunk, payload):
+        del run_key
+        self.writes.append(chunk.chunk_id)
+        self.stored[chunk.chunk_id] = payload
 
 
 def test_pipeline_result_serializes_one_typed_reconciliation_authority() -> None:
@@ -424,7 +463,7 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
 
     async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
         captured["request_model"] = model
-        return {"raw": "completion"}
+        return _provider_completion([])
 
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.get_client", fake_get_client
@@ -433,13 +472,6 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
         "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
     )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: _normalized_payload(
-            source_file=str(path), response=[]
-        ),
-    )
-
     result = await run_live_extraction_async(
         [
             MarkdownChunk(
@@ -530,12 +562,22 @@ async def test_live_and_test_extraction_share_owned_stage_result(
     }
 
 
-async def test_all_invalid_provider_candidates_cache_an_empty_part(
+@pytest.mark.parametrize("include_valid_candidate", [False, True])
+async def test_invalid_provider_candidates_retry_before_caching(
     monkeypatch,
+    include_valid_candidate: bool,
 ) -> None:
     cache_writes: list[tuple[str, dict]] = []
+    provider_calls: list[dict[str, object]] = []
     malformed_statement = _statement_payload(statement="Theorem 1. Invalid.")
     del malformed_statement["inferred"]
+    first_response = [malformed_statement]
+    if include_valid_candidate:
+        first_response.insert(
+            0,
+            _statement_payload(statement="Valid candidate must not be cached alone."),
+        )
+    corrected_statement = _statement_payload(statement="Theorem 1. Corrected.")
 
     class _FakeCache:
         async def load_parts(self, *, run_key, chunks):
@@ -552,16 +594,15 @@ async def test_all_invalid_provider_candidates_cache_an_empty_part(
             return None
 
     async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
-        return {
-            "model": "provider-model",
-            "usage": {"prompt_tokens": 1, "completion_tokens": 2},
-            "choices": [
-                {
-                    "message": {"content": json.dumps([malformed_statement])},
-                    "finish_reason": "stop",
-                }
-            ],
-        }
+        provider_calls.append(
+            {
+                "content": content,
+                "system_prompt": system_prompt,
+                "llm_call_id": kwargs["llm_call_id"],
+            }
+        )
+        response = first_response if len(provider_calls) == 1 else [corrected_statement]
+        return _provider_completion(response)
 
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.get_client",
@@ -587,9 +628,275 @@ async def test_all_invalid_provider_candidates_cache_an_empty_part(
         cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
     )
 
+    assert len(provider_calls) == 2
+    assert provider_calls[0]["content"] == provider_calls[1]["content"]
+    assert "Output correction:" not in provider_calls[0]["system_prompt"]
+    assert "required statement fields" in provider_calls[1]["system_prompt"]
+    assert provider_calls[0]["llm_call_id"] != provider_calls[1]["llm_call_id"]
     assert [chunk_id for chunk_id, _payload in cache_writes] == ["chunk_001"]
-    assert cache_writes[0][1]["response"] == []
-    assert parts[0].payload["response"] == []
+    assert cache_writes[0][1]["response"] == [corrected_statement]
+    assert parts[0].payload["response"] == [corrected_statement]
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_response"),
+    [
+        pytest.param([], [], id="bare-empty-array"),
+        pytest.param({"response": []}, [], id="empty-response-envelope"),
+        pytest.param(
+            [_statement_payload(statement="Valid first-attempt statement.")],
+            [_statement_payload(statement="Valid first-attempt statement.")],
+            id="nonempty-array",
+        ),
+    ],
+)
+async def test_valid_output_caches_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    response: object,
+    expected_response: list[object],
+) -> None:
+    calls = 0
+    cache = _RecordingExtractionCache()
+    progress: list[tuple[int, int]] = []
+
+    async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        del args, kwargs
+        calls += 1
+        return _provider_completion(response)
+
+    monkeypatch.setattr(
+        extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
+    )
+    monkeypatch.setattr(extraction_runner_module, "send_llm_request", fake_send)
+
+    parts = await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "No formal statement here.", 0, 25, {})],
+        ExtractionConfig(
+            api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
+        ),
+        system_prompt="Extract statements.",
+        cached_payloads={},
+        cache_context=ExtractionCacheContext(cache=cache, run_key="run-key"),
+        progress_callback=lambda completed, total: progress.append((completed, total)),
+    )
+
+    assert calls == 1
+    assert cache.writes == ["chunk_001"]
+    assert progress == [(1, 1)]
+    assert parts[0].payload["response"] == expected_response
+
+
+async def test_first_singleton_retry_caches_corrected_complete_array(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    singleton = _statement_payload(statement="Only the visible prefix.")
+    complete = [
+        _statement_payload(statement="First complete statement."),
+        _statement_payload(statement="Second complete statement."),
+    ]
+    responses = iter((_provider_completion(singleton), _provider_completion(complete)))
+    call_ids: list[str] = []
+    cache = _RecordingExtractionCache()
+    progress: list[tuple[int, int]] = []
+
+    async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
+        del args
+        call_ids.append(kwargs["llm_call_id"])
+        return next(responses)
+
+    monkeypatch.setattr(
+        extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
+    )
+    monkeypatch.setattr(extraction_runner_module, "send_llm_request", fake_send)
+
+    [part] = await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
+        ExtractionConfig(
+            api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
+        ),
+        system_prompt="Extract statements.",
+        cached_payloads={},
+        cache_context=ExtractionCacheContext(cache=cache, run_key="run-key"),
+        progress_callback=lambda completed, total: progress.append((completed, total)),
+    )
+
+    assert len(set(call_ids)) == 2
+    assert cache.writes == ["chunk_001"]
+    assert progress == [(1, 1)]
+    assert part.payload["response"] == complete
+
+
+@pytest.mark.parametrize(
+    "first_content",
+    [
+        pytest.param("singleton", id="singleton-first"),
+        pytest.param("not-json", id="malformed-first"),
+    ],
+)
+async def test_second_complete_singleton_is_canonicalized(
+    monkeypatch: pytest.MonkeyPatch,
+    first_content: str,
+) -> None:
+    singleton = _statement_payload(statement="A genuine singleton statement.")
+    first_completion = (
+        _provider_completion(singleton)
+        if first_content == "singleton"
+        else {
+            "model": "provider-model",
+            "choices": [{"finish_reason": "stop", "message": {"content": "not-json"}}],
+        }
+    )
+    responses = iter((first_completion, _provider_completion(singleton)))
+    cache = _RecordingExtractionCache()
+
+    async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
+        del args, kwargs
+        return next(responses)
+
+    monkeypatch.setattr(
+        extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
+    )
+    monkeypatch.setattr(extraction_runner_module, "send_llm_request", fake_send)
+
+    [part] = await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
+        ExtractionConfig(
+            api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
+        ),
+        system_prompt="Extract statements.",
+        cached_payloads={},
+        cache_context=ExtractionCacheContext(cache=cache, run_key="run-key"),
+    )
+
+    assert part.payload["response"] == [singleton]
+    assert cache.writes == ["chunk_001"]
+
+
+async def test_truncated_array_inner_object_retries_instead_of_caching_singleton(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    singleton = _statement_payload(statement="Balanced inner statement.")
+    corrected = [_statement_payload(statement="Corrected full statement list.")]
+    truncated = f'[{json.dumps(singleton)}, {{"type":'
+    responses = iter(
+        (
+            {
+                "model": "provider-model",
+                "choices": [
+                    {"finish_reason": "stop", "message": {"content": truncated}}
+                ],
+            },
+            _provider_completion(corrected),
+        )
+    )
+    cache = _RecordingExtractionCache()
+
+    async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
+        del args, kwargs
+        return next(responses)
+
+    monkeypatch.setattr(
+        extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
+    )
+    monkeypatch.setattr(extraction_runner_module, "send_llm_request", fake_send)
+
+    [part] = await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
+        ExtractionConfig(
+            api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
+        ),
+        system_prompt="Extract statements.",
+        cached_payloads={},
+        cache_context=ExtractionCacheContext(cache=cache, run_key="run-key"),
+    )
+
+    assert part.payload["response"] == corrected
+    assert cache.writes == ["chunk_001"]
+
+
+async def test_exhausted_output_retry_leaves_chunk_uncached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache = _RecordingExtractionCache()
+    calls = 0
+
+    async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        del args, kwargs
+        calls += 1
+        return {
+            "model": "provider-model",
+            "choices": [{"finish_reason": "length", "message": {"content": "["}}],
+        }
+
+    monkeypatch.setattr(
+        extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
+    )
+    monkeypatch.setattr(extraction_runner_module, "send_llm_request", fake_send)
+
+    with pytest.raises(ExtractionOutputContractError):
+        await _run_llm_extraction(
+            [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
+            ExtractionConfig(
+                api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
+            ),
+            system_prompt="Extract statements.",
+            cached_payloads={},
+            cache_context=ExtractionCacheContext(cache=cache, run_key="run-key"),
+        )
+
+    assert calls == 2
+    assert cache.writes == []
+
+
+async def test_each_chunk_owns_retry_budget_and_later_chunks_still_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache = _RecordingExtractionCache()
+    calls = {"bad": 0, "retry-success": 0, "valid": 0}
+    progress: list[tuple[int, int]] = []
+
+    async def fake_send(client, content, system_prompt, model, **kwargs):
+        del client, system_prompt, model, kwargs
+        calls[content] += 1
+        await asyncio.sleep(0)
+        if content == "bad":
+            return {"choices": [{"message": {"content": "truncated ["}}]}
+        if content == "retry-success" and calls[content] == 1:
+            return {"choices": [{"message": {"content": ""}}]}
+        return _provider_completion(
+            [_statement_payload(statement=f"Statement from {content}.")]
+        )
+
+    monkeypatch.setattr(
+        extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
+    )
+    monkeypatch.setattr(extraction_runner_module, "send_llm_request", fake_send)
+    chunks = [
+        MarkdownChunk("chunk_001", "bad", 0, 3, {}),
+        MarkdownChunk("chunk_002", "retry-success", 4, 17, {}),
+        MarkdownChunk("chunk_003", "valid", 18, 23, {}),
+    ]
+
+    with pytest.raises(ExtractionOutputContractError):
+        await _run_llm_extraction(
+            chunks,
+            ExtractionConfig(
+                api_key="key", concurrency=3, delay_seconds=0, delay_after_request=0
+            ),
+            system_prompt="Extract statements.",
+            cached_payloads={},
+            cache_context=ExtractionCacheContext(cache=cache, run_key="run-key"),
+            progress_callback=lambda completed, total: progress.append(
+                (completed, total)
+            ),
+        )
+
+    assert calls == {"bad": 2, "retry-success": 2, "valid": 1}
+    assert set(cache.writes) == {"chunk_002", "chunk_003"}
+    assert set(cache.stored) == {"chunk_002", "chunk_003"}
+    assert progress == [(1, 3), (2, 3)]
 
 
 @pytest.mark.parametrize(
@@ -651,7 +958,9 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
             second_chunk_attempts += 1
         if second_chunk_attempts == 1 and "Second" in content:
             raise RuntimeError("provider failed")
-        return {"raw": content}
+        return _provider_completion(
+            [_statement_payload(statement=content)],
+        )
 
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.get_client",
@@ -661,14 +970,6 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
         "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
     )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: _normalized_payload(
-            source_file=str(path),
-            response=[_statement_payload(statement=completion["raw"])],
-        ),
-    )
-
     chunks = [
         MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
         MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
@@ -744,7 +1045,9 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
 
     async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
         calls.append(content)
-        return {"raw": content}
+        return _provider_completion(
+            [_statement_payload(statement=content)],
+        )
 
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.get_client",
@@ -754,14 +1057,6 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
         "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
     )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: _normalized_payload(
-            source_file=str(path),
-            response=[_statement_payload(statement=completion["raw"])],
-        ),
-    )
-
     chunks = [
         MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
         MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
@@ -964,8 +1259,8 @@ def test_extraction_run_key_changes_when_cache_schema_version_changes(
     }
     monkeypatch.setattr(extraction_runner_module, "EXTRACTION_CACHE_SCHEMA_VERSION", 1)
     version_one_key = build_extraction_run_key(**inputs)
-    monkeypatch.setattr(extraction_runner_module, "EXTRACTION_CACHE_SCHEMA_VERSION", 2)
+    monkeypatch.setattr(extraction_runner_module, "EXTRACTION_CACHE_SCHEMA_VERSION", 3)
     current_key = build_extraction_run_key(**inputs)
 
-    assert extraction_runner_module.EXTRACTION_CACHE_SCHEMA_VERSION == 2
+    assert extraction_runner_module.EXTRACTION_CACHE_SCHEMA_VERSION == 3
     assert current_key != version_one_key

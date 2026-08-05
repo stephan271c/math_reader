@@ -6,8 +6,10 @@ import unittest
 import pytest
 
 from doc_processing.llm_io.payloads import (
+    ProviderJsonProvenance,
     extract_json_from_text,
     normalize_llm_payload,
+    parse_provider_completion_json,
     parse_response_entries,
 )
 
@@ -290,3 +292,48 @@ def test_parse_response_entries_accepts_canonical_shapes(
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_provenance"),
+    [
+        pytest.param("[]", ProviderJsonProvenance.WHOLE_RESPONSE, id="whole"),
+        pytest.param(
+            "```json\n[]\n```",
+            ProviderJsonProvenance.SUPPORTED_FENCE,
+            id="fence",
+        ),
+    ],
+)
+def test_provider_json_parser_preserves_complete_parse_provenance(
+    content: str,
+    expected_provenance: ProviderJsonProvenance,
+) -> None:
+    parsed = parse_provider_completion_json(
+        {"choices": [{"message": {"content": content}}]}
+    )
+
+    assert parsed.value == []
+    assert parsed.provenance is expected_provenance
+    assert parsed.top_level_type == "array"
+
+
+def test_provider_json_parser_marks_balanced_object_from_truncated_array_as_inner() -> (
+    None
+):
+    parsed = parse_provider_completion_json(
+        {"choices": [{"message": {"content": '[{"a": 1}, {"b":'}}]}
+    )
+
+    assert parsed.value == {"a": 1}
+    assert parsed.provenance is ProviderJsonProvenance.INNER_CANDIDATE
+    assert parsed.top_level_type == "object"
+
+
+def test_provider_json_parser_marks_invalid_escape_repair_provenance() -> None:
+    parsed = parse_provider_completion_json(
+        {"choices": [{"message": {"content": r'[{"statement":"\alpha"}]'}}]}
+    )
+
+    assert parsed.provenance is ProviderJsonProvenance.REPAIRED_RESPONSE
+    assert parsed.top_level_type == "array"

@@ -27,9 +27,8 @@ from doc_processing.extraction.observability import StatementPipelineTelemetryRe
 class StatementPipelineTelemetryAdapter:
     """Translate framework-neutral extraction telemetry to app diagnostics.
 
-    Per-chunk diagnostics consist of one best-effort ``chunk_completed`` event
-    after the normalized cache part is durable. Provider request, local
-    normalization, and cache-write failures remain structured process logs.
+    Verbose diagnostics include one safe metadata event per output attempt plus
+    one ``chunk_completed`` event after the normalized cache part is durable.
     """
 
     def __init__(
@@ -46,7 +45,8 @@ class StatementPipelineTelemetryAdapter:
         record: StatementPipelineTelemetryRecord,
     ) -> None:
         if not self.verbose and (
-            record.status.value == "started" or record.stage.value == "chunk_completed"
+            record.status.value == "started"
+            or record.stage.value in {"chunk_completed", "output_attempt"}
         ):
             return
         await self.recorder.record(
@@ -141,6 +141,10 @@ def _statement_telemetry_message(*, stage: str, status: str) -> str:
         ("chunk_completed", "completed"): (
             "Statement extraction chunk completed and cached."
         ),
+        ("output_attempt", "completed"): (
+            "Statement extraction output attempt accepted."
+        ),
+        ("output_attempt", "failed"): ("Statement extraction output attempt rejected."),
         ("cache_summary", "completed"): (
             "Statement extraction cache hit summary recorded."
         ),

@@ -21,7 +21,6 @@ from core.digests import canonical_json_sha256, sha256_hex
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import send_llm_request
-from doc_processing.llm_io.payloads import extract_response_text
 
 from .chunks import MarkdownChunk
 from .contracts import (
@@ -30,7 +29,12 @@ from .contracts import (
     ExtractionStageResult,
     NormalizedExtractionPayload,
 )
-from .normalization import normalize_extraction_completion
+from .normalization import (
+    ExtractionOutputContractError,
+    ExtractionOutputFailureReason,
+    NormalizedExtractionAttempt,
+    classify_extraction_completion,
+)
 from .observability import (
     StatementPipelineObserver,
     StatementTelemetryStage,
@@ -46,7 +50,38 @@ from .progress import (
 
 logger = logging.getLogger(__name__)
 
-EXTRACTION_CACHE_SCHEMA_VERSION = 2
+EXTRACTION_CACHE_SCHEMA_VERSION = 3
+OUTPUT_ATTEMPT_MAX = 2
+
+_OUTPUT_CORRECTIONS = {
+    ExtractionOutputFailureReason.NO_CONTENT: (
+        "The prior response was empty. Return only the complete required JSON array."
+    ),
+    ExtractionOutputFailureReason.MALFORMED_JSON: (
+        "The prior response was not one complete JSON document. Return only the "
+        "complete required JSON array."
+    ),
+    ExtractionOutputFailureReason.INCOMPLETE_FINISH_REASON: (
+        "The prior response was incomplete. Return only the complete required JSON "
+        "array."
+    ),
+    ExtractionOutputFailureReason.UNSUPPORTED_TOP_LEVEL: (
+        "The prior response used the wrong top-level JSON type. Return only the "
+        "required JSON array."
+    ),
+    ExtractionOutputFailureReason.UNSUPPORTED_RESPONSE_ENVELOPE: (
+        "The prior response used an unsupported JSON object wrapper. Return only "
+        "the required JSON array."
+    ),
+    ExtractionOutputFailureReason.SINGLETON_REQUIRES_RETRY: (
+        "The prior response returned one bare object. Return the complete required "
+        "JSON array, including every statement in the source."
+    ),
+    ExtractionOutputFailureReason.INVALID_CANDIDATES: (
+        "The prior response omitted or invalidated required statement fields. Return "
+        "only the complete required JSON array with every required field."
+    ),
+}
 
 
 class StatementExtractionCache(Protocol):
@@ -168,6 +203,84 @@ def _llm_post_provider_diagnostic_fields(
     return fields
 
 
+def _corrective_system_prompt(
+    system_prompt: str,
+    reason: ExtractionOutputFailureReason,
+) -> str:
+    return f"{system_prompt}\n\nOutput correction: {_OUTPUT_CORRECTIONS[reason]}"
+
+
+def _output_attempt_diagnostic_fields(
+    *,
+    chunk: MarkdownChunk,
+    idx: int,
+    total: int,
+    output_attempt: int,
+    llm_call_id: str,
+    model: str,
+    provider: str,
+    classification: str,
+    finish_reason: str | None,
+    raw_response_chars: int | None,
+    parse_provenance: str | None,
+    parsed_top_level_type: str | None,
+    raw_candidate_count: int | None,
+    admitted_candidate_count: int | None,
+    repaired_optional_candidate_count: int | None,
+    cache_persisted: bool,
+) -> dict[str, JsonValue]:
+    fields = _llm_post_provider_diagnostic_fields(
+        chunk=chunk,
+        idx=idx,
+        total=total,
+        llm_call_id=llm_call_id,
+        model=model,
+        provider=provider,
+        response_char_count=raw_response_chars,
+    )
+    fields.update(
+        {
+            "output_attempt": output_attempt,
+            "output_attempt_max": OUTPUT_ATTEMPT_MAX,
+            "output_classification": classification,
+            "finish_reason": finish_reason,
+            "parse_provenance": parse_provenance or "none",
+            "parsed_top_level_type": parsed_top_level_type,
+            "raw_candidate_count": raw_candidate_count,
+            "admitted_candidate_count": admitted_candidate_count,
+            "repaired_optional_candidate_count": repaired_optional_candidate_count,
+            "cache_persisted": cache_persisted,
+        }
+    )
+    return fields
+
+
+async def _notify_output_attempt(
+    observer: StatementPipelineObserver | None,
+    *,
+    status: StatementTelemetryStatus,
+    fields: dict[str, JsonValue],
+) -> None:
+    try:
+        await notify_statement_event(
+            observer,
+            stage=StatementTelemetryStage.OUTPUT_ATTEMPT,
+            status=status,
+            level=("warning" if status is StatementTelemetryStatus.FAILED else "info"),
+            fields=fields,
+        )
+    except Exception:
+        logger.warning(
+            "Failed to record statement extraction output-attempt telemetry.",
+            exc_info=True,
+            extra={
+                "chunk_id": fields["chunk_id"],
+                "output_attempt": fields["output_attempt"],
+                "llm_call_id": fields["llm_call_id"],
+            },
+        )
+
+
 async def _extract_markdown_chunk(
     *,
     client: Any,
@@ -194,30 +307,115 @@ async def _extract_markdown_chunk(
     else:
         started_at = None
         chunk_fields = None
-    llm_call_id = f"llm_{uuid4()}"
+    llm_call_id: str | None = None
+    normalized_attempt: NormalizedExtractionAttempt | None = None
+    output_attempt = 0
+    retry_reason: ExtractionOutputFailureReason | None = None
     try:
-        completion = await send_llm_request(
-            client,
-            chunk.source_text,
-            system_prompt,
-            model,
-            llm_call_id=llm_call_id,
-            usage_observer=usage_observer,
-        )
-        payload = normalize_extraction_completion(
-            Path(f"{chunk.chunk_id}.md"), completion
-        )
+        for output_attempt in range(1, OUTPUT_ATTEMPT_MAX + 1):
+            llm_call_id = f"llm_{uuid4()}"
+            attempt_system_prompt = (
+                system_prompt
+                if retry_reason is None
+                else _corrective_system_prompt(system_prompt, retry_reason)
+            )
+            completion = await send_llm_request(
+                client,
+                chunk.source_text,
+                attempt_system_prompt,
+                model,
+                llm_call_id=llm_call_id,
+                usage_observer=usage_observer,
+            )
+            try:
+                normalized_attempt = classify_extraction_completion(
+                    Path(f"{chunk.chunk_id}.md"),
+                    completion,
+                    allow_singleton=output_attempt == OUTPUT_ATTEMPT_MAX,
+                )
+            except ExtractionOutputContractError as exc:
+                if detailed_diagnostics:
+                    await _notify_output_attempt(
+                        observer,
+                        status=StatementTelemetryStatus.FAILED,
+                        fields=_output_attempt_diagnostic_fields(
+                            chunk=chunk,
+                            idx=idx,
+                            total=total,
+                            output_attempt=output_attempt,
+                            llm_call_id=llm_call_id,
+                            model=model,
+                            provider=provider,
+                            classification=exc.reason.value,
+                            finish_reason=exc.finish_reason,
+                            raw_response_chars=exc.raw_response_chars,
+                            parse_provenance=(
+                                exc.parse_provenance.value
+                                if exc.parse_provenance is not None
+                                else None
+                            ),
+                            parsed_top_level_type=exc.parsed_top_level_type,
+                            raw_candidate_count=exc.raw_candidate_count,
+                            admitted_candidate_count=(exc.admitted_candidate_count),
+                            repaired_optional_candidate_count=None,
+                            cache_persisted=False,
+                        ),
+                    )
+                if output_attempt == OUTPUT_ATTEMPT_MAX:
+                    raise
+                retry_reason = exc.reason
+                continue
+            break
+
+        if normalized_attempt is None:
+            raise RuntimeError(
+                "Statement extraction output attempts produced no result."
+            )
+
+        payload = normalized_attempt.payload
         payload["source_file"] = f"{chunk.chunk_id}.md"
         cache_persisted = False
-        if cache_context is not None:
-            # This commit is the per-chunk recovery boundary. It precedes
-            # enrichment, reference resolution, final storage, and diagnostics.
-            await cache_context.cache.store_part(
-                run_key=cache_context.run_key,
-                chunk=chunk,
-                payload=payload,
-            )
-            cache_persisted = True
+        try:
+            if cache_context is not None:
+                # This commit is the per-chunk recovery boundary. It precedes
+                # enrichment, reference resolution, final storage, and diagnostics.
+                await cache_context.cache.store_part(
+                    run_key=cache_context.run_key,
+                    chunk=chunk,
+                    payload=payload,
+                )
+                cache_persisted = True
+        finally:
+            if detailed_diagnostics:
+                assert llm_call_id is not None
+                await _notify_output_attempt(
+                    observer,
+                    status=StatementTelemetryStatus.COMPLETED,
+                    fields=_output_attempt_diagnostic_fields(
+                        chunk=chunk,
+                        idx=idx,
+                        total=total,
+                        output_attempt=output_attempt,
+                        llm_call_id=llm_call_id,
+                        model=model,
+                        provider=provider,
+                        classification="accepted",
+                        finish_reason=payload["finish_reason"],
+                        raw_response_chars=payload["raw_response_chars"],
+                        parse_provenance=(normalized_attempt.parse_provenance.value),
+                        parsed_top_level_type=(
+                            normalized_attempt.parsed_top_level_type
+                        ),
+                        raw_candidate_count=(normalized_attempt.raw_candidate_count),
+                        admitted_candidate_count=(
+                            normalized_attempt.admitted_candidate_count
+                        ),
+                        repaired_optional_candidate_count=(
+                            normalized_attempt.repaired_optional_candidate_count
+                        ),
+                        cache_persisted=cache_persisted,
+                    ),
+                )
     except Exception:
         logger.exception(
             "Statement extraction chunk failed.",
@@ -243,7 +441,7 @@ async def _extract_markdown_chunk(
 
     assert started_at is not None
     assert chunk_fields is not None
-    response_text = extract_response_text(completion)
+    assert llm_call_id is not None
     completed_fields = {
         **_llm_post_provider_diagnostic_fields(
             chunk=chunk,
@@ -252,10 +450,10 @@ async def _extract_markdown_chunk(
             llm_call_id=llm_call_id,
             model=model,
             provider=provider,
-            response_char_count=(
-                len(response_text) if response_text is not None else None
-            ),
+            response_char_count=payload["raw_response_chars"],
         ),
+        "output_attempt": output_attempt,
+        "output_attempt_max": OUTPUT_ATTEMPT_MAX,
         "cache_persisted": cache_persisted,
     }
     try:

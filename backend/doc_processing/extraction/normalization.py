@@ -7,6 +7,8 @@ assigned. Cached payloads and fixtures remain strict pipeline-owned contracts.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
 import logging
 from pathlib import Path
 from typing import Any, cast
@@ -16,7 +18,14 @@ from doc_processing.extraction.contracts import (
     NormalizedExtractionPayload,
 )
 from doc_processing.latex_utils.statements.types import STATEMENT_ENVIRONMENTS
-from doc_processing.llm_io.payloads import parse_provider_completion_payload
+from doc_processing.llm_io.payloads import (
+    ParsedProviderJson,
+    ProviderJsonParseFailure,
+    ProviderJsonParseError,
+    ProviderJsonProvenance,
+    parse_provider_completion_json,
+    parse_provider_completion_payload,
+)
 
 EXTRACTION_STATEMENT_TYPES = frozenset(
     canonical.title() for canonical in STATEMENT_ENVIRONMENTS
@@ -34,6 +43,58 @@ NORMALIZED_EXTRACTION_PAYLOAD_KEYS = {
 }
 
 logger = logging.getLogger(__name__)
+
+
+class ExtractionOutputFailureReason(StrEnum):
+    """Stable retry classifications for one provider output attempt."""
+
+    NO_CONTENT = "no_content"
+    MALFORMED_JSON = "malformed_json"
+    INCOMPLETE_FINISH_REASON = "incomplete_finish_reason"
+    UNSUPPORTED_TOP_LEVEL = "unsupported_top_level"
+    UNSUPPORTED_RESPONSE_ENVELOPE = "unsupported_response_envelope"
+    SINGLETON_REQUIRES_RETRY = "singleton_requires_retry"
+    INVALID_CANDIDATES = "invalid_candidates"
+
+
+class ExtractionOutputContractError(ValueError):
+    """A paid completion cannot become a cacheable statement chunk payload."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: ExtractionOutputFailureReason,
+        finish_reason: str | None = None,
+        raw_response_chars: int | None = None,
+        parse_provenance: ProviderJsonProvenance | None = None,
+        parsed_top_level_type: str | None = None,
+        raw_candidate_count: int | None = None,
+        admitted_candidate_count: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.finish_reason = finish_reason
+        self.raw_response_chars = raw_response_chars
+        self.parse_provenance = parse_provenance
+        self.parsed_top_level_type = parsed_top_level_type
+        self.raw_candidate_count = raw_candidate_count
+        self.admitted_candidate_count = admitted_candidate_count
+
+
+@dataclass(frozen=True, slots=True)
+class NormalizedExtractionAttempt:
+    """One output attempt admitted as a complete cacheable chunk payload."""
+
+    payload: NormalizedExtractionPayload
+    parse_provenance: ProviderJsonProvenance
+    parsed_top_level_type: str
+    raw_candidate_count: int
+    admitted_candidate_count: int
+    repaired_optional_candidate_count: int
+
+
+_SUCCESS_FINISH_REASONS = frozenset({"completed", "end_turn", "stop"})
 
 
 def _is_optional_string(value: Any) -> bool:
@@ -244,8 +305,13 @@ def _normalize_response_data(
 def _normalized_payload_from_completion(
     source_file: Path,
     completion: dict[str, Any],
+    *,
+    parsed_json: ParsedProviderJson,
 ) -> dict[str, Any]:
-    normalized = parse_provider_completion_payload(completion)
+    normalized = parse_provider_completion_payload(
+        completion,
+        parsed_json=parsed_json,
+    )
     normalized["source_file"] = str(source_file)
     return {
         "source_file": normalized["source_file"],
@@ -258,37 +324,281 @@ def _normalized_payload_from_completion(
     }
 
 
-def normalize_extraction_completion(
-    source_file: Path, completion: dict[str, Any]
-) -> NormalizedExtractionPayload:
-    """Convert one provider completion into a best-effort cached chunk payload."""
-
-    normalized = _normalized_payload_from_completion(source_file, completion)
-    raw_items = _normalize_response_data(
-        normalized.get("response"), allow_response_object=True
-    )
-    response = [
-        admitted
-        for statement_index, item in enumerate(raw_items)
-        if (
-            admitted := _admit_provider_statement(
-                item,
-                statement_index=statement_index,
-            )
+def _candidate_counts(value: Any) -> tuple[int | None, int | None]:
+    if isinstance(value, dict) and set(value) == {"response"}:
+        response = value.get("response")
+        if isinstance(response, list):
+            return _candidate_counts(response)
+    if isinstance(value, list):
+        admitted = sum(
+            _admit_provider_statement(item, statement_index=index) is not None
+            for index, item in enumerate(value)
         )
-        is not None
-    ]
-    if len(response) != len(raw_items):
+        return len(value), admitted
+    if isinstance(value, dict):
+        admitted = _admit_provider_statement(value, statement_index=0)
+        return 1, int(admitted is not None)
+    return None, None
+
+
+def _optional_fields_were_repaired(
+    raw_item: Any,
+    admitted_item: ExtractedStatementPayload,
+) -> bool:
+    if not isinstance(raw_item, dict):
+        return False
+    optional_fields = (
+        "author_label",
+        "system_number",
+        "proof",
+        "equations",
+        "references",
+    )
+    canonical_fields = {
+        "type",
+        "author_label",
+        "system_number",
+        "inferred",
+        "statement",
+        "proof",
+        "equations",
+        "references",
+    }
+    return bool(set(raw_item) - canonical_fields) or any(
+        field_name not in raw_item
+        or raw_item.get(field_name) != admitted_item[field_name]
+        for field_name in optional_fields
+    )
+
+
+def _output_contract_error(
+    message: str,
+    *,
+    reason: ExtractionOutputFailureReason,
+    parsed_json: ParsedProviderJson | None = None,
+    finish_reason: str | None = None,
+    raw_candidate_count: int | None = None,
+    admitted_candidate_count: int | None = None,
+    raw_response_chars: int | None = None,
+) -> ExtractionOutputContractError:
+    return ExtractionOutputContractError(
+        message,
+        reason=reason,
+        finish_reason=finish_reason,
+        raw_response_chars=(
+            parsed_json.raw_response_chars
+            if parsed_json is not None
+            else raw_response_chars
+        ),
+        parse_provenance=(parsed_json.provenance if parsed_json is not None else None),
+        parsed_top_level_type=(
+            parsed_json.top_level_type if parsed_json is not None else None
+        ),
+        raw_candidate_count=raw_candidate_count,
+        admitted_candidate_count=admitted_candidate_count,
+    )
+
+
+def _completion_finish_reason(completion: dict[str, Any]) -> str | None:
+    choices = completion.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return None
+    finish_reason = choices[0].get("finish_reason")
+    return finish_reason if isinstance(finish_reason, str) else None
+
+
+def classify_extraction_completion(
+    source_file: Path,
+    completion: dict[str, Any],
+    *,
+    allow_singleton: bool = False,
+) -> NormalizedExtractionAttempt:
+    """Classify one complete provider message as cacheable or retryable output."""
+
+    finish_reason = _completion_finish_reason(completion)
+    try:
+        parsed_json = parse_provider_completion_json(completion)
+    except ProviderJsonParseError as exc:
+        reason = (
+            ExtractionOutputFailureReason.NO_CONTENT
+            if exc.reason is ProviderJsonParseFailure.NO_CONTENT
+            else ExtractionOutputFailureReason.MALFORMED_JSON
+        )
+        raise _output_contract_error(
+            str(exc),
+            reason=reason,
+            finish_reason=finish_reason,
+            raw_response_chars=exc.raw_response_chars,
+        ) from exc
+
+    normalized = _normalized_payload_from_completion(
+        source_file,
+        completion,
+        parsed_json=parsed_json,
+    )
+    finish_reason = normalized.get("finish_reason")
+    raw_candidate_count, admitted_candidate_count = _candidate_counts(parsed_json.value)
+
+    if parsed_json.provenance in {
+        ProviderJsonProvenance.INNER_CANDIDATE,
+        ProviderJsonProvenance.REPAIRED_FENCE,
+        ProviderJsonProvenance.REPAIRED_RESPONSE,
+    }:
+        raise _output_contract_error(
+            "Statement extraction response was not one complete valid JSON document",
+            reason=ExtractionOutputFailureReason.MALFORMED_JSON,
+            parsed_json=parsed_json,
+            finish_reason=finish_reason,
+            raw_candidate_count=raw_candidate_count,
+            admitted_candidate_count=admitted_candidate_count,
+        )
+
+    parsed_value = parsed_json.value
+    singleton = False
+    if isinstance(parsed_value, list):
+        raw_items = parsed_value
+    elif isinstance(parsed_value, dict):
+        if set(parsed_value) == {"response"} and isinstance(
+            parsed_value.get("response"), list
+        ):
+            raw_items = parsed_value["response"]
+        else:
+            legacy_keys = sorted({"statements", "results"} & set(parsed_value))
+            if legacy_keys:
+                raise _output_contract_error(
+                    "Statement extraction response uses legacy wrapper key(s) "
+                    f"{legacy_keys}; expected a list response",
+                    reason=(
+                        ExtractionOutputFailureReason.UNSUPPORTED_RESPONSE_ENVELOPE
+                    ),
+                    parsed_json=parsed_json,
+                    finish_reason=finish_reason,
+                    raw_candidate_count=1,
+                    admitted_candidate_count=0,
+                )
+            admitted_singleton = _admit_provider_statement(
+                parsed_value,
+                statement_index=0,
+            )
+            if admitted_singleton is None:
+                raise _output_contract_error(
+                    "Statement extraction returned an unsupported response object",
+                    reason=ExtractionOutputFailureReason.UNSUPPORTED_RESPONSE_ENVELOPE,
+                    parsed_json=parsed_json,
+                    finish_reason=finish_reason,
+                    raw_candidate_count=1,
+                    admitted_candidate_count=0,
+                )
+            singleton = True
+            raw_items = [parsed_value]
+    else:
+        raise _output_contract_error(
+            "Statement extraction returned an unsupported top-level JSON value",
+            reason=ExtractionOutputFailureReason.UNSUPPORTED_TOP_LEVEL,
+            parsed_json=parsed_json,
+            finish_reason=finish_reason,
+        )
+
+    response: list[ExtractedStatementPayload | None] = []
+    repaired_optional_candidate_count = 0
+    for statement_index, item in enumerate(raw_items):
+        admitted_item = _admit_provider_statement(
+            item,
+            statement_index=statement_index,
+        )
+        response.append(admitted_item)
+        if admitted_item is not None and _optional_fields_were_repaired(
+            item,
+            admitted_item,
+        ):
+            repaired_optional_candidate_count += 1
+    admitted_items = [item for item in response if item is not None]
+    raw_candidate_count = len(raw_items)
+    admitted_candidate_count = len(admitted_items)
+
+    finish_reason_token = (
+        finish_reason.strip().casefold()
+        if isinstance(finish_reason, str) and finish_reason.strip()
+        else None
+    )
+    if (
+        finish_reason_token is not None
+        and finish_reason_token not in _SUCCESS_FINISH_REASONS
+    ):
+        raise _output_contract_error(
+            "Statement extraction generation did not finish successfully",
+            reason=ExtractionOutputFailureReason.INCOMPLETE_FINISH_REASON,
+            parsed_json=parsed_json,
+            finish_reason=finish_reason,
+            raw_candidate_count=raw_candidate_count,
+            admitted_candidate_count=admitted_candidate_count,
+        )
+
+    if singleton and not allow_singleton:
+        raise _output_contract_error(
+            "Statement extraction returned a bare singleton object",
+            reason=ExtractionOutputFailureReason.SINGLETON_REQUIRES_RETRY,
+            parsed_json=parsed_json,
+            finish_reason=finish_reason,
+            raw_candidate_count=1,
+            admitted_candidate_count=1,
+        )
+
+    if admitted_candidate_count != raw_candidate_count:
         logger.warning(
-            "Discarded malformed statement extraction candidates.",
+            "Rejected statement extraction output with malformed required fields.",
             extra={
                 "source_file": str(source_file),
-                "candidate_count": len(raw_items),
-                "admitted_candidate_count": len(response),
+                "candidate_count": raw_candidate_count,
+                "admitted_candidate_count": admitted_candidate_count,
             },
         )
-    normalized["response"] = response
-    return cast(NormalizedExtractionPayload, normalized)
+        raise _output_contract_error(
+            "Statement extraction candidates violate required statement fields",
+            reason=ExtractionOutputFailureReason.INVALID_CANDIDATES,
+            parsed_json=parsed_json,
+            finish_reason=finish_reason,
+            raw_candidate_count=raw_candidate_count,
+            admitted_candidate_count=admitted_candidate_count,
+        )
+
+    if repaired_optional_candidate_count:
+        logger.warning(
+            "Normalized optional statement extraction fields.",
+            extra={
+                "source_file": str(source_file),
+                "candidate_count": raw_candidate_count,
+                "repaired_optional_candidate_count": (
+                    repaired_optional_candidate_count
+                ),
+            },
+        )
+
+    normalized["response"] = admitted_items
+    payload = cast(NormalizedExtractionPayload, normalized)
+    return NormalizedExtractionAttempt(
+        payload=payload,
+        parse_provenance=parsed_json.provenance,
+        parsed_top_level_type=parsed_json.top_level_type,
+        raw_candidate_count=raw_candidate_count,
+        admitted_candidate_count=admitted_candidate_count,
+        repaired_optional_candidate_count=repaired_optional_candidate_count,
+    )
+
+
+def normalize_extraction_completion(
+    source_file: Path,
+    completion: dict[str, Any],
+    *,
+    allow_singleton: bool = False,
+) -> NormalizedExtractionPayload:
+    """Convert one complete provider completion into a cacheable chunk payload."""
+
+    return classify_extraction_completion(
+        source_file,
+        completion,
+        allow_singleton=allow_singleton,
+    ).payload
 
 
 def as_normalized_extraction_payload(
@@ -357,8 +667,12 @@ def as_normalized_extraction_payload(
 
 __all__ = [
     "EXTRACTION_STATEMENT_TYPES",
+    "ExtractionOutputContractError",
+    "ExtractionOutputFailureReason",
+    "NormalizedExtractionAttempt",
     "REFERENCE_KINDS",
     "as_normalized_extraction_payload",
     "as_extracted_statement_payload",
+    "classify_extraction_completion",
     "normalize_extraction_completion",
 ]

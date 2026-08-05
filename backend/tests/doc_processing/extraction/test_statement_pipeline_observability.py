@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict
+import json
 
 import pymupdf
 import pytest
@@ -66,6 +67,19 @@ def _normalized_payload(*, source_file: str, response: list[object]) -> dict:
         "reasoning": [],
         "raw_response_chars": 0,
         "response": response,
+    }
+
+
+def _provider_completion(response: object) -> dict[str, object]:
+    return {
+        "model": "provider-model",
+        "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+        "choices": [
+            {
+                "finish_reason": "stop",
+                "message": {"content": json.dumps(response)},
+            }
+        ],
     }
 
 
@@ -240,7 +254,7 @@ async def test_llm_extraction_without_observer_skips_per_chunk_observability(
     async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
         del client, content, system_prompt, model
         request_kwargs.append(kwargs)
-        return {"raw": "completion"}
+        return _provider_completion([])
 
     def forbidden_observability_work(*args, **kwargs):
         del args, kwargs
@@ -253,12 +267,6 @@ async def test_llm_extraction_without_observer_skips_per_chunk_observability(
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: _normalized_payload(
-            source_file=str(path), response=[]
-        ),
     )
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner._chunk_diagnostic_fields",
@@ -317,7 +325,7 @@ async def test_llm_extraction_explicitly_omits_standard_chunk_details(
     async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
         del client, system_prompt, model
         request_kwargs.append(kwargs)
-        return {"raw": content}
+        return _provider_completion([])
 
     def forbidden_detail_work(*args, **kwargs):
         del args, kwargs
@@ -330,13 +338,6 @@ async def test_llm_extraction_explicitly_omits_standard_chunk_details(
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: _normalized_payload(
-            source_file=str(path),
-            response=[_statement_payload(statement=completion["raw"])],
-        ),
     )
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner._chunk_diagnostic_fields",
@@ -425,7 +426,7 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
 
     async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
         request_kwargs.append(kwargs)
-        return {"raw": content}
+        return _provider_completion([])
 
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.get_client",
@@ -434,13 +435,6 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: _normalized_payload(
-            source_file=str(path),
-            response=[_statement_payload(statement=completion["raw"])],
-        ),
     )
 
     chunks = [
@@ -498,6 +492,63 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
     assert "observability_metadata" not in request_kwargs[0]
 
 
+async def test_optional_field_repair_is_observable_without_output_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observer = _RecordingObserver()
+    provider_calls = 0
+    statement = _statement_payload(statement="Theorem 1. Optional repair.")
+    statement.update(
+        {
+            "author_label": {"unexpected": True},
+            "equations": ["x = 1", 2],
+            "references": [{"kind": "unsupported"}],
+        }
+    )
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal provider_calls
+        del args, kwargs
+        provider_calls += 1
+        return _provider_completion([statement])
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send,
+    )
+
+    [part] = await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
+        ExtractionConfig(
+            api_key="key",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        system_prompt="Extract statements.",
+        cached_payloads={},
+        observer=observer,
+    )
+
+    assert provider_calls == 1
+    assert part.payload["response"][0]["author_label"] is None
+    output_attempts = [
+        event for event in observer.events if event["stage"] == "output_attempt"
+    ]
+    assert len(output_attempts) == 1
+    assert output_attempts[0]["status"] == "completed"
+    assert output_attempts[0]["fields"]["output_attempt"] == 1
+    assert output_attempts[0]["fields"]["repaired_optional_candidate_count"] == 1
+
+
 async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
     monkeypatch,
 ) -> None:
@@ -510,7 +561,7 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
 
     async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
         request_kwargs.append(kwargs)
-        return {"raw": "completion without source text"}
+        return _provider_completion([])
 
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.get_client",
@@ -519,12 +570,6 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: _normalized_payload(
-            source_file=str(path), response=[]
-        ),
     )
 
     chunk = MarkdownChunk(
@@ -589,7 +634,7 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
             return None
 
     async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
-        return {"raw": content}
+        return _provider_completion([])
 
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.get_client",
@@ -598,12 +643,6 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: _normalized_payload(
-            source_file=str(path), response=[]
-        ),
     )
 
     cache = _FakeCache()
@@ -648,7 +687,7 @@ async def test_llm_extraction_serializes_concurrent_per_chunk_progress(
         if request_count == 2:
             both_requests_started.set()
         await both_requests_started.wait()
-        return {"raw": content}
+        return _provider_completion([])
 
     async def progress_callback(completed: int, total: int) -> None:
         nonlocal active_progress_callbacks, max_active_progress_callbacks
@@ -672,12 +711,6 @@ async def test_llm_extraction_serializes_concurrent_per_chunk_progress(
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: _normalized_payload(
-            source_file=str(path), response=[]
-        ),
     )
 
     chunks = [
@@ -724,7 +757,7 @@ async def test_llm_extraction_reports_each_large_job_completion(
             return None
 
     async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
-        return {"raw": content}
+        return _provider_completion([])
 
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.get_client",
@@ -733,12 +766,6 @@ async def test_llm_extraction_reports_each_large_job_completion(
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: _normalized_payload(
-            source_file=str(path), response=[]
-        ),
     )
     chunks = [
         MarkdownChunk(
@@ -780,7 +807,7 @@ async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(
             return None
 
     async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
-        return {"raw": content}
+        return _provider_completion([])
 
     async def progress_callback(completed: int, total: int) -> None:
         assert (completed, total) == (1, 1)
@@ -793,12 +820,6 @@ async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: _normalized_payload(
-            source_file=str(path), response=[]
-        ),
     )
 
     with pytest.raises(RuntimeError, match="progress backend unavailable"):
@@ -1144,7 +1165,7 @@ async def test_normalization_failure_emits_only_aggregate_failure(
 
     transport_calls = install_statement_litellm_transport(monkeypatch)
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
+        "doc_processing.extraction.extraction_runner.classify_extraction_completion",
         fail_normalize,
     )
 
