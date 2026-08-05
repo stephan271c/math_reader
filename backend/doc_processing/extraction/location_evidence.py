@@ -9,7 +9,6 @@ import math
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
-from doc_processing.matching.evidence import collect_token_evidence
 from doc_processing.matching.tokens import find_token_sequence_matches
 from doc_processing.statement_location_contracts import (
     BOUNDARY_EVIDENCE_VALUES,
@@ -245,6 +244,7 @@ def _supported_island_atoms(
     source_kind: LocationAtomSourceKind,
     scope: PreparedStatementSearchScope,
     query: PreparedStatementSearchQuery,
+    search_context: PreparedStatementSearchContext,
 ) -> tuple[StatementLocationAtom, ...]:
     group = candidate.alignment_group
     if group is None or len(group.supported_islands) < 2 or candidate.tier_truncated:
@@ -264,7 +264,10 @@ def _supported_island_atoms(
         )
         if occurrence_count != 1:
             continue
-        evidence = collect_token_evidence(query.token_values, local_values)
+        evidence = search_context.token_evidence.collect(
+            query.token_values,
+            local_values,
+        )
         if (
             evidence.ordered_match_count < minimum_support
             or evidence.candidate_precision < 0.85
@@ -314,6 +317,7 @@ def atoms_for_selected_candidate(
     canonical: bool,
     scope: PreparedStatementSearchScope,
     query: PreparedStatementSearchQuery,
+    search_context: PreparedStatementSearchContext,
 ) -> tuple[StatementLocationAtom, ...]:
     atoms: list[StatementLocationAtom] = []
     if canonical:
@@ -331,6 +335,7 @@ def atoms_for_selected_candidate(
             source_kind=source_kind,
             scope=scope,
             query=query,
+            search_context=search_context,
         )
         if candidate is not None
         else ()
@@ -391,6 +396,7 @@ def _qualified_proof_residual(
     *,
     scope: PreparedStatementSearchScope,
     query: PreparedStatementSearchQuery,
+    search_context: PreparedStatementSearchContext,
 ) -> StatementLocationAtom | None:
     local_start = residual.start - scope.document_start
     local_end = residual.end - scope.document_start
@@ -406,7 +412,10 @@ def _qualified_proof_residual(
     )
     if occurrence_count != 1:
         return None
-    evidence = collect_token_evidence(query.token_values, local_values)
+    evidence = search_context.token_evidence.collect(
+        query.token_values,
+        local_values,
+    )
     if (
         evidence.ordered_match_count < minimum_support
         or evidence.candidate_precision < 0.85
@@ -497,6 +506,7 @@ def resolve_part_local_atom_conflicts(
                         residual,
                         scope=result.prepared_scope,
                         query=query,
+                        search_context=context,
                     )
                     if residual_atom is not None:
                         retained.append(residual_atom)

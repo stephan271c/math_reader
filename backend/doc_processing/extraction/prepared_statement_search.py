@@ -13,6 +13,7 @@ from types import MappingProxyType
 from typing import Mapping
 import unicodedata
 
+from doc_processing.matching.evidence import TokenEvidenceMemo
 from doc_processing.matching.normalization import (
     STATEMENT_OFFSET_PROFILE_ID,
     StatementOffsetTokens,
@@ -196,6 +197,7 @@ class PreparedStatementSearchContext:
         self.counters = counters or StatementSearchPreparationCounters()
         self._scopes: dict[tuple[str, int, str], PreparedStatementSearchScope] = {}
         self._queries: dict[tuple[str, str], PreparedStatementSearchQuery] = {}
+        self.token_evidence = TokenEvidenceMemo()
 
     def prepare_scope(
         self,

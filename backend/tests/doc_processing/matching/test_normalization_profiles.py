@@ -8,6 +8,7 @@ from doc_processing.latex_utils.references.normalization import (
 )
 from doc_processing.latex_utils.statements.normalization import analyze_statement_text
 from doc_processing.matching.evidence import (
+    TokenEvidenceMemo,
     collect_token_evidence,
 )
 from doc_processing.matching.normalization import (
@@ -173,6 +174,19 @@ def test_collect_token_evidence_handles_empty_sequences() -> None:
         evidence.edits.deletions,
         evidence.edits.substitutions,
     ) == (0, 0, 0)
+
+
+def test_token_evidence_memo_reuses_equal_prepared_sequence_pairs() -> None:
+    memo = TokenEvidenceMemo()
+    source = ("alpha", "beta", "gamma")
+    candidate = ("alpha", "extra", "gamma")
+
+    first = memo.collect(source, candidate)
+    second = memo.collect(tuple(list(source)), tuple(list(candidate)))
+
+    assert second is first
+    assert memo.computations == 1
+    assert memo.cache_hits == 1
 
 
 @pytest.mark.parametrize(

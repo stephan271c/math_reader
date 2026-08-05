@@ -4,6 +4,7 @@ from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
 )
 from doc_processing.extraction.statement_offsets import (
+    align_token_sequences_semi_global,
     enumerate_exact_fragment_span_matches,
     enumerate_statement_recovery_candidates,
 )
@@ -70,6 +71,40 @@ class StatementOffsetsTests(unittest.TestCase):
                 self.assertEqual(match.fragment_shape, shape)
                 self.assertEqual(match.supported_token_count, 8)
                 self.assertEqual(match.candidate_precision, 1.0)
+
+    def test_semi_global_alignment_preserves_stable_tie_breaking(self) -> None:
+        cases = (
+            (
+                ("a", "b"),
+                ("x", "a", "c", "b", "y"),
+                (1, 4, ((0, 1), (1, 3))),
+            ),
+            (
+                ("a", "b", "a"),
+                ("a", "a"),
+                (0, 2, ((0, 0), (2, 1))),
+            ),
+            (
+                ("a", "a"),
+                ("a", "a", "a"),
+                (0, 2, ((0, 0), (1, 1))),
+            ),
+        )
+
+        for query, candidate, expected in cases:
+            with self.subTest(query=query, candidate=candidate):
+                alignment = align_token_sequences_semi_global(query, candidate)
+
+                self.assertIsNotNone(alignment)
+                assert alignment is not None
+                self.assertEqual(
+                    (
+                        alignment.token_start,
+                        alignment.token_end,
+                        alignment.supported_pairs,
+                    ),
+                    expected,
+                )
 
     def test_fuzzy_internal_fragment_trims_to_supported_raw_tokens(self) -> None:
         statement = " ".join(f"token{index}" for index in range(20))
