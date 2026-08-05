@@ -166,3 +166,59 @@ test("unavailable annotations do not poll and a readiness change retries once", 
   assert.equal(applyFailures.length, 2);
   view.unmount();
 });
+
+test("query removal clears installed geometry before the selected-thread route settles", async () => {
+  const clears: string[] = [];
+  const replacements: DrawableHighlightRegion[][] = [];
+  const clear = () => {
+    clears.push("clear");
+    return true;
+  };
+  const replace = (
+    _viewerDocumentId: string,
+    _owner: string,
+    regions: DrawableHighlightRegion[],
+  ) => {
+    replacements.push(regions);
+    return { status: "applied" as const };
+  };
+  const props = {
+    canApplyRegions: true,
+    clear,
+    optimisticRegionsAvailable: false,
+    queryFailure: null,
+    readiness: {},
+    regions: [regionA],
+    replace,
+    reportApplyFailure: (error: unknown) => assert.fail(String(error)),
+    reportLoadFailure: (error: unknown) => assert.fail(String(error)),
+    scope: scopeA,
+  };
+  const view = render(
+    createElement(ActiveThreadHighlightApplicationRuntime, props),
+  );
+  await act(async () => Promise.resolve());
+  assert.deepEqual(replacements, [[regionA]]);
+
+  const clearsBeforeRemoval = clears.length;
+  view.rerender(
+    createElement(ActiveThreadHighlightApplicationRuntime, {
+      ...props,
+      canApplyRegions: false,
+      regions: [],
+    }),
+  );
+  await act(async () => Promise.resolve());
+  assert.equal(clears.length, clearsBeforeRemoval + 1);
+  assert.equal(replacements.length, 1);
+
+  view.rerender(
+    createElement(ActiveThreadHighlightApplicationRuntime, {
+      ...props,
+      regions: [regionB],
+    }),
+  );
+  await act(async () => Promise.resolve());
+  assert.deepEqual(replacements, [[regionA], [regionB]]);
+  view.unmount();
+});

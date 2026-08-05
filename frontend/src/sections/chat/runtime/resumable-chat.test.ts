@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import type { PdfChatMessage } from "@/lib/chat/types";
 import { ChatThreadObservationState } from "./chat-thread-observation";
 import { ResumableChatSession } from "./resumable-chat-session";
 import {
@@ -31,6 +32,9 @@ test("preparation failure clears capture so the next submission can prepare", as
       onSubmissionPreparationFailed(failedScope) {
         assert.equal(failedScope, scope);
         preparationFailureCount += 1;
+      },
+      onSubmissionPreDispatchRetired() {
+        assert.fail("ordinary preparation failure must not retire submission");
       },
       onSubmissionResponse() {
         assert.fail("failed preparation must not receive a response");
@@ -68,6 +72,125 @@ test("preparation failure clears capture so the next submission can prepare", as
   );
   assert.equal(preparationCount, 2);
   assert.equal(preparationFailureCount, 2);
+  session.dispose();
+});
+
+test("pre-dispatch deadline retires and fences a late initialization before fetch", async () => {
+  window.sessionStorage.clear();
+  const scope = { apiUrl, threadId: threadA } satisfies ResumableChatScope;
+  let fireDeadline: (() => void) | undefined;
+  let resolveInitialization!: (value: never) => void;
+  const initialization = new Promise<never>((resolve) => {
+    resolveInitialization = resolve;
+  });
+  const retirements: Array<
+    Readonly<{ id: string | undefined; reason: string }>
+  > = [];
+  let fetchCount = 0;
+  let preparationCount = 0;
+  let responseCount = 0;
+  let startedCount = 0;
+  const session = new ResumableChatSession(
+    {
+      observation: new ChatThreadObservationState(),
+      onSubmissionError() {
+        assert.fail("pre-dispatch retirement must not become response loss");
+      },
+      onSubmissionPreparationFailed() {
+        assert.fail("retired late initialization must stay fenced");
+      },
+      onSubmissionPreDispatchRetired(_scope, id, reason) {
+        retirements.push({ id, reason });
+      },
+      onSubmissionResponse() {
+        responseCount += 1;
+      },
+      onSubmissionStarted() {
+        startedCount += 1;
+      },
+      prepareSendMessagesRequest() {
+        preparationCount += 1;
+        return { api: `${apiUrl}/stream`, body: { command: "submit" } };
+      },
+      resolveSubmissionScope: () => scope,
+    },
+    {
+      fetch: async () => {
+        fetchCount += 1;
+        return new Response('data: {"type":"finish"}\n\n', {
+          headers: {
+            "content-type": "text/event-stream",
+            "x-resumable-stream-id": "stream-1",
+          },
+        });
+      },
+      preDispatchScheduler: {
+        schedule(callback, delayMs) {
+          assert.equal(delayMs, 5_000);
+          fireDeadline = callback;
+          return () => {
+            if (fireDeadline === callback) fireDeadline = undefined;
+          };
+        },
+      },
+    },
+  );
+  session.assignScope(scope);
+  session.transport.__internal_setGetThreadListItem(() => ({
+    initialize: () => initialization as never,
+  }));
+  const firstMessages: PdfChatMessage[] = [
+    {
+      id: "message-1",
+      metadata: { local_submission_id: "submission-1" },
+      parts: [{ type: "text", text: "Question" }],
+      role: "user",
+    },
+  ];
+  const firstSend = session.transport.sendMessages({
+    abortSignal: undefined,
+    chatId: "test-chat",
+    messageId: undefined,
+    messages: firstMessages,
+    trigger: "submit-message",
+  });
+
+  assert.ok(fireDeadline);
+  fireDeadline();
+  await assert.rejects(firstSend, /did not start within five seconds/);
+  assert.deepEqual(retirements, [{ id: "submission-1", reason: "timeout" }]);
+  assert.equal(fetchCount, 0);
+  assert.equal(preparationCount, 0);
+  assert.equal(responseCount, 0);
+  assert.equal(startedCount, 0);
+
+  resolveInitialization(undefined as never);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(fetchCount, 0);
+  assert.equal(preparationCount, 0);
+
+  session.transport.__internal_setGetThreadListItem(() => ({
+    initialize: async () => undefined as never,
+  }));
+  const secondMessages: PdfChatMessage[] = [
+    {
+      id: "message-2",
+      metadata: { local_submission_id: "submission-2" },
+      parts: [{ type: "text", text: "Retry" }],
+      role: "user",
+    },
+  ];
+  await session.transport.sendMessages({
+    abortSignal: undefined,
+    chatId: "test-chat",
+    messageId: undefined,
+    messages: secondMessages,
+    trigger: "submit-message",
+  });
+  assert.equal(fetchCount, 1);
+  assert.equal(preparationCount, 1);
+  assert.equal(responseCount, 1);
+  assert.equal(startedCount, 1);
   session.dispose();
 });
 

@@ -4,6 +4,7 @@ import {
   AssistantChatTransport,
   RESUMABLE_STREAM_ID_HEADER,
 } from "@assistant-ui/react-ai-sdk";
+import type { ChatTransport } from "ai";
 import type { PrepareSendMessagesRequest } from "ai";
 import { useLayoutEffect, useState } from "react";
 import { toast } from "sonner";
@@ -31,6 +32,11 @@ type SendRequestOptions = Parameters<
 type PreparedSendRequest = ReturnType<
   PrepareSendMessagesRequest<PdfChatMessage>
 >;
+type SendMessagesOptions = Parameters<
+  ChatTransport<PdfChatMessage>["sendMessages"]
+>[0];
+
+export type PreDispatchRetirementReason = "stopped" | "timeout";
 
 export type ChatStopOutcome = "stopped" | "unconfirmed";
 
@@ -40,6 +46,11 @@ export type ResumableChatSessionPorts = Readonly<{
   onSubmissionPreparationFailed: (
     scope: ResumableChatScope,
     error: unknown,
+  ) => void;
+  onSubmissionPreDispatchRetired: (
+    scope: ResumableChatScope,
+    localSubmissionId: string | undefined,
+    reason: PreDispatchRetirementReason,
   ) => void;
   onSubmissionResponse: (scope: ResumableChatScope, response: Response) => void;
   onSubmissionStarted: (scope: ResumableChatScope) => void;
@@ -52,6 +63,8 @@ export type ResumableChatSessionPorts = Readonly<{
 
 type ResumableChatSessionOptions = Readonly<{
   fetch?: typeof globalThis.fetch;
+  preDispatchScheduler?: ChatStopScheduler;
+  preDispatchTimeoutMs?: number;
   stopScheduler?: ChatStopScheduler;
   stopTimeoutMs?: number;
 }>;
@@ -68,6 +81,137 @@ const browserStopScheduler: ChatStopScheduler = {
 };
 
 const RESUME_ERROR_TITLE = "Unable to resume the assistant response.";
+const PRE_DISPATCH_TIMEOUT_MS = 5_000;
+
+class PreDispatchRetiredError extends Error {
+  constructor(reason: PreDispatchRetirementReason) {
+    super(
+      reason === "timeout"
+        ? "The assistant request did not start within five seconds."
+        : "The assistant request was stopped before it was sent.",
+    );
+    this.name = "PreDispatchRetiredError";
+  }
+}
+
+type PendingPreDispatchAttempt = {
+  cancelDeadline: () => void;
+  messages: PdfChatMessage[];
+  options: SendMessagesOptions;
+  reject: (error: PreDispatchRetiredError) => void;
+};
+
+class PreDispatchWatchdogTransport extends AssistantChatTransport<PdfChatMessage> {
+  readonly #onRetired: (
+    options: SendMessagesOptions,
+    reason: PreDispatchRetirementReason,
+  ) => void;
+  readonly #retiredMessageBatches = new WeakMap<
+    PdfChatMessage[],
+    PreDispatchRetirementReason
+  >();
+  readonly #scheduler: ChatStopScheduler;
+  readonly #timeoutMs: number;
+  #pendingAttempt: PendingPreDispatchAttempt | null = null;
+
+  constructor(
+    options: ConstructorParameters<
+      typeof AssistantChatTransport<PdfChatMessage>
+    >[0],
+    watchdog: Readonly<{
+      onRetired: (
+        options: SendMessagesOptions,
+        reason: PreDispatchRetirementReason,
+      ) => void;
+      scheduler: ChatStopScheduler;
+      timeoutMs: number;
+    }>,
+  ) {
+    super(options);
+    this.#onRetired = watchdog.onRetired;
+    this.#scheduler = watchdog.scheduler;
+    this.#timeoutMs = watchdog.timeoutMs;
+  }
+
+  override async sendMessages(
+    options: SendMessagesOptions,
+  ): ReturnType<ChatTransport<PdfChatMessage>["sendMessages"]> {
+    if (this.#pendingAttempt) {
+      throw new Error("A chat request is already waiting to be dispatched.");
+    }
+
+    let rejectRetirement!: (error: PreDispatchRetiredError) => void;
+    const retirement = new Promise<never>((_resolve, reject) => {
+      rejectRetirement = reject;
+    });
+    const attempt: PendingPreDispatchAttempt = {
+      cancelDeadline: () => undefined,
+      messages: options.messages,
+      options,
+      reject: rejectRetirement,
+    };
+    this.#pendingAttempt = attempt;
+    attempt.cancelDeadline = this.#scheduler.schedule(
+      () => this.#retire(attempt, "timeout"),
+      this.#timeoutMs,
+    );
+
+    const send = super.sendMessages(options);
+    try {
+      return await Promise.race([send, retirement]);
+    } finally {
+      if (this.#pendingAttempt === attempt) {
+        attempt.cancelDeadline();
+        this.#pendingAttempt = null;
+      }
+    }
+  }
+
+  markDispatched(): void {
+    const attempt = this.#pendingAttempt;
+    if (!attempt) return;
+    attempt.cancelDeadline();
+    this.#pendingAttempt = null;
+  }
+
+  retirePending(reason: PreDispatchRetirementReason): boolean {
+    const attempt = this.#pendingAttempt;
+    if (!attempt) return false;
+    this.#retire(attempt, reason);
+    return true;
+  }
+
+  retirementReason(
+    messages: PdfChatMessage[],
+  ): PreDispatchRetirementReason | undefined {
+    return this.#retiredMessageBatches.get(messages);
+  }
+
+  #retire(
+    attempt: PendingPreDispatchAttempt,
+    reason: PreDispatchRetirementReason,
+  ): void {
+    if (this.#pendingAttempt !== attempt) return;
+    attempt.cancelDeadline();
+    this.#pendingAttempt = null;
+    this.#retiredMessageBatches.set(attempt.messages, reason);
+    const error = new PreDispatchRetiredError(reason);
+    try {
+      this.#onRetired(attempt.options, reason);
+    } catch (callbackError) {
+      logApiError(
+        "Failed to retire a pre-dispatch chat request",
+        callbackError,
+      );
+    }
+    attempt.reject(error);
+  }
+}
+
+function localSubmissionId(options: SendMessagesOptions): string | undefined {
+  const value = options.messages.at(-1)?.metadata?.local_submission_id;
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
 
 /**
  * Owns the browser's opaque stream capability and disposable HTTP readers.
@@ -75,7 +219,7 @@ const RESUME_ERROR_TITLE = "Unable to resume the assistant response.";
  * history perform that handoff in the per-thread runtime.
  */
 export class ResumableChatSession {
-  readonly transport: AssistantChatTransport<PdfChatMessage>;
+  readonly transport: PreDispatchWatchdogTransport;
 
   readonly #fetch: typeof globalThis.fetch;
   readonly #hydration = createCanonicalHydrationBarrier();
@@ -98,43 +242,65 @@ export class ResumableChatSession {
       options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.#stopScheduler = options.stopScheduler ?? browserStopScheduler;
     this.#stopTimeoutMs = options.stopTimeoutMs ?? 10_000;
-    this.transport = new AssistantChatTransport<PdfChatMessage>({
-      fetch: (input, init) => this.#transportFetch(input, init),
-      prepareSendMessagesRequest: async (requestOptions) => {
-        const scope = this.#ports.resolveSubmissionScope();
-        this.#storage.beginStreamIdCapture(scope);
-        this.#observation().markSubmissionStarted(scope.threadId);
-        try {
-          this.assignScope(scope);
-          const prepared = this.#ports.prepareSendMessagesRequest(
-            requestOptions,
-            scope,
+    const preDispatchScheduler =
+      options.preDispatchScheduler ?? browserStopScheduler;
+    this.transport = new PreDispatchWatchdogTransport(
+      {
+        fetch: (input, init) => this.#transportFetch(input, init),
+        prepareSendMessagesRequest: async (requestOptions) => {
+          const retirementReason = this.transport.retirementReason(
+            requestOptions.messages,
           );
-          this.#activeScope = scope;
-          return prepared;
-        } catch (error) {
-          this.#storage.clear();
-          this.#activeScope = null;
-          this.#ports.onSubmissionPreparationFailed(scope, error);
-          throw error;
-        }
-      },
-      resumable: {
-        // Finish records are parser data, not authority to retire a capability.
-        isFinishEvent: () => false,
-        resumeApi: (streamId) => {
-          const active = this.#storage.getActiveStream();
-          if (!active || active.streamId !== streamId) {
-            throw new Error(
-              "Resumable stream identity is unavailable for resume.",
-            );
+          if (retirementReason) {
+            throw new PreDispatchRetiredError(retirementReason);
           }
-          this.#activeScope = active.scope;
-          return this.#streamUrl(active);
+          const scope = this.#ports.resolveSubmissionScope();
+          this.#storage.beginStreamIdCapture(scope);
+          this.#observation().markSubmissionStarted(scope.threadId);
+          try {
+            this.assignScope(scope);
+            const prepared = this.#ports.prepareSendMessagesRequest(
+              requestOptions,
+              scope,
+            );
+            this.#activeScope = scope;
+            return prepared;
+          } catch (error) {
+            this.#storage.clear();
+            this.#activeScope = null;
+            this.#ports.onSubmissionPreparationFailed(scope, error);
+            throw error;
+          }
         },
-        storage: this.#storage,
+        resumable: {
+          // Finish records are parser data, not authority to retire a capability.
+          isFinishEvent: () => false,
+          resumeApi: (streamId) => {
+            const active = this.#storage.getActiveStream();
+            if (!active || active.streamId !== streamId) {
+              throw new Error(
+                "Resumable stream identity is unavailable for resume.",
+              );
+            }
+            this.#activeScope = active.scope;
+            return this.#streamUrl(active);
+          },
+          storage: this.#storage,
+        },
       },
-    });
+      {
+        onRetired: (sendOptions, reason) => {
+          const scope = this.#scope ?? this.#ports.resolveSubmissionScope();
+          this.#ports.onSubmissionPreDispatchRetired(
+            scope,
+            localSubmissionId(sendOptions),
+            reason,
+          );
+        },
+        scheduler: preDispatchScheduler,
+        timeoutMs: options.preDispatchTimeoutMs ?? PRE_DISPATCH_TIMEOUT_MS,
+      },
+    );
   }
 
   readonly getConnection = (): RetainedStreamConnection => this.#connection;
@@ -179,6 +345,11 @@ export class ResumableChatSession {
   }
 
   async stop(detachLocalReader: () => void): Promise<ChatStopOutcome> {
+    if (this.transport.retirePending("stopped")) {
+      detachLocalReader();
+      return "stopped";
+    }
+
     const identity = this.#storage.getActiveStream();
     const scope =
       this.#storage.getSubmissionScope() ??
@@ -246,6 +417,7 @@ export class ResumableChatSession {
     }
 
     const scope = this.#requireSubmissionScope();
+    this.transport.markDispatched();
     const request = this.#fetch(input, init);
     this.#ports.onSubmissionStarted(scope);
     try {

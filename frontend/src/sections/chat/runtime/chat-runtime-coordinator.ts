@@ -127,6 +127,7 @@ type ChatRuntimeCoordinatorDependencies = Readonly<{
   readNavigationIntent: () => ChatNavigationIntent;
   readScope: () => VisibleWorkspaceScope;
   readWorkspaceCapture: () => ThreadWorkspaceCapture | null;
+  retainSubmissionDraft: (rollback: SubmissionDraftRollback) => void;
   reportSubmissionSettlement: (settlement: SubmissionSettlement) => void;
   threadOwnerships: Readonly<{
     get: (localThreadId: string) => ThreadOwnership | undefined;
@@ -139,6 +140,15 @@ export type SubmissionSettlement = Readonly<{
   outcome: "admitted" | "rejected" | "retired";
   projectId: string;
   submissionId: string;
+  threadId: CanonicalThreadId;
+}>;
+
+export type SubmissionDraftRollback = Readonly<{
+  apiUrl: string;
+  composer: ChatRuntimeComposerPort;
+  projectId: string;
+  submissionId: string;
+  text: string;
   threadId: CanonicalThreadId;
 }>;
 
@@ -305,6 +315,14 @@ export function createChatRuntimeCoordinator(
           threadId: submittedThreadId,
         },
         submissionId,
+      });
+      dependencies.retainSubmissionDraft({
+        apiUrl: actionScope.apiUrl,
+        composer: submittingComposer,
+        projectId: actionScope.projectId,
+        submissionId,
+        text: submittedText,
+        threadId: submittedThreadId,
       });
       dependencies.commitComposerText(submittingComposer, "");
       try {

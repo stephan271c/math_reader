@@ -131,10 +131,12 @@ export function useActiveThreadSelectionHandoffRuntime(): Pick<
   const { activeProjectId: projectId, apiUrl, threadId } = useWorkspaceScope();
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const { registerSubmissionSettlementHandler } = useMathReaderChatRuntime();
+  const { restoreCapturedPendingSelections } = useSelection();
   const [activeThreadSelectionHandoff, setActiveThreadSelectionHandoff] =
     useState<PdfViewerSelectionContextValue["activeThreadSelectionHandoff"]>(
       null,
     );
+  const activeThreadSelectionHandoffRef = useRef(activeThreadSelectionHandoff);
   const activeThreadSelectionHandoffRevisionRef = useRef(0);
   const visibleScopeRef = useRef({
     apiUrl,
@@ -142,27 +144,39 @@ export function useActiveThreadSelectionHandoffRuntime(): Pick<
     projectId,
     threadId,
   });
+  const publishActiveThreadSelectionHandoff = useCallback(
+    (next: ActiveThreadSelectionHandoff | null) => {
+      activeThreadSelectionHandoffRef.current = next;
+      setActiveThreadSelectionHandoff(next);
+    },
+    [],
+  );
 
   const handoffPendingEntries = useCallback<
     PdfViewerSelectionContextValue["handoffPendingEntries"]
-  >((scope, entries) => {
-    if (!selectionHandoffMatchesVisibleScope(visibleScopeRef.current, scope)) {
-      return;
-    }
-    const capturedEntries = entries
-      .slice(0, MAX_PENDING_SELECTION_COUNT)
-      .map((entry) => ({
-        ...entry,
-        highlightRegions: [...entry.highlightRegions],
-      }));
-    if (!capturedEntries.length) return;
-    activeThreadSelectionHandoffRevisionRef.current += 1;
-    setActiveThreadSelectionHandoff({
-      ...scope,
-      entries: capturedEntries,
-      revision: activeThreadSelectionHandoffRevisionRef.current,
-    });
-  }, []);
+  >(
+    (scope, entries) => {
+      if (
+        !selectionHandoffMatchesVisibleScope(visibleScopeRef.current, scope)
+      ) {
+        return;
+      }
+      const capturedEntries = entries
+        .slice(0, MAX_PENDING_SELECTION_COUNT)
+        .map((entry) => ({
+          ...entry,
+          highlightRegions: [...entry.highlightRegions],
+        }));
+      if (!capturedEntries.length) return;
+      activeThreadSelectionHandoffRevisionRef.current += 1;
+      publishActiveThreadSelectionHandoff({
+        ...scope,
+        entries: capturedEntries,
+        revision: activeThreadSelectionHandoffRevisionRef.current,
+      });
+    },
+    [publishActiveThreadSelectionHandoff],
+  );
 
   const acknowledgeActiveThreadSelectionHandoff = useCallback(
     (
@@ -172,15 +186,15 @@ export function useActiveThreadSelectionHandoffRuntime(): Pick<
       >[1],
     ) => {
       if (!acknowledgements.length) return;
-      setActiveThreadSelectionHandoff((current) =>
+      publishActiveThreadSelectionHandoff(
         acknowledgeActiveThreadSelectionHandoffRegions(
-          current,
+          activeThreadSelectionHandoffRef.current,
           revision,
           acknowledgements,
         ),
       );
     },
-    [],
+    [publishActiveThreadSelectionHandoff],
   );
 
   useLayoutEffect(() => {
@@ -195,21 +209,45 @@ export function useActiveThreadSelectionHandoffRuntime(): Pick<
     ) {
       return;
     }
-    setActiveThreadSelectionHandoff((handoff) =>
+    const handoff = activeThreadSelectionHandoffRef.current;
+    publishActiveThreadSelectionHandoff(
       handoff && selectionHandoffMatchesVisibleScope(current, handoff)
         ? handoff
         : null,
     );
-  }, [apiUrl, localThreadId, projectId, threadId]);
+  }, [
+    apiUrl,
+    localThreadId,
+    projectId,
+    publishActiveThreadSelectionHandoff,
+    threadId,
+  ]);
 
   useLayoutEffect(
     () =>
       registerSubmissionSettlementHandler((settlement) => {
-        setActiveThreadSelectionHandoff((current) =>
-          settleActiveThreadSelectionHandoff(current, settlement),
-        );
+        const current = activeThreadSelectionHandoffRef.current;
+        const next = settleActiveThreadSelectionHandoff(current, settlement);
+        if (next === current) return;
+        if (
+          current &&
+          selectionHandoffMatchesVisibleScope(visibleScopeRef.current, current)
+        ) {
+          const restored = restoreCapturedPendingSelections(current.entries);
+          if (restored.omittedCount > 0) {
+            toast.error("Some selections could not be restored.", {
+              description:
+                "The pending selection limit was reached while the request was waiting.",
+            });
+          }
+        }
+        publishActiveThreadSelectionHandoff(next);
       }),
-    [registerSubmissionSettlementHandler],
+    [
+      publishActiveThreadSelectionHandoff,
+      registerSubmissionSettlementHandler,
+      restoreCapturedPendingSelections,
+    ],
   );
 
   return {

@@ -63,6 +63,7 @@ import {
   type DraftTransitionOutcome,
   type SubmitToLocalThreadInput,
   type SubmitToLocalThreadResult,
+  type SubmissionDraftRollback,
   type SubmissionSettlement,
 } from "./chat-runtime-coordinator";
 
@@ -223,6 +224,9 @@ function ChatRuntimeProviderImplementation<TController>({
     new Map<string, () => Promise<ChatStopOutcome>>(),
   );
   const runtimeRef = useRef<AssistantRuntime | null>(null);
+  const submissionDraftRollbacksRef = useRef(
+    new Map<string, SubmissionDraftRollback>(),
+  );
   const submissionSettlementHandlersRef = useRef(
     new Set<(settlement: SubmissionSettlement) => void>(),
   );
@@ -234,13 +238,41 @@ function ChatRuntimeProviderImplementation<TController>({
     },
     [],
   );
+  const commitComposerText = useCallback(
+    (composer: SubmissionDraftRollback["composer"], text: string) => {
+      flushSync(() => flushTapSync(() => composer.setText(text)));
+    },
+    [],
+  );
+  const retainSubmissionDraft = useCallback(
+    (rollback: SubmissionDraftRollback) => {
+      submissionDraftRollbacksRef.current.set(rollback.submissionId, rollback);
+    },
+    [],
+  );
   const reportSubmissionSettlement = useCallback(
     (settlement: SubmissionSettlement) => {
+      const rollback = submissionDraftRollbacksRef.current.get(
+        settlement.submissionId,
+      );
+      if (
+        rollback?.apiUrl === settlement.apiUrl &&
+        rollback.projectId === settlement.projectId &&
+        rollback.threadId === settlement.threadId
+      ) {
+        submissionDraftRollbacksRef.current.delete(settlement.submissionId);
+        if (
+          settlement.outcome !== "admitted" &&
+          rollback.composer.getState().text === ""
+        ) {
+          commitComposerText(rollback.composer, rollback.text);
+        }
+      }
       for (const handler of submissionSettlementHandlersRef.current) {
         handler(settlement);
       }
     },
-    [],
+    [commitComposerText],
   );
 
   const registerStopHandler = useCallback<RegisterStopHandler>(
@@ -462,9 +494,7 @@ function ChatRuntimeProviderImplementation<TController>({
     // eslint-disable-next-line react-hooks/refs
     return createChatRuntimeCoordinator({
       claimOwnership,
-      commitComposerText: (composer, text) => {
-        flushSync(() => flushTapSync(() => composer.setText(text)));
-      },
+      commitComposerText,
       createCreationToken: uuidv4,
       createSubmissionId: uuidv4,
       getRuntime: getCoordinatorRuntime,
@@ -475,17 +505,20 @@ function ChatRuntimeProviderImplementation<TController>({
       readNavigationIntent,
       readScope,
       readWorkspaceCapture,
+      retainSubmissionDraft,
       reportSubmissionSettlement,
       threadOwnerships,
     });
   }, [
     claimOwnership,
+    commitComposerText,
     getCoordinatorRuntime,
     ownershipForCanonical,
     readAgentSettings,
     readNavigationIntent,
     readScope,
     readWorkspaceCapture,
+    retainSubmissionDraft,
     reportSubmissionSettlement,
     threadOwnerships,
   ]);

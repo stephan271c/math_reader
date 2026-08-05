@@ -165,6 +165,8 @@ export function usePerThreadChatRuntime({
   const observedApiUrl = resumableScope?.apiUrl ?? ownedApiUrl;
   const [observationState] = useState(() => new ChatThreadObservationState());
   const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
+  const [forcedCanonicalImportGeneration, setForcedCanonicalImportGeneration] =
+    useState(0);
   const messagesQuery = useThreadMessages(observedApiUrl, observedCanonicalId, {
     enabled: observedCanonicalId !== null,
     requiredCanonicalRevision: () =>
@@ -186,6 +188,7 @@ export function usePerThreadChatRuntime({
     Readonly<{ history: CanonicalChatHistory; sequence: number }> | undefined
   >(undefined);
   const initialHydrationImportedRef = useRef(false);
+  const handledForcedCanonicalImportRef = useRef(0);
   const requestedHistoryTargetRef = useRef<
     | Readonly<{
         apiUrl: string;
@@ -326,6 +329,30 @@ export function usePerThreadChatRuntime({
         threadId: scope.threadId,
       });
       handoffSubmissionRef.current = undefined;
+    },
+    onSubmissionPreDispatchRetired(scope, localSubmissionId, reason) {
+      handoffSubmissionRef.current = undefined;
+      if (localSubmissionId) {
+        reportSubmissionSettlement({
+          apiUrl: scope.apiUrl,
+          outcome: "retired",
+          projectId: ownedProjectId,
+          submissionId: localSubmissionId,
+          threadId: scope.threadId,
+        });
+      }
+      setForcedCanonicalImportGeneration((generation) => generation + 1);
+      void queryClient.invalidateQueries({
+        exact: true,
+        queryKey: queryKeys.threadMessages(scope.apiUrl, scope.threadId),
+        refetchType: "active",
+      });
+      if (reason === "timeout") {
+        toast.error("Message was not sent.", {
+          description:
+            "The request did not start. Your draft and selections were restored.",
+        });
+      }
     },
     onSubmissionResponse(scope, response) {
       const handoff = handoffSubmissionRef.current;
@@ -672,8 +699,11 @@ export function usePerThreadChatRuntime({
     const observationAlreadyImported =
       importedHistoryRef.current?.history === history &&
       importedHistoryRef.current.sequence === observationSnapshot.sequence;
+    const forcedCanonicalImport =
+      handledForcedCanonicalImportRef.current < forcedCanonicalImportGeneration;
     if (
       !initialHydrationCanImport &&
+      !forcedCanonicalImport &&
       (!observationCanHandoff || observationAlreadyImported)
     ) {
       return;
@@ -686,6 +716,7 @@ export function usePerThreadChatRuntime({
         history,
         sequence: observationSnapshot.sequence,
       };
+      handledForcedCanonicalImportRef.current = forcedCanonicalImportGeneration;
       initialHydrationImportedRef.current = true;
       resumableSession.releaseHydration("ready");
     };
@@ -699,6 +730,7 @@ export function usePerThreadChatRuntime({
     return () => globalThis.clearTimeout(timeout);
   }, [
     isRunning,
+    forcedCanonicalImportGeneration,
     messagesQuery.data,
     messagesQuery.isError,
     mustAwaitRunningOrParserSettlement,

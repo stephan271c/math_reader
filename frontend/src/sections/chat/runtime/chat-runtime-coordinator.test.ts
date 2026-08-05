@@ -16,6 +16,7 @@ import {
   type ChatRuntimeAppendMessage,
   type ChatRuntimeCoordinatorRuntimePort,
   type ChatRuntimeThreadPort,
+  type SubmissionDraftRollback,
   type SubmissionSettlement,
 } from "./chat-runtime-coordinator";
 
@@ -189,6 +190,7 @@ function coordinatorFixture(
         } satisfies ChatRuntimeCoordinatorRuntimePort)
       : options.runtime;
   const errors: Array<Readonly<{ message: string; error: unknown }>> = [];
+  const draftRollbacks: SubmissionDraftRollback[] = [];
   const settlements: SubmissionSettlement[] = [];
   const claimOwnership = (
     targetLocalThreadId: string,
@@ -231,11 +233,13 @@ function coordinatorFixture(
       options.workspaceReady === false
         ? null
         : { scope, payload: workspaceState },
+    retainSubmissionDraft: (rollback) => draftRollbacks.push(rollback),
     reportSubmissionSettlement: (settlement) => settlements.push(settlement),
     threadOwnerships: ownerships,
   });
   return {
     coordinator,
+    draftRollbacks,
     errors,
     ownerships,
     readNavigationIntent,

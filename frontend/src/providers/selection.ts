@@ -55,6 +55,11 @@ export type PendingSelectionAdmissionResult =
 export type PendingSelectionResolutionResult =
   "resolved" | "limit-fallback" | "missing";
 
+export type PendingSelectionRestoreResult = Readonly<{
+  omittedCount: number;
+  restoredCount: number;
+}>;
+
 interface ReservePendingSelectionInput {
   backendDocumentId: string;
   rawSelection: PendingSelection;
@@ -81,6 +86,9 @@ interface SelectionState {
   removeCapturedPendingSelections: (
     ids: readonly string[],
   ) => PendingSelectionEntry[];
+  restoreCapturedPendingSelections: (
+    entries: readonly PendingSelectionEntry[],
+  ) => PendingSelectionRestoreResult;
   removePendingSelectionsForDocument: (
     identity: SelectionDocumentIdentity,
   ) => void;
@@ -260,6 +268,37 @@ export function SelectionProvider({
     [publish],
   );
 
+  const restoreCapturedPendingSelections = useCallback(
+    (
+      entries: readonly PendingSelectionEntry[],
+    ): PendingSelectionRestoreResult => {
+      const current = pendingSelectionsRef.current;
+      const presentIds = new Set(current.map((entry) => entry.id));
+      const restored: PendingSelectionEntry[] = [];
+      let omittedCount = 0;
+      for (const entry of entries) {
+        if (presentIds.has(entry.id)) continue;
+        if (
+          current.length + restored.length >= MAX_PENDING_SELECTION_COUNT ||
+          entry.status !== "ready" ||
+          !selectionTextIsWithinLimit(entry.selection.text)
+        ) {
+          omittedCount += 1;
+          continue;
+        }
+        presentIds.add(entry.id);
+        issuedIdsRef.current.add(entry.id);
+        restored.push({
+          ...entry,
+          highlightRegions: [...entry.highlightRegions],
+        });
+      }
+      if (restored.length > 0) publish([...restored, ...current]);
+      return { omittedCount, restoredCount: restored.length };
+    },
+    [publish],
+  );
+
   const removePendingSelectionsForDocument = useCallback(
     (identity: SelectionDocumentIdentity) => {
       const current = pendingSelectionsRef.current;
@@ -288,6 +327,7 @@ export function SelectionProvider({
       completePendingSelectionWithRawFallback,
       removePendingSelection,
       removeCapturedPendingSelections,
+      restoreCapturedPendingSelections,
       removePendingSelectionsForDocument,
       clearPendingSelectionScope,
     }),
@@ -299,6 +339,7 @@ export function SelectionProvider({
       removePendingSelection,
       removePendingSelectionsForDocument,
       reservePendingSelection,
+      restoreCapturedPendingSelections,
       resolvePendingSelection,
       scope,
     ],

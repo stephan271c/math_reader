@@ -473,7 +473,7 @@ test(
 );
 
 test(
-  "a post-append transport failure cannot leak its context into a later submit",
+  "a post-append rejection restores its draft and context for an explicit retry",
   { timeout: 5_000 },
   async (t) => {
     useSettingsStore.getState().reset();
@@ -532,18 +532,20 @@ test(
       failedRequest.selections?.[0]?.text,
       "Consumed failed selection",
     );
-    assert.equal(
-      panel.queryByRole("group", {
+    assert.ok(
+      panel.getByRole("group", {
         name: "Selection: Consumed failed selection",
       }),
-      null,
     );
 
     await applyAgentSettings(newSettings);
     const currentInput = await panel.findByPlaceholderText(
       "Ask about the open PDFs...",
     );
-    await userEvent.setup().type(currentInput, "Submit with current context");
+    assert.equal(
+      (currentInput as HTMLTextAreaElement).value,
+      "Accepted before transport failure",
+    );
     fireEvent.submit(currentInput.closest("form")!);
     await waitFor(
       () => assert.equal(harness.streamBodies.length, 2),
@@ -553,7 +555,10 @@ test(
     const laterRequest = harness.streamBodies[1]!;
     assert.equal(laterRequest.command, "submit");
     assertRequestSettings(laterRequest, newSettings);
-    assert.deepEqual(laterRequest.selections, []);
+    assert.equal(
+      laterRequest.selections?.[0]?.text,
+      "Consumed failed selection",
+    );
     assert.equal(harness.workspaceCaptureCount(), 2);
   },
 );
