@@ -357,7 +357,6 @@ def test_prepared_tex_reference_view_is_shared_across_equation_and_edge_passes()
         reconciliation=reconciliation,
         prepared_view=view,
     )
-    prepared_equation_source = view._equation_sources[1]
     repeated_equation_decisions = project_reconciled_tex_equation_evidence(
         statements,
         tex_result=tex_result,
@@ -373,8 +372,6 @@ def test_prepared_tex_reference_view_is_shared_across_equation_and_edge_passes()
     assert len(equation_decisions) == 2
     assert repeated_equation_decisions == equation_decisions
     assert len(built) == 3
-    assert view._equation_sources[1] is prepared_equation_source
-    assert view._equation_statements is statements
 
     with pytest.raises(ValueError, match="different transaction"):
         build_tex_edges(

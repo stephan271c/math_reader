@@ -75,6 +75,21 @@ def test_exact_trusted_tex_identity_corrects_type_and_label_once() -> None:
     assert identity.tex_number_authoritative is True
 
 
+def test_identity_requires_at_least_one_source_identity() -> None:
+    body = "Every compact metric space admits a finite epsilon net."
+    result = reconcile_statements(
+        [llm_statement(body, 0)],
+        markdown_text=body,
+        tex_result=None,
+    )
+
+    with pytest.raises(ValueError, match="requires a TeX or LLM source"):
+        replace(
+            result.statement_identity_decisions[0],
+            llm_stable_id=None,
+        )
+
+
 def test_locationless_part_cannot_borrow_foreign_ocr_heading_identity() -> None:
     body = "Every compact metric space admits a finite epsilon net."
     statement = _authoritative(

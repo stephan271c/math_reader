@@ -62,6 +62,8 @@ class StatementIdentityDecision:
     correction_eligibility: StatementCorrectionEligibility | None = None
 
     def __post_init__(self) -> None:
+        if self.tex_id is None and self.llm_stable_id is None:
+            raise ValueError("reconciled identity requires a TeX or LLM source")
         if normalize_type(self.canonical_type) != self.canonical_type:
             raise ValueError("reconciled identity type must be canonical")
         if self.canonical_author_label is not None and (

@@ -548,6 +548,30 @@ class ReconciliationResult:
             raise ValueError("TeX mapping contains an invalid final index")
         if any(index >= len(self.link_decisions) for index in mapping):
             raise ValueError("TeX mapping contains an invalid source index")
+        tex_index_by_id = {
+            row.tex_id: index for index, row in enumerate(self.link_decisions)
+        }
+        expected_mapping: dict[int, int] = {}
+        for final_index, identity in enumerate(self.statement_identity_decisions):
+            if identity.tex_id is None:
+                continue
+            tex_index = tex_index_by_id.get(identity.tex_id)
+            if tex_index is None:
+                raise ValueError(
+                    "reconciled TeX identity is absent from statement decisions"
+                )
+            expected_mapping[tex_index] = final_index
+            if identity.llm_stable_id is not None:
+                link = self.link_decisions[tex_index]
+                if (
+                    link.outcome != "linked"
+                    or link.llm_stable_id != identity.llm_stable_id
+                ):
+                    raise ValueError(
+                        "reconciled linked identity disagrees with statement decision"
+                    )
+        if mapping != expected_mapping:
+            raise ValueError("TeX mapping disagrees with reconciled identities")
         for tex_index, final_index in mapping.items():
             if (
                 self.statement_identity_decisions[final_index].tex_id

@@ -531,6 +531,13 @@ def test_invalid_normalized_boundary_maps_fail_before_parsing(
         replace(normalized, raw_boundaries=raw_boundaries)
 
 
+def test_shape_valid_but_changed_boundary_projection_is_rejected() -> None:
+    normalized = _prepared_statement_input("abc").normalized_source
+
+    with pytest.raises(ValueError, match="projection identity"):
+        replace(normalized, raw_boundaries=(0, 0, 2, 3))
+
+
 def test_prepared_statement_input_rejects_wrong_source_projection() -> None:
     first = _prepared_statement_input(
         r"\begin{theorem}First.\end{theorem}", source_file_rel="first.tex"
@@ -541,6 +548,15 @@ def test_prepared_statement_input_rejects_wrong_source_projection() -> None:
 
     with pytest.raises(ValueError, match="different raw TeX"):
         replace(first, normalized_source=second.normalized_source)
+
+
+def test_prepared_statement_input_rejects_conflicting_source_paths() -> None:
+    prepared = _prepared_statement_input(
+        r"\begin{theorem}Body.\end{theorem}", source_file_rel="parts/first.tex"
+    )
+
+    with pytest.raises(ValueError, match="source path disagrees"):
+        replace(prepared, tex_file=Path("other/first.tex"))
 
 
 def test_prepared_statement_input_rejects_scan_from_another_source() -> None:

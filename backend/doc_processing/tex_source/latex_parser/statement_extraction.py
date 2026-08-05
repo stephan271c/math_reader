@@ -117,6 +117,15 @@ class PreparedStatementParseInput:
             raise ValueError(
                 "prepared statement input requires relative source identity"
             )
+        relative_path = Path(self.source_file_rel)
+        if self.tex_file.as_posix() != relative_path.as_posix() and (
+            not self.tex_file.is_absolute()
+            or len(self.tex_file.parts) < len(relative_path.parts)
+            or self.tex_file.parts[-len(relative_path.parts) :] != relative_path.parts
+        ):
+            raise ValueError(
+                "prepared statement source path disagrees with its relative identity"
+            )
         if not self.normalized_source.matches_raw_source(self.raw_source):
             raise ValueError("normalized statement source belongs to different raw TeX")
         if (
