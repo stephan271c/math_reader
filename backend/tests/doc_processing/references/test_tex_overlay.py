@@ -1674,6 +1674,39 @@ def test_non_statement_targets_do_not_enter_theorem_graph(
     assert result.statements[1]["references"] == []
 
 
+@pytest.mark.parametrize("mapping", [None, {1: 1}])
+def test_unsupported_statement_target_types_do_not_abort_projection(
+    mapping: dict[int, int] | None,
+) -> None:
+    target = _target(0)
+    statements = (
+        replace(
+            _tex_statement(0),
+            canonical_type="construction",
+            environment_name="construction",
+        ),
+        _tex_statement(1),
+        _tex_statement(2),
+    )
+    tex_result = _tex_result(
+        _mention(source=1, target=target),
+        targets=(target,),
+        statements=statements,
+    )
+
+    result = _project(
+        tex_result,
+        reconciliation=_reconciliation(tex_result, mapping=mapping),
+    )
+
+    decision = result.decisions[0]
+    assert decision.decision == "non_statement_target"
+    assert decision.target_kind == "statement"
+    assert decision.target_tex_index == 0
+    assert decision.target_final_index == (0 if mapping is None else None)
+    assert result.statements[1]["references"] == []
+
+
 def test_prepared_tex_reference_view_is_shared_across_equation_and_edge_passes() -> (
     None
 ):

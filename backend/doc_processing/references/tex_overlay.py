@@ -779,12 +779,26 @@ def build_tex_edges(
             )
             continue
         target_tex_index = statement_index_by_id[cast(str, target.statement_id)]
-        target_final_index = mapping.get(target_tex_index)
         target_statement_facts = view.statement_facts[target_tex_index]
+        target_final_index = mapping.get(target_tex_index)
+        if target_statement_facts.canonical_type is None:
+            items.append(
+                TexEdgeDecision(
+                    mention_id=mention.mention_id,
+                    owner_kind=mention.owner_kind,
+                    decision="non_statement_target",
+                    source_tex_index=source_tex_index,
+                    target_tex_index=target_tex_index,
+                    source_final_index=source_final_index,
+                    target_final_index=target_final_index,
+                    target_kind="statement",
+                    reason=(
+                        "linked TeX target has no supported canonical statement type"
+                    ),
+                )
+            )
+            continue
         if target_final_index is None:
-            linked_type = target_statement_facts.canonical_type
-            if linked_type is None:
-                raise ValueError("TeX statement target has no canonical statement type")
             items.append(
                 TexEdgeDecision(
                     mention_id=mention.mention_id,
@@ -797,7 +811,7 @@ def build_tex_edges(
                     reason="target_absent",
                     identity_conflict_fields=("target_presence",),
                     expected_identity=StatementTargetIdentity(
-                        statement_type=linked_type,
+                        statement_type=target_statement_facts.canonical_type,
                         source_label=target_statement_facts.source_label,
                         display_number=target_statement_facts.display_number,
                     ),
@@ -823,8 +837,6 @@ def build_tex_edges(
 
         target_statement = target_statement_facts.statement
         target_type = target_statement_facts.canonical_type
-        if target_type is None:
-            raise ValueError("TeX statement target has no canonical statement type")
         try:
             target_label, target_display_number = _authoritative_edge_locators(
                 target_label=target.latex_label,
