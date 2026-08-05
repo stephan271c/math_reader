@@ -118,6 +118,56 @@ def test_normalization_removes_only_temporary_image_lines_and_nuls() -> None:
     assert raw_text_span["content"] == "before\x00"
 
 
+@pytest.mark.parametrize("marker", ["-", "+"])
+def test_text_span_marker_after_inline_equation_is_not_escaped(marker: str) -> None:
+    markdown = f"prefix $x$ {marker} continuation"
+
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=[
+            [
+                _block(
+                    "paragraph",
+                    _spans(
+                        "paragraph_content",
+                        _text("prefix "),
+                        {"type": "equation_inline", "content": "x"},
+                        _text(f"{marker} continuation"),
+                    ),
+                )
+            ]
+        ],
+        invocation=_invocation(),
+    )
+
+    assert result.content.copy_blocks()[0][0]["content"] == markdown
+
+
+@pytest.mark.parametrize("marker", ["-", "+"])
+def test_text_span_marker_at_paragraph_line_start_remains_escaped(
+    marker: str,
+) -> None:
+    markdown = f"\\{marker} list-like prose"
+
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=[
+            [
+                _block(
+                    "paragraph",
+                    _spans(
+                        "paragraph_content",
+                        _text(f"{marker} list-like prose"),
+                    ),
+                )
+            ]
+        ],
+        invocation=_invocation(),
+    )
+
+    assert result.content.copy_blocks()[0][0]["content"] == markdown
+
+
 def test_nuls_are_removed_only_from_admitted_textual_members() -> None:
     markdown = (
         "pl\x00ain\n\n"

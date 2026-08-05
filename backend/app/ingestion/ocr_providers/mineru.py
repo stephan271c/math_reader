@@ -131,9 +131,26 @@ def _bbox(value: object, *, context: str) -> list[int]:
     return list(bbox)
 
 
-def _markdown_text(content: str) -> str:
+def _markdown_text(content: str, *, initial_line_start: bool) -> str:
     escaped = _UNESCAPED_MARKDOWN_CHAR_RE.sub(r"\\\1", content)
-    return _LEADING_MARKDOWN_LIST_MARKER_RE.sub(r"\1\\\2", escaped)
+    if initial_line_start:
+        return _LEADING_MARKDOWN_LIST_MARKER_RE.sub(r"\1\\\2", escaped)
+    # A provider text span can start in the middle of a rendered paragraph,
+    # commonly immediately after an inline equation. Prefix it with a non-line
+    # character while applying the multiline rule so only real later line starts
+    # are escaped.
+    return _LEADING_MARKDOWN_LIST_MARKER_RE.sub(
+        r"\1\\\2",
+        f"\x01{escaped}",
+    )[1:]
+
+
+def _line_start_after(fragment: str, *, initially: bool) -> bool:
+    if "\n" in fragment:
+        return not fragment.rsplit("\n", 1)[-1].strip(" \t\r")
+    if not initially:
+        return False
+    return not fragment.strip(" \t\r")
 
 
 def _render_spans(
@@ -142,14 +159,21 @@ def _render_spans(
     context: str,
     escape_markdown_text: bool = True,
     html_escape_equations: bool = False,
+    initial_line_start: bool = True,
     separate_text_spans: bool = False,
     space_equation_boundaries: bool = True,
 ) -> str:
     rendered: list[str] = []
     previous_span_type: str | None = None
+    at_line_start = initial_line_start
 
-    def append(fragment: str, *, span_type: str) -> None:
-        nonlocal previous_span_type
+    def append(
+        fragment: str,
+        *,
+        span_type: str,
+        escape_text: bool = False,
+    ) -> None:
+        nonlocal at_line_start, previous_span_type
         if not fragment:
             return
         needs_separator = (
@@ -163,6 +187,7 @@ def _render_spans(
             and span_type == previous_span_type == "text"
         ):
             rendered.append("\n")
+            at_line_start = True
         elif needs_separator and (
             span_type == previous_span_type == "equation_inline"
             or space_equation_boundaries
@@ -172,7 +197,14 @@ def _render_spans(
             )
         ):
             rendered.append(" ")
+            at_line_start = False
+        if escape_text:
+            fragment = _markdown_text(
+                fragment,
+                initial_line_start=at_line_start,
+            )
         rendered.append(fragment)
+        at_line_start = _line_start_after(fragment, initially=at_line_start)
         previous_span_type = span_type
 
     for span_index, raw_span in enumerate(_as_list(value, context=context)):
@@ -186,8 +218,9 @@ def _render_spans(
                 strip_nuls=True,
             )
             append(
-                _markdown_text(content) if escape_markdown_text else content,
+                content,
                 span_type=span_type,
+                escape_text=escape_markdown_text,
             )
         elif span_type == "equation_inline":
             content = _as_string(
@@ -208,11 +241,12 @@ def _render_spans(
                 context=f"{span_context}.content",
                 strip_nuls=True,
             )
-            label = _markdown_text(content)
+            label = _markdown_text(content, initial_line_start=False)
             if "children" in span:
                 label = _render_spans(
                     span["children"],
                     context=f"{span_context}.children",
+                    initial_line_start=False,
                 )
             if not label.strip():
                 continue
@@ -264,7 +298,9 @@ def _render_simple_block(
 ) -> _RenderedBody | None:
     if native_label == "title":
         rendered = _render_spans(
-            content["title_content"], context=f"{context}.title_content"
+            content["title_content"],
+            context=f"{context}.title_content",
+            initial_line_start=False,
         )
         if not rendered.strip():
             return None
