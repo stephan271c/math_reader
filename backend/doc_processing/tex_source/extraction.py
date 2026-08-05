@@ -62,18 +62,15 @@ from .latex_parser.reference_linking import build_tex_reference_target_index
 from .latex_parser.reference_object_facts import ParsedReferenceObjectFact
 from .latex_parser.statement_extraction import (
     ParsedStatementFact,
-    PreparedStatementParseInput,
     _collect_blocked_spans,
     parse_prepared_statement_facts,
+    prepare_statement_parse_input,
 )
 from .latex_utils.references.bibliography import extract_bibliography_registry
 from .latex_utils.references.mentions import extract_reference_mentions_from_text
-from .latex_utils.statements.aliases import (
-    NormalizedLatexSource,
-    normalize_latex_structure_aliases_with_map,
-)
+from .latex_utils.statements.aliases import NormalizedLatexSource
 from .latex_utils.statements.discovery import discover_statement_environment_types
-from .latex_utils.syntax.environments import LatexDocumentScan, scan_latex_document
+from .latex_utils.syntax.environments import LatexDocumentScan
 from .latex_utils.syntax.math_spans import (
     EQUATION_ENV_NAMES,
     collect_latex_nonexecuted_spans,
@@ -1254,10 +1251,7 @@ def prepare_tex_directory(
     source_texts = {
         relative: analysis.files[relative].text for relative in graph.reachable_files
     }
-    source_line_starts = {
-        relative: analysis.files[relative].line_starts
-        for relative in graph.reachable_files
-    }
+    source_line_starts: dict[str, tuple[int, ...]] = {}
     source_lines = {
         relative: analysis.files[relative].lines for relative in graph.reachable_files
     }
@@ -1275,44 +1269,27 @@ def prepare_tex_directory(
     }
 
     statement_type_discovery = discover_statement_environment_types(source_texts)
-    statement_environment_names = statement_type_discovery.environment_names
     normalized_sources: dict[str, NormalizedLatexSource] = {}
     normalized_texts: dict[str, str] = {}
     structural_scans: dict[str, LatexDocumentScan] = {}
     statement_facts: list[ParsedStatementFact] = []
-    structural_environment_names = [
-        *statement_environment_names,
-        "proof",
-        *EQUATION_ENV_NAMES,
-    ]
     for relative in graph.reachable_files:
         raw_text = source_texts.get(relative)
         if raw_text is None:
             continue
-        # Alias normalization analyzes raw text to create a new coordinate system;
-        # that bounded raw-source work cannot reuse the normalized scan below.
-        normalized_source = normalize_latex_structure_aliases_with_map(
-            raw_text, statement_environment_names
+        prepared_parse = prepare_statement_parse_input(
+            raw_text,
+            Path(relative),
+            source_file_rel=relative,
+            environment_discovery=statement_type_discovery,
         )
-        structural_scan = scan_latex_document(
-            normalized_source.text, structural_environment_names
-        )
+        normalized_source = prepared_parse.normalized_source
+        structural_scan = prepared_parse.structural_scan
         normalized_sources[relative] = normalized_source
         normalized_texts[relative] = normalized_source.text
         structural_scans[relative] = structural_scan
-        statement_facts.extend(
-            parse_prepared_statement_facts(
-                PreparedStatementParseInput(
-                    raw_source=raw_text,
-                    tex_file=Path(relative),
-                    source_file_rel=relative,
-                    environment_discovery=statement_type_discovery,
-                    raw_line_starts=source_line_starts[relative],
-                    normalized_source=normalized_source,
-                    structural_scan=structural_scan,
-                )
-            )
-        )
+        source_line_starts[relative] = prepared_parse.raw_line_starts
+        statement_facts.extend(parse_prepared_statement_facts(prepared_parse))
     statement_facts = _expand_statement_rows(
         statement_facts,
         coordinates=coordinates,

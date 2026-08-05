@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-import hashlib
 from typing import Iterable
 
 from .comments import CommentIndex, is_position_commented
@@ -59,8 +58,6 @@ class LatexEnvironmentSpan:
 class LatexDocumentScan:
     """Shared structural index used by statement and proof extractors."""
 
-    source_sha256: str
-    environment_names: tuple[str, ...]
     environments: tuple[LatexEnvironmentSpan, ...]
     definition_spans: tuple[tuple[int, int], ...]
     math_spans: tuple[tuple[int, int], ...]
@@ -70,11 +67,6 @@ class LatexDocumentScan:
 
     def is_commented(self, pos: int) -> bool:
         return self.comment_index.contains(pos)
-
-    def matches(self, source_sha256: str, environment_names: Iterable[str]) -> bool:
-        return self.source_sha256 == source_sha256 and self.environment_names == tuple(
-            _normalized_environment_names(environment_names)
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,8 +358,6 @@ def scan_latex_document(
         environments.append(span)
 
     return LatexDocumentScan(
-        source_sha256=hashlib.sha256(tex_content.encode("utf-8")).hexdigest(),
-        environment_names=tuple(names),
         environments=tuple(environments),
         definition_spans=tuple(definition_spans),
         math_spans=tuple(math_spans),

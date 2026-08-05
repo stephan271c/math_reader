@@ -64,7 +64,6 @@ class _SourceSnapshot:
     graph_comment_mask: str
     bibliography_comment_mask: str
     lines: tuple[str, ...]
-    line_starts: tuple[int, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,7 +275,6 @@ def _admit_source_file(
         # which differ from graph selection for uncommon bare-CR input.
         bibliography_comment_mask=mask_latex_comments(text),
         lines=tuple(text.split("\n")),
-        line_starts=_line_starts(text),
     )
     files[relative] = snapshot
     return snapshot

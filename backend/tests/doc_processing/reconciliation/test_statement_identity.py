@@ -90,6 +90,35 @@ def test_identity_requires_at_least_one_source_identity() -> None:
         )
 
 
+def test_locationless_unscoped_row_ignores_unrelated_ocr_heading_identity() -> None:
+    body = "Every compact metric space admits a finite epsilon net."
+    statement = _authoritative(
+        tex_statement(0, body, statement_type="theorem", display_number="2"),
+        "2",
+    )
+
+    result = reconcile_statements(
+        [llm_statement(body, 0, statement_type="Remark", author_label="2")],
+        markdown_text=f"# Lemma 99\n{body}",
+        tex_result=tex_result((statement,)),
+        llm_spans={},
+    )
+
+    [link] = result.link_decisions
+    assert link.outcome == "linked"
+    assert link.correction_eligibility is not None
+    assert link.correction_eligibility.ocr_heading_type is None
+    assert link.correction_eligibility.ocr_heading_label is None
+    assert link.correction_eligibility.ocr_type_contradiction is False
+    assert link.correction_eligibility.ocr_label_contradiction is False
+    assert result.statements[0]["type"] == "Theorem"
+    assert result.statements[0]["author_label"] == "2"
+    [identity] = result.statement_identity_decisions
+    assert identity.reason == "strong_tex_identity"
+    assert identity.ocr_heading_type is None
+    assert identity.ocr_heading_label is None
+
+
 def test_locationless_part_cannot_borrow_foreign_ocr_heading_identity() -> None:
     body = "Every compact metric space admits a finite epsilon net."
     statement = _authoritative(

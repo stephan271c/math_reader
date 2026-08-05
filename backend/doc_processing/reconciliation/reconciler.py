@@ -239,18 +239,12 @@ def _statement_link_llm_row(
         prepared_scope=scope,
         location_index=location_index,
     )
-    if row.location is None:
-        search_start = scope.document_start if scope is not None else 0
-        search_end = (
-            scope.document_end
-            if scope is not None
-            else len(location_index.markdown_text)
-        )
+    if row.location is None and scope is not None:
         recovery = locate_ocr_content(
             location_index.markdown_text,
             row.payload.statement,
-            start=search_start,
-            end=search_end,
+            start=scope.document_start,
+            end=scope.document_end,
             kind="statement",
             canonical_type=None,
             display_number=None,

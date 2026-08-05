@@ -38,11 +38,8 @@ from doc_processing.tex_source.latex_utils.references import (
 from doc_processing.tex_source.latex_utils.references.bibliography import (
     extract_bibliography_registry,
 )
-from doc_processing.tex_source.latex_utils.statements.aliases import (
-    normalize_latex_structure_aliases_with_map,
-)
-from doc_processing.tex_source.latex_utils.statements.context import line_positions
 from doc_processing.tex_source.latex_utils.statements.discovery import (
+    StatementEnvironmentDiscovery,
     discover_statement_environment_types,
 )
 from doc_processing.tex_source.source_graph import (
@@ -53,10 +50,6 @@ from doc_processing.tex_source.latex_utils.syntax.comments import (
     CommentIndex,
     is_position_commented,
 )
-from doc_processing.tex_source.latex_utils.syntax.environments import (
-    scan_latex_document,
-)
-from doc_processing.tex_source.latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 
 
 def test_comment_index_preserves_line_prefix_membership() -> None:
@@ -455,24 +448,14 @@ def _prepared_statement_input(
     tex: str,
     *,
     source_file_rel: str = "main.tex",
+    discovery: StatementEnvironmentDiscovery | None = None,
 ):
-    discovery = discover_statement_environment_types({})
-    normalized = normalize_latex_structure_aliases_with_map(
-        tex, discovery.environment_names
-    )
-    _, line_starts = line_positions(tex)
-    scan = scan_latex_document(
-        normalized.text,
-        [*discovery.environment_names, "proof", *EQUATION_ENV_NAMES],
-    )
-    return statement_extraction.PreparedStatementParseInput(
-        raw_source=tex,
-        tex_file=Path(source_file_rel),
+    selected_discovery = discovery or discover_statement_environment_types({})
+    return statement_extraction.prepare_statement_parse_input(
+        tex,
+        Path(source_file_rel),
         source_file_rel=source_file_rel,
-        environment_discovery=discovery,
-        raw_line_starts=tuple(line_starts),
-        normalized_source=normalized,
-        structural_scan=scan,
+        environment_discovery=selected_discovery,
     )
 
 
@@ -518,76 +501,47 @@ def test_statement_parser_has_no_partial_prepared_parameters() -> None:
     "raw_boundaries",
     [
         pytest.param((0,), id="wrong-length"),
-        pytest.param((0, 2, 1), id="nonmonotone"),
-        pytest.param((0, 1, 99), id="out-of-range"),
+        pytest.param((1, 1, 2, 3), id="wrong-start"),
+        pytest.param((0, 1, 2, 2), id="wrong-end"),
+        pytest.param((0, 2, 1, 3), id="nonmonotone"),
+        pytest.param((0, 1, 99, 3), id="out-of-range"),
     ],
 )
 def test_invalid_normalized_boundary_maps_fail_before_parsing(
     raw_boundaries: tuple[int, ...],
 ) -> None:
-    normalized = _prepared_statement_input("ab").normalized_source
+    normalized = _prepared_statement_input("abc").normalized_source
 
-    with pytest.raises(ValueError, match="boundary|projection"):
+    with pytest.raises(ValueError, match="boundary"):
         replace(normalized, raw_boundaries=raw_boundaries)
 
 
-def test_shape_valid_but_changed_boundary_projection_is_rejected() -> None:
-    normalized = _prepared_statement_input("abc").normalized_source
-
-    with pytest.raises(ValueError, match="projection identity"):
-        replace(normalized, raw_boundaries=(0, 0, 2, 3))
-
-
-def test_prepared_statement_input_rejects_wrong_source_projection() -> None:
-    first = _prepared_statement_input(
-        r"\begin{theorem}First.\end{theorem}", source_file_rel="first.tex"
-    )
-    second = _prepared_statement_input(
-        r"\begin{theorem}Other.\end{theorem}", source_file_rel="second.tex"
-    )
-
-    with pytest.raises(ValueError, match="different raw TeX"):
-        replace(first, normalized_source=second.normalized_source)
-
-
-def test_prepared_statement_input_rejects_conflicting_source_paths() -> None:
-    prepared = _prepared_statement_input(
-        r"\begin{theorem}Body.\end{theorem}", source_file_rel="parts/first.tex"
-    )
-
+def test_statement_preparation_rejects_conflicting_source_paths() -> None:
     with pytest.raises(ValueError, match="source path disagrees"):
-        replace(prepared, tex_file=Path("other/first.tex"))
+        statement_extraction.prepare_statement_parse_input(
+            r"\begin{theorem}Body.\end{theorem}",
+            Path("other/first.tex"),
+            source_file_rel="parts/first.tex",
+            environment_discovery=discover_statement_environment_types({}),
+        )
 
 
-def test_prepared_statement_input_rejects_scan_from_another_source() -> None:
-    first = _prepared_statement_input(
-        r"\begin{theorem}First.\end{theorem}", source_file_rel="first.tex"
+def test_factory_uses_one_discovery_for_custom_environment_type_decisions() -> None:
+    tex = r"\begin{gadget}Body.\end{gadget}"
+    lemma_discovery = discover_statement_environment_types(
+        {"registry.tex": r"\newtheorem{gadget}{Lemma}"}
     )
-    second = _prepared_statement_input(
-        r"\begin{theorem}Other.\end{theorem}", source_file_rel="second.tex"
-    )
-
-    with pytest.raises(ValueError, match="structural scan"):
-        replace(first, structural_scan=second.structural_scan)
-
-
-def test_prepared_statement_input_rejects_mismatched_discovery_policy() -> None:
-    prepared = _prepared_statement_input(r"\begin{theorem}Body.\end{theorem}")
-    custom_discovery = discover_statement_environment_types(
-        {"main.tex": r"\newtheorem{gadget}{Gadget}"}
+    theorem_discovery = discover_statement_environment_types(
+        {"registry.tex": r"\newtheorem{gadget}{Theorem}"}
     )
 
-    with pytest.raises(ValueError, match="environment policy"):
-        replace(prepared, environment_discovery=custom_discovery)
+    lemma_prepared = _prepared_statement_input(tex, discovery=lemma_discovery)
+    theorem_prepared = _prepared_statement_input(tex, discovery=theorem_discovery)
 
-
-def test_prepared_statement_input_rejects_wrong_raw_line_index() -> None:
-    prepared = _prepared_statement_input(
-        "first line\n" r"\begin{theorem}Body.\end{theorem}"
-    )
-
-    with pytest.raises(ValueError, match="raw line starts"):
-        replace(prepared, raw_line_starts=(0,))
+    assert [
+        statement_extraction.parse_prepared_statement_facts(prepared)[0].canonical_type
+        for prepared in (lemma_prepared, theorem_prepared)
+    ] == ["lemma", "theorem"]
 
 
 def test_statement_parser_preserves_ordered_statement_and_proof_facts() -> None:

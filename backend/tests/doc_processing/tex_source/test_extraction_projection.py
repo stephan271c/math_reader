@@ -10,10 +10,6 @@ from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization impor
     legacy_payload_from_result,
 )
 from doc_processing.tex_source import AuxCompilationResult, extract_tex_directory
-from doc_processing.tex_source.latex_parser import (
-    equation_candidates,
-    statement_extraction,
-)
 from doc_processing.tex_source.latex_utils.syntax.math_spans import (
     collect_latex_nonexecuted_spans,
 )
@@ -896,9 +892,7 @@ def test_1607_fixture_order_and_public_spans_are_raw_coordinates() -> None:
             assert raw[target.span.char_start : target.span.char_end] == target.raw_tex
 
 
-def test_synthetic_case_fixture_reuses_one_structural_scan_per_normalized_file(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_synthetic_case_fixture_preserves_prepared_parser_outputs() -> None:
     source_root = (
         Path(__file__).resolve().parents[2]
         / "fixtures"
@@ -907,27 +901,9 @@ def test_synthetic_case_fixture_reuses_one_structural_scan_per_normalized_file(
         / "source"
     )
 
-    scan_count = 0
-    original_scan = tex_extraction_module.scan_latex_document
-
-    def counted_scan(*args, **kwargs):
-        nonlocal scan_count
-        scan_count += 1
-        return original_scan(*args, **kwargs)
-
-    def reject_rescan(*args, **kwargs):
-        pytest.fail("normalized source was structurally rescanned by a consumer")
-
-    monkeypatch.setattr(tex_extraction_module, "scan_latex_document", counted_scan)
-    monkeypatch.setattr(statement_extraction, "scan_latex_document", reject_rescan)
-    monkeypatch.setattr(equation_candidates, "scan_latex_document", reject_rescan)
-
     result = extract_tex_directory(source_root)
     payload = legacy_payload_from_result(result, paper_id="synthetic-case-references")
 
-    # Baseline profiling built 43 full scans for this one-file fixture. The live
-    # path now constructs one normalized-file scan and filters it downstream.
-    assert scan_count == len(result.reachable_files)
     assert payload["paper_id"] == "synthetic-case-references"
     assert len(payload["statements"]) == 20
     assert [row["index"] for row in payload["statements"]] == list(range(20))

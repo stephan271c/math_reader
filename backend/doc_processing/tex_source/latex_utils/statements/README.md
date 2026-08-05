@@ -55,11 +55,11 @@ modules; the package `__init__.py` does not define a broad re-exported API. Pref
 orchestrated `prepare_tex_directory()` or `extract_tex_*()` entry points unless
 implementing or testing the TeX parser itself.
 
-When parsing directly, pass the discovered environment list and canonical type
-mapping to alias normalization, then pass the full source-type decisions to
-`parse_statement_facts()` so source identity and mapping provenance are retained. If
-normalization is performed separately, pass both `NormalizedLatexSource.text` and
-`raw_boundaries`; dropping the map would make aliased source spans inaccurate.
+When parsing directly, use raw `parse_statement_facts()` or pass the selected
+graph-level discovery to `prepare_statement_parse_input()`. The preparation factory
+owns alias normalization, raw-boundary projection, line starts, and the structural
+scan as one transaction; its prepared value can then be parsed and its normalized
+source and scan reused downstream.
 
 ## Key invariants
 

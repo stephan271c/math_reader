@@ -446,15 +446,15 @@ def test_extraction_reads_masks_and_builds_label_and_containment_indexes_once(
     reads: dict[str, int] = {}
     masks: dict[str, int] = {}
     graph_masks: dict[str, int] = {}
-    indexes: dict[str, int] = {}
     label_scans: dict[str, int] = {}
     containment_sweeps: dict[str, int] = {}
+    statement_preparations: dict[str, int] = {}
     original_read_text = Path.read_text
     original_mask = source_graph_module.mask_latex_comments
     original_graph_mask = source_graph_module._mask_source_graph_comments
-    original_line_starts = source_graph_module._line_starts
     original_label_scan = label_occurrences._scan_file_label_occurrences
     original_containment_sweep = statement_extraction._associate_contained_equations
+    original_statement_preparation = tex_extraction_module.prepare_statement_parse_input
 
     def counted_read_text(path: Path, *args, **kwargs):
         if path.parent == tmp_path and path.suffix == ".tex":
@@ -469,10 +469,6 @@ def test_extraction_reads_masks_and_builds_label_and_containment_indexes_once(
         graph_masks[text] = graph_masks.get(text, 0) + 1
         return original_graph_mask(text)
 
-    def counted_line_starts(text: str) -> tuple[int, ...]:
-        indexes[text] = indexes.get(text, 0) + 1
-        return original_line_starts(text)
-
     def reject_reindex(*args, **kwargs):
         pytest.fail("an admitted TeX source rebuilt its line-position index")
 
@@ -485,12 +481,18 @@ def test_extraction_reads_masks_and_builds_label_and_containment_indexes_once(
         containment_sweeps[tex_content] = containment_sweeps.get(tex_content, 0) + 1
         return original_containment_sweep(statements, **kwargs)
 
+    def counted_statement_preparation(*args, **kwargs):
+        source_file_rel = kwargs["source_file_rel"]
+        statement_preparations[source_file_rel] = (
+            statement_preparations.get(source_file_rel, 0) + 1
+        )
+        return original_statement_preparation(*args, **kwargs)
+
     monkeypatch.setattr(Path, "read_text", counted_read_text)
     monkeypatch.setattr(source_graph_module, "mask_latex_comments", counted_mask)
     monkeypatch.setattr(
         source_graph_module, "_mask_source_graph_comments", counted_graph_mask
     )
-    monkeypatch.setattr(source_graph_module, "_line_starts", counted_line_starts)
     monkeypatch.setattr(
         label_occurrences, "_scan_file_label_occurrences", counted_label_scan
     )
@@ -499,7 +501,12 @@ def test_extraction_reads_masks_and_builds_label_and_containment_indexes_once(
         "_associate_contained_equations",
         counted_containment_sweep,
     )
-    for module in (equation_candidates, label_occurrences, statement_extraction):
+    monkeypatch.setattr(
+        tex_extraction_module,
+        "prepare_statement_parse_input",
+        counted_statement_preparation,
+    )
+    for module in (equation_candidates, label_occurrences):
         monkeypatch.setattr(module, "line_positions", reject_reindex)
     monkeypatch.setattr(bibliography, "mask_latex_comments", reject_reindex)
 
@@ -509,7 +516,7 @@ def test_extraction_reads_masks_and_builds_label_and_containment_indexes_once(
     assert reads == {relative: 1 for relative in sources}
     assert masks == {text: 1 for text in sources.values()}
     assert graph_masks == {text: 1 for text in sources.values()}
-    assert indexes == {text: 1 for text in sources.values()}
+    assert statement_preparations == {"main.tex": 1, "section.tex": 1}
     assert label_scans == {"main.tex": 1, "section.tex": 1}
     assert containment_sweeps == {
         sources["main.tex"]: 1,

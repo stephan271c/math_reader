@@ -95,8 +95,8 @@ class ParsedStatementFact:
 
 
 @dataclass(frozen=True, slots=True)
-class PreparedStatementParseInput:
-    """One source-bound set of facts ready for statement parsing."""
+class _PreparedStatementParseInput:
+    """One factory-prepared set of facts ready for statement parsing."""
 
     raw_source: str
     tex_file: Path
@@ -105,62 +105,6 @@ class PreparedStatementParseInput:
     environment_discovery: StatementEnvironmentDiscovery
     raw_line_starts: tuple[int, ...]
     structural_scan: LatexDocumentScan
-
-    def __post_init__(self) -> None:
-        if not self.tex_file.name:
-            raise ValueError("prepared statement input requires a source filename")
-        if (
-            not self.source_file_rel
-            or Path(self.source_file_rel).is_absolute()
-            or self.source_file_rel != self.source_file_rel.strip()
-        ):
-            raise ValueError(
-                "prepared statement input requires relative source identity"
-            )
-        relative_path = Path(self.source_file_rel)
-        if self.tex_file.as_posix() != relative_path.as_posix() and (
-            not self.tex_file.is_absolute()
-            or len(self.tex_file.parts) < len(relative_path.parts)
-            or self.tex_file.parts[-len(relative_path.parts) :] != relative_path.parts
-        ):
-            raise ValueError(
-                "prepared statement source path disagrees with its relative identity"
-            )
-        if not self.normalized_source.matches_raw_source(self.raw_source):
-            raise ValueError("normalized statement source belongs to different raw TeX")
-        if (
-            self.normalized_source.environment_names
-            != self.environment_discovery.environment_names
-        ):
-            raise ValueError(
-                "normalized statement source belongs to a different environment policy"
-            )
-        structural_environment_names = (
-            *self.environment_discovery.environment_names,
-            "proof",
-            *EQUATION_ENV_NAMES,
-        )
-        if not self.structural_scan.matches(
-            self.normalized_source.normalized_source_sha256,
-            structural_environment_names,
-        ):
-            raise ValueError(
-                "statement structural scan belongs to a different source or policy"
-            )
-        if (
-            len(self.raw_line_starts) != self.raw_source.count("\n") + 1
-            or not self.raw_line_starts
-            or self.raw_line_starts[0] != 0
-            or any(
-                start <= previous
-                or start > len(self.raw_source)
-                or self.raw_source[start - 1] != "\n"
-                for previous, start in zip(
-                    self.raw_line_starts, self.raw_line_starts[1:]
-                )
-            )
-        ):
-            raise ValueError("raw line starts do not describe the prepared raw source")
 
 
 _DEFAULT_STATEMENT_ENVIRONMENT_DISCOVERY = discover_statement_environment_types({})
@@ -311,25 +255,46 @@ def _associate_contained_equations(
     return associated
 
 
-def _raw_statement_parse_input(
-    tex_content: str,
+def prepare_statement_parse_input(
+    raw_source: str,
     tex_file: Path,
-) -> PreparedStatementParseInput:
-    discovery = _DEFAULT_STATEMENT_ENVIRONMENT_DISCOVERY
+    *,
+    source_file_rel: str,
+    environment_discovery: StatementEnvironmentDiscovery,
+) -> _PreparedStatementParseInput:
+    """Prepare one coherent statement-parser transaction for a raw TeX source."""
+    if not tex_file.name:
+        raise ValueError("prepared statement input requires a source filename")
+    if (
+        not source_file_rel
+        or Path(source_file_rel).is_absolute()
+        or source_file_rel != source_file_rel.strip()
+    ):
+        raise ValueError("prepared statement input requires relative source identity")
+    relative_path = Path(source_file_rel)
+    if tex_file.as_posix() != relative_path.as_posix() and (
+        not tex_file.is_absolute()
+        or len(tex_file.parts) < len(relative_path.parts)
+        or tex_file.parts[-len(relative_path.parts) :] != relative_path.parts
+    ):
+        raise ValueError(
+            "prepared statement source path disagrees with its relative identity"
+        )
+
     normalized_source = normalize_latex_structure_aliases_with_map(
-        tex_content, discovery.environment_names
+        raw_source, environment_discovery.environment_names
     )
     structural_environment_names = [
-        *discovery.environment_names,
+        *environment_discovery.environment_names,
         "proof",
         *EQUATION_ENV_NAMES,
     ]
-    _, raw_line_starts = line_positions(tex_content)
-    return PreparedStatementParseInput(
-        raw_source=tex_content,
+    _, raw_line_starts = line_positions(raw_source)
+    return _PreparedStatementParseInput(
+        raw_source=raw_source,
         tex_file=tex_file,
-        source_file_rel=tex_file.name,
-        environment_discovery=discovery,
+        source_file_rel=source_file_rel,
+        environment_discovery=environment_discovery,
         raw_line_starts=tuple(raw_line_starts),
         normalized_source=normalized_source,
         structural_scan=scan_latex_document(
@@ -343,21 +308,21 @@ def parse_statement_facts(
     tex_file: Path,
 ) -> list[ParsedStatementFact]:
     """Parse raw TeX using the canonical statement environment policy."""
+    source_file_rel = tex_file.name if tex_file.is_absolute() else tex_file.as_posix()
     return parse_prepared_statement_facts(
-        _raw_statement_parse_input(tex_content, tex_file)
+        prepare_statement_parse_input(
+            tex_content,
+            tex_file,
+            source_file_rel=source_file_rel,
+            environment_discovery=_DEFAULT_STATEMENT_ENVIRONMENT_DISCOVERY,
+        )
     )
 
 
 def parse_prepared_statement_facts(
-    prepared: PreparedStatementParseInput,
+    prepared: _PreparedStatementParseInput,
 ) -> list[ParsedStatementFact]:
     """Parse one coherent set of source-bound prepared statement facts."""
-    return _parse_prepared_statement_facts(prepared)
-
-
-def _parse_prepared_statement_facts(
-    prepared: PreparedStatementParseInput,
-) -> list[ParsedStatementFact]:
     statements: list[ParsedStatementFact] = []
     tex_content = prepared.raw_source
     tex_file = prepared.tex_file
@@ -589,7 +554,7 @@ def _collect_blocked_spans(
 __all__ = [
     "ContainedEquationFact",
     "ParsedStatementFact",
-    "PreparedStatementParseInput",
     "parse_prepared_statement_facts",
     "parse_statement_facts",
+    "prepare_statement_parse_input",
 ]

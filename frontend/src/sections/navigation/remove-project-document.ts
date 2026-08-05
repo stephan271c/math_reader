@@ -90,12 +90,27 @@ export async function removeProjectDocumentWithCache({
   request: RemoveProjectDocumentRequest;
 }): Promise<void> {
   if (request.viewerDocumentId) {
-    await closeDocument(request.viewerDocumentId);
+    try {
+      await closeDocument(request.viewerDocumentId);
+    } catch {
+      // EmbedPDF may apply an imperative close before its command rejects.
+    }
+
+    let snapshot: PdfViewerRuntimeSnapshot;
+    try {
+      snapshot = getViewerSnapshot();
+    } catch {
+      throw new DocumentCloseBeforeRemovalError();
+    }
+
+    const openDocumentIds = snapshot?.viewerState?.openDocumentIds;
     if (
-      getViewerSnapshot().viewerState.openDocumentIds.includes(
-        request.viewerDocumentId,
-      )
+      !Array.isArray(openDocumentIds) ||
+      !openDocumentIds.every((documentId) => typeof documentId === "string")
     ) {
+      throw new DocumentCloseBeforeRemovalError();
+    }
+    if (openDocumentIds.includes(request.viewerDocumentId)) {
       throw new DocumentCloseBeforeRemovalError();
     }
   }

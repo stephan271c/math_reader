@@ -82,9 +82,12 @@ test("removal closes the viewer before deleting and reconciles document caches",
   await removeProjectDocumentWithCache({
     closeDocument: async (viewerDocumentId) => {
       events.push(`close:${viewerDocumentId}`);
-      openDocumentIds = [];
+      openDocumentIds = ["viewer-doc-2"];
     },
-    getViewerSnapshot: () => viewerSnapshot(openDocumentIds),
+    getViewerSnapshot: () => {
+      events.push("snapshot");
+      return viewerSnapshot(openDocumentIds);
+    },
     queryClient,
     removeDocument: async (submittedRequest) => {
       events.push(`remove:${submittedRequest.documentId}`);
@@ -92,7 +95,7 @@ test("removal closes the viewer before deleting and reconciles document caches",
     request,
   });
 
-  assert.deepEqual(events, ["close:viewer-doc-1", "remove:doc-1"]);
+  assert.deepEqual(events, ["close:viewer-doc-1", "snapshot", "remove:doc-1"]);
   assert.deepEqual(queryClient.getQueryData(projectKey), [
     documentFixture("doc-2"),
   ]);
@@ -106,46 +109,186 @@ test("removal closes the viewer before deleting and reconciles document caches",
   );
 });
 
-test("removal stops before the API call when the viewer remains open", async (t) => {
+test("fulfilled close that leaves the viewer open blocks backend removal", async (t) => {
   const queryClient = queryClientFixture();
   t.after(() => queryClient.clear());
-  let removeCalls = 0;
+  const events: string[] = [];
 
   await assert.rejects(
     removeProjectDocumentWithCache({
-      closeDocument: async () => {},
-      getViewerSnapshot: () => viewerSnapshot(["viewer-doc-1"]),
+      closeDocument: async () => {
+        events.push("close");
+      },
+      getViewerSnapshot: () => {
+        events.push("snapshot");
+        return viewerSnapshot(["viewer-doc-1"]);
+      },
       queryClient,
       removeDocument: async () => {
-        removeCalls += 1;
+        events.push("remove");
       },
       request: requestFixture(),
     }),
     DocumentCloseBeforeRemovalError,
   );
 
-  assert.equal(removeCalls, 0);
+  assert.deepEqual(events, ["close", "snapshot"]);
 });
 
-test("failed API removal leaves the cached project document in place", async (t) => {
+test("rejected close that removes the viewer ID proceeds to backend removal", async (t) => {
+  const queryClient = queryClientFixture();
+  t.after(() => queryClient.clear());
+  const events: string[] = [];
+
+  await removeProjectDocumentWithCache({
+    closeDocument: async () => {
+      events.push("close");
+      throw new Error("manager rejected after close");
+    },
+    getViewerSnapshot: () => {
+      events.push("snapshot");
+      return viewerSnapshot(["viewer-doc-2"]);
+    },
+    queryClient,
+    removeDocument: async () => {
+      events.push("remove");
+    },
+    request: requestFixture(),
+  });
+
+  assert.deepEqual(events, ["close", "snapshot", "remove"]);
+});
+
+test("rejected close that leaves the viewer ID open blocks backend removal", async (t) => {
+  const queryClient = queryClientFixture();
+  t.after(() => queryClient.clear());
+  const events: string[] = [];
+
+  await assert.rejects(
+    removeProjectDocumentWithCache({
+      closeDocument: async () => {
+        events.push("close");
+        throw new Error("manager rejected before close");
+      },
+      getViewerSnapshot: () => {
+        events.push("snapshot");
+        return viewerSnapshot(["viewer-doc-1"]);
+      },
+      queryClient,
+      removeDocument: async () => {
+        events.push("remove");
+      },
+      request: requestFixture(),
+    }),
+    DocumentCloseBeforeRemovalError,
+  );
+
+  assert.deepEqual(events, ["close", "snapshot"]);
+});
+
+test("snapshot failure blocks backend removal after the close attempt", async (t) => {
+  const queryClient = queryClientFixture();
+  t.after(() => queryClient.clear());
+  const events: string[] = [];
+
+  await assert.rejects(
+    removeProjectDocumentWithCache({
+      closeDocument: async () => {
+        events.push("close");
+      },
+      getViewerSnapshot: () => {
+        events.push("snapshot");
+        throw new Error("viewer unavailable");
+      },
+      queryClient,
+      removeDocument: async () => {
+        events.push("remove");
+      },
+      request: requestFixture(),
+    }),
+    DocumentCloseBeforeRemovalError,
+  );
+
+  assert.deepEqual(events, ["close", "snapshot"]);
+});
+
+test("unusable snapshot blocks backend removal after the close attempt", async (t) => {
+  const queryClient = queryClientFixture();
+  t.after(() => queryClient.clear());
+  const events: string[] = [];
+
+  await assert.rejects(
+    removeProjectDocumentWithCache({
+      closeDocument: async () => {
+        events.push("close");
+      },
+      getViewerSnapshot: () => {
+        events.push("snapshot");
+        return undefined as unknown as PdfViewerRuntimeSnapshot;
+      },
+      queryClient,
+      removeDocument: async () => {
+        events.push("remove");
+      },
+      request: requestFixture(),
+    }),
+    DocumentCloseBeforeRemovalError,
+  );
+
+  assert.deepEqual(events, ["close", "snapshot"]);
+});
+
+test("request without a viewer document removes directly", async (t) => {
+  const queryClient = queryClientFixture();
+  t.after(() => queryClient.clear());
+  const events: string[] = [];
+
+  await removeProjectDocumentWithCache({
+    closeDocument: async () => {
+      events.push("close");
+    },
+    getViewerSnapshot: () => {
+      events.push("snapshot");
+      return viewerSnapshot([]);
+    },
+    queryClient,
+    removeDocument: async () => {
+      events.push("remove");
+    },
+    request: requestFixture(null),
+  });
+
+  assert.deepEqual(events, ["remove"]);
+});
+
+test("failed API removal after observed close preserves the cache and backend error", async (t) => {
   const queryClient = queryClientFixture();
   t.after(() => queryClient.clear());
   const projectKey = queryKeys.projectDocuments(API_URL, PROJECT_ID);
   queryClient.setQueryData(projectKey, [documentFixture("doc-1")]);
+  const backendError = new Error("delete failed");
+  const events: string[] = [];
 
   await assert.rejects(
     removeProjectDocumentWithCache({
-      closeDocument: async () => {},
-      getViewerSnapshot: () => viewerSnapshot([]),
+      closeDocument: async () => {
+        events.push("close");
+      },
+      getViewerSnapshot: () => {
+        events.push("snapshot");
+        return viewerSnapshot([]);
+      },
       queryClient,
       removeDocument: async () => {
-        throw new Error("delete failed");
+        events.push("remove");
+        throw backendError;
       },
-      request: requestFixture(null),
+      request: requestFixture(),
     }),
-    /delete failed/,
+    (error) => error === backendError,
   );
 
+  assert.deepEqual(events, ["close", "snapshot", "remove"]);
   assert.deepEqual(queryClient.getQueryData(projectKey), [
     documentFixture("doc-1"),
   ]);

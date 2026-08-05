@@ -3,46 +3,29 @@ from pathlib import Path
 import pytest
 
 from doc_processing.tex_source.latex_parser.statement_extraction import (
-    PreparedStatementParseInput,
     parse_prepared_statement_facts,
     parse_statement_facts,
+    prepare_statement_parse_input,
 )
 from doc_processing.tex_source.latex_utils.statements.aliases import (
     normalize_latex_structure_aliases,
-    normalize_latex_structure_aliases_with_map,
 )
 from doc_processing.tex_source.latex_utils.statements.discovery import (
     discover_statement_environment_types,
 )
-from doc_processing.tex_source.latex_utils.statements.context import line_positions
 from doc_processing.tex_source.latex_utils.statements.shorthand import (
     normalize_shorthand_env_endings,
 )
-from doc_processing.tex_source.latex_utils.syntax.environments import (
-    scan_latex_document,
-)
-from doc_processing.tex_source.latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 
 
 def _parse_discovered(tex: str):
     discovery = discover_statement_environment_types({"paper.tex": tex})
-    normalized = normalize_latex_structure_aliases_with_map(
-        tex, discovery.environment_names
-    )
-    _, starts = line_positions(tex)
-    scan = scan_latex_document(
-        normalized.text,
-        [*discovery.environment_names, "proof", *EQUATION_ENV_NAMES],
-    )
     return parse_prepared_statement_facts(
-        PreparedStatementParseInput(
-            raw_source=tex,
-            tex_file=Path("paper.tex"),
+        prepare_statement_parse_input(
+            tex,
+            Path("paper.tex"),
             source_file_rel="paper.tex",
             environment_discovery=discovery,
-            raw_line_starts=tuple(starts),
-            normalized_source=normalized,
-            structural_scan=scan,
         )
     )
 
