@@ -30,16 +30,17 @@ EQUATION_ENV_NAMES = (
     "displaymath",
     "ieeeeqnarray",
 )
+_COMMAND_GROUP_GAP = r"(?:\s|%[^\n]*(?:\n|$))*"
 
 EQUATION_ENV_PATTERN = re.compile(
-    r"\\begin\{(?P<env>equation|align|alignat|flalign|gather|gathered|multline|split|aligned|eqnarray|displaymath|ieeeeqnarray)(?P<star>\*?)\}"
+    rf"\\begin{_COMMAND_GROUP_GAP}\{{(?P<env>equation|align|alignat|flalign|gather|gathered|multline|split|aligned|eqnarray|displaymath|ieeeeqnarray)(?P<star>\*?)\}}"
     r"(?P<body>.*?)"
-    r"\\end\{(?P=env)(?P=star)\}",
+    rf"\\end{_COMMAND_GROUP_GAP}\{{(?P=env)(?P=star)\}}",
     re.DOTALL | re.IGNORECASE,
 )
 
 EQUATION_ENV_TOKEN_RE = re.compile(
-    r"\\(?P<kind>begin|end)\{(?P<env>equation|align|alignat|flalign|gather|gathered|multline|split|aligned|eqnarray|displaymath|ieeeeqnarray)(?P<star>\*?)\}",
+    rf"\\(?P<kind>begin|end){_COMMAND_GROUP_GAP}\{{(?P<env>equation|align|alignat|flalign|gather|gathered|multline|split|aligned|eqnarray|displaymath|ieeeeqnarray)(?P<star>\*?)\}}",
     re.IGNORECASE,
 )
 
@@ -70,7 +71,9 @@ def collect_latex_protected_spans(
 ) -> list[tuple[int, int]]:
     """Collect verbatim-like regions where TeX syntax should not be parsed."""
     names = "|".join(re.escape(name) for name in PROTECTED_ENV_NAMES)
-    begin_re = re.compile(rf"\\begin\{{(?P<env>{names})\}}", re.IGNORECASE)
+    begin_re = re.compile(
+        rf"\\begin{_COMMAND_GROUP_GAP}\{{(?P<env>{names})\}}", re.IGNORECASE
+    )
 
     spans: list[tuple[int, int]] = []
     pos = 0
@@ -88,7 +91,10 @@ def collect_latex_protected_spans(
             continue
 
         env_name = match.group("env")
-        end_re = re.compile(rf"\\end\{{{re.escape(env_name)}\}}", re.IGNORECASE)
+        end_re = re.compile(
+            rf"\\end{_COMMAND_GROUP_GAP}\{{{re.escape(env_name)}\}}",
+            re.IGNORECASE,
+        )
         end_match = end_re.search(tex_content, match.end())
         if end_match is None:
             pos = match.end()

@@ -8,8 +8,10 @@ from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+import re
 import tempfile
 from threading import Event
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -31,8 +33,65 @@ class PersistedTexSourceInvariantError(RuntimeError):
     """Raised when app-written arXiv source state cannot be processed safely."""
 
 
+OptionalTexSourceFailureReason = Literal[
+    "invalid_source",
+    "unavailable_source",
+    "source_processing_io",
+]
+
+_OPTIONAL_TEX_SOURCE_FAILURE_REASONS = frozenset(
+    {"invalid_source", "unavailable_source", "source_processing_io"}
+)
+_SAFE_DIAGNOSTIC_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_MAX_OPTIONAL_FAILURE_DIAGNOSTIC_CODES = 8
+_DEGRADABLE_INVALID_SOURCE_CODES = frozenset(
+    {
+        "archive_invalid",  # Transitional pre-classification producer.
+        "archive_malformed",
+    }
+)
+
+
 class OptionalTexSourceFailure(RuntimeError):
-    """Expected malformed-source or optional-tool failure at the app boundary."""
+    """A classified optional-source limitation safe for OCR-only fallback.
+
+    The reason and diagnostic codes are deliberately bounded machine tokens.
+    Arbitrary parser exceptions must not be wrapped in this type: in particular,
+    contract and span ``ValueError`` instances remain fatal to the owning task.
+    """
+
+    def __init__(
+        self,
+        reason: OptionalTexSourceFailureReason,
+        *,
+        source_status: Literal["invalid", "unavailable"] | None = None,
+        diagnostic_codes: tuple[str, ...] = (),
+    ) -> None:
+        if reason not in _OPTIONAL_TEX_SOURCE_FAILURE_REASONS:
+            raise ValueError("unknown optional TeX source failure reason")
+        expected_status = {
+            "invalid_source": "invalid",
+            "unavailable_source": "unavailable",
+            "source_processing_io": None,
+        }[reason]
+        if source_status != expected_status:
+            raise ValueError(
+                "optional TeX source failure reason disagrees with source status"
+            )
+        if (
+            len(diagnostic_codes) > _MAX_OPTIONAL_FAILURE_DIAGNOSTIC_CODES
+            or len(set(diagnostic_codes)) != len(diagnostic_codes)
+            or any(
+                not isinstance(code, str)
+                or _SAFE_DIAGNOSTIC_CODE_RE.fullmatch(code) is None
+                for code in diagnostic_codes
+            )
+        ):
+            raise ValueError("optional TeX source diagnostic codes are invalid")
+        self.reason = reason
+        self.source_status = source_status
+        self.diagnostic_codes = diagnostic_codes
+        super().__init__(f"optional TeX source processing degraded: {reason}")
 
 
 _TEX_RESULT_CACHE_MAX_ENTRIES = 32
@@ -126,6 +185,35 @@ def _downloaded_source_archive(source: ArxivDocumentSource) -> bytes | None:
     return archive
 
 
+def _usable_tex_result(result: TexExtractionResult) -> TexExtractionResult:
+    """Admit usable TeX facts or classify a typed source-only degradation."""
+
+    if result.status in {"available", "partial"}:
+        return result
+    diagnostic_codes = tuple(
+        dict.fromkeys(diagnostic.code for diagnostic in result.diagnostics)
+    )[:_MAX_OPTIONAL_FAILURE_DIAGNOSTIC_CODES]
+    if result.status == "invalid":
+        if not diagnostic_codes or any(
+            code not in _DEGRADABLE_INVALID_SOURCE_CODES for code in diagnostic_codes
+        ):
+            raise PersistedTexSourceInvariantError(
+                "TeX source materialization was rejected by a strict boundary."
+            )
+        raise OptionalTexSourceFailure(
+            "invalid_source",
+            source_status="invalid",
+            diagnostic_codes=diagnostic_codes,
+        )
+    if result.status == "unavailable":
+        raise OptionalTexSourceFailure(
+            "unavailable_source",
+            source_status="unavailable",
+            diagnostic_codes=diagnostic_codes,
+        )
+    raise ValueError("TeX extraction returned an unsupported status")
+
+
 def _extract_source_archive(
     source_archive: bytes,
     *,
@@ -146,26 +234,26 @@ def _extract_source_archive(
                 cached_analysis=prepared,
             )
             if isinstance(preparation, TexExtractionResult):
-                return preparation
+                return _usable_tex_result(preparation)
             if prepared is None and prepared_capture is not None:
                 prepared_capture.append(preparation)
-            return finalize_tex_directory(
-                preparation,
-                workspace / "source",
-                aux_compiler=(
-                    partial(
-                        compile_aux,
-                        timeout_seconds=aux_timeout_seconds,
-                        cancellation_event=cancellation_event,
-                    )
-                    if aux_compilation_enabled
-                    else None
-                ),
+            return _usable_tex_result(
+                finalize_tex_directory(
+                    preparation,
+                    workspace / "source",
+                    aux_compiler=(
+                        partial(
+                            compile_aux,
+                            timeout_seconds=aux_timeout_seconds,
+                            cancellation_event=cancellation_event,
+                        )
+                        if aux_compilation_enabled
+                        else None
+                    ),
+                )
             )
     except OSError as exc:
-        raise OptionalTexSourceFailure(
-            f"optional TeX source processing failed: {type(exc).__name__}"
-        ) from exc
+        raise OptionalTexSourceFailure("source_processing_io") from exc
 
 
 async def load_document_tex_result(
@@ -188,7 +276,9 @@ async def load_document_tex_result(
 
     prepared = _cached_prepared_tex(document_id)
     if prepared is not None and not aux_compilation_enabled:
-        result = finalize_tex_analysis(prepared, AuxCompilationResult())
+        result = _usable_tex_result(
+            finalize_tex_analysis(prepared, AuxCompilationResult())
+        )
         _remember_tex_result(key, result)
         return result
 
@@ -238,6 +328,7 @@ async def load_document_tex_result(
 
 __all__ = [
     "OptionalTexSourceFailure",
+    "OptionalTexSourceFailureReason",
     "PersistedTexSourceInvariantError",
     "load_document_tex_result",
 ]

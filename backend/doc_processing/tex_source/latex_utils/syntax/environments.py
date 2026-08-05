@@ -8,7 +8,6 @@ structure is skipped rather than repaired.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Iterable
@@ -17,7 +16,13 @@ from .comments import CommentIndex, is_position_commented
 
 from ..statements.proof import PROOF_MARKERS
 from .definitions import collect_latex_definition_spans
-from .groups import balanced_group_span, is_escaped, skip_whitespace
+from .groups import (
+    balanced_group_span,
+    is_escaped,
+    read_command_name,
+    skip_tex_whitespace_and_comments,
+    skip_whitespace,
+)
 from .math_spans import (
     EQUATION_ENV_NAMES,
     collect_latex_delimited_math_spans,
@@ -64,10 +69,48 @@ class LatexDocumentScan:
         return self.comment_index.contains(pos)
 
 
-_BEGIN_END_RE = re.compile(
-    r"\\(?P<kind>begin|end)\{(?P<name>[^{}]+?)\}",
-    re.IGNORECASE,
-)
+@dataclass(frozen=True, slots=True)
+class _EnvironmentToken:
+    kind: str
+    name: str
+    start: int
+    end: int
+
+
+def _read_environment_token_at(text: str, start: int) -> _EnvironmentToken | None:
+    command = read_command_name(text, start)
+    if command is None:
+        return None
+    raw_kind, pos = command
+    kind = raw_kind.casefold()
+    if kind not in {"begin", "end"}:
+        return None
+    pos = skip_tex_whitespace_and_comments(text, pos)
+    group = balanced_group_span(text, pos, "{", "}")
+    if group is None:
+        return None
+    group_start, end = group
+    name = text[group_start + 1 : end - 1].strip()
+    if not name or "\\" in name:
+        return None
+    return _EnvironmentToken(kind=kind, name=name, start=start, end=end)
+
+
+def _iter_environment_tokens(
+    text: str, start: int = 0, end: int | None = None
+) -> Iterable[_EnvironmentToken]:
+    limit = len(text) if end is None else end
+    pos = start
+    while True:
+        token_start = text.find("\\", pos, limit)
+        if token_start < 0:
+            return
+        pos = token_start + 1
+        token = _read_environment_token_at(text, token_start)
+        if token is None or token.end > limit:
+            continue
+        pos = token.end
+        yield token
 
 
 def first_unmasked_proof_marker(
@@ -108,12 +151,11 @@ def _read_optional_args(text: str, pos: int) -> tuple[int, tuple[str, ...]]:
 def _read_begin_at(
     text: str, start: int
 ) -> tuple[str, int, int, tuple[str, ...]] | None:
-    match = _BEGIN_END_RE.match(text, start)
-    if match is None or match.group("kind").lower() != "begin":
+    token = _read_environment_token_at(text, start)
+    if token is None or token.kind != "begin":
         return None
-    env_name = match.group("name").strip().lower()
-    body_start, optional_args = _read_optional_args(text, match.end())
-    return env_name, match.end(), body_start, optional_args
+    body_start, optional_args = _read_optional_args(text, token.end)
+    return token.name, token.end, body_start, optional_args
 
 
 def _find_environment_end(
@@ -125,25 +167,24 @@ def _find_environment_end(
     is_commented: Callable[[int], bool],
 ) -> tuple[int, int] | None:
     depth = 1
-    for match in _BEGIN_END_RE.finditer(text, search_start):
-        token_start = match.start()
+    for token in _iter_environment_tokens(text, search_start):
+        token_start = token.start
         if is_position_in_spans(ignored_spans, token_start):
             continue
         if is_commented(token_start):
             continue
         if is_escaped(text, token_start):
             continue
-        if match.group("name").strip().lower() != env_name:
+        if token.name != env_name:
             continue
 
-        kind = match.group("kind").lower()
-        if kind == "begin":
+        if token.kind == "begin":
             depth += 1
             continue
 
         depth -= 1
         if depth == 0:
-            return match.start(), match.end()
+            return token.start, token.end
     return None
 
 
@@ -186,7 +227,7 @@ def _normalized_environment_names(environment_names: Iterable[str]) -> list[str]
     names: list[str] = []
     seen: set[str] = set()
     for raw_name in environment_names:
-        name = raw_name.strip().lower()
+        name = raw_name.strip()
         if not name:
             continue
         candidates = [name]
@@ -202,26 +243,12 @@ def _normalized_environment_names(environment_names: Iterable[str]) -> list[str]
 def _regex_environment_starts(
     tex_content: str, environment_names: Iterable[str]
 ) -> set[int]:
-    names = [re.escape(name) for name in environment_names]
-    if not names:
-        return set()
-    pattern = re.compile(
-        r"\\begin\{(?:" + "|".join(names) + r")\}",
-        re.IGNORECASE,
-    )
-    return {match.start() for match in pattern.finditer(tex_content)}
-
-
-def _environment_token_regex(
-    environment_names: Iterable[str],
-) -> re.Pattern[str] | None:
-    names = [re.escape(name) for name in environment_names]
-    if not names:
-        return None
-    return re.compile(
-        r"\\(?:begin|end)\{(?:" + "|".join(names) + r")\}",
-        re.IGNORECASE,
-    )
+    names = {name for name in environment_names}
+    return {
+        token.start
+        for token in _iter_environment_tokens(tex_content)
+        if token.kind == "begin" and token.name in names
+    }
 
 
 def _statement_structural_names(environment_names: Iterable[str]) -> list[str]:
@@ -247,8 +274,8 @@ def _filter_suspicious_delimited_math_spans(
 ) -> list[tuple[int, int]]:
     """Drop malformed-looking delimited spans that cross real statement tokens."""
     ignored = merge_spans(ignored_spans)
-    token_re = _environment_token_regex(structural_environment_names)
-    if token_re is None:
+    structural_names = {name for name in structural_environment_names}
+    if not structural_names:
         return list(spans)
 
     filtered: list[tuple[int, int]] = []
@@ -258,8 +285,10 @@ def _filter_suspicious_delimited_math_spans(
             continue
 
         has_structural_token = False
-        for match in token_re.finditer(tex_content, start, end):
-            token_start = match.start()
+        for token in _iter_environment_tokens(tex_content, start, end):
+            token_start = token.start
+            if token.name not in structural_names:
+                continue
             if is_position_in_spans(ignored, token_start):
                 continue
             if is_commented(token_start):

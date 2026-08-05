@@ -7,6 +7,7 @@ from app.ingestion.tex_observability import (
     record_tex_pipeline_failure,
     record_tex_resolution_outcomes,
 )
+from app.ingestion.tex_source import OptionalTexSourceFailure
 from app.observability.stage_recorder import PipelineStageRecorder
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
@@ -128,6 +129,35 @@ async def test_fatal_projection_is_failed_error_and_never_degraded() -> None:
         }
     ]
     assert "degraded" not in str(recorder.records)
+
+
+async def test_optional_source_failure_is_bounded_degradation() -> None:
+    recorder = _RecordingStageRecorder()
+
+    await record_tex_pipeline_failure(
+        cast(PipelineStageRecorder, recorder),
+        stage="tex_extract",
+        exc=OptionalTexSourceFailure(
+            "invalid_source",
+            source_status="invalid",
+            diagnostic_codes=("archive_invalid",),
+        ),
+    )
+
+    assert recorder.records == [
+        {
+            "stage": "tex_extract",
+            "status": "degraded",
+            "message": "TeX extraction degraded to OCR/LLM-only processing.",
+            "level": "warning",
+            "fields": {
+                "tex_degraded_to_ocr_llm_only_count": 1,
+                "tex_optional_failure_reason": "invalid_source",
+                "tex_source_status": "invalid",
+                "tex_source_diagnostic_codes": ["archive_invalid"],
+            },
+        }
+    ]
 
 
 async def test_no_tex_projection_records_explicit_no_tex_outcome() -> None:

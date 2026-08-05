@@ -11,9 +11,18 @@ from sqlalchemy import select
 import app.ingestion.tex_source as tex_source_module
 import doc_processing.tex_source.extraction as tex_extraction_module
 from app.core.config import Settings
+from app.documents.models import Document
+from app.documents.enums import DocumentStatus
 from app.ingestion.statements import StatementExtractionService
-from app.ingestion.tex_observability import tex_aux_diagnostic_fields
-from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex_result
+from app.ingestion.tex_observability import (
+    tex_aux_diagnostic_fields,
+    tex_extraction_diagnostic_fields,
+)
+from app.ingestion.tex_source import (
+    OptionalTexSourceFailure,
+    PersistedTexSourceInvariantError,
+    load_document_tex_result,
+)
 from app.observability.models import ObservabilityEvent
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.tex_source import (
@@ -21,6 +30,8 @@ from doc_processing.tex_source import (
     TRUSTED_ARXIV_LOCAL_PROFILE,
     AuxCompilationResult,
     TexExtractionResult,
+    TexSourceDiagnostic,
+    extract_tex_directory,
 )
 from tests.app.ingestion.tex_source.scenarios import (
     _reconciliation_summary,
@@ -120,6 +131,153 @@ async def test_internal_tex_contract_value_error_remains_fatal(
         )
 
 
+async def test_internal_tex_finalization_value_error_remains_fatal(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    await _seed_arxiv_source(
+        session_factory,
+        document_id,
+        payload=(
+            rb"\documentclass{article}\begin{document}"
+            rb"\begin{theorem}True.\end{theorem}\end{document}"
+        ),
+    )
+
+    def fail_contract_validation(*args, **kwargs):
+        raise ValueError("prepared transaction disagrees with the source graph")
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source.prepare_tex_source",
+        lambda *args, **kwargs: object(),
+    )
+    monkeypatch.setattr(
+        "app.ingestion.tex_source.finalize_tex_directory",
+        fail_contract_validation,
+    )
+
+    with pytest.raises(ValueError, match="prepared transaction"):
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
+            aux_compilation_enabled=False,
+        )
+
+
+async def test_typed_invalid_source_result_degrades_with_bounded_codes(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id)
+    invalid = TexExtractionResult(
+        schema_version=1,
+        status="invalid",
+        selected_root=None,
+        reachable_files=(),
+        alternative_roots=(),
+        source_tree_hash=None,
+        statements=(),
+        proof_candidates=(),
+        reference_mentions=(),
+        reference_targets=(),
+        aux=AuxCompilationResult(),
+        diagnostics=(
+            TexSourceDiagnostic(
+                code="archive_invalid",
+                message="raw source detail that must not cross the boundary",
+                severity="error",
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        "app.ingestion.tex_source.prepare_tex_source",
+        lambda *args, **kwargs: invalid,
+    )
+
+    with pytest.raises(OptionalTexSourceFailure) as raised:
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
+            aux_compilation_enabled=False,
+        )
+
+    assert raised.value.reason == "invalid_source"
+    assert raised.value.source_status == "invalid"
+    assert raised.value.diagnostic_codes == ("archive_invalid",)
+    assert "raw source detail" not in str(raised.value)
+
+
+async def test_source_processing_oserror_is_explicit_optional_degradation(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id)
+
+    def fail_source_io(*args, **kwargs):
+        raise OSError("private workspace path")
+
+    monkeypatch.setattr("app.ingestion.tex_source.prepare_tex_source", fail_source_io)
+
+    with pytest.raises(OptionalTexSourceFailure) as raised:
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
+            aux_compilation_enabled=False,
+        )
+
+    assert raised.value.reason == "source_processing_io"
+    assert raised.value.source_status is None
+    assert raised.value.diagnostic_codes == ()
+    assert "private workspace path" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "diagnostic_code",
+    [
+        "archive_security_rejected",
+        "archive_resource_rejected",
+        "compressed_size_limit",
+        "destination_not_empty",
+    ],
+)
+def test_security_resource_and_invariant_archive_rejections_remain_fatal(
+    diagnostic_code: str,
+) -> None:
+    invalid = replace(
+        _tex_result(),
+        status="invalid",
+        selected_root=None,
+        reachable_files=(),
+        source_tree_hash=None,
+        aux=AuxCompilationResult(),
+        diagnostics=(
+            TexSourceDiagnostic(
+                code=diagnostic_code,
+                message="private rejected archive detail",
+                severity="error",
+            ),
+        ),
+    )
+
+    with pytest.raises(PersistedTexSourceInvariantError, match="strict boundary"):
+        tex_source_module._usable_tex_result(invalid)
+
+
 async def test_disabling_aux_preserves_structural_tex_extraction(
     session_factory,
     app_factory,
@@ -188,6 +346,20 @@ def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
         "aux_bibliography_mapping_count": 0,
         "aux_compilation_profile": HISTORICAL_AUX_COMPILATION_PROFILE,
     }
+
+
+def test_custom_environment_observability_does_not_require_a_title(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "paper.tex").write_text(
+        r"\declaretheorem{gadget}\begin{gadget}Body.\end{gadget}",
+        encoding="utf-8",
+    )
+
+    fields = tex_extraction_diagnostic_fields(extract_tex_directory(tmp_path))
+
+    assert fields["tex_custom_environment_count"] == 1
+    assert fields["tex_neutral_type_decision_count"] == 1
 
 
 async def test_cancelled_tex_load_retains_preparation_and_retries_aux(
@@ -337,6 +509,10 @@ async def test_tex_extraction_failure_is_bounded_and_fatal(
         raise RuntimeError("raw source path and compiler log must not persist")
 
     monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fail_load)
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        expected_generation_id = document.pipeline_generation_id
 
     with pytest.raises(RuntimeError, match="raw source path"):
         await StatementExtractionService(
@@ -347,6 +523,7 @@ async def test_tex_extraction_failure_is_bounded_and_fatal(
             ),
         ).run_statement_extraction(
             document_id=document_id,
+            expected_generation_id=expected_generation_id,
             config=StatementPipelineConfig(),
         )
 
@@ -384,7 +561,11 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
     )
 
     async def fail_optional_load(*args, **kwargs):
-        raise OptionalTexSourceFailure("bounded structural parser failure")
+        raise OptionalTexSourceFailure(
+            "invalid_source",
+            source_status="invalid",
+            diagnostic_codes=("archive_invalid",),
+        )
 
     async def fake_pipeline(**kwargs):
         assert kwargs["tex_result"] is None
@@ -416,6 +597,12 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
     monkeypatch.setattr(
         "app.ingestion.statements.run_statement_pipeline_async", fake_pipeline
     )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        expected_generation_id = document.pipeline_generation_id
+        document.status = DocumentStatus.statements_pending
+        await session.commit()
 
     statement_count = await StatementExtractionService(
         session_factory,
@@ -425,6 +612,7 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
         ),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_generation_id=expected_generation_id,
         config=StatementPipelineConfig(),
     )
 
@@ -437,7 +625,7 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
                     == str(document_id),
                     ObservabilityEvent.event_type.in_(
                         [
-                            "document_pipeline.statement_extraction.tex_extract.failed",
+                            "document_pipeline.statement_extraction.tex_extract.degraded",
                             "document_pipeline.statement_extraction.tex_aux.skipped",
                             "document_pipeline.statement_extraction.tex_reconcile.skipped",
                             "document_pipeline.statement_extraction.tex_reference_projection.skipped",
@@ -449,8 +637,18 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
     assert {
         (event.event_type.rsplit(".", 2)[-2], event.status) for event in events
     } == {
-        ("tex_extract", "failed"),
+        ("tex_extract", "degraded"),
         ("tex_aux", "skipped"),
         ("tex_reconcile", "skipped"),
         ("tex_reference_projection", "skipped"),
+    }
+    [degradation] = [event for event in events if event.status == "degraded"]
+    assert degradation.error_type is None
+    assert degradation.error_message is None
+    assert degradation.payload_json == {
+        "stage": "tex_extract",
+        "tex_degraded_to_ocr_llm_only_count": 1,
+        "tex_optional_failure_reason": "invalid_source",
+        "tex_source_status": "invalid",
+        "tex_source_diagnostic_codes": ["archive_invalid"],
     }

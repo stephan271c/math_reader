@@ -101,6 +101,7 @@ def test_checked_jsonl_parses_complete_positive_and_negative_labels() -> None:
     assert tex_result.statements[0].document_position is not None
     assert tex_result.statements[0].document_position.segment_order == 0
     assert tex_result.statements[0].source_labels == ("thm:a",)
+    assert tex_result.statements[0].type_mapping == "legacy_unknown"
     assert tex_result.statement_display_projections["tex-a"].status == "rendered"
     assert tex_result.proof_candidates[0].proof_id == "tex-proof-0"
     assert tex_result.proof_candidates[0].source_order == 2

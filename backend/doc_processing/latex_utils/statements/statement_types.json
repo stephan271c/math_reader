@@ -55,6 +55,11 @@
       "aliases": [],
       "environment_aliases": []
     },
+    {
+      "canonical": "other",
+      "aliases": [],
+      "environment_aliases": []
+    },
     { "canonical": "convention", "aliases": [], "environment_aliases": [] },
     { "canonical": "question", "aliases": [], "environment_aliases": [] },
     {

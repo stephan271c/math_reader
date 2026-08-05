@@ -267,7 +267,7 @@ class ReplayTexRow:
     @classmethod
     def from_payload(cls, value: object) -> ReplayTexRow:
         payload = _strict_object(value, description="TeX replay row")
-        expected = {
+        legacy_expected = {
             "tex_id",
             "canonical_type",
             "environment_name",
@@ -282,7 +282,17 @@ class ReplayTexRow:
             "display_projection",
             "accepted_ocr_span",
         }
-        if set(payload) != expected:
+        source_type_fields = {
+            "source_environment",
+            "source_title",
+            "display_type",
+            "type_mapping",
+        }
+        payload_fields = frozenset(payload)
+        if payload_fields not in {
+            frozenset(legacy_expected),
+            frozenset(legacy_expected | source_type_fields),
+        }:
             raise ValueError("TeX replay row has an invalid vocabulary")
         raw_tex = _strict_string(payload["raw_tex"], description="raw TeX body")
         raw_environment_span = payload["environment_span"]
@@ -349,6 +359,37 @@ class ReplayTexRow:
             environment_span=environment_span,
             source_labels=_string_tuple(
                 payload["source_labels"], description="TeX source labels"
+            ),
+            source_environment=(
+                _strict_string(
+                    payload["source_environment"],
+                    description="TeX source environment",
+                )
+                if source_type_fields <= payload_fields
+                else None
+            ),
+            source_title=(
+                _optional_string(
+                    payload["source_title"], description="TeX source title"
+                )
+                if source_type_fields <= payload_fields
+                else None
+            ),
+            display_type=(
+                _strict_string(payload["display_type"], description="TeX display type")
+                if source_type_fields <= payload_fields
+                else None
+            ),
+            type_mapping=(
+                cast(
+                    Literal["exact", "alias", "neutral", "legacy_unknown"],
+                    _strict_string(
+                        payload["type_mapping"],
+                        description="TeX source-type mapping",
+                    ),
+                )
+                if source_type_fields <= payload_fields
+                else "legacy_unknown"
             ),
         )
         return cls(

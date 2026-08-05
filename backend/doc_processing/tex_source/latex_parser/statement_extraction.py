@@ -22,6 +22,10 @@ from ..contracts import TexDocumentPosition
 from ..latex_utils.statements.aliases import (
     normalize_latex_structure_aliases_with_map,
 )
+from ..latex_utils.statements.discovery import (
+    StatementTypeDecision,
+    resolve_source_statement_type,
+)
 from ..latex_utils.statements.context import (
     line_number_from_pos,
     line_positions,
@@ -42,7 +46,7 @@ from ..latex_utils.syntax.spans import (
 )
 
 _RAW_ENVIRONMENT_TOKEN_RE = re.compile(
-    r"\\(?P<kind>begin|end)\{(?P<name>[^{}]+?)\}",
+    r"\\(?P<kind>begin|end)(?:\s|%[^\n]*(?:\n|$))*\{(?P<name>[^{}]+?)\}",
     re.IGNORECASE,
 )
 
@@ -84,6 +88,10 @@ class ParsedStatementFact:
     contained_equations: tuple[ContainedEquationFact, ...]
     source_file_path: str
     document_position: TexDocumentPosition | None = None
+    source_environment: str | None = None
+    source_title: str | None = None
+    display_type: str | None = None
+    type_mapping: Literal["exact", "alias", "neutral"] = "exact"
 
 
 @dataclass(slots=True)
@@ -108,21 +116,21 @@ def _raw_equation_projection(
 ]:
     raw_environment_start = raw_boundaries[environment.start]
     raw_environment_end_start = raw_boundaries[environment.body_end]
-    canonical_begin = re.escape(rf"\begin{{{environment.name}}}")
+    raw_begin = _RAW_ENVIRONMENT_TOKEN_RE.match(
+        tex_content,
+        raw_environment_start,
+    )
     raw_end = _RAW_ENVIRONMENT_TOKEN_RE.match(
         tex_content,
         raw_environment_end_start,
     )
     if (
-        re.match(
-            canonical_begin,
-            tex_content[raw_environment_start:],
-            flags=re.IGNORECASE,
-        )
-        is None
+        raw_begin is None
+        or raw_begin.group("kind").casefold() != "begin"
+        or raw_begin.group("name").strip() != environment.name
         or raw_end is None
         or raw_end.group("kind").casefold() != "end"
-        or raw_end.group("name").strip().casefold() != environment.name.casefold()
+        or raw_end.group("name").strip() != environment.name
     ):
         return None, None, ()
 
@@ -251,6 +259,7 @@ def parse_statement_facts(
     source_file_rel: str | None = None,
     statement_env_names: list[str] | None = None,
     statement_env_to_type: dict[str, str] | None = None,
+    statement_type_decisions: dict[str, StatementTypeDecision] | None = None,
     raw_line_starts: tuple[int, ...] | None = None,
     structural_scan: LatexDocumentScan | None = None,
     work_counters: StatementParserWorkCounters | None = None,
@@ -293,7 +302,7 @@ def parse_statement_facts(
             return True
         return all(line.strip().startswith("%") for line in non_empty_lines)
 
-    active_env_lookup = {env_name.lower() for env_name in active_env_names}
+    active_env_lookup = {env_name for env_name in active_env_names}
     scan = structural_scan or scan_latex_document(
         normalized, [*active_env_lookup, "proof", *EQUATION_ENV_NAMES]
     )
@@ -379,7 +388,24 @@ def parse_statement_facts(
         content_abs_start = match.body_start + leading_trim
         content_abs_end = content_abs_start + len(content)
 
-        statement_type = active_env_to_type.get(env_name, env_name)
+        decision = (
+            statement_type_decisions.get(env_name)
+            if statement_type_decisions is not None
+            else None
+        )
+        if decision is None:
+            mapped_type = active_env_to_type.get(env_name)
+            decision = resolve_source_statement_type(env_name)
+            if mapped_type is not None and mapped_type != decision.canonical_type:
+                # Compatibility callers may still provide a reviewed mapping.
+                decision = StatementTypeDecision(
+                    source_environment=env_name,
+                    declared_title=None,
+                    display_type=env_name,
+                    canonical_type=mapped_type,
+                    mapping="alias",
+                )
+        statement_type = decision.canonical_type
 
         raw_environment_start, raw_environment_end = raw_span(match.start, match.end)
         line_num = line_number_from_pos(line_positions_index, raw_environment_start)
@@ -476,6 +502,10 @@ def parse_statement_facts(
                 all_labels=tuple(all_labels),
                 contained_equations=(),
                 source_file_path=str(tex_file),
+                source_environment=decision.source_environment,
+                source_title=decision.declared_title,
+                display_type=decision.display_type,
+                type_mapping=decision.mapping,
             )
         )
 

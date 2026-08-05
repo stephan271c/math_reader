@@ -20,7 +20,9 @@ _TEX_HINTS = (b"\\documentclass", b"\\begin{document}", b"\\input", b"\\section"
 
 
 class _ArchiveRejected(Exception):
-    pass
+    def __init__(self, message: str, *, code: str) -> None:
+        self.code = code
+        super().__init__(message)
 
 
 class _ReadableBytes(Protocol):
@@ -29,17 +31,32 @@ class _ReadableBytes(Protocol):
 
 def _safe_relative_path(raw_name: str, limits: ArchiveLimits) -> Path:
     if not raw_name or "\x00" in raw_name or "\\" in raw_name:
-        raise _ArchiveRejected("archive contains an invalid source path")
+        raise _ArchiveRejected(
+            "archive contains an invalid source path",
+            code="archive_security_rejected",
+        )
     if len(raw_name) > limits.max_path_length:
-        raise _ArchiveRejected("archive source path exceeds the path-length limit")
+        raise _ArchiveRejected(
+            "archive source path exceeds the path-length limit",
+            code="archive_resource_rejected",
+        )
     posix_path = PurePosixPath(raw_name)
     if posix_path.is_absolute() or any(part == ".." for part in posix_path.parts):
-        raise _ArchiveRejected("archive contains an absolute or parent-traversal path")
+        raise _ArchiveRejected(
+            "archive contains an absolute or parent-traversal path",
+            code="archive_security_rejected",
+        )
     clean_parts = tuple(part for part in posix_path.parts if part not in {"", "."})
     if not clean_parts:
-        raise _ArchiveRejected("archive contains an empty source path")
+        raise _ArchiveRejected(
+            "archive contains an empty source path",
+            code="archive_malformed",
+        )
     if len(clean_parts) > limits.max_path_depth:
-        raise _ArchiveRejected("archive source path exceeds the depth limit")
+        raise _ArchiveRejected(
+            "archive source path exceeds the depth limit",
+            code="archive_resource_rejected",
+        )
     return Path(*clean_parts)
 
 
@@ -57,16 +74,25 @@ def _copy_bounded(
             return written
         written += len(chunk)
         if written > max_file_bytes:
-            raise _ArchiveRejected("archive member exceeds the individual-file limit")
+            raise _ArchiveRejected(
+                "archive member exceeds the individual-file limit",
+                code="archive_resource_rejected",
+            )
         if written > remaining_total_bytes:
-            raise _ArchiveRejected("archive exceeds the expanded-byte limit")
+            raise _ArchiveRejected(
+                "archive exceeds the expanded-byte limit",
+                code="archive_resource_rejected",
+            )
         destination.write(chunk)
 
 
 def _check_ratio(expanded: int, compressed: int, limits: ArchiveLimits) -> None:
     denominator = max(compressed, 1)
     if expanded / denominator > limits.max_compression_ratio:
-        raise _ArchiveRejected("archive exceeds the compression-ratio limit")
+        raise _ArchiveRejected(
+            "archive exceeds the compression-ratio limit",
+            code="archive_resource_rejected",
+        )
 
 
 def _materialize_tar(
@@ -81,7 +107,10 @@ def _materialize_tar(
     with tarfile.open(archive_path, mode) as archive:
         members = archive.getmembers()
         if len(members) > limits.max_file_count:
-            raise _ArchiveRejected("archive exceeds the member-count limit")
+            raise _ArchiveRejected(
+                "archive exceeds the member-count limit",
+                code="archive_resource_rejected",
+            )
         declared_expanded = 0
         for member in members:
             relative = _safe_relative_path(member.name, limits)
@@ -89,18 +118,26 @@ def _materialize_tar(
                 continue
             if not member.isreg():
                 raise _ArchiveRejected(
-                    f"archive member is not a regular file: {relative.as_posix()}"
+                    f"archive member is not a regular file: {relative.as_posix()}",
+                    code="archive_security_rejected",
                 )
             file_count += 1
             if file_count > limits.max_file_count:
-                raise _ArchiveRejected("archive exceeds the file-count limit")
+                raise _ArchiveRejected(
+                    "archive exceeds the file-count limit",
+                    code="archive_resource_rejected",
+                )
             if member.size < 0 or member.size > limits.max_file_bytes:
                 raise _ArchiveRejected(
-                    f"archive member exceeds the individual-file limit: {relative.as_posix()}"
+                    f"archive member exceeds the individual-file limit: {relative.as_posix()}",
+                    code="archive_resource_rejected",
                 )
             declared_expanded += member.size
             if declared_expanded > limits.max_expanded_bytes:
-                raise _ArchiveRejected("archive exceeds the expanded-byte limit")
+                raise _ArchiveRejected(
+                    "archive exceeds the expanded-byte limit",
+                    code="archive_resource_rejected",
+                )
 
         _check_ratio(declared_expanded, archive_path.stat().st_size, limits)
         for member in members:
@@ -112,7 +149,8 @@ def _materialize_tar(
             member_stream = archive.extractfile(member)
             if member_stream is None:
                 raise _ArchiveRejected(
-                    f"archive member could not be read: {relative.as_posix()}"
+                    f"archive member could not be read: {relative.as_posix()}",
+                    code="archive_malformed",
                 )
             with member_stream, output.open("xb") as target:
                 written = _copy_bounded(
@@ -123,13 +161,19 @@ def _materialize_tar(
                 )
             if written != member.size:
                 raise _ArchiveRejected(
-                    f"archive member size did not match its header: {relative.as_posix()}"
+                    f"archive member size did not match its header: {relative.as_posix()}",
+                    code="archive_malformed",
                 )
             expanded += written
     return expanded, file_count
 
 
-def _single_file_name(archive_path: Path, content_prefix: bytes) -> str:
+def _single_file_name(
+    archive_path: Path,
+    content_prefix: bytes,
+    *,
+    tex_payload: bool | None = None,
+) -> str:
     name = archive_path.name
     for suffix in (".tar.gz", ".tgz", ".gz"):
         if name.lower().endswith(suffix):
@@ -138,11 +182,28 @@ def _single_file_name(archive_path: Path, content_prefix: bytes) -> str:
     candidate = name.strip(". ")
     if not candidate or len(candidate) > 240:
         candidate = "source"
-    if any(hint in content_prefix for hint in _TEX_HINTS) and not candidate.endswith(
-        ".tex"
-    ):
+    is_tex = (
+        any(hint in content_prefix for hint in _TEX_HINTS)
+        if tex_payload is None
+        else tex_payload
+    )
+    if is_tex and not candidate.endswith(".tex"):
         candidate = f"{candidate}.tex"
     return candidate
+
+
+def _contains_tex_hint(archive_path: Path) -> bool:
+    """Scan one already-size-bounded plain payload for a strong TeX marker."""
+
+    overlap = max(len(hint) for hint in _TEX_HINTS) - 1
+    tail = b""
+    with archive_path.open("rb") as source:
+        while chunk := source.read(_COPY_CHUNK_BYTES):
+            searchable = tail + chunk
+            if any(hint in searchable for hint in _TEX_HINTS):
+                return True
+            tail = searchable[-overlap:]
+    return False
 
 
 def _materialize_gzip_file(
@@ -152,13 +213,16 @@ def _materialize_gzip_file(
 ) -> tuple[int, int, str]:
     with gzip.open(archive_path, "rb") as source:
         prefix = source.read(4096)
-        output_name = _single_file_name(archive_path, prefix)
+        output_name = _single_file_name(archive_path, prefix, tex_payload=False)
         relative = _safe_relative_path(output_name, limits)
         output = destination / relative
         with output.open("xb") as target:
             target.write(prefix)
             if len(prefix) > limits.max_file_bytes:
-                raise _ArchiveRejected("gzip payload exceeds the individual-file limit")
+                raise _ArchiveRejected(
+                    "gzip payload exceeds the individual-file limit",
+                    code="archive_resource_rejected",
+                )
             remainder = _copy_bounded(
                 source,
                 target,
@@ -167,8 +231,12 @@ def _materialize_gzip_file(
             )
     expanded = len(prefix) + remainder
     _check_ratio(expanded, archive_path.stat().st_size, limits)
-    if not any(hint in prefix for hint in _TEX_HINTS):
+    if not _contains_tex_hint(output):
         return expanded, 1, "gzipped_file"
+    tex_output_name = _single_file_name(archive_path, prefix, tex_payload=True)
+    if tex_output_name != output_name:
+        tex_relative = _safe_relative_path(tex_output_name, limits)
+        output.rename(destination / tex_relative)
     return expanded, 1, "gzipped_tex"
 
 
@@ -176,16 +244,28 @@ def _materialize_plain_tex(
     archive_path: Path,
     destination: Path,
     limits: ArchiveLimits,
+    *,
+    tex_payload: bool | None = None,
 ) -> tuple[int, int]:
     with archive_path.open("rb") as source:
         prefix = source.read(4096)
-        output_name = _single_file_name(archive_path, prefix)
+        output_name = _single_file_name(
+            archive_path,
+            prefix,
+            tex_payload=tex_payload,
+        )
         relative = _safe_relative_path(output_name, limits)
         with (destination / relative).open("xb") as target:
             if len(prefix) > limits.max_file_bytes:
-                raise _ArchiveRejected("plain TeX exceeds the individual-file limit")
+                raise _ArchiveRejected(
+                    "plain TeX exceeds the individual-file limit",
+                    code="archive_resource_rejected",
+                )
             if len(prefix) > limits.max_expanded_bytes:
-                raise _ArchiveRejected("archive exceeds the expanded-byte limit")
+                raise _ArchiveRejected(
+                    "archive exceeds the expanded-byte limit",
+                    code="archive_resource_rejected",
+                )
             target.write(prefix)
             remainder = _copy_bounded(
                 source,
@@ -293,13 +373,21 @@ def materialize_source_archive(
                 archive_path, destination, effective_limits, mode="r:"
             )
             source_format = "tar"
-        elif any(hint in header for hint in _TEX_HINTS):
+        elif any(hint in header for hint in _TEX_HINTS) or _contains_tex_hint(
+            archive_path
+        ):
             expanded, count = _materialize_plain_tex(
-                archive_path, destination, effective_limits
+                archive_path,
+                destination,
+                effective_limits,
+                tex_payload=True,
             )
             source_format = "tex"
         else:
-            raise _ArchiveRejected("source payload has an unknown format")
+            raise _ArchiveRejected(
+                "source payload has an unknown format",
+                code="archive_malformed",
+            )
 
         return ArchiveMaterializationResult(
             status="available",
@@ -309,13 +397,7 @@ def materialize_source_archive(
             expanded_bytes=expanded,
             file_count=count,
         )
-    except (
-        OSError,
-        EOFError,
-        gzip.BadGzipFile,
-        tarfile.TarError,
-        _ArchiveRejected,
-    ) as exc:
+    except _ArchiveRejected as exc:
         _clean_failed_destination(destination, created=created)
         return ArchiveMaterializationResult(
             status="invalid",
@@ -324,7 +406,22 @@ def materialize_source_archive(
             compressed_bytes=compressed_bytes,
             diagnostics=(
                 TexSourceDiagnostic(
-                    code="archive_invalid",
+                    code=exc.code,
+                    message=str(exc),
+                    severity="error",
+                ),
+            ),
+        )
+    except (OSError, EOFError, gzip.BadGzipFile, tarfile.TarError) as exc:
+        _clean_failed_destination(destination, created=created)
+        return ArchiveMaterializationResult(
+            status="invalid",
+            source_root=None,
+            format="invalid",
+            compressed_bytes=compressed_bytes,
+            diagnostics=(
+                TexSourceDiagnostic(
+                    code="archive_malformed",
                     message=str(exc),
                     severity="error",
                 ),

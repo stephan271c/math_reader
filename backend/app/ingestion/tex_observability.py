@@ -6,6 +6,7 @@ import re
 
 from app.observability.contracts import JsonValue
 from app.observability.stage_recorder import PipelineStageRecorder
+from app.ingestion.tex_source import OptionalTexSourceFailure
 from doc_processing.tex_source import (
     HISTORICAL_AUX_COMPILATION_PROFILE,
     TRUSTED_ARXIV_LOCAL_PROFILE,
@@ -14,6 +15,7 @@ from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
 )
 from doc_processing.tex_source.contracts import TexExtractionResult
+from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES
 
 
 _SAFE_VERSION_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -29,6 +31,33 @@ def tex_extraction_diagnostic_fields(
     payload: dict[str, JsonValue] = {
         "tex_statement_count": len(result.statements),
         "tex_source_status": result.status,
+        "tex_custom_environment_count": sum(
+            (statement.source_environment or "") not in ALL_ENV_NAMES
+            for statement in result.statements
+        ),
+        "tex_exact_type_decision_count": sum(
+            statement.type_mapping == "exact" for statement in result.statements
+        ),
+        "tex_alias_type_decision_count": sum(
+            statement.type_mapping == "alias" for statement in result.statements
+        ),
+        "tex_neutral_type_decision_count": sum(
+            statement.type_mapping == "neutral" for statement in result.statements
+        ),
+        "tex_unresolved_dependency_count": sum(
+            diagnostic.code
+            in {
+                "dependency_dynamic_path",
+                "dependency_missing",
+                "dependency_unsafe_path",
+                "source_symlink_ignored",
+            }
+            for diagnostic in result.diagnostics
+        ),
+        "tex_unsupported_syntax_count": sum(
+            diagnostic.code == "unsupported_statement_declaration_syntax"
+            for diagnostic in result.diagnostics
+        ),
     }
     if include_details:
         payload["tex_extractor_version"] = f"schema-{result.schema_version}"
@@ -216,6 +245,27 @@ async def record_tex_pipeline_failure(
 ) -> None:
     if stage not in {"tex_extract", "tex_reconcile", "tex_reference_projection"}:
         raise ValueError("unsupported TeX pipeline failure stage")
+    if isinstance(exc, OptionalTexSourceFailure):
+        if stage != "tex_extract":
+            raise ValueError(
+                "optional TeX source degradation belongs to extraction only"
+            )
+        fields: dict[str, JsonValue] = {
+            "tex_degraded_to_ocr_llm_only_count": 1,
+            "tex_optional_failure_reason": exc.reason,
+        }
+        if exc.source_status is not None:
+            fields["tex_source_status"] = exc.source_status
+        if exc.diagnostic_codes:
+            fields["tex_source_diagnostic_codes"] = list(exc.diagnostic_codes)
+        await recorder.record(
+            stage=stage,
+            status="degraded",
+            message="TeX extraction degraded to OCR/LLM-only processing.",
+            level="warning",
+            fields=fields,
+        )
+        return
     await recorder.record(
         stage=stage,
         status="failed",

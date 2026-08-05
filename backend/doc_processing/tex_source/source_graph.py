@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 from pathlib import Path, PurePosixPath
 import re
+from typing import Literal
 
 from doc_processing.latex_utils.syntax.text import mask_latex_comments
 
@@ -16,15 +17,33 @@ from .contracts import (
     TexDocumentPosition,
     TexSourceDiagnostic,
 )
+from .latex_utils.syntax.groups import balanced_group_span, skip_whitespace
+from .latex_utils.syntax.comments import CommentIndex
+from .latex_utils.syntax.definitions import collect_latex_definition_spans
+from .latex_utils.syntax.math_spans import collect_latex_protected_spans
+from .latex_utils.syntax.spans import is_position_in_spans, merge_spans
 from .source_file_policy import is_generated_tex_source
 
 
 _DOCUMENTCLASS_RE = re.compile(r"\\documentclass(?:\[[^\]]*\])?\s*\{", re.I)
-_INCLUDE_RE = re.compile(
-    r"\\(?P<command>input|include|subfile)(?![A-Za-z@])\*?\s*"
-    r"(?:\{\s*(?P<braced>[^{}]+?)\s*\}|(?P<bare>[^\s%{}]+))",
-    re.I,
-)
+_DEPENDENCY_COMMAND_RE = re.compile(r"\\(?P<command>[A-Za-z@]+)")
+_LITERAL_DEPENDENCY_COMMANDS = {
+    "include",
+    "input",
+    "requirepackage",
+    "subfile",
+    "import",
+    "subimport",
+    "usepackage",
+}
+_UNSUPPORTED_DEPENDENCY_COMMANDS = {
+    "externaldocument",
+    "iffileexists",
+    "includeonly",
+    "inputiffileexists",
+}
+_ROOT_SOURCE_SUFFIXES = frozenset({".tex", ".ltx"})
+_STRUCTURAL_SOURCE_SUFFIXES = frozenset({".tex", ".ltx", ".sty"})
 _CONVENTIONAL_ROOTS = {
     "main.tex": 35,
     "paper.tex": 32,
@@ -58,6 +77,15 @@ class _SourceTreeAnalysis:
 class _SourceOccurrenceSegments:
     starts: tuple[int, ...]
     segments: tuple[SourceSegment, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _DependencyOccurrence:
+    command: str
+    start: int
+    end: int
+    raw_paths: tuple[str, ...]
+    kind: Literal["source", "package"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,79 +195,121 @@ def _mask_source_graph_comments(text: str) -> str:
     return "".join(chars)
 
 
-def _read_tex_files(
+def _admit_source_file(
     source_root: Path,
-) -> tuple[dict[str, _SourceSnapshot], list[TexSourceDiagnostic]]:
+    relative: str,
+    *,
+    files: dict[str, _SourceSnapshot],
+    diagnostics: list[TexSourceDiagnostic],
+    diagnosed_paths: set[tuple[str, str]],
+) -> _SourceSnapshot | None:
+    """Read one named archive-local source without widening source discovery."""
+
+    existing = files.get(relative)
+    if existing is not None:
+        return existing
+    candidate = source_root / relative
+    resolved_root = source_root.resolve()
+
+    def diagnose(
+        code: str,
+        message: str,
+        *,
+        severity: Literal["warning", "error"] = "warning",
+    ) -> None:
+        identity = (code, relative)
+        if identity in diagnosed_paths:
+            return
+        diagnosed_paths.add(identity)
+        diagnostics.append(
+            TexSourceDiagnostic(
+                code=code,
+                message=message,
+                severity=severity,
+                source_file=relative,
+            )
+        )
+
+    if is_generated_tex_source(relative):
+        diagnose(
+            "generated_source_ignored",
+            "editor/backup-generated TeX source was ignored",
+        )
+        return None
+    try:
+        if candidate.is_symlink():
+            diagnose(
+                "source_symlink_ignored",
+                "symbolic-link TeX source was ignored",
+            )
+            return None
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(resolved_root) or not candidate.is_file():
+            diagnose(
+                "source_path_outside_root",
+                "TeX source path resolved outside the source root",
+                severity="error",
+            )
+            return None
+        if candidate.stat().st_size > _MAX_SOURCE_FILE_BYTES:
+            diagnose(
+                "source_file_too_large",
+                "TeX source exceeded the parser file-size limit",
+                severity="error",
+            )
+            return None
+        text = candidate.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        diagnose(
+            "source_file_unreadable",
+            f"TeX source could not be read: {exc.__class__.__name__}",
+            severity="error",
+        )
+        return None
+
+    snapshot = _SourceSnapshot(
+        relative_path=relative,
+        resolved_path=resolved,
+        text=text,
+        graph_comment_mask=_mask_source_graph_comments(text),
+        # Bibliography discovery historically uses splitlines semantics,
+        # which differ from graph selection for uncommon bare-CR input.
+        bibliography_comment_mask=mask_latex_comments(text),
+        lines=tuple(text.split("\n")),
+        line_starts=_line_starts(text),
+    )
+    files[relative] = snapshot
+    return snapshot
+
+
+def _read_source_files(
+    source_root: Path,
+) -> tuple[
+    dict[str, _SourceSnapshot],
+    list[TexSourceDiagnostic],
+    set[tuple[str, str]],
+]:
     diagnostics: list[TexSourceDiagnostic] = []
     files: dict[str, _SourceSnapshot] = {}
-    resolved_root = source_root.resolve()
-    for candidate in sorted(
-        source_root.rglob("*.tex"), key=lambda path: path.as_posix()
-    ):
+    diagnosed_paths: set[tuple[str, str]] = set()
+    candidates = sorted(
+        (
+            path
+            for path in source_root.rglob("*")
+            if path.suffix.casefold() in _STRUCTURAL_SOURCE_SUFFIXES
+        ),
+        key=lambda path: path.as_posix(),
+    )
+    for candidate in candidates:
         relative = candidate.relative_to(source_root).as_posix()
-        if is_generated_tex_source(relative):
-            diagnostics.append(
-                TexSourceDiagnostic(
-                    code="generated_source_ignored",
-                    message="editor/backup-generated TeX source was ignored",
-                    source_file=relative,
-                )
-            )
-            continue
-        try:
-            if candidate.is_symlink():
-                diagnostics.append(
-                    TexSourceDiagnostic(
-                        code="source_symlink_ignored",
-                        message="symbolic-link TeX source was ignored",
-                        source_file=relative,
-                    )
-                )
-                continue
-            resolved = candidate.resolve()
-            if not resolved.is_relative_to(resolved_root) or not candidate.is_file():
-                diagnostics.append(
-                    TexSourceDiagnostic(
-                        code="source_path_outside_root",
-                        message="TeX source path resolved outside the source root",
-                        severity="error",
-                        source_file=relative,
-                    )
-                )
-                continue
-            if candidate.stat().st_size > _MAX_SOURCE_FILE_BYTES:
-                diagnostics.append(
-                    TexSourceDiagnostic(
-                        code="source_file_too_large",
-                        message="TeX source exceeded the parser file-size limit",
-                        severity="error",
-                        source_file=relative,
-                    )
-                )
-                continue
-            text = candidate.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            diagnostics.append(
-                TexSourceDiagnostic(
-                    code="source_file_unreadable",
-                    message=f"TeX source could not be read: {exc.__class__.__name__}",
-                    severity="error",
-                    source_file=relative,
-                )
-            )
-            continue
-        files[relative] = _SourceSnapshot(
-            relative_path=relative,
-            resolved_path=resolved,
-            text=text,
-            graph_comment_mask=_mask_source_graph_comments(text),
-            # Bibliography discovery historically uses splitlines semantics,
-            # which differ from graph selection for uncommon bare-CR input.
-            bibliography_comment_mask=mask_latex_comments(text),
-            lines=tuple(text.split("\n")),
-            line_starts=_line_starts(text),
+        _admit_source_file(
+            source_root,
+            relative,
+            files=files,
+            diagnostics=diagnostics,
+            diagnosed_paths=diagnosed_paths,
         )
-    return files, diagnostics
+    return files, diagnostics, diagnosed_paths
 
 
 def _readme_hints(
@@ -290,18 +360,200 @@ def _root_score(source: _SourceSnapshot, *, readme_hint: bool) -> tuple[int, int
     return score, -depth, source.relative_path
 
 
-def _resolve_include(
+def _group_argument(
+    text: str, pos: int, opener: str, closer: str
+) -> tuple[int, str] | None:
+    start = skip_whitespace(text, pos)
+    span = balanced_group_span(text, start, opener, closer)
+    if span is None:
+        return None
+    _, end = span
+    return end, text[start + 1 : end - 1]
+
+
+def _dependency_occurrences(
+    source: _SourceSnapshot,
+    diagnostics: list[TexSourceDiagnostic],
+) -> list[_DependencyOccurrence]:
+    """Read the bounded literal dependency subset from a comment-masked file."""
+
+    text = source.graph_comment_mask
+    occurrences: list[_DependencyOccurrence] = []
+    comment_index = CommentIndex.from_text(source.text)
+    ignored_spans = merge_spans(
+        collect_latex_definition_spans(
+            source.text,
+            is_commented=comment_index.contains,
+        )
+        + collect_latex_protected_spans(
+            source.text,
+            is_commented=comment_index.contains,
+        )
+    )
+    skip_until = 0
+    for match in _DEPENDENCY_COMMAND_RE.finditer(text):
+        if match.start() < skip_until or is_position_in_spans(
+            ignored_spans, match.start()
+        ):
+            continue
+        command = match.group("command").casefold()
+        if command in _UNSUPPORTED_DEPENDENCY_COMMANDS:
+            diagnostics.append(
+                TexSourceDiagnostic(
+                    code="dependency_command_unsupported",
+                    message=f"dependency command {command} is outside the literal source subset",
+                    source_file=source.relative_path,
+                )
+            )
+            pos = match.end()
+            for _ in range(4):
+                optional = _group_argument(text, pos, "[", "]")
+                if optional is not None:
+                    pos = optional[0]
+                    continue
+                required = _group_argument(text, pos, "{", "}")
+                if required is None:
+                    break
+                pos = required[0]
+            skip_until = max(skip_until, pos)
+            continue
+        if command not in _LITERAL_DEPENDENCY_COMMANDS:
+            continue
+
+        pos = skip_whitespace(text, match.end())
+        if pos < len(text) and text[pos] == "*":
+            pos = skip_whitespace(text, pos + 1)
+
+        if command in {"usepackage", "requirepackage"}:
+            optional = _group_argument(text, pos, "[", "]")
+            if optional is not None:
+                pos = optional[0]
+            packages = _group_argument(text, pos, "{", "}")
+            if packages is None:
+                diagnostics.append(
+                    TexSourceDiagnostic(
+                        code="dependency_syntax_unsupported",
+                        message=f"dependency command {command} has no literal package group",
+                        source_file=source.relative_path,
+                    )
+                )
+                continue
+            end, package_text = packages
+            paths = tuple(
+                item.strip() for item in package_text.split(",") if item.strip()
+            )
+            if not paths:
+                diagnostics.append(
+                    TexSourceDiagnostic(
+                        code="dependency_syntax_unsupported",
+                        message=f"dependency command {command} has an empty package group",
+                        source_file=source.relative_path,
+                    )
+                )
+                continue
+            occurrences.append(
+                _DependencyOccurrence(command, match.start(), end, paths, "package")
+            )
+            continue
+
+        if command in {"import", "subimport"}:
+            directory = _group_argument(text, pos, "{", "}")
+            if directory is None:
+                diagnostics.append(
+                    TexSourceDiagnostic(
+                        code="dependency_syntax_unsupported",
+                        message=f"dependency command {command} has no literal directory group",
+                        source_file=source.relative_path,
+                    )
+                )
+                continue
+            pos, directory_text = directory
+            dependency = _group_argument(text, pos, "{", "}")
+            if dependency is None:
+                diagnostics.append(
+                    TexSourceDiagnostic(
+                        code="dependency_syntax_unsupported",
+                        message=f"dependency command {command} has no literal file group",
+                        source_file=source.relative_path,
+                    )
+                )
+                continue
+            end, dependency_text = dependency
+            raw_path = str(
+                PurePosixPath(directory_text.strip()) / dependency_text.strip()
+            )
+            occurrences.append(
+                _DependencyOccurrence(
+                    command,
+                    match.start(),
+                    end,
+                    (raw_path,),
+                    "source",
+                )
+            )
+            continue
+
+        dependency = _group_argument(text, pos, "{", "}")
+        if dependency is not None:
+            end, raw_path = dependency
+        else:
+            bare_start = skip_whitespace(text, pos)
+            end = bare_start
+            while (
+                end < len(text) and not text[end].isspace() and text[end] not in "%{}"
+            ):
+                end += 1
+            raw_path = text[bare_start:end]
+        if not raw_path.strip():
+            diagnostics.append(
+                TexSourceDiagnostic(
+                    code="dependency_syntax_unsupported",
+                    message=f"dependency command {command} has no literal path",
+                    source_file=source.relative_path,
+                )
+            )
+            continue
+        occurrences.append(
+            _DependencyOccurrence(
+                command,
+                match.start(),
+                end,
+                (raw_path,),
+                "source",
+            )
+        )
+    return occurrences
+
+
+def _literal_path(
+    raw_path: str,
+) -> tuple[PurePosixPath | None, Literal["literal", "dynamic", "unsafe"]]:
+    token = raw_path.strip().strip("\"'")
+    if not token or any(character in token for character in "\\#$~{}"):
+        return None, "dynamic"
+    posix = PurePosixPath(token)
+    if (
+        posix.is_absolute()
+        or not posix.parts
+        or any(part in {"", ".", ".."} for part in posix.parts)
+    ):
+        return None, "unsafe"
+    return posix, "literal"
+
+
+def _resolve_dependency(
     *,
+    source_root: Path,
     current_file: str,
     raw_path: str,
+    kind: Literal["source", "package"],
     available: dict[str, _SourceSnapshot],
-) -> str | None:
-    token = raw_path.strip().strip("\"'")
-    if not token or "\\" in token:
-        return None
-    posix = PurePosixPath(token)
-    if posix.is_absolute() or any(part == ".." for part in posix.parts):
-        return None
+    diagnostics: list[TexSourceDiagnostic],
+    diagnosed_paths: set[tuple[str, str]],
+) -> tuple[str | None, Literal["literal", "dynamic", "unsafe", "missing"]]:
+    posix, status = _literal_path(raw_path)
+    if posix is None:
+        return None, status
     parent = PurePosixPath(current_file).parent
     candidates = [parent / posix]
     if parent != PurePosixPath("."):
@@ -309,18 +561,39 @@ def _resolve_include(
     for candidate in candidates:
         variants = [candidate]
         if not candidate.suffix:
-            variants.insert(0, candidate.with_suffix(".tex"))
+            variants = (
+                [candidate.with_suffix(".sty"), candidate]
+                if kind == "package"
+                else [
+                    candidate.with_suffix(".tex"),
+                    candidate.with_suffix(".ltx"),
+                    candidate,
+                ]
+            )
         for variant in variants:
             normalized = variant.as_posix().removeprefix("./")
-            if normalized in available:
-                return normalized
-    return None
+            snapshot = available.get(normalized)
+            if snapshot is None and not variant.suffix:
+                named_candidate = source_root / normalized
+                if named_candidate.exists() or named_candidate.is_symlink():
+                    snapshot = _admit_source_file(
+                        source_root,
+                        normalized,
+                        files=available,
+                        diagnostics=diagnostics,
+                        diagnosed_paths=diagnosed_paths,
+                    )
+            if snapshot is not None:
+                return normalized, "literal"
+    return None, "missing"
 
 
 def _traverse(
     selected_root: str,
+    source_root: Path,
     files: dict[str, _SourceSnapshot],
     diagnostics: list[TexSourceDiagnostic],
+    diagnosed_paths: set[tuple[str, str]],
 ) -> tuple[list[str], list[SourceSegment]]:
     ordered: list[str] = []
     visited: set[str] = set()
@@ -346,34 +619,55 @@ def _traverse(
         active.append(relative)
         source = files[relative]
         cursor = 0
-        for match in _INCLUDE_RE.finditer(source.graph_comment_mask):
-            raw_path = match.group("braced") or match.group("bare") or ""
-            resolved = _resolve_include(
-                current_file=relative,
-                raw_path=raw_path,
-                available=files,
-            )
-            if resolved is None:
-                diagnostics.append(
-                    TexSourceDiagnostic(
-                        code="include_missing_or_unsafe",
-                        message=f"included TeX source was missing or unsafe: {raw_path.strip()}",
-                        source_file=relative,
-                    )
+        for dependency in _dependency_occurrences(source, diagnostics):
+            resolved_paths: list[str] = []
+            for raw_path in dependency.raw_paths:
+                resolved, status = _resolve_dependency(
+                    source_root=source_root,
+                    current_file=relative,
+                    raw_path=raw_path,
+                    kind=dependency.kind,
+                    available=files,
+                    diagnostics=diagnostics,
+                    diagnosed_paths=diagnosed_paths,
                 )
+                if resolved is None:
+                    diagnostics.append(
+                        TexSourceDiagnostic(
+                            code=(
+                                "dependency_dynamic_path"
+                                if status == "dynamic"
+                                else "dependency_unsafe_path"
+                                if status == "unsafe"
+                                else "dependency_missing"
+                            ),
+                            message=(
+                                f"dependency command {dependency.command} used a dynamic path"
+                                if status == "dynamic"
+                                else f"dependency command {dependency.command} used an unsafe path"
+                                if status == "unsafe"
+                                else f"dependency command {dependency.command} did not resolve inside the archive"
+                            ),
+                            source_file=relative,
+                        )
+                    )
+                    continue
+                resolved_paths.append(resolved)
+            if not resolved_paths:
                 continue
-            if cursor < match.start():
+            if cursor < dependency.start:
                 segments.append(
                     SourceSegment(
                         source_file=relative,
                         char_start=cursor,
-                        char_end=match.start(),
+                        char_end=dependency.start,
                         document_order=len(segments),
                         source_occurrence=occurrence,
                     )
                 )
-            cursor = match.end()
-            visit(resolved)
+            cursor = dependency.end
+            for resolved in resolved_paths:
+                visit(resolved)
         if cursor < len(source.text):
             segments.append(
                 SourceSegment(
@@ -411,13 +705,18 @@ def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
     unrelated files to contaminate a document with an identifiable root.
     """
 
-    files, diagnostics = _read_tex_files(source_root)
-    if not files:
+    files, diagnostics, diagnosed_paths = _read_source_files(source_root)
+    root_files = {
+        relative: source
+        for relative, source in files.items()
+        if PurePosixPath(relative).suffix.casefold() in _ROOT_SOURCE_SUFFIXES
+    }
+    if not root_files:
         return None
-    hints = _readme_hints(source_root, set(files), files)
+    hints = _readme_hints(source_root, set(root_files), files)
     scored = [
         (source, _root_score(source, readme_hint=source.relative_path in hints))
-        for source in files.values()
+        for source in root_files.values()
     ]
     ranked = [
         source
@@ -433,7 +732,13 @@ def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
         or Path(selected).name.casefold() in _CONVENTIONAL_ROOTS
         or selected in hints
     )
-    ordered, segments = _traverse(selected, files, diagnostics)
+    ordered, segments = _traverse(
+        selected,
+        source_root,
+        files,
+        diagnostics,
+        diagnosed_paths,
+    )
     if not has_identifiable_root:
         diagnostics.append(
             TexSourceDiagnostic(
@@ -443,7 +748,7 @@ def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
             )
         )
         ordered_set = set(ordered)
-        remaining = [path for path in sorted(files) if path not in ordered_set]
+        remaining = [path for path in sorted(root_files) if path not in ordered_set]
         for path in remaining:
             ordered.append(path)
             segments.append(

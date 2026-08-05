@@ -9,6 +9,7 @@ from doc_processing.tex_source.latex_utils.statements.aliases import (
     normalize_latex_structure_aliases,
 )
 from doc_processing.tex_source.latex_utils.statements.discovery import (
+    discover_statement_environment_types,
     discover_statement_environments,
 )
 from doc_processing.tex_source.latex_utils.statements.shorthand import (
@@ -320,3 +321,129 @@ def test_custom_statement_environment_is_parsed(tex: str, expected_type: str) ->
     assert len(statements) == 1
     assert statements[0].canonical_type == expected_type
     assert statements[0].latex_label == "t:1"
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "\\newtheorem % declaration\n {construction} % title\n {Construction}",
+        "\\declaretheorem % options\n [name={Construction}] % env\n {construction}",
+        "\\spnewtheorem % env\n {construction} % title\n {Construction}{x}{y}",
+        "\\newmdtheoremenv % options\n [style=x] {construction} % title\n {Construction}",
+    ],
+)
+def test_statement_declarations_accept_legal_space_and_comments(
+    declaration: str,
+) -> None:
+    tex = (
+        declaration + "\\begin % gap\n {construction}Body.\\end % gap\n {construction}"
+    )
+    discovery = discover_statement_environment_types({"paper.tex": tex})
+    statements = parse_statement_facts(
+        tex,
+        Path("paper.tex"),
+        statement_env_names=list(discovery.environment_names),
+        statement_env_to_type={
+            key: value.canonical_type for key, value in discovery.decisions.items()
+        },
+        statement_type_decisions=discovery.decisions,
+    )
+
+    assert len(statements) == 1
+    statement = statements[0]
+    assert statement.canonical_type == "construction"
+    assert statement.source_environment == "construction"
+    assert statement.source_title == "Construction"
+    assert statement.display_type == "Construction"
+    assert statement.type_mapping == "exact"
+    assert tex[statement.statement_span[0] : statement.statement_span[1]] == "Body."
+
+
+def test_unknown_source_statement_type_maps_to_neutral_other() -> None:
+    tex = r"\newtheorem{gadget}{Gadget}\begin{gadget}Body.\end{gadget}"
+    discovery = discover_statement_environment_types({"paper.tex": tex})
+    statements = parse_statement_facts(
+        tex,
+        Path("paper.tex"),
+        statement_env_names=list(discovery.environment_names),
+        statement_env_to_type={
+            key: value.canonical_type for key, value in discovery.decisions.items()
+        },
+        statement_type_decisions=discovery.decisions,
+    )
+
+    assert len(statements) == 1
+    statement = statements[0]
+    assert statement.canonical_type == "other"
+    assert statement.source_environment == "gadget"
+    assert statement.source_title == "Gadget"
+    assert statement.display_type == "Gadget"
+    assert statement.type_mapping == "neutral"
+
+
+@pytest.mark.parametrize(
+    "inactive_declaration",
+    [
+        r"\newcommand{\setup}{\newtheorem{gadget}{Gadget}}",
+        r"\begin{verbatim}\newtheorem{gadget}{Gadget}\end{verbatim}",
+    ],
+)
+def test_inactive_or_protected_declaration_does_not_register_environment(
+    inactive_declaration: str,
+) -> None:
+    tex = inactive_declaration + r"\begin{gadget}Not active.\end{gadget}"
+    discovery = discover_statement_environment_types({"paper.tex": tex})
+
+    assert "gadget" not in discovery.decisions
+    assert (
+        parse_statement_facts(
+            tex,
+            Path("paper.tex"),
+            statement_env_names=list(discovery.environment_names),
+            statement_env_to_type={
+                key: value.canonical_type for key, value in discovery.decisions.items()
+            },
+            statement_type_decisions=discovery.decisions,
+        )
+        == []
+    )
+
+
+def test_custom_environment_identity_is_case_sensitive() -> None:
+    tex = (
+        r"\newtheorem{Foo}{Lemma}\newtheorem{foo}{Theorem}"
+        r"\begin{Foo}Upper.\end{Foo}\begin{foo}Lower.\end{foo}"
+    )
+    discovery = discover_statement_environment_types({"paper.tex": tex})
+    statements = parse_statement_facts(
+        tex,
+        Path("paper.tex"),
+        statement_env_names=list(discovery.environment_names),
+        statement_env_to_type={
+            key: value.canonical_type for key, value in discovery.decisions.items()
+        },
+        statement_type_decisions=discovery.decisions,
+    )
+
+    assert [(row.environment_name, row.canonical_type) for row in statements] == [
+        ("Foo", "lemma"),
+        ("foo", "theorem"),
+    ]
+
+
+def test_mismatched_environment_case_does_not_form_a_statement() -> None:
+    tex = r"\newtheorem{Foo}{Theorem}\begin{Foo}Body.\end{foo}"
+    discovery = discover_statement_environment_types({"paper.tex": tex})
+
+    assert (
+        parse_statement_facts(
+            tex,
+            Path("paper.tex"),
+            statement_env_names=list(discovery.environment_names),
+            statement_env_to_type={
+                key: value.canonical_type for key, value in discovery.decisions.items()
+            },
+            statement_type_decisions=discovery.decisions,
+        )
+        == []
+    )

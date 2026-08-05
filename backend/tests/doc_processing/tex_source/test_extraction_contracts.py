@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,28 @@ def test_extraction_result_rejects_unsupported_schema(schema_version: object) ->
 def test_extraction_result_rejects_unknown_status(status: object) -> None:
     with pytest.raises(ValueError, match="unknown TeX extraction status"):
         _tex_result(status=status)
+
+
+def test_statement_source_type_provenance_rejects_contradictory_claims(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "paper.tex").write_text(
+        r"\newtheorem{gadget}{Gadget}\begin{gadget}Body.\end{gadget}",
+        encoding="utf-8",
+    )
+    statement = extract_tex_directory(tmp_path).statements[0]
+
+    with pytest.raises(ValueError, match="provenance"):
+        replace(statement, canonical_type="theorem", type_mapping="exact")
+    with pytest.raises(ValueError, match="provenance"):
+        replace(
+            statement,
+            canonical_type="other",
+            source_environment="theorem",
+            source_title=None,
+            display_type="theorem",
+            type_mapping="neutral",
+        )
 
 
 @pytest.mark.parametrize("status", ["available", "partial"])

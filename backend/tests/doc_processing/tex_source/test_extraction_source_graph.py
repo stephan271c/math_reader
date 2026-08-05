@@ -92,6 +92,187 @@ def test_source_graph_only_expands_exact_include_control_words(
     )
 
 
+def test_source_graph_traverses_reachable_style_and_ltx_dependencies(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\usepackage% package comment\n {local}\n"
+        "\\input {declarations.ltx}\n"
+        "\\begin{styledresult}Styled.\\end{styledresult}\n"
+        "\\begin{ltxresult}Ltx.\\end{ltxresult}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "local.sty").write_text(
+        "\\newtheorem{styledresult}{Styled Result}\n", encoding="utf-8"
+    )
+    (tmp_path / "declarations.ltx").write_text(
+        "\\newtheorem{ltxresult}{Ltx Result}\n", encoding="utf-8"
+    )
+    (tmp_path / "unrelated.sty").write_text(
+        "\\newtheorem{unrelated}{Unrelated}\n", encoding="utf-8"
+    )
+
+    graph = select_source_graph(tmp_path)
+    result = extract_tex_directory(tmp_path)
+
+    assert graph is not None
+    assert graph.reachable_files == (
+        "main.tex",
+        "local.sty",
+        "declarations.ltx",
+    )
+    assert "unrelated.sty" not in graph.reachable_files
+    assert [statement.raw_tex for statement in result.statements] == ["Styled.", "Ltx."]
+    assert [statement.canonical_type for statement in result.statements] == [
+        "other",
+        "other",
+    ]
+    assert [statement.display_type for statement in result.statements] == [
+        "Styled Result",
+        "Ltx Result",
+    ]
+    assert [statement.type_mapping for statement in result.statements] == [
+        "neutral",
+        "neutral",
+    ]
+
+
+def test_source_type_contract_preserves_exact_construction_and_neutral_custom(
+    tmp_path: Path,
+) -> None:
+    source = (
+        "\\newtheorem % gap\n {construction} {Construction}\n"
+        "\\newtheorem{gadget}{Gadget}\n"
+        "\\begin % gap\n {construction}Built.\\end {construction}\n"
+        "\\begin{gadget}Custom.\\end{gadget}\n"
+    )
+    (tmp_path / "paper.tex").write_text(source, encoding="utf-8")
+
+    result = extract_tex_directory(tmp_path)
+
+    construction, custom = result.statements
+    assert construction.canonical_type == "construction"
+    assert construction.source_environment == "construction"
+    assert construction.source_title == "Construction"
+    assert construction.display_type == "Construction"
+    assert construction.type_mapping == "exact"
+    assert source[construction.span.char_start : construction.span.char_end] == "Built."
+    assert custom.canonical_type == "other"
+    assert custom.source_environment == "gadget"
+    assert custom.source_title == "Gadget"
+    assert custom.display_type == "Gadget"
+    assert custom.type_mapping == "neutral"
+
+
+def test_source_graph_supports_import_subimport_and_local_requirepackage(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\RequirePackage{shared}\n"
+        "\\import{chapters/}{first}\n"
+        "\\subimport{chapters/}{second.ltx}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "shared.sty").write_text("shared", encoding="utf-8")
+    (tmp_path / "chapters").mkdir()
+    (tmp_path / "chapters" / "first.tex").write_text("first", encoding="utf-8")
+    (tmp_path / "chapters" / "second.ltx").write_text("second", encoding="utf-8")
+
+    graph = select_source_graph(tmp_path)
+
+    assert graph is not None
+    assert graph.reachable_files == (
+        "main.tex",
+        "shared.sty",
+        "chapters/first.tex",
+        "chapters/second.ltx",
+    )
+
+
+def test_source_graph_only_admits_a_named_extensionless_dependency(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\\input{literal-fragment}", encoding="utf-8"
+    )
+    (tmp_path / "literal-fragment").write_text(
+        "\\begin{theorem}Named.\\end{theorem}", encoding="utf-8"
+    )
+    (tmp_path / "unrelated-fragment").write_text(
+        "\\begin{theorem}Unrelated.\\end{theorem}", encoding="utf-8"
+    )
+
+    graph = select_source_graph(tmp_path)
+    result = extract_tex_directory(tmp_path)
+
+    assert graph is not None
+    assert graph.reachable_files == ("main.tex", "literal-fragment")
+    assert [statement.raw_tex for statement in result.statements] == ["Named."]
+
+
+def test_source_graph_bounds_unsafe_dynamic_missing_and_symlink_dependencies(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\input{\\computed}\n"
+        "\\input{../outside}\n"
+        "\\input{/absolute}\n"
+        "\\input{missing}\n"
+        "\\input{cycle}\n"
+        "\\input{linked-fragment}\n"
+        "\\InputIfFileExists{conditional.tex}{}{}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "cycle.tex").write_text("\\input{main}", encoding="utf-8")
+    (tmp_path / "linked-fragment").symlink_to(tmp_path / "main.tex")
+
+    graph = select_source_graph(tmp_path)
+
+    assert graph is not None
+    assert graph.reachable_files == ("main.tex", "cycle.tex")
+    diagnostic_codes = {diagnostic.code for diagnostic in graph.diagnostics}
+    assert diagnostic_codes >= {
+        "dependency_dynamic_path",
+        "dependency_unsafe_path",
+        "dependency_missing",
+        "dependency_command_unsupported",
+        "include_cycle",
+        "source_symlink_ignored",
+    }
+    assert all("computed" not in diagnostic.message for diagnostic in graph.diagnostics)
+
+
+def test_source_graph_ignores_dependencies_inside_inactive_or_protected_syntax(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\newcommand{\\setup}{\\input{macro-hidden}}\n"
+        "\\begin{verbatim}\\input{verbatim-hidden}\\end{verbatim}\n"
+        "\\IfFileExists{probe}{\\input{conditional-hidden}}{}\n"
+        "\\input{visible}\n",
+        encoding="utf-8",
+    )
+    for name in (
+        "macro-hidden.tex",
+        "verbatim-hidden.tex",
+        "conditional-hidden.tex",
+        "visible.tex",
+    ):
+        (tmp_path / name).write_text(name, encoding="utf-8")
+
+    graph = select_source_graph(tmp_path)
+
+    assert graph is not None
+    assert graph.reachable_files == ("main.tex", "visible.tex")
+    assert {diagnostic.code for diagnostic in graph.diagnostics} >= {
+        "dependency_command_unsupported"
+    }
+
+
 def test_source_graph_retains_lf_only_comment_semantics(tmp_path: Path) -> None:
     (tmp_path / "main.tex").write_text(
         "% hidden through vertical tab\v\\input{hidden}\nvisible",

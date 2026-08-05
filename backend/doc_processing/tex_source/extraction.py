@@ -62,7 +62,7 @@ from .latex_utils.statements.aliases import (
     NormalizedLatexSource,
     normalize_latex_structure_aliases_with_map,
 )
-from .latex_utils.statements.discovery import discover_statement_environments
+from .latex_utils.statements.discovery import discover_statement_environment_types
 from .latex_utils.syntax.environments import LatexDocumentScan, scan_latex_document
 from .latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 from .reference_linking.mention_resolver import (
@@ -266,6 +266,10 @@ def _canonical_statements(
                         if (label := normalize_source_label_key(raw_label)) is not None
                     )
                 ),
+                source_environment=fact.source_environment,
+                source_title=fact.source_title,
+                display_type=fact.display_type,
+                type_mapping=fact.type_mapping,
             )
         )
     return tuple(statements)
@@ -992,9 +996,12 @@ def prepare_tex_directory(
         for relative in graph.reachable_files
     }
 
-    statement_env_names, statement_env_to_type = discover_statement_environments(
-        source_texts
-    )
+    statement_type_discovery = discover_statement_environment_types(source_texts)
+    statement_env_names = list(statement_type_discovery.environment_names)
+    statement_env_to_type = {
+        name: decision.canonical_type
+        for name, decision in statement_type_discovery.decisions.items()
+    }
     normalized_sources: dict[str, NormalizedLatexSource] = {}
     normalized_texts: dict[str, str] = {}
     for relative in graph.reachable_files:
@@ -1032,6 +1039,7 @@ def prepare_tex_directory(
                 source_file_rel=relative,
                 statement_env_names=statement_env_names,
                 statement_env_to_type=statement_env_to_type,
+                statement_type_decisions=statement_type_discovery.decisions,
                 raw_line_starts=source_line_starts[relative],
                 structural_scan=structural_scans[relative],
             )
@@ -1163,7 +1171,20 @@ def prepare_tex_directory(
         ),
         non_math_label_scopes=non_math_label_scopes,
         reference_policy=effective_policy,
-        diagnostics=graph.diagnostics,
+        diagnostics=(
+            *graph.diagnostics,
+            *(
+                tuple(
+                    TexSourceDiagnostic(
+                        code="unsupported_statement_declaration_syntax",
+                        message="statement declaration used unsupported literal syntax",
+                    )
+                    for _ in range(statement_type_discovery.unsupported_syntax_count)
+                )
+                if statement_type_discovery.unsupported_syntax_count
+                else ()
+            ),
+        ),
     )
 
 

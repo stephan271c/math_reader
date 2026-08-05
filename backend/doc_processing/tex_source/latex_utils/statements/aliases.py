@@ -64,7 +64,7 @@ def _allowed_environment_names(
 
     normalized: set[str] = set()
     for raw_name in names:
-        name = raw_name.strip().lower()
+        name = raw_name.strip()
         if not name:
             continue
         normalized.add(name)
@@ -85,7 +85,7 @@ def _definition_alias(
     if match is None:
         return None
 
-    env_name = match.group("env").strip().lower()
+    env_name = match.group("env").strip()
     if env_name not in allowed_env_names:
         return None
     return EnvironmentAlias(

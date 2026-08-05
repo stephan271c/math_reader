@@ -24,6 +24,22 @@ def skip_whitespace(text: str, pos: int) -> int:
     return pos
 
 
+def skip_tex_whitespace_and_comments(text: str, pos: int) -> int:
+    """Skip TeX inter-token whitespace and unescaped line comments."""
+
+    while pos < len(text):
+        if text[pos].isspace():
+            pos += 1
+            continue
+        if text[pos] != "%" or is_escaped(text, pos):
+            return pos
+        newline = text.find("\n", pos)
+        if newline < 0:
+            return len(text)
+        pos = newline + 1
+    return pos
+
+
 def read_command_name(text: str, pos: int) -> tuple[str, int] | None:
     if pos >= len(text) or text[pos] != "\\":
         return None
@@ -88,4 +104,5 @@ __all__ = [
     "read_group",
     "read_optional_groups",
     "skip_whitespace",
+    "skip_tex_whitespace_and_comments",
 ]

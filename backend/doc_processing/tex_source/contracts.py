@@ -19,6 +19,8 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_source_label_key,
     normalize_type,
 )
+from doc_processing.latex_utils.statements.types import CANONICAL_STATEMENT_TYPES
+from .latex_utils.statements.discovery import resolve_source_statement_type
 
 
 ArchiveStatus = Literal["available", "unavailable", "invalid"]
@@ -510,8 +512,44 @@ class TexStatement:
     document_position: TexDocumentPosition | None = None
     environment_span: TexSourceSpan | None = None
     source_labels: tuple[SourceLabelKey, ...] = ()
+    source_environment: str | None = None
+    source_title: str | None = None
+    display_type: str | None = None
+    type_mapping: Literal["exact", "alias", "neutral", "legacy_unknown"] = (
+        "legacy_unknown"
+    )
 
     def __post_init__(self) -> None:
+        if self.canonical_type not in CANONICAL_STATEMENT_TYPES:
+            raise ValueError("TeX statement canonical type is outside the vocabulary")
+        source_environment = self.source_environment or self.environment_name
+        display_type = self.display_type or self.source_title or source_environment
+        if not source_environment.strip() or not display_type.strip():
+            raise ValueError("TeX statement source-facing type fields cannot be empty")
+        if self.type_mapping not in {
+            "exact",
+            "alias",
+            "neutral",
+            "legacy_unknown",
+        }:
+            raise ValueError("unknown TeX statement source-type mapping")
+        if self.type_mapping == "neutral" and self.canonical_type != "other":
+            raise ValueError("neutral TeX statement types must map to other")
+        if self.type_mapping != "legacy_unknown":
+            resolved = resolve_source_statement_type(
+                source_environment,
+                self.source_title,
+            )
+            if (
+                resolved.canonical_type != self.canonical_type
+                or resolved.mapping != self.type_mapping
+                or resolved.display_type != display_type
+            ):
+                raise ValueError(
+                    "TeX statement source-type provenance is internally inconsistent"
+                )
+        object.__setattr__(self, "source_environment", source_environment)
+        object.__setattr__(self, "display_type", display_type)
         if len(self.source_labels) != len(set(self.source_labels)):
             raise ValueError("TeX statement source labels must be unique")
         if any(

@@ -166,6 +166,50 @@ def test_plain_tex_materialization_uses_one_source_stream(
     assert source_opens == 1
 
 
+def test_plain_tex_hint_beyond_prefix_is_admitted_without_weakening_unknowns(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "long-preamble-source"
+    source.write_bytes(
+        b"%"
+        + b"x" * 5000
+        + b"\n\\documentclass{article}\\begin{document}x\\end{document}"
+    )
+
+    result = materialize_source_archive(source, tmp_path / "output")
+
+    assert result.status == "available"
+    assert result.format == "tex"
+    materialized = next((tmp_path / "output").iterdir())
+    assert materialized.suffix == ".tex"
+    assert materialized.read_bytes() == source.read_bytes()
+
+    unknown = tmp_path / "long-unknown"
+    unknown.write_bytes(b"x" * 5000)
+    rejected = materialize_source_archive(unknown, tmp_path / "unknown-output")
+    assert rejected.status == "invalid"
+    assert not (tmp_path / "unknown-output").exists()
+
+
+def test_gzip_tex_hint_beyond_prefix_is_admitted_as_tex(tmp_path: Path) -> None:
+    payload = (
+        b"%"
+        + b"x" * 5000
+        + b"\n\\documentclass{article}\\begin{document}x\\end{document}"
+    )
+    source = tmp_path / "source-artifact"
+    with gzip.open(source, "wb") as output:
+        output.write(payload)
+
+    result = materialize_source_archive(source, tmp_path / "output")
+
+    assert result.status == "available"
+    assert result.format == "gzipped_tex"
+    materialized = next((tmp_path / "output").iterdir())
+    assert materialized.suffix == ".tex"
+    assert materialized.read_bytes() == payload
+
+
 def test_plain_tex_retains_expanded_limit_cleanup(tmp_path: Path) -> None:
     source = tmp_path / "plain-source"
     source.write_bytes(rb"\documentclass{article}\begin{document}x\end{document}")
@@ -178,7 +222,7 @@ def test_plain_tex_retains_expanded_limit_cleanup(tmp_path: Path) -> None:
     )
 
     assert result.status == "invalid"
-    assert result.diagnostics[0].code == "archive_invalid"
+    assert result.diagnostics[0].code == "archive_resource_rejected"
     assert not destination.exists()
 
 
