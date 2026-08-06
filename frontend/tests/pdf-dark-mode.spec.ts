@@ -1,9 +1,10 @@
 import type { PluginRegistry } from "@embedpdf/core";
 import type { AnnotationPlugin } from "@embedpdf/plugin-annotation";
 import type { DocumentManagerPlugin } from "@embedpdf/plugin-document-manager";
+import type { ScrollPlugin } from "@embedpdf/plugin-scroll";
 
 import { expect, test, type Page } from "./fixtures/test";
-import { selectionPdfBuffer } from "./fixtures/api-factories";
+import { selectionPdfBuffer, twoPagePdfBuffer } from "./fixtures/api-factories";
 import { clickEmbedPdfShadowButton } from "./fixtures/browser-support";
 import {
   dragPdfTextSelection,
@@ -13,8 +14,11 @@ import { openOrActivateProjectDocument } from "./fixtures/project-document-navig
 import { API_ORIGIN, corsHeaders } from "./fixtures/api-core";
 import {
   DOC_INDEXED_ID,
+  DOC_SECOND_ID,
   setupSidebarWorkflowMocks,
 } from "./fixtures/sidebar-workflow";
+import { readProbeState } from "./fixtures/workspace-persistence";
+import type { SaveDocumentAnnotationsRequest } from "../src/lib/api-client/types.gen";
 import {
   EMBEDPDF_PAGE_BASE_RENDER_SELECTOR,
   EMBEDPDF_PAGE_COLOR_STYLE_ID,
@@ -25,6 +29,24 @@ import {
 
 type EmbedPdfViewerElement = HTMLElement & {
   registry: Promise<PluginRegistry>;
+};
+
+type ViewerLifecycleSnapshot = {
+  activeDocumentId: string | null;
+  annotationIdsByDocument: Record<string, string[]>;
+  currentPageByDocument: Record<string, number>;
+  documentOrder: string[];
+  openDocumentIds: string[];
+};
+
+type ViewerMountReference = {
+  container: HTMLElement;
+  host: HTMLElement | null;
+  registry: PluginRegistry;
+};
+
+type ViewerMountReferenceGlobal = typeof globalThis & {
+  __mathReaderPdfThemeMountReference?: ViewerMountReference;
 };
 
 async function readPagePresentation(page: Page) {
@@ -126,7 +148,36 @@ async function expectDarkPagePresentation(page: Page) {
   ).toBe(true);
 }
 
-async function readAnnotationCount(page: Page): Promise<number> {
+async function expectLightPagePresentation(page: Page) {
+  await expect
+    .poll(
+      async () => {
+        const presentation = await readPagePresentation(page);
+        return (
+          presentation.colorScheme === "light" &&
+          presentation.styleCount === 0 &&
+          presentation.baseFilters.length > 0 &&
+          presentation.tileFilters.length > 0
+        );
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  const presentation = await readPagePresentation(page);
+  expect(presentation.baseFilters.every((value) => value === "none")).toBe(
+    true,
+  );
+  expect(presentation.tileFilters.every((value) => value === "none")).toBe(
+    true,
+  );
+  expect(
+    presentation.unrelatedImageFilters.every((value) => value === "none"),
+  ).toBe(true);
+}
+
+async function readViewerLifecycle(
+  page: Page,
+): Promise<ViewerLifecycleSnapshot> {
   return page.locator("embedpdf-container").evaluate(async (container) => {
     const viewer = container as EmbedPdfViewerElement;
     const registry = await viewer.registry;
@@ -136,10 +187,131 @@ async function readAnnotationCount(page: Page): Promise<number> {
     const annotations = registry
       .getPlugin<AnnotationPlugin>("annotation")
       ?.provides();
-    const documentId = documentManager?.getActiveDocumentId();
-    if (!annotations || !documentId) return 0;
-    return annotations.forDocument(documentId).getAnnotations().length;
+    const scroll = registry.getPlugin<ScrollPlugin>("scroll")?.provides();
+    if (!documentManager || !annotations || !scroll) {
+      throw new Error("Required EmbedPDF lifecycle capabilities are missing.");
+    }
+    const openDocumentIds = documentManager
+      .getOpenDocuments()
+      .map((document) => document.id);
+    return {
+      activeDocumentId: documentManager.getActiveDocumentId(),
+      annotationIdsByDocument: Object.fromEntries(
+        openDocumentIds.map((documentId) => [
+          documentId,
+          annotations
+            .forDocument(documentId)
+            .getAnnotations()
+            .map(({ object }) => object.id)
+            .sort(),
+        ]),
+      ),
+      currentPageByDocument: Object.fromEntries(
+        openDocumentIds.map((documentId) => [
+          documentId,
+          scroll.forDocument(documentId).getCurrentPage(),
+        ]),
+      ),
+      documentOrder: documentManager.getDocumentOrder(),
+      openDocumentIds,
+    };
   });
+}
+
+function viewerDocumentState(snapshot: ViewerLifecycleSnapshot) {
+  return {
+    activeDocumentId: snapshot.activeDocumentId,
+    currentPageByDocument: snapshot.currentPageByDocument,
+    documentOrder: snapshot.documentOrder,
+    openDocumentIds: snapshot.openDocumentIds,
+  };
+}
+
+async function scrollViewerDocumentToPage(
+  page: Page,
+  documentId: string,
+  pageNumber: number,
+): Promise<void> {
+  await page.locator("embedpdf-container").evaluate(
+    async (container, input) => {
+      const registry = await (container as EmbedPdfViewerElement).registry;
+      const scroll = registry.getPlugin<ScrollPlugin>("scroll")?.provides();
+      if (!scroll) throw new Error("EmbedPDF scroll capability is missing.");
+      scroll
+        .forDocument(input.documentId)
+        .scrollToPage({
+          alignY: 0,
+          behavior: "instant",
+          pageNumber: input.pageNumber,
+        });
+    },
+    { documentId, pageNumber },
+  );
+  await expect
+    .poll(
+      () =>
+        page.locator("embedpdf-container").evaluate(
+          async (container, input) => {
+            const registry = await (container as EmbedPdfViewerElement).registry;
+            const scroll = registry
+              .getPlugin<ScrollPlugin>("scroll")
+              ?.provides();
+            if (!scroll) {
+              throw new Error("EmbedPDF scroll capability is missing.");
+            }
+            const documentScroll = scroll.forDocument(input.documentId);
+            return {
+              currentPage: documentScroll.getCurrentPage(),
+              isChanging: documentScroll.getPageChangeState().isChanging,
+            };
+          },
+          { documentId, pageNumber },
+        ),
+      { timeout: 10_000 },
+    )
+    .toEqual({ currentPage: pageNumber, isChanging: false });
+}
+
+async function captureViewerMountReference(page: Page): Promise<void> {
+  await page.locator("embedpdf-container").evaluate(async (container) => {
+    const viewer = container as EmbedPdfViewerElement;
+    const runtime = globalThis as ViewerMountReferenceGlobal;
+    runtime.__mathReaderPdfThemeMountReference = {
+      container: viewer,
+      host: viewer.closest<HTMLElement>('[data-testid="embedpdf-viewer-host"]'),
+      registry: await viewer.registry,
+    };
+  });
+}
+
+async function readViewerMountIdentity(page: Page) {
+  return page.locator("embedpdf-container").evaluate(async (container) => {
+    const viewer = container as EmbedPdfViewerElement;
+    const reference = (globalThis as ViewerMountReferenceGlobal)
+      .__mathReaderPdfThemeMountReference;
+    if (!reference) throw new Error("Viewer mount reference was not captured.");
+    return {
+      containerCount: document.querySelectorAll("embedpdf-container").length,
+      sameContainer: reference.container === viewer,
+      sameHost:
+        reference.host ===
+        viewer.closest<HTMLElement>('[data-testid="embedpdf-viewer-host"]'),
+      sameRegistry: reference.registry === (await viewer.registry),
+    };
+  });
+}
+
+async function expectOriginalViewerMount(page: Page): Promise<void> {
+  // A changed PDFViewer key replaces its custom element and plugin registry,
+  // which are the real observable boundaries of that mount.
+  await expect
+    .poll(() => readViewerMountIdentity(page))
+    .toEqual({
+      containerCount: 1,
+      sameContainer: true,
+      sameHost: true,
+      sameRegistry: true,
+    });
 }
 
 test("dark mode keeps real PDF base, tiles, selection, and annotations coherent", async ({
@@ -159,6 +331,16 @@ test("dark mode keeps real PDF base, tiles, selection, and annotations coherent"
       });
     },
   );
+  await page.route(
+    `${API_ORIGIN}/api/v1/documents/${DOC_SECOND_ID}/pdf`,
+    async (route) => {
+      await route.fulfill({
+        body: twoPagePdfBuffer(),
+        headers: { ...corsHeaders, "content-type": "application/pdf" },
+        status: 200,
+      });
+    },
+  );
 
   await page.goto("/");
   await page
@@ -167,6 +349,14 @@ test("dark mode keeps real PDF base, tiles, selection, and annotations coherent"
   await page.getByText("First thread", { exact: true }).click();
   await page.getByRole("button", { name: "Documents" }).click();
   await openOrActivateProjectDocument(page, DOC_INDEXED_ID, "Indexed Paper");
+  await openOrActivateProjectDocument(
+    page,
+    DOC_SECOND_ID,
+    "Second Indexed Paper",
+  );
+  await clickEmbedPdfShadowButton(page, "Zoom Menu");
+  await clickEmbedPdfShadowButton(page, "Zoom In");
+  await scrollViewerDocumentToPage(page, DOC_SECOND_ID, 2);
   await expect
     .poll(() => readViewerTheme(page))
     .toEqual({
@@ -179,6 +369,16 @@ test("dark mode keeps real PDF base, tiles, selection, and annotations coherent"
       surface: "#f1f7fd",
       surfaceAlt: "#e3eef9",
     });
+  const beforeDark = await readViewerLifecycle(page);
+  expect(beforeDark.openDocumentIds).toEqual([DOC_INDEXED_ID, DOC_SECOND_ID]);
+  expect(beforeDark.documentOrder).toEqual([DOC_INDEXED_ID, DOC_SECOND_ID]);
+  expect(beforeDark.activeDocumentId).toBe(DOC_SECOND_ID);
+  expect(beforeDark.currentPageByDocument[DOC_SECOND_ID]).toBe(2);
+  const beforeDarkRuntime = await readProbeState(page);
+  expect(beforeDarkRuntime.openDocumentIds).toEqual(beforeDark.openDocumentIds);
+  expect(beforeDarkRuntime.activeDocumentId).toBe(beforeDark.activeDocumentId);
+  expect(beforeDarkRuntime.currentPages[DOC_SECOND_ID]).toBe(2);
+  await captureViewerMountReference(page);
 
   await page.getByRole("button", { name: "Switch to dark mode" }).click();
   await expect(page.locator("html")).toHaveClass(/dark/);
@@ -194,10 +394,20 @@ test("dark mode keeps real PDF base, tiles, selection, and annotations coherent"
     surface: "#0b1a2a",
     surfaceAlt: "#10243a",
   });
+  await expectOriginalViewerMount(page);
+  await expect
+    .poll(async () => viewerDocumentState(await readViewerLifecycle(page)))
+    .toEqual(viewerDocumentState(beforeDark));
+  expect(await readProbeState(page)).toEqual(beforeDarkRuntime);
 
   await clickEmbedPdfShadowButton(page, "Zoom Menu");
   await clickEmbedPdfShadowButton(page, "Zoom In");
   await expectDarkPagePresentation(page);
+
+  await openOrActivateProjectDocument(page, DOC_INDEXED_ID, "Indexed Paper");
+  await expectOriginalViewerMount(page);
+  const annotationIdsBeforeHighlight = (await readViewerLifecycle(page))
+    .annotationIdsByDocument[DOC_INDEXED_ID];
 
   await expect(async () => {
     await dragPdfTextSelection(page, {
@@ -208,15 +418,69 @@ test("dark mode keeps real PDF base, tiles, selection, and annotations coherent"
       "DARK MODE PDF SELECTION",
     );
   }).toPass({ timeout: 10_000 });
+  const annotationSaveResponse = page.waitForResponse(
+    (response) =>
+      response.url() ===
+        `${API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/annotations` &&
+      response.request().method() === "PUT" &&
+      response.status() === 204,
+    { timeout: 10_000 },
+  );
   await page.getByRole("button", { exact: true, name: "Highlight" }).click();
-  await expect.poll(() => readAnnotationCount(page)).toBeGreaterThan(0);
+  await expect
+    .poll(
+      async () =>
+        (await readViewerLifecycle(page)).annotationIdsByDocument[
+          DOC_INDEXED_ID
+        ].length,
+    )
+    .toBeGreaterThan(annotationIdsBeforeHighlight.length);
+  const annotationIdsAfterHighlight = (await readViewerLifecycle(page))
+    .annotationIdsByDocument[DOC_INDEXED_ID];
+  const createdAnnotationIds = annotationIdsAfterHighlight.filter(
+    (id) => !annotationIdsBeforeHighlight.includes(id),
+  );
+  expect(createdAnnotationIds).toHaveLength(1);
+  const saveRequest = (await annotationSaveResponse).request();
+  const savedAnnotations = (
+    saveRequest.postDataJSON() as SaveDocumentAnnotationsRequest
+  ).snapshot.annotations.map(({ annotation }) => annotation.id);
+  expect(savedAnnotations).toEqual(
+    expect.arrayContaining(createdAnnotationIds),
+  );
   await expectDarkPagePresentation(page);
+
+  await openOrActivateProjectDocument(
+    page,
+    DOC_SECOND_ID,
+    "Second Indexed Paper",
+  );
+  await expect
+    .poll(
+      async () =>
+        (await readViewerLifecycle(page)).currentPageByDocument[DOC_SECOND_ID],
+    )
+    .toBe(2);
+  const beforeLight = await readViewerLifecycle(page);
+  const beforeLightRuntime = await readProbeState(page);
+  expect(beforeLight.activeDocumentId).toBe(DOC_SECOND_ID);
+  expect(beforeLight.currentPageByDocument[DOC_SECOND_ID]).toBe(2);
+  expect(beforeLight.annotationIdsByDocument[DOC_INDEXED_ID]).toEqual(
+    annotationIdsAfterHighlight,
+  );
 
   await page.getByRole("button", { name: "Switch to light mode" }).click();
   await expect(page.locator("html")).not.toHaveClass(/dark/);
-  await expect
-    .poll(() => readPagePresentation(page))
-    .toMatchObject({ colorScheme: "light", styleCount: 0 });
+  await expectLightPagePresentation(page);
+  await expectOriginalViewerMount(page);
+  const afterLight = await readViewerLifecycle(page);
+  expect(viewerDocumentState(afterLight)).toEqual(
+    viewerDocumentState(beforeLight),
+  );
+  expect(afterLight.annotationIdsByDocument[DOC_INDEXED_ID]).toEqual(
+    annotationIdsAfterHighlight,
+  );
+  expect(await readProbeState(page)).toEqual(beforeLightRuntime);
   expect(await page.evaluate(() => localStorage.getItem("theme"))).toBe(
     "light",
   );

@@ -18,16 +18,37 @@ function createContainer() {
   return { container, shadowRoot, themes };
 }
 
-test("synchronizes initial and later themes without replacing viewer state", () => {
+function trackRemovals(style: HTMLStyleElement): () => number {
+  const remove = style.remove.bind(style);
+  let count = 0;
+  style.remove = () => {
+    count += 1;
+    remove();
+  };
+  return () => count;
+}
+
+test("synchronizes exact themes idempotently and owns one page style", () => {
   const presentation = new EmbedPdfViewerPresentation();
   const first = createContainer();
-  const activeDocument = { id: "document-a", page: 7 };
-  const annotationAutosave = { dirty: true };
 
   presentation.sync(first.container, "dark");
+  const initialStyle = first.shadowRoot.getElementById(
+    EMBEDPDF_PAGE_COLOR_STYLE_ID,
+  );
+  assert.ok(initialStyle);
   presentation.sync(first.container, "dark");
+  assert.equal(
+    first.shadowRoot.querySelectorAll(`style#${EMBEDPDF_PAGE_COLOR_STYLE_ID}`)
+      .length,
+    1,
+  );
+  assert.equal(
+    first.shadowRoot.getElementById(EMBEDPDF_PAGE_COLOR_STYLE_ID),
+    initialStyle,
+  );
+
   presentation.sync(first.container, "light");
-
   assert.deepEqual(first.themes, [
     { preference: "dark" },
     { preference: "light" },
@@ -36,30 +57,62 @@ test("synchronizes initial and later themes without replacing viewer state", () 
     first.shadowRoot.getElementById(EMBEDPDF_PAGE_COLOR_STYLE_ID),
     null,
   );
-  assert.deepEqual(activeDocument, { id: "document-a", page: 7 });
-  assert.deepEqual(annotationAutosave, { dirty: true });
+
+  presentation.sync(first.container, "dark");
+  assert.deepEqual(first.themes, [
+    { preference: "dark" },
+    { preference: "light" },
+    { preference: "dark" },
+  ]);
+  assert.equal(
+    first.shadowRoot.querySelectorAll(`style#${EMBEDPDF_PAGE_COLOR_STYLE_ID}`)
+      .length,
+    1,
+  );
 });
 
-test("cleans old and disposed containers without stale writes", () => {
+test("cleans replaced and disposed containers once without stale writes", () => {
   const presentation = new EmbedPdfViewerPresentation();
   const first = createContainer();
   const second = createContainer();
 
   presentation.sync(first.container, "dark");
-  assert.ok(first.shadowRoot.getElementById(EMBEDPDF_PAGE_COLOR_STYLE_ID));
+  const firstStyle = first.shadowRoot.getElementById(
+    EMBEDPDF_PAGE_COLOR_STYLE_ID,
+  );
+  assert.ok(firstStyle instanceof window.HTMLStyleElement);
+  const firstRemovalCount = trackRemovals(firstStyle);
+
   presentation.sync(second.container, "dark");
   assert.equal(
     first.shadowRoot.getElementById(EMBEDPDF_PAGE_COLOR_STYLE_ID),
     null,
   );
+  assert.equal(firstRemovalCount(), 1);
   assert.deepEqual(first.themes, [{ preference: "dark" }]);
   assert.deepEqual(second.themes, [{ preference: "dark" }]);
+
+  presentation.sync(second.container, "light");
+  presentation.sync(second.container, "dark");
+  const secondStyle = second.shadowRoot.getElementById(
+    EMBEDPDF_PAGE_COLOR_STYLE_ID,
+  );
+  assert.ok(secondStyle instanceof window.HTMLStyleElement);
+  const secondRemovalCount = trackRemovals(secondStyle);
 
   presentation.dispose();
   assert.equal(
     second.shadowRoot.getElementById(EMBEDPDF_PAGE_COLOR_STYLE_ID),
     null,
   );
+  assert.equal(secondRemovalCount(), 1);
   presentation.dispose();
-  assert.deepEqual(second.themes, [{ preference: "dark" }]);
+  assert.equal(firstRemovalCount(), 1);
+  assert.equal(secondRemovalCount(), 1);
+  assert.deepEqual(first.themes, [{ preference: "dark" }]);
+  assert.deepEqual(second.themes, [
+    { preference: "dark" },
+    { preference: "light" },
+    { preference: "dark" },
+  ]);
 });
