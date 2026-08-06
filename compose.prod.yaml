@@ -81,9 +81,6 @@ services:
   # ---------------------------------------------------------------------------
   migrate:
     image: math-reader-backend:local
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
     restart: "no"
     command: ["alembic", "upgrade", "head"]
     environment:
@@ -153,9 +150,6 @@ services:
   worker:
     profiles: ["glmocr"]
     image: math-reader-backend:local
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
     restart: unless-stopped
     environment:
       <<: *app-env
@@ -193,7 +187,11 @@ services:
     restart: unless-stopped
     ipc: host
     volumes:
-      - glmocr_hf_cache:/root/.cache/huggingface
+      - type: bind
+        source: ${MATH_READER_HF_CACHE_DIR:?Run this Compose file through scripts/prod.sh}
+        target: /root/.cache/huggingface
+        bind:
+          create_host_path: false
       - glmocr_vllm_cache:/root/.cache/vllm
       - ${OCR_ARTIFACTS_MOUNT_DIR:-./.runtime/ocr}:/data
     deploy:
@@ -234,7 +232,5 @@ volumes:
     name: math-reader-prod-postgres
   redis_data:
     name: math-reader-prod-redis
-  glmocr_hf_cache:
-    name: math-reader-prod-glmocr-hf-cache
   glmocr_vllm_cache:
     name: math-reader-prod-glmocr-vllm-cache

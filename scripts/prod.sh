@@ -70,6 +70,30 @@ configure_host_config() {
   export MATH_READER_HOST_GID="$(id -g)"
 }
 
+configure_host_huggingface_cache() {
+  local cache_dir
+
+  if [[ -v MATH_READER_HF_CACHE_DIR ]]; then
+    [[ -n "$MATH_READER_HF_CACHE_DIR" ]] || {
+      printf '%s MATH_READER_HF_CACHE_DIR must be nonblank when present.\n' \
+        "$PROD_PREFIX" >&2
+      return 1
+    }
+    cache_dir="$MATH_READER_HF_CACHE_DIR"
+  else
+    cache_dir="${HOME}/.cache/huggingface"
+  fi
+
+  [[ "$cache_dir" == /* ]] || {
+    printf '%s MATH_READER_HF_CACHE_DIR must be an absolute path.\n' \
+      "$PROD_PREFIX" >&2
+    return 1
+  }
+  mkdir -p -- "$cache_dir"
+  cache_dir="$(cd "$cache_dir" && pwd -P)"
+  export MATH_READER_HF_CACHE_DIR="$cache_dir"
+}
+
 read_config() {
   [[ -e "$CONFIG_PATH" ]] || return 3
   [[ -f "$CONFIG_PATH" && -r "$CONFIG_PATH" ]] || return 13
@@ -94,9 +118,7 @@ load_ocr_preference() {
     return 1
   else
     # Use the application's parser instead of duplicating its JSON schema in
-    # bash. This is a normal cache-backed build of the image used by Compose.
-    docker build --file "$ROOT/backend/Dockerfile" \
-      --tag "$BACKEND_IMAGE" "$ROOT/backend" >/dev/null
+    # bash. up() builds this image exactly once before reading the preference.
     if ! parsed="$(printf '%s' "$config_raw" | docker run --rm --interactive \
       "$BACKEND_IMAGE" python -m app.settings.ocr_launcher)"; then
       printf '%s The saved OCR setting is invalid.\n' "$PROD_PREFIX" >&2
@@ -124,6 +146,19 @@ compose() {
 compose_all() {
   COMPOSE_PROFILES=glmocr docker compose --env-file /dev/null \
     -f "$COMPOSE_FILE" "$@"
+}
+
+build_backend_image() {
+  printf '%s Building shared backend image.\n' "$PROD_PREFIX"
+  compose_all build backend
+}
+
+build_supporting_images() {
+  local -a services=(postgres frontend)
+  if [[ "$provider" == "glmocr" ]]; then
+    services+=(ocr)
+  fi
+  compose build "${services[@]}"
 }
 
 stop_host_worker() {
@@ -171,14 +206,15 @@ start_host_worker() {
 
 up() {
   stop_host_worker
+  build_backend_image
   load_ocr_preference
 
   if [[ "$provider" == "mineru" ]]; then
     compose_all stop worker ocr >/dev/null 2>&1 || true
   fi
 
-  compose build
-  compose up -d
+  build_supporting_images
+  compose up --no-build -d
 
   if [[ "$provider" == "mineru" ]]; then
     start_host_worker
@@ -196,6 +232,7 @@ down() {
 command_name="${1:-up}"
 shift || true
 configure_host_config
+configure_host_huggingface_cache
 
 case "$command_name" in
   up) up ;;

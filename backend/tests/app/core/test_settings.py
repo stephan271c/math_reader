@@ -58,6 +58,21 @@ def test_valid_ocr_task_time_limits_are_preserved() -> None:
     assert settings.ocr_task_time_limit_seconds == 11
 
 
+def test_ocr_cold_start_budget_defaults_to_ten_minutes() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.ocr_startup_timeout_seconds == 600
+
+
+@pytest.mark.parametrize("timeout_seconds", (0, -1))
+def test_ocr_cold_start_budget_must_be_positive(timeout_seconds: int) -> None:
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            ocr_startup_timeout_seconds=timeout_seconds,
+        )
+
+
 def test_ocr_artifact_mount_uses_private_runtime_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

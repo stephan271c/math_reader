@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -88,6 +89,7 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
         _env_file=None,
         ocr_api_host="ocr.internal",
         ocr_api_port=9012,
+        ocr_startup_timeout_seconds=600,
         ocr_layout_device="cpu",
         ocr_enable_layout=False,
     )
@@ -100,6 +102,7 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
         "model": "glm-ocr",
         "ocr_api_host": "ocr.internal",
         "ocr_api_port": 9012,
+        "connect_timeout_seconds": 600,
         "layout_device": "cpu",
         "enable_layout": False,
     }
@@ -113,6 +116,34 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
     }
     assert result.provider_metadata.model == "glm-ocr"
     assert len(external_parse_calls) == 1
+
+
+def test_glm_parser_maps_startup_budget_to_sdk_connect_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    constructor_kwargs: dict[str, Any] = {}
+    parser = object()
+
+    def build_glm_ocr(**kwargs: Any) -> object:
+        constructor_kwargs.update(kwargs)
+        return parser
+
+    monkeypatch.setattr("glmocr.GlmOcr", build_glm_ocr)
+
+    result = glm_module._build_glm_ocr_parser(
+        mode="selfhosted",
+        model="glm-ocr",
+        ocr_api_host="ocr",
+        ocr_api_port=8080,
+        connect_timeout_seconds=600,
+        layout_device="cpu",
+        enable_layout=True,
+    )
+
+    assert result is parser
+    assert constructor_kwargs["_dotted"] == {
+        "pipeline.ocr_api.connect_timeout": 600,
+    }
 
 
 @pytest.mark.parametrize(

@@ -47,6 +47,7 @@ def _render_compose(**environment: str) -> dict[str, object]:
             "MATH_READER_OCR_BOOT_PREFERENCE": '{"provider":"glmocr"}',
             "MATH_READER_CONFIG_DIR": "/tmp/math-reader-config-contract",
             "MATH_READER_CONFIG_BASENAME": "config.json",
+            "MATH_READER_HF_CACHE_DIR": "/tmp/math-reader-huggingface-contract",
             "MATH_READER_HOST_UID": str(os.getuid()),
             "MATH_READER_HOST_GID": str(os.getgid()),
             **environment,
@@ -64,7 +65,7 @@ def _published_port(service: dict[str, object]) -> tuple[str, str]:
 
 
 @pytest.mark.toolchain
-def test_compose_uses_loopback_ports_scoped_contexts_and_matching_cors_port(
+def test_compose_uses_one_backend_build_loopback_ports_and_matching_cors_port(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("BACKEND_PORT", "8999")
@@ -89,11 +90,13 @@ def test_compose_uses_loopback_ports_scoped_contexts_and_matching_cors_port(
 
     backend_context = str(REPOSITORY_ROOT / "backend")
     frontend_context = str(REPOSITORY_ROOT / "frontend")
-    for service_name in ("migrate", "backend", "worker"):
-        assert default_services[service_name]["build"] == {
-            "context": backend_context,
-            "dockerfile": "Dockerfile",
-        }
+    assert default_services["backend"]["build"] == {
+        "context": backend_context,
+        "dockerfile": "Dockerfile",
+    }
+    for service_name in ("migrate", "worker"):
+        assert default_services[service_name]["image"] == ("math-reader-backend:local")
+        assert "build" not in default_services[service_name]
     assert default_services["frontend"]["build"]["context"] == frontend_context
     assert default_services["frontend"]["build"]["dockerfile"] == "Dockerfile"
 
@@ -149,6 +152,22 @@ def test_ocr_healthcheck_uses_an_executable_available_in_the_runtime_image() -> 
         "--show-error",
         "http://localhost:8080/health",
     ]
+
+
+@pytest.mark.toolchain
+def test_ocr_reuses_the_host_huggingface_cache() -> None:
+    rendered = _render_compose(
+        MATH_READER_HF_CACHE_DIR="/tmp/math-reader-shared-huggingface",
+    )
+    ocr = rendered["services"]["ocr"]
+
+    huggingface_mount = ocr["volumes"][0]
+    assert {key: huggingface_mount[key] for key in ("type", "source", "target")} == {
+        "type": "bind",
+        "source": "/tmp/math-reader-shared-huggingface",
+        "target": "/root/.cache/huggingface",
+    }
+    assert "glmocr_hf_cache" not in rendered.get("volumes", {})
 
 
 @pytest.mark.toolchain

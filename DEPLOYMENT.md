@@ -44,6 +44,13 @@ The launcher deliberately passes `/dev/null` as Compose's env file, so an old
 root `.env` cannot silently inject deployment credentials. Normal exported
 shell variables such as the port overrides above still work.
 
+Each startup builds `math-reader-backend:local` exactly once, then uses that
+image to validate the saved OCR preference with the application's canonical
+parser. The migration runner, API, and containerized worker all reuse that
+single image. The launcher builds only the remaining provider-specific images
+before starting Compose with implicit builds disabled. This prevents one
+startup from exporting several copies of the same large backend build graph.
+
 ## OCR modes
 
 The provider saved under **Settings → OCR service** is stored in the
@@ -62,7 +69,10 @@ postgres + redis + migrate + backend + frontend + ocr + celery worker
 ```
 
 It requires an NVIDIA GPU, driver, and NVIDIA Container Toolkit. With no saved
-setting, this is the default mode.
+setting, this is the default mode. The OCR container reuses the host Hugging
+Face cache at `$HOME/.cache/huggingface`, so development and production share
+one copy of the model weights. Set `MATH_READER_HF_CACHE_DIR` to an absolute
+path before running `prod.sh` to use a different cache directory.
 
 ### MinerU
 
@@ -110,6 +120,7 @@ In GLM-OCR mode, the containerized worker starts alongside OCR; an early task
 reserved by that worker waits for the model server to become ready. In MinerU
 mode, `prod.sh` starts the ordinary host worker after `compose up -d` finishes.
 
-Database, Redis, and GLM-OCR caches are kept in named Docker volumes. The OCR
-preference remains in the host configuration file. `scripts/prod.sh down` stops
-services but does not delete either kind of persisted data.
+Database, Redis, and the vLLM runtime cache are kept in named Docker volumes.
+Hugging Face model weights and the OCR preference remain in host files shared
+with development. `scripts/prod.sh down` stops services but does not delete
+either kind of persisted data.

@@ -56,6 +56,7 @@ def _build_glm_ocr_parser(
     model: str,
     ocr_api_host: str,
     ocr_api_port: int,
+    connect_timeout_seconds: int,
     layout_device: str,
     enable_layout: bool,
 ) -> _GlmOcrParser:
@@ -69,6 +70,9 @@ def _build_glm_ocr_parser(
             model=model,
             ocr_api_host=ocr_api_host,
             ocr_api_port=ocr_api_port,
+            _dotted={
+                "pipeline.ocr_api.connect_timeout": connect_timeout_seconds,
+            },
             layout_device=layout_device,
             enable_layout=enable_layout,
         ),
@@ -127,6 +131,9 @@ class GlmOcrProvider:
             model=GLM_OCR_MODEL,
             ocr_api_host=self.settings.ocr_api_host,
             ocr_api_port=self.settings.ocr_api_port,
+            # The SDK performs a second generation preflight after Math Reader's
+            # runtime probe, so both checks need the same cold-start budget.
+            connect_timeout_seconds=self.settings.ocr_startup_timeout_seconds,
             layout_device=self.settings.ocr_layout_device,
             enable_layout=self.settings.ocr_enable_layout,
         ) as parser:

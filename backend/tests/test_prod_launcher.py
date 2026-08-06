@@ -54,6 +54,7 @@ fi
 
 if [[ "$1" == "compose" ]]; then
   [[ "$MATH_READER_CONFIG_DIR/$MATH_READER_CONFIG_BASENAME" == "$FAKE_CONFIG_FILE" ]]
+  [[ "$MATH_READER_HF_CACHE_DIR" == "$FAKE_HF_CACHE_DIR" ]]
   [[ "$MATH_READER_HOST_UID" == "$(id -u)" ]]
   [[ "$MATH_READER_HOST_GID" == "$(id -g)" ]]
   exit 0
@@ -105,6 +106,7 @@ done
         **os.environ,
         "FAKE_CONFIG_FILE": str(config),
         "FAKE_EVENTS_LOG": str(events),
+        "FAKE_HF_CACHE_DIR": str(root / "home" / ".cache" / "huggingface"),
         "FAKE_WORKER_RECORDS": str(worker_records),
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "REAL_BACKEND_ROOT": str(BACKEND_ROOT),
@@ -167,17 +169,18 @@ def test_fresh_up_needs_no_env_file_and_defaults_to_glmocr(launcher) -> None:
 
     assert result.returncode == 0, result.stderr
     assert not (root / ".env").exists()
+    assert (root / "home" / ".cache" / "huggingface").is_dir()
     assert not worker_records.exists()
     assert "OCR mode: glmocr" in result.stdout
     assert any(
         event.startswith("docker profiles=glmocr compose --env-file /dev/null ")
-        and event.endswith(" up -d")
+        and event.endswith(" up --no-build -d")
         for event in _events(events)
     )
 
 
 def test_mineru_up_starts_plain_host_worker_with_saved_preference(launcher) -> None:
-    root, config, _events_path, worker_records, environment = launcher
+    root, config, events, worker_records, environment = launcher
     executable = "/opt/mineru/bin/mineru"
     _write_preference(
         config,
@@ -219,6 +222,11 @@ def test_mineru_up_starts_plain_host_worker_with_saved_preference(launcher) -> N
         "OCR_ENABLED": "true",
         "OCR_MANAGE_CONTAINER": "false",
     }
+    recorded = _events(events)
+    assert sum(event.endswith(" build backend") for event in recorded) == 1
+    assert sum(event.endswith(" build postgres frontend") for event in recorded) == 1
+    assert not any(event.endswith(" build postgres frontend ocr") for event in recorded)
+    assert any(event.endswith(" up --no-build -d") for event in recorded)
     pid_file = root / ".runtime" / "prod-worker.pid"
     assert pid_file.read_text(encoding="utf-8").strip().isdigit()
 
@@ -249,9 +257,31 @@ def test_saved_config_is_parsed_by_application_adapter(launcher) -> None:
 
     assert result.returncode == 0, result.stderr
     assert any(
-        event.startswith("docker profiles= build --file ") for event in _events(events)
+        event.startswith("docker profiles=glmocr compose --env-file /dev/null ")
+        and event.endswith(" build backend")
+        for event in _events(events)
     )
     assert "OCR mode: glmocr" in result.stdout
+
+
+def test_up_builds_shared_backend_once_and_builds_no_backend_consumers(
+    launcher,
+) -> None:
+    root, config, events, _worker_records, environment = launcher
+    _write_preference(config, {"provider": "glmocr"})
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode == 0, result.stderr
+    recorded = _events(events)
+    assert sum(event.endswith(" build backend") for event in recorded) == 1
+    assert (
+        sum(event.endswith(" build postgres frontend ocr") for event in recorded) == 1
+    )
+    assert not any(
+        event.endswith((" build migrate", " build worker")) for event in recorded
+    )
+    assert any(event.endswith(" up --no-build -d") for event in recorded)
 
 
 def test_invalid_saved_config_stops_before_compose_up(launcher) -> None:
@@ -262,7 +292,7 @@ def test_invalid_saved_config_stops_before_compose_up(launcher) -> None:
 
     assert result.returncode != 0
     assert "saved OCR setting is invalid" in result.stderr
-    assert not any(event.endswith(" up -d") for event in _events(events))
+    assert not any(event.endswith(" up --no-build -d") for event in _events(events))
 
 
 def test_launcher_contains_no_process_supervisor_protocol() -> None:
