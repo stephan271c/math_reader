@@ -235,6 +235,7 @@ test("ProjectDocumentList makes unopened project cards the open control", () => 
   assert.match(html, /role="group"/);
   assert.match(html, /aria-label="Document: doc-1\.pdf"/);
   assert.match(html, /aria-label="Open doc-1\.pdf"/);
+  assert.doesNotMatch(html, /aria-current=/);
   assert.doesNotMatch(html, />Open</);
   assert.doesNotMatch(html, />Ready</);
   assert.doesNotMatch(html, /Open tabs define chat scope/);
@@ -324,11 +325,12 @@ test("buildProjectDocumentListItems only exposes close for an ID in the rendered
     viewerState,
   });
 
+  assert.equal(item.active, false);
   assert.equal(item.cardAction.label, "Open doc-1.pdf");
   assert.equal(item.closeAction, undefined);
 });
 
-test("buildProjectDocumentListItems activates documents already open in the viewer", () => {
+test("buildProjectDocumentListItems exposes Close without active styling for an open inactive document", () => {
   const document = documentFixture("doc-1");
   const activatedDocumentIds: string[] = [];
   const closedDocumentIds: string[] = [];
@@ -359,6 +361,7 @@ test("buildProjectDocumentListItems activates documents already open in the view
   });
 
   assert.ok(item.closeAction);
+  assert.equal(item.active, false);
   assert.equal(item.cardAction.label, "Activate doc-1.pdf");
   assert.equal(item.statusLabel, null);
 
@@ -367,6 +370,55 @@ test("buildProjectDocumentListItems activates documents already open in the view
 
   assert.deepEqual(activatedDocumentIds, ["temp-1"]);
   assert.deepEqual(closedDocumentIds, ["temp-1"]);
+});
+
+test("ProjectDocumentList marks an actually open active project document current", () => {
+  const document = documentFixture("doc-1");
+  const viewerState: ViewerState = {
+    openDocumentIds: ["temp-1"],
+    activeDocumentId: "temp-1",
+    documents: {
+      "temp-1": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "temp-1",
+        name: "Project.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+  };
+  const viewerIdentity = navigationViewerIdentity(viewerState, {
+    "temp-1": "doc-1",
+  });
+
+  const [item] = buildProjectDocumentListItems({
+    activateDocument: () => {},
+    closeDocument: () => {},
+    onRetryProcessing: () => {},
+    openDocument: () => {},
+    projectDocuments: [document],
+    retryingDocumentIds: new Set(),
+    viewerIdentity,
+    viewerState,
+  });
+  const html = renderToString(
+    createElement(
+      ProjectDocumentList,
+      projectDocumentListProps({
+        projectDocuments: [document],
+        viewerIdentity,
+        viewerState,
+      }),
+    ),
+  );
+
+  assert.equal(item.active, true);
+  assert.ok(item.closeAction);
+  assert.equal(item.cardAction.label, "Activate doc-1.pdf");
+  assert.match(
+    html,
+    /aria-current="true" aria-label="Activate doc-1\.pdf"/,
+  );
+  assert.match(html, /border-\[#2F6868\]\/50 bg-\[#2F6868\]\/6/);
 });
 
 test("buildProjectDocumentListItems keeps viewer-local status labels separate from backend labels", () => {

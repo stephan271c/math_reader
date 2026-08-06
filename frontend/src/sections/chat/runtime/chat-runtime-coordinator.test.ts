@@ -286,7 +286,6 @@ test("existing-thread submission clears before append and uses its admitted stat
   assert.deepEqual(result, {
     type: "submitted",
     threadId: remoteThreadId,
-    pendingEntryIds: ["initial", "other-document-page"],
   });
   assert.equal(pendingReads, 1);
   assert.equal(fixture.thread.readText(), "");

@@ -194,6 +194,92 @@ test("pre-dispatch deadline retires and fences a late initialization before fetc
   session.dispose();
 });
 
+test("pre-dispatch Stop retires without dispatching or addressing a backend run", async () => {
+  window.sessionStorage.clear();
+  const scope = { apiUrl, threadId: threadA } satisfies ResumableChatScope;
+  let resolveInitialization!: (value: never) => void;
+  const initialization = new Promise<never>((resolve) => {
+    resolveInitialization = resolve;
+  });
+  const retirements: Array<
+    Readonly<{ id: string | undefined; reason: string }>
+  > = [];
+  let detachCount = 0;
+  let fetchCount = 0;
+  const session = new ResumableChatSession(
+    {
+      observation: new ChatThreadObservationState(),
+      onSubmissionError() {
+        assert.fail("pre-dispatch Stop must not become response loss");
+      },
+      onSubmissionPreparationFailed() {
+        assert.fail("stopped initialization must remain fenced");
+      },
+      onSubmissionPreDispatchRetired(_scope, id, reason) {
+        retirements.push({ id, reason });
+      },
+      onSubmissionResponse() {
+        assert.fail("pre-dispatch Stop must not receive a response");
+      },
+      onSubmissionStarted() {
+        assert.fail("pre-dispatch Stop must not start submission");
+      },
+      prepareSendMessagesRequest() {
+        assert.fail("pre-dispatch Stop must not prepare after retirement");
+      },
+      resolveSubmissionScope: () => scope,
+    },
+    {
+      fetch: async () => {
+        fetchCount += 1;
+        return new Response(null, { status: 204 });
+      },
+      preDispatchScheduler: {
+        schedule() {
+          return () => undefined;
+        },
+      },
+    },
+  );
+  session.assignScope(scope);
+  session.transport.__internal_setGetThreadListItem(() => ({
+    initialize: () => initialization as never,
+  }));
+  const messages: PdfChatMessage[] = [
+    {
+      id: "message-stopped",
+      metadata: { local_submission_id: "submission-stopped" },
+      parts: [{ type: "text", text: "Question" }],
+      role: "user",
+    },
+  ];
+  const send = session.transport.sendMessages({
+    abortSignal: undefined,
+    chatId: "test-chat",
+    messageId: undefined,
+    messages,
+    trigger: "submit-message",
+  });
+
+  assert.equal(
+    await session.stop(() => {
+      detachCount += 1;
+    }),
+    "stopped",
+  );
+  await assert.rejects(send, /stopped before it was sent/);
+  assert.deepEqual(retirements, [
+    { id: "submission-stopped", reason: "stopped" },
+  ]);
+  assert.equal(detachCount, 1);
+  assert.equal(fetchCount, 0);
+
+  resolveInitialization(undefined as never);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(fetchCount, 0);
+  session.dispose();
+});
+
 test("thread storage scopes opaque capabilities by API origin and canonical thread", () => {
   window.sessionStorage.clear();
   const scopeA = { apiUrl, threadId: threadA } satisfies ResumableChatScope;

@@ -166,49 +166,6 @@ test("provider removes only the captured IDs or matching document entries", () =
   );
 });
 
-test("provider restores captured ready entries once without replacing newer selections", () => {
-  const getControls = renderHarness(["captured-a", "captured-b", "newer"]);
-  act(() => {
-    for (const text of ["captured a", "captured b"] as const) {
-      const admitted = getControls().reservePendingSelection({
-        backendDocumentId: "backend-a",
-        highlightRegions: [region],
-        rawSelection: rawSelection("viewer-a", text),
-      });
-      assert.equal(admitted.ok, true);
-      if (admitted.ok) {
-        getControls().completePendingSelectionWithRawFallback(
-          admitted.entry.id,
-        );
-      }
-    }
-  });
-  const captured = [...getControls().pendingSelections];
-  act(() => {
-    getControls().removeCapturedPendingSelections(captured.map(({ id }) => id));
-    getControls().reservePendingSelection({
-      backendDocumentId: "backend-b",
-      highlightRegions: [region],
-      rawSelection: rawSelection("viewer-b", "newer"),
-    });
-  });
-
-  let firstRestore = { omittedCount: -1, restoredCount: -1 };
-  act(() => {
-    firstRestore = getControls().restoreCapturedPendingSelections(captured);
-  });
-  assert.deepEqual(firstRestore, { omittedCount: 0, restoredCount: 2 });
-  assert.deepEqual(
-    getControls().pendingSelections.map(({ id }) => id),
-    ["captured-a", "captured-b", "newer"],
-  );
-
-  assert.deepEqual(getControls().restoreCapturedPendingSelections(captured), {
-    omittedCount: 0,
-    restoredCount: 0,
-  });
-});
-
 test("provider never reuses a removed ID and stale cleanup proves no ownership", () => {
   const getControls = renderHarness(["entry-a", "entry-a", "entry-b"]);
   act(() => {

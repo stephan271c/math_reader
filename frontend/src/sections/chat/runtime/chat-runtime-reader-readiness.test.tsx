@@ -111,12 +111,14 @@ test(
       request.selections?.[0]?.text,
       "Selection added and resolved before admission",
     );
-    assert.equal(
-      panel.queryByRole("group", {
-        name: "Selection: Selection added and resolved before admission",
-      }),
-      null,
-    );
+    await waitFor(() => {
+      assert.equal(
+        panel.queryByRole("group", {
+          name: "Selection: Selection added and resolved before admission",
+        }),
+        null,
+      );
+    }, boundedWait);
     assert.equal(harness.workspaceCaptureCount(), 2);
 
     const canonicalThreadId = harness.postThreadIds[0]!;
@@ -367,12 +369,14 @@ test(
     );
     assertRequestSettings(request, newSettings);
     assert.match(request.text, /Retry with current context$/);
-    assert.equal(
-      panel.queryByRole("group", {
-        name: "Selection: Selection retained across initialization",
-      }),
-      null,
-    );
+    await waitFor(() => {
+      assert.equal(
+        panel.queryByRole("group", {
+          name: "Selection: Selection retained across initialization",
+        }),
+        null,
+      );
+    }, boundedWait);
 
     const canonicalThreadId = harness.postThreadIds[0]!;
     await act(async () => {

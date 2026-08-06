@@ -175,6 +175,7 @@ export function buildProjectDocumentListItems(options: {
         ? resolvedOpenDocumentViewerId
         : null;
     const active =
+      openDocumentViewerId !== null &&
       options.viewerState.activeDocumentId === openDocumentViewerId;
     const viewerDocument = openDocumentViewerId
       ? options.viewerState.documents[openDocumentViewerId]

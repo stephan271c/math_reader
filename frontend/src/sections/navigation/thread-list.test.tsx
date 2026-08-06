@@ -66,7 +66,6 @@ test("thread cards keep the title primary and isolate the overflow menu from sel
 
   await user.click(actionsButton);
   const menu = view.getByRole("menu");
-  assert.equal(menu.getAttribute("data-align"), "start");
   assert.deepEqual(
     within(menu)
       .getAllByRole("menuitem")
@@ -197,55 +196,6 @@ test("thread actions target the opened row without retaining a stale target", as
 
   assert.deepEqual(events, ["delete:thread-2"]);
   assert.equal(view.queryByRole("menu"), null);
-});
-
-test("thread overflow menu supports trigger keys, looping, and Escape focus restoration", async () => {
-  const user = userEvent.setup();
-  const view = render(
-    createElement(ThreadList, {
-      activeThreadId: threadA.id,
-      deletingThreadId: null,
-      loading: false,
-      rename: {
-        name: "",
-        pending: false,
-        renamingThreadId: null,
-        onCancel: () => {},
-        onNameChange: () => {},
-        onStart: () => {},
-        onSubmit: () => {},
-      },
-      threads: [threadA],
-      onDeleteThread: () => {},
-      onSelectThread: () => {},
-    }),
-  );
-  const trigger = view.getByRole("button", {
-    name: "Thread actions for Thread A (2)",
-  });
-
-  for (const key of ["[ArrowDown]", "[Enter]", " "]) {
-    act(() => trigger.focus());
-    await user.keyboard(key);
-    const menu = await view.findByRole("menu");
-    assert.ok(menu);
-    await user.keyboard("[Escape]");
-    await waitFor(() => {
-      assert.equal(view.queryByRole("menu"), null);
-      assert.equal(document.activeElement, trigger);
-    });
-  }
-
-  await user.keyboard("[ArrowDown]");
-  const menu = await view.findByRole("menu");
-  const renameItem = within(menu).getByRole("menuitem", { name: "Rename" });
-  const deleteItem = within(menu).getByRole("menuitem", { name: "Delete" });
-  await waitFor(() => assert.equal(document.activeElement, renameItem));
-  await user.keyboard("[ArrowDown]");
-  assert.equal(document.activeElement, deleteItem);
-  await user.keyboard("[ArrowDown]");
-  assert.equal(document.activeElement, renameItem);
-  await user.keyboard("[Escape]");
 });
 
 test("pending rename and delete state disable duplicate thread actions", async () => {

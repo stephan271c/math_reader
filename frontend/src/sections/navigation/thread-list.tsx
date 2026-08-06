@@ -1,20 +1,13 @@
 "use client";
 
-import { useRef } from "react";
-import type { MouseEvent, PointerEvent } from "react";
-import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { Pencil, Trash2 } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { RenameProjectInlineForm } from "@/sections/navigation/project-management-controls";
+import { SidebarOverflowMenu } from "@/sections/navigation/sidebar-overflow-menu";
 
 export interface ThreadListItem {
   id: CanonicalThreadId;
@@ -54,74 +47,33 @@ function ThreadActionMenu({
   onDelete: () => void;
   onRename: () => void;
 }) {
-  const preventCloseAutoFocusRef = useRef(false);
-
-  const stopRowClick = (event: MouseEvent) => {
-    event.stopPropagation();
-  };
-
-  const handleActionSelect = (action: () => void) => {
-    preventCloseAutoFocusRef.current = true;
-    action();
-  };
-
-  const handleTriggerPointerDown = (event: PointerEvent) => {
-    stopRowClick(event);
-  };
-
   return (
-    <DropdownMenu modal={false}>
-      <div
-        className="shrink-0"
-        onClick={stopRowClick}
-        onMouseDown={stopRowClick}
-      >
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="size-8 opacity-100 transition-opacity hover:bg-slate-100 hover:text-slate-900 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:data-[state=open]:opacity-100"
-            aria-label={`Thread actions for ${thread.title}`}
-            disabled={disabled || deleting}
-            onPointerDown={handleTriggerPointerDown}
+    <SidebarOverflowMenu
+      disabled={disabled || deleting}
+      triggerClassName="opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:data-[state=open]:opacity-100"
+      triggerLabel={`Thread actions for ${thread.title}`}
+    >
+      {(actionSelection) => (
+        <>
+          <DropdownMenuItem
+            textValue="Rename"
+            onSelect={actionSelection(onRename)}
           >
-            <MoreHorizontal className="size-4" />
-          </Button>
-        </DropdownMenuTrigger>
-      </div>
-      <DropdownMenuContent
-        align="start"
-        collisionPadding={8}
-        loop
-        onClick={stopRowClick}
-        onCloseAutoFocus={(event) => {
-          if (!preventCloseAutoFocusRef.current) {
-            return;
-          }
-          preventCloseAutoFocusRef.current = false;
-          event.preventDefault();
-        }}
-        onMouseDown={stopRowClick}
-      >
-        <DropdownMenuItem
-          textValue="Rename"
-          onSelect={() => handleActionSelect(onRename)}
-        >
-          <Pencil className="size-4" />
-          Rename
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          className="text-red-600 focus:bg-red-50 data-[highlighted]:bg-red-50"
-          disabled={deleting}
-          textValue="Delete"
-          onSelect={() => handleActionSelect(onDelete)}
-        >
-          <Trash2 className="size-4" />
-          Delete
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+            <Pencil className="size-4" />
+            Rename
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="text-red-600 focus:bg-red-50 data-[highlighted]:bg-red-50"
+            disabled={deleting}
+            textValue="Delete"
+            onSelect={actionSelection(onDelete)}
+          >
+            <Trash2 className="size-4" />
+            Delete
+          </DropdownMenuItem>
+        </>
+      )}
+    </SidebarOverflowMenu>
   );
 }
 

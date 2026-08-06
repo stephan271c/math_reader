@@ -52,6 +52,7 @@ export function ProjectDocumentsContent({
     apiUrl,
     closeDocument,
     getViewerSnapshot,
+    projectId,
   });
   const visiblePendingRemoval =
     pendingRemoval?.apiUrl === apiUrl && pendingRemoval.projectId === projectId

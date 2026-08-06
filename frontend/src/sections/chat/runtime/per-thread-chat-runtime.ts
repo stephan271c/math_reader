@@ -73,6 +73,46 @@ export function responseLostIdleSettlement(
   return idleCanonicalRevision === startCanonicalRevision ? "retired" : null;
 }
 
+export function canonicalHistoryImportIsAllowed({
+  forcedCanonicalImport,
+  initialHydrationCanImport,
+  observationAlreadyImported,
+  observationCanHandoff,
+}: Readonly<{
+  forcedCanonicalImport: boolean;
+  initialHydrationCanImport: boolean;
+  observationAlreadyImported: boolean;
+  observationCanHandoff: boolean;
+}>): boolean {
+  if (forcedCanonicalImport) return observationCanHandoff;
+  return (
+    initialHydrationCanImport ||
+    (observationCanHandoff && !observationAlreadyImported)
+  );
+}
+
+export function canonicalHistoryHandoffIsCurrent({
+  activity,
+  hasPendingOrActiveStreamCapability,
+  historyCanonicalRevision,
+  mustAwaitRunningOrParserSettlement,
+  observationCanonicalRevision,
+}: Readonly<{
+  activity: "idle" | "running" | null;
+  hasPendingOrActiveStreamCapability: boolean;
+  historyCanonicalRevision: number;
+  mustAwaitRunningOrParserSettlement: boolean;
+  observationCanonicalRevision: number | null;
+}>): boolean {
+  if (activity === null || observationCanonicalRevision === null) return false;
+  return (
+    !(activity === "idle" && mustAwaitRunningOrParserSettlement) &&
+    (activity === "idle" ||
+      (activity === "running" && !hasPendingOrActiveStreamCapability)) &&
+    historyCanonicalRevision >= observationCanonicalRevision
+  );
+}
+
 export type RegisterStopHandler = (
   localThreadId: string,
   handler: () => Promise<ChatStopOutcome>,
@@ -681,14 +721,14 @@ export function usePerThreadChatRuntime({
       if (messagesQuery.isError) resumableSession.releaseHydration("failed");
       return;
     }
-    const observationCanHandoff =
-      !(
-        observation?.activity === "idle" && mustAwaitRunningOrParserSettlement()
-      ) &&
-      (observation?.activity === "idle" ||
-        (observation?.activity === "running" &&
-          !resumableSession.hasPendingOrActiveStreamCapability())) &&
-      history.canonicalRevision >= observation.canonicalRevision;
+    const observationCanHandoff = canonicalHistoryHandoffIsCurrent({
+      activity: observation?.activity ?? null,
+      hasPendingOrActiveStreamCapability:
+        resumableSession.hasPendingOrActiveStreamCapability(),
+      historyCanonicalRevision: history.canonicalRevision,
+      mustAwaitRunningOrParserSettlement: mustAwaitRunningOrParserSettlement(),
+      observationCanonicalRevision: observation?.canonicalRevision ?? null,
+    });
     // A promoted draft still owns the parser repository under its original
     // local ID. Its first canonical history read may be empty or human-only,
     // so only the authoritative idle handoff may import that history.
@@ -701,10 +741,16 @@ export function usePerThreadChatRuntime({
       importedHistoryRef.current.sequence === observationSnapshot.sequence;
     const forcedCanonicalImport =
       handledForcedCanonicalImportRef.current < forcedCanonicalImportGeneration;
+    // A deliberate rollback may re-import the same cached history, but it
+    // never outranks current process activity or the newest observed SQL
+    // revision. Leave the generation pending until those owners agree.
     if (
-      !initialHydrationCanImport &&
-      !forcedCanonicalImport &&
-      (!observationCanHandoff || observationAlreadyImported)
+      !canonicalHistoryImportIsAllowed({
+        forcedCanonicalImport,
+        initialHydrationCanImport,
+        observationAlreadyImported,
+        observationCanHandoff,
+      })
     ) {
       return;
     }

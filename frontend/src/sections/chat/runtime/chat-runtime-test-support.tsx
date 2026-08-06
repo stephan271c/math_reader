@@ -277,11 +277,18 @@ function ChatPanelSelectionFixture({
     reservePendingSelection,
   } = useSelection();
   const { registerSubmissionSettlementHandler } = useMathReaderChatRuntime();
+  const removePendingEntries = useCallback(
+    (entries: readonly Readonly<{ id: string }>[]) => {
+      events.push(`selection-remove:${entries.map(({ id }) => id).join(",")}`);
+      removeCapturedPendingSelections(entries.map(({ id }) => id));
+    },
+    [events, removeCapturedPendingSelections],
+  );
   const {
     acknowledgeActiveThreadSelectionHandoff,
     activeThreadSelectionHandoff,
     handoffPendingEntries,
-  } = useActiveThreadSelectionHandoffRuntime();
+  } = useActiveThreadSelectionHandoffRuntime(removePendingEntries);
 
   useLayoutEffect(
     () =>
@@ -357,12 +364,7 @@ function ChatPanelSelectionFixture({
         activeThreadSelectionHandoff,
         addDraftToContext: () => null,
         handoffPendingEntries,
-        removePendingEntries: (entries) => {
-          events.push(
-            `selection-remove:${entries.map(({ id }) => id).join(",")}`,
-          );
-          removeCapturedPendingSelections(entries.map(({ id }) => id));
-        },
+        removePendingEntries,
         viewerSelectionDraft: null,
       }}
     >

@@ -54,7 +54,6 @@ export type SubmitToLocalThreadResult =
   | Readonly<{
       type: "submitted";
       threadId: CanonicalThreadId;
-      pendingEntryIds: readonly string[];
     }>
   | Readonly<{ type: "ignored" }>
   | Readonly<{
@@ -347,7 +346,6 @@ export function createChatRuntimeCoordinator(
       return {
         type: "submitted",
         threadId: submittedThreadId,
-        pendingEntryIds: pending.map((entry) => entry.id),
       };
     } catch (error) {
       return { type: "failed", error, wasDraft: !remoteThreadId };

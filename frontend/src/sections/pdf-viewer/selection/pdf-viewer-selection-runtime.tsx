@@ -89,14 +89,22 @@ export function acknowledgeActiveThreadSelectionHandoffRegions(
 export function settleActiveThreadSelectionHandoff(
   current: ActiveThreadSelectionHandoff | null,
   settlement: SubmissionSettlement,
+  removePendingEntries: PdfViewerSelectionContextValue["removePendingEntries"],
 ): ActiveThreadSelectionHandoff | null {
-  if (settlement.outcome === "admitted") return current;
-  return current?.apiUrl === settlement.apiUrl &&
-    current.projectId === settlement.projectId &&
-    current.threadId === settlement.threadId &&
-    current.submissionId === settlement.submissionId
-    ? null
-    : current;
+  if (
+    !current ||
+    current.apiUrl !== settlement.apiUrl ||
+    current.projectId !== settlement.projectId ||
+    current.threadId !== settlement.threadId ||
+    current.submissionId !== settlement.submissionId
+  ) {
+    return current;
+  }
+  if (settlement.outcome === "admitted") {
+    removePendingEntries(current.entries);
+    return current;
+  }
+  return null;
 }
 
 export function selectionHandoffMatchesVisibleScope(
@@ -122,7 +130,9 @@ export function selectionHandoffMatchesVisibleScope(
   );
 }
 
-export function useActiveThreadSelectionHandoffRuntime(): Pick<
+export function useActiveThreadSelectionHandoffRuntime(
+  removePendingEntries: PdfViewerSelectionContextValue["removePendingEntries"],
+): Pick<
   PdfViewerSelectionContextValue,
   | "acknowledgeActiveThreadSelectionHandoff"
   | "activeThreadSelectionHandoff"
@@ -131,7 +141,6 @@ export function useActiveThreadSelectionHandoffRuntime(): Pick<
   const { activeProjectId: projectId, apiUrl, threadId } = useWorkspaceScope();
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const { registerSubmissionSettlementHandler } = useMathReaderChatRuntime();
-  const { restoreCapturedPendingSelections } = useSelection();
   const [activeThreadSelectionHandoff, setActiveThreadSelectionHandoff] =
     useState<PdfViewerSelectionContextValue["activeThreadSelectionHandoff"]>(
       null,
@@ -227,26 +236,18 @@ export function useActiveThreadSelectionHandoffRuntime(): Pick<
     () =>
       registerSubmissionSettlementHandler((settlement) => {
         const current = activeThreadSelectionHandoffRef.current;
-        const next = settleActiveThreadSelectionHandoff(current, settlement);
+        const next = settleActiveThreadSelectionHandoff(
+          current,
+          settlement,
+          removePendingEntries,
+        );
         if (next === current) return;
-        if (
-          current &&
-          selectionHandoffMatchesVisibleScope(visibleScopeRef.current, current)
-        ) {
-          const restored = restoreCapturedPendingSelections(current.entries);
-          if (restored.omittedCount > 0) {
-            toast.error("Some selections could not be restored.", {
-              description:
-                "The pending selection limit was reached while the request was waiting.",
-            });
-          }
-        }
         publishActiveThreadSelectionHandoff(next);
       }),
     [
       publishActiveThreadSelectionHandoff,
       registerSubmissionSettlementHandler,
-      restoreCapturedPendingSelections,
+      removePendingEntries,
     ],
   );
 
@@ -379,13 +380,16 @@ export function PdfViewerSelectionRuntime({
   const { clearTransientHighlightOwner, replaceTransientHighlightOwner } =
     highlightController;
   const controllerRef = useRef<SelectionResolutionController | null>(null);
+  const removePendingEntries = useCallback<
+    PdfViewerSelectionContextValue["removePendingEntries"]
+  >((entries) => controllerRef.current?.removeEntries(entries), []);
   const [viewerSelectionDraft, setViewerSelectionDraft] =
     useState<ViewerSelectionDraft | null>(null);
   const {
     acknowledgeActiveThreadSelectionHandoff,
     activeThreadSelectionHandoff,
     handoffPendingEntries,
-  } = useActiveThreadSelectionHandoffRuntime();
+  } = useActiveThreadSelectionHandoffRuntime(removePendingEntries);
   const {
     completePendingSelectionWithRawFallback,
     pendingSelections,
@@ -436,9 +440,6 @@ export function PdfViewerSelectionRuntime({
       controllerRef.current?.addDraftToContext(revision) ?? null,
     [],
   );
-  const removePendingEntries = useCallback<
-    PdfViewerSelectionContextValue["removePendingEntries"]
-  >((entries) => controllerRef.current?.removeEntries(entries), []);
   usePendingSelectionDocumentCleanup({
     pendingSelections,
     removePendingEntries,

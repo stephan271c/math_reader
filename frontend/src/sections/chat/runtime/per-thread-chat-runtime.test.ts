@@ -12,6 +12,8 @@ import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import {
+  canonicalHistoryHandoffIsCurrent,
+  canonicalHistoryImportIsAllowed,
   createPdfChatMessage,
   responseLostIdleSettlement,
 } from "./per-thread-chat-runtime";
@@ -121,6 +123,77 @@ test("response-loss idle uses canonical revision to distinguish missed admission
   assert.equal(responseLostIdleSettlement(4, 5, 10, 11), "admitted");
   assert.equal(responseLostIdleSettlement(undefined, 5, 10, 11), null);
   assert.equal(responseLostIdleSettlement(5, 4, 10, 11), null);
+});
+
+test("forced canonical import preserves every handoff-currentness guard", () => {
+  assert.equal(
+    canonicalHistoryImportIsAllowed({
+      forcedCanonicalImport: true,
+      initialHydrationCanImport: true,
+      observationAlreadyImported: true,
+      observationCanHandoff: false,
+    }),
+    false,
+  );
+  assert.equal(
+    canonicalHistoryImportIsAllowed({
+      forcedCanonicalImport: true,
+      initialHydrationCanImport: false,
+      observationAlreadyImported: true,
+      observationCanHandoff: true,
+    }),
+    true,
+  );
+  assert.equal(
+    canonicalHistoryImportIsAllowed({
+      forcedCanonicalImport: false,
+      initialHydrationCanImport: false,
+      observationAlreadyImported: true,
+      observationCanHandoff: true,
+    }),
+    false,
+  );
+});
+
+test("canonical handoff requires matching history and settled activity", () => {
+  const current = {
+    activity: "idle" as const,
+    hasPendingOrActiveStreamCapability: false,
+    historyCanonicalRevision: 4,
+    mustAwaitRunningOrParserSettlement: false,
+    observationCanonicalRevision: 4,
+  };
+
+  assert.equal(canonicalHistoryHandoffIsCurrent(current), true);
+  assert.equal(
+    canonicalHistoryHandoffIsCurrent({
+      ...current,
+      historyCanonicalRevision: 3,
+    }),
+    false,
+  );
+  assert.equal(
+    canonicalHistoryHandoffIsCurrent({
+      ...current,
+      mustAwaitRunningOrParserSettlement: true,
+    }),
+    false,
+  );
+  assert.equal(
+    canonicalHistoryHandoffIsCurrent({
+      ...current,
+      activity: "running",
+      hasPendingOrActiveStreamCapability: true,
+    }),
+    false,
+  );
+  assert.equal(
+    canonicalHistoryHandoffIsCurrent({
+      ...current,
+      activity: "running",
+    }),
+    true,
+  );
 });
 
 function userMessage(

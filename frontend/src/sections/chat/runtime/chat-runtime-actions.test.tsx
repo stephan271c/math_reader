@@ -525,6 +525,10 @@ test(
         ),
       boundedWait,
     );
+    assert.equal(
+      harness.events.some((event) => event.startsWith("selection-remove:")),
+      false,
+    );
     const failedRequest = harness.streamBodies[0]!;
     assert.equal(failedRequest.command, "submit");
     assertRequestSettings(failedRequest, oldSettings);
@@ -587,10 +591,12 @@ test(
 
     fireEvent.submit(input.closest("form")!);
 
-    await waitFor(
-      () => assert.equal(harness.streamBodies.length, 1),
-      boundedWait,
-    );
+    await waitFor(() => {
+      assert.equal(harness.streamBodies.length, 1);
+      assert.ok(
+        harness.events.some((event) => event.startsWith("selection-remove:")),
+      );
+    }, boundedWait);
     const request = harness.streamBodies[0]!;
     assert.equal(request.command, "submit");
     if (request.command !== "submit") assert.fail("Expected submit");
@@ -613,6 +619,69 @@ test(
       }),
       null,
     );
+
+    await act(async () => {
+      harness.stream(threadA).finish();
+    });
+    await waitForStopped(runtime, [threadA]);
+  },
+);
+
+test(
+  "admission consumes only captured selections and preserves newer context",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      delayStreamResponse: true,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      pendingSelectionText: "Captured selection",
+      renderChatPanel: true,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    const panel = within(harness.container);
+    const input = await panel.findByPlaceholderText(
+      "Ask about the open PDFs...",
+    );
+    await userEvent.setup().type(input, "Wait for admission");
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => {
+      assert.equal(harness.streamBodies.length, 1);
+      assert.ok(harness.activeThreadSelectionHandoff());
+    }, boundedWait);
+    const capturedId = harness.activeThreadSelectionHandoff()?.entries[0]?.id;
+    assert.ok(capturedId);
+    assert.ok(
+      panel.getByRole("group", { name: "Selection: Captured selection" }),
+    );
+
+    let newerId = "";
+    await act(async () => {
+      newerId = harness.addPendingSelection("Newer selection");
+    });
+    assert.ok(newerId);
+    assert.ok(panel.getByRole("group", { name: "Selection: Newer selection" }));
+
+    await act(async () => {
+      harness.releaseStreamResponse();
+    });
+    await waitFor(() => {
+      assert.ok(harness.events.includes(`selection-remove:${capturedId}`));
+      assert.equal(
+        harness.events.some((event) => event === `selection-remove:${newerId}`),
+        false,
+      );
+      assert.equal(
+        panel.queryByRole("group", {
+          name: "Selection: Captured selection",
+        }),
+        null,
+      );
+      assert.ok(
+        panel.getByRole("group", { name: "Selection: Newer selection" }),
+      );
+    }, boundedWait);
 
     await act(async () => {
       harness.stream(threadA).finish();

@@ -137,7 +137,8 @@ export function ChatPanel() {
         readPendingSelections: () => pendingSelectionsRef.current,
       });
       if (result.type === "submitted") {
-        removePendingEntries(result.pendingEntryIds.map((id) => ({ id })));
+        // Admission settlement consumes the exact captured entries. Until
+        // then their provider and transient PDF highlight owners stay intact.
         return;
       }
       if (result.type === "blocked") {

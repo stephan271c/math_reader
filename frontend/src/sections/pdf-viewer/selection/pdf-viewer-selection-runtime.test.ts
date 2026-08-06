@@ -15,6 +15,10 @@ import type {
   ViewerSelectionDraft,
 } from "./selection-resolution-controller";
 import {
+  createHarness,
+  endEvent,
+} from "./selection-resolution-controller-test-support";
+import {
   acknowledgeActiveThreadSelectionHandoffRegions,
   PdfViewerSelectionControllerRuntime,
   selectionHandoffMatchesVisibleScope,
@@ -75,9 +79,10 @@ test("handoff acknowledgement removes only proven regions and retires the comple
   );
 });
 
-test("known rejection retires only its exact submission handoff", () => {
+test("submission settlement consumes only an admitted exact handoff", () => {
   const handoff = {
     apiUrl: "http://api.test",
+    entries: [{ id: "captured-entry" }],
     projectId: "project-1",
     revision: 2,
     submissionId: "submission-1",
@@ -90,15 +95,120 @@ test("known rejection retires only its exact submission handoff", () => {
     submissionId: "submission-1",
     threadId: handoff.threadId,
   };
+  const removals: string[][] = [];
+  const removePendingEntries = (entries: readonly Readonly<{ id: string }>[]) =>
+    removals.push(entries.map(({ id }) => id));
 
   assert.equal(
-    settleActiveThreadSelectionHandoff(handoff, {
-      ...rejection,
-      submissionId: "later-submission",
-    }),
+    settleActiveThreadSelectionHandoff(
+      handoff,
+      {
+        ...rejection,
+        submissionId: "later-submission",
+      },
+      removePendingEntries,
+    ),
     handoff,
   );
-  assert.equal(settleActiveThreadSelectionHandoff(handoff, rejection), null);
+  assert.deepEqual(removals, []);
+
+  assert.equal(
+    settleActiveThreadSelectionHandoff(
+      handoff,
+      { ...rejection, outcome: "admitted" },
+      removePendingEntries,
+    ),
+    handoff,
+  );
+  assert.deepEqual(removals, [["captured-entry"]]);
+
+  assert.equal(
+    settleActiveThreadSelectionHandoff(
+      handoff,
+      rejection,
+      removePendingEntries,
+    ),
+    null,
+  );
+  assert.deepEqual(removals, [["captured-entry"]]);
+});
+
+test("retirement preserves the captured highlight owner while admission removes only that entry once", async () => {
+  const harness = createHarness();
+  harness.controller.handleSelectionEvent(endEvent("viewer-a", 1, "A raw"));
+  await harness.waitForDraftSettlement(1);
+  const admittedA = harness.controller.addDraftToContext(1);
+  assert.ok(admittedA?.ok);
+  if (!admittedA?.ok) assert.fail("Expected selection A admission");
+  await harness.waitForAttemptSettlement(admittedA.entry.id);
+
+  harness.setActiveDocument("viewer-b");
+  harness.controller.handleSelectionEvent(endEvent("viewer-b", 2, "B raw"));
+  await harness.waitForDraftSettlement(2);
+  const admittedB = harness.controller.addDraftToContext(2);
+  assert.ok(admittedB?.ok);
+  if (!admittedB?.ok) assert.fail("Expected selection B admission");
+  await harness.waitForAttemptSettlement(admittedB.entry.id);
+
+  const handoff = {
+    apiUrl: "http://api.test",
+    entries: [harness.entries[0]!],
+    localThreadId: "local-thread",
+    projectId: "project-1",
+    revision: 1,
+    submissionId: "submission-1",
+    threadId: canonicalThreadId("thread-1"),
+  } satisfies ActiveThreadSelectionHandoff;
+  const settlement = {
+    apiUrl: handoff.apiUrl,
+    outcome: "retired" as const,
+    projectId: handoff.projectId,
+    submissionId: handoff.submissionId,
+    threadId: handoff.threadId,
+  };
+  const removePendingEntries = (
+    entries: Parameters<SelectionResolutionController["removeEntries"]>[0],
+  ) => harness.controller.removeEntries(entries);
+
+  assert.equal(
+    settleActiveThreadSelectionHandoff(
+      handoff,
+      settlement,
+      removePendingEntries,
+    ),
+    null,
+  );
+  assert.deepEqual(
+    harness.entries.map(({ id }) => id),
+    [admittedA.entry.id, admittedB.entry.id],
+  );
+  assert.deepEqual(harness.installedHighlights, ["viewer-a", "viewer-b"]);
+  assert.deepEqual(harness.clearedHighlights, []);
+
+  assert.equal(
+    settleActiveThreadSelectionHandoff(
+      handoff,
+      { ...settlement, outcome: "admitted" },
+      removePendingEntries,
+    ),
+    handoff,
+  );
+  assert.deepEqual(
+    harness.entries.map(({ id }) => id),
+    [admittedB.entry.id],
+  );
+  assert.deepEqual(harness.clearedHighlights, ["viewer-a"]);
+
+  settleActiveThreadSelectionHandoff(
+    handoff,
+    { ...settlement, outcome: "admitted" },
+    removePendingEntries,
+  );
+  assert.deepEqual(
+    harness.entries.map(({ id }) => id),
+    [admittedB.entry.id],
+  );
+  assert.deepEqual(harness.clearedHighlights, ["viewer-a"]);
 });
 
 test("threadless handoff matching requires the initiating local draft", () => {
