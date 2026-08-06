@@ -12,6 +12,7 @@ import {
 import userEvent from "@testing-library/user-event";
 
 import { Toaster } from "@/components/ui/sonner";
+import { queryKeys } from "@/lib/query-keys";
 import { useSettingsStore } from "@/lib/settings-store";
 import {
   appendRuntimeUserEdit,
@@ -588,6 +589,7 @@ test(
       name: "Selection: Transferred selection",
     });
     await userEvent.setup().type(input, "Send the selected context");
+    harness.holdThreadObservationEvents(threadA);
 
     fireEvent.submit(input.closest("form")!);
 
@@ -621,9 +623,107 @@ test(
     );
 
     await act(async () => {
+      harness.releaseThreadObservationEvents(threadA);
+      await Promise.resolve();
+    });
+    assert.equal(
+      harness.events.filter((event) => event.startsWith("selection-remove:"))
+        .length,
+      1,
+    );
+    assert.equal(
+      harness.events.filter((event) =>
+        event.startsWith("selection-settlement:admitted:"),
+      ).length,
+      1,
+    );
+
+    await act(async () => {
       harness.stream(threadA).finish();
     });
     await waitForStopped(runtime, [threadA]);
+  },
+);
+
+test(
+  "a running observation before successful POST settlement admits captured selections once",
+  { timeout: 5_000 },
+  async (t) => {
+    const anchorRoot = queryKeys.documentChatAnchorsRoot("http://api.test");
+    const harness = renderRuntimeHarness(t, {
+      delayStreamResponseAfterAdmission: true,
+      initialDocumentAnchors: [
+        { anchors: [], documentId: "fixture-backend-document" },
+      ],
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      pendingSelectionText: "Observed admission selection",
+      renderChatPanel: true,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    const panel = within(harness.container);
+    const input = await panel.findByPlaceholderText(
+      "Ask about the open PDFs...",
+    );
+    await userEvent.setup().type(input, "Observe admission before headers");
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => {
+      assert.equal(harness.streamBodies.length, 1);
+      assert.equal(
+        harness.events.filter((event) =>
+          event.startsWith("selection-settlement:admitted:"),
+        ).length,
+        1,
+      );
+      assert.equal(
+        harness.events.filter((event) => event.startsWith("selection-remove:"))
+          .length,
+        1,
+      );
+      assert.equal(
+        panel.queryByRole("group", {
+          name: "Selection: Observed admission selection",
+        }),
+        null,
+      );
+    }, boundedWait);
+
+    await act(async () => {
+      harness.setThreadObservation(threadA, { activity: "running" });
+      harness.releaseStreamResponse();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      assert.equal(
+        harness.invalidatedQueryKeys.filter(
+          (key) => JSON.stringify(key) === JSON.stringify(anchorRoot),
+        ).length,
+        1,
+      );
+    }, boundedWait);
+    assert.equal(
+      harness.events.filter((event) =>
+        event.startsWith("selection-settlement:admitted:"),
+      ).length,
+      1,
+    );
+    assert.equal(
+      harness.events.filter((event) => event.startsWith("selection-remove:"))
+        .length,
+      1,
+    );
+
+    await act(async () => {
+      harness.stream(threadA).finish();
+    });
+    await waitForStopped(runtime, [threadA]);
+    assert.equal(
+      harness.invalidatedQueryKeys.filter(
+        (key) => JSON.stringify(key) === JSON.stringify(anchorRoot),
+      ).length,
+      1,
+    );
   },
 );
 

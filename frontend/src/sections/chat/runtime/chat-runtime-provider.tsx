@@ -95,6 +95,7 @@ type ChatRuntimeContextValue = Readonly<{
 type ChatRuntimeProviderImplementationProps<TController> = Readonly<{
   children?: ReactNode;
   inspection?: Readonly<{
+    beforePrepareSendMessagesRequest?: () => Promise<void>;
     chatUiThrottleMs?: number | null;
     createController: (runtime: AssistantRuntime) => TController;
     onController: (controller: TController | null) => void;
@@ -104,6 +105,7 @@ type ChatRuntimeProviderImplementationProps<TController> = Readonly<{
 type ChatRuntimeProviderProps = Readonly<{ children?: ReactNode }>;
 
 type ChatRuntimeProviderTestBoundaryProps<TController> = Readonly<{
+  beforePrepareSendMessagesRequest?: () => Promise<void>;
   chatUiThrottleMs?: number | null;
   children?: ReactNode;
   createController: (runtime: AssistantRuntime) => TController;
@@ -163,6 +165,7 @@ export function ChatRuntimeProvider({ children }: ChatRuntimeProviderProps) {
 }
 
 export function ChatRuntimeProviderTestBoundary<TController>({
+  beforePrepareSendMessagesRequest,
   chatUiThrottleMs,
   children,
   createController,
@@ -170,11 +173,17 @@ export function ChatRuntimeProviderTestBoundary<TController>({
 }: ChatRuntimeProviderTestBoundaryProps<TController>) {
   const inspection = useMemo(
     () => ({
+      beforePrepareSendMessagesRequest,
       chatUiThrottleMs,
       createController,
       onController,
     }),
-    [chatUiThrottleMs, createController, onController],
+    [
+      beforePrepareSendMessagesRequest,
+      chatUiThrottleMs,
+      createController,
+      onController,
+    ],
   );
   return (
     <ChatRuntimeProviderImplementation inspection={inspection}>
@@ -454,6 +463,8 @@ function ChatRuntimeProviderImplementation<TController>({
     runtimeHook: function MathReaderThreadRuntime() {
       return usePerThreadChatRuntime({
         apiUrl,
+        beforePrepareSendMessagesRequest:
+          inspection?.beforePrepareSendMessagesRequest,
         chatUiThrottleMs: inspection?.chatUiThrottleMs,
         consumePendingCreatedThreadNavigation,
         ownershipForCanonical,

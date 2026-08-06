@@ -120,6 +120,7 @@ export type RegisterStopHandler = (
 
 export type PerThreadChatRuntimePorts = Readonly<{
   apiUrl: string;
+  beforePrepareSendMessagesRequest?: () => Promise<void>;
   chatUiThrottleMs?: number | null;
   consumePendingCreatedThreadNavigation: (
     localThreadId: string,
@@ -145,6 +146,7 @@ export type PerThreadChatRuntimePorts = Readonly<{
  */
 export function usePerThreadChatRuntime({
   apiUrl,
+  beforePrepareSendMessagesRequest,
   chatUiThrottleMs,
   consumePendingCreatedThreadNavigation,
   ownershipForCanonical,
@@ -289,6 +291,7 @@ export function usePerThreadChatRuntime({
   );
 
   const resumableSession = useResumableChatSession(resumableScope, {
+    beforePrepareSendMessagesRequest,
     observation: observationState,
     resolveSubmissionScope() {
       const canonicalId = resolveCanonicalThreadId();
@@ -409,7 +412,7 @@ export function usePerThreadChatRuntime({
         }
         return;
       }
-      if (handoff) {
+      if (handoff && handoff.state !== "admitted") {
         handoffSubmissionRef.current = { ...handoff, state: "admitted" };
         reportSubmissionSettlement({
           apiUrl: scope.apiUrl,

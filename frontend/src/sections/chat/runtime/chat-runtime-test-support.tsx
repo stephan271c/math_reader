@@ -70,6 +70,7 @@ import {
 } from "@/sections/workspace/workspace-scope";
 import { WorkspaceSelectionScope } from "@/views/WorkspacePage/workspace-selection-scope";
 import { useSelection } from "@/providers/selection";
+import type { PendingSelectionEntry } from "@/providers/selection";
 import {
   ChatRuntimeProviderTestBoundary,
   type MathReaderRunContext,
@@ -262,6 +263,7 @@ function ChatPanelSelectionFixture({
   events,
   onActiveThreadSelectionHandoff,
   onControls,
+  onPendingSelections,
   pendingSelectionText,
 }: {
   events: string[];
@@ -269,10 +271,12 @@ function ChatPanelSelectionFixture({
     handoff: ActiveThreadSelectionHandoff | null,
   ) => void;
   onControls: (controls: SelectionFixtureControls | null) => void;
+  onPendingSelections: (entries: readonly PendingSelectionEntry[]) => void;
   pendingSelectionText?: string;
 }) {
   const {
     completePendingSelectionWithRawFallback,
+    pendingSelections,
     removeCapturedPendingSelections,
     reservePendingSelection,
   } = useSelection();
@@ -304,11 +308,15 @@ function ChatPanelSelectionFixture({
     onActiveThreadSelectionHandoff(activeThreadSelectionHandoff);
   }, [activeThreadSelectionHandoff, onActiveThreadSelectionHandoff]);
 
+  useLayoutEffect(() => {
+    onPendingSelections(pendingSelections);
+  }, [onPendingSelections, pendingSelections]);
+
   const addPendingSelection = useCallback(
     (text: string, ready = true) => {
       const admitted = reservePendingSelection({
         backendDocumentId: "fixture-backend-document",
-        highlightRegions: [],
+        highlightRegions: [{ page_index: 0, bbox_2d: [0, 0, 10, 10] }],
         rawSelection: createPendingSelection({
           document_title: "fixture.pdf",
           identity: {
@@ -378,6 +386,7 @@ function ProjectKeyedChatPanel({
   onActiveThreadSelectionHandoff,
   onCapture,
   onSelectionControls,
+  onPendingSelections,
   pendingSelectionText,
   workspaceCaptureReadiness,
   workspaceCaptureScope,
@@ -388,6 +397,7 @@ function ProjectKeyedChatPanel({
   ) => void;
   onCapture: (projectId: string) => MathReaderRunContext["workspaceState"];
   onSelectionControls: (controls: SelectionFixtureControls | null) => void;
+  onPendingSelections: (entries: readonly PendingSelectionEntry[]) => void;
   pendingSelectionText?: string;
   workspaceCaptureReadiness: WorkspaceCaptureReadiness;
   workspaceCaptureScope?: Readonly<{
@@ -409,6 +419,7 @@ function ProjectKeyedChatPanel({
           events={events}
           onActiveThreadSelectionHandoff={onActiveThreadSelectionHandoff}
           onControls={onSelectionControls}
+          onPendingSelections={onPendingSelections}
           pendingSelectionText={pendingSelectionText}
         />
       </PdfViewerHighlightContext.Provider>
@@ -443,12 +454,15 @@ export type RuntimeHarness = Readonly<{
     documentId: string,
     pageIndex?: number,
   ) => ChatAnchorOverlayRead[] | undefined;
+  expirePreDispatchDeadline: () => void;
   events: string[];
   invalidatedQueryKeys: readonly unknown[][];
   invalidateThreadMessages: (threadId: string) => Promise<void>;
+  gateNextSubmissionPreparation: () => () => void;
   messageRequests: Array<Readonly<{ before: string | null; threadId: string }>>;
   messageCacheUpdateCount: (threadId: string) => number;
   pendingQueryCount: () => number;
+  pendingSelections: () => readonly PendingSelectionEntry[];
   postThreadIds: string[];
   resumeRequests: Array<Readonly<{ streamId: string; threadId: string }>>;
   resumeSnapshots: Array<
@@ -473,6 +487,7 @@ export type RuntimeHarness = Readonly<{
   navigationAttempts: string[];
   observationRequestCount: (threadId: string) => number;
   holdThreadObservationEvents: (threadId: string) => void;
+  holdThreadMessages: () => void;
   rejectNavigation: () => void;
   replaceWorkspaceCapture: () => void;
   releaseInitialization: () => void;
@@ -496,6 +511,13 @@ export type RuntimeHarness = Readonly<{
       messages?: ChatHistoryFixtureMessage[];
     }>,
   ) => void;
+  publishThreadObservation: (
+    threadId: string,
+    observation: Readonly<{
+      activity: "idle" | "running";
+      canonicalRevision: number;
+    }>,
+  ) => void;
   setWorkspaceCaptureReadiness: (readiness: WorkspaceCaptureReadiness) => void;
   workspaceCaptureCount: () => number;
 }>;
@@ -510,10 +532,12 @@ export function renderRuntimeHarness(
   t: TestContext,
   options: Readonly<{
     assistantMessageIds?: readonly string[];
+    capturePreDispatchDeadline?: boolean;
     delayInitialization?: boolean;
     delayMessages?: boolean;
     delayProjectThreads?: boolean;
     delayStreamResponse?: boolean;
+    delayStreamResponseAfterAdmission?: boolean;
     failInitialization?: boolean;
     forkResponseStatus?: number;
     gateNavigation?: boolean;
@@ -695,11 +719,20 @@ export function renderRuntimeHarness(
     messages: canonicalMessages(threadId).map(historyWireMessage),
     next_cursor: null,
   });
-  const emitObservation = (threadId: string) => {
+  const emitObservation = (
+    threadId: string,
+    override?: Readonly<{
+      activity: "idle" | "running";
+      canonicalRevision: number;
+    }>,
+  ) => {
     const encoded = observationEncoder.encode(
       `data: ${JSON.stringify({
-        activity: runningThreads.has(threadId) ? "running" : "idle",
-        canonical_revision: canonicalRevision(threadId),
+        activity:
+          override?.activity ??
+          (runningThreads.has(threadId) ? "running" : "idle"),
+        canonical_revision:
+          override?.canonicalRevision ?? canonicalRevision(threadId),
         thread_id: threadId,
       })}\n\n`,
     );
@@ -760,6 +793,7 @@ export function renderRuntimeHarness(
     ((readiness: WorkspaceCaptureReadiness) => void) | undefined;
   let selectionControls: SelectionFixtureControls | null = null;
   let activeThreadSelectionHandoff: ActiveThreadSelectionHandoff | null = null;
+  let latestPendingSelections: readonly PendingSelectionEntry[] = [];
   let cleanupStarted = false;
   let rejectPendingNavigation: (() => void) | undefined;
   let resolvePendingNavigation: (() => void) | undefined;
@@ -773,6 +807,8 @@ export function renderRuntimeHarness(
   let resolveMessagesGate: (() => void) | undefined;
   let resolveProjectThreadsGate: (() => void) | undefined;
   let resolveStreamResponseGate: (() => void) | undefined;
+  let submissionPreparationGate: Promise<void> | null = null;
+  let releaseSubmissionPreparationGate: (() => void) | undefined;
   let workspaceCaptureCount = 0;
   let createdThreadSequence = 1;
   const createdThreadByIdempotencyKey = new Map<string, ChatThread>();
@@ -786,14 +822,17 @@ export function renderRuntimeHarness(
     initializationSettled = true;
     resolveInitializationGate?.();
   };
-  const messagesGate = options.delayMessages
-    ? new Promise<void>((resolve) => {
-        resolveMessagesGate = resolve;
-      })
-    : Promise.resolve();
+  let messagesGate: Promise<void> = Promise.resolve();
+  const holdThreadMessages = () => {
+    messagesGate = new Promise<void>((resolve) => {
+      resolveMessagesGate = resolve;
+    });
+  };
+  if (options.delayMessages) holdThreadMessages();
   const releaseMessages = () => {
     resolveMessagesGate?.();
     resolveMessagesGate = undefined;
+    messagesGate = Promise.resolve();
   };
   const projectThreadsGate = options.delayProjectThreads
     ? new Promise<void>((resolve) => {
@@ -804,14 +843,42 @@ export function renderRuntimeHarness(
     resolveProjectThreadsGate?.();
     resolveProjectThreadsGate = undefined;
   };
-  const streamResponseGate = options.delayStreamResponse
-    ? new Promise<void>((resolve) => {
-        resolveStreamResponseGate = resolve;
-      })
-    : Promise.resolve();
+  const streamResponseGate =
+    options.delayStreamResponse || options.delayStreamResponseAfterAdmission
+      ? new Promise<void>((resolve) => {
+          resolveStreamResponseGate = resolve;
+        })
+      : Promise.resolve();
   const releaseStreamResponse = () => {
     resolveStreamResponseGate?.();
     resolveStreamResponseGate = undefined;
+  };
+  const beforePrepareSendMessagesRequest = async () => {
+    await (submissionPreparationGate ?? Promise.resolve());
+  };
+  const gateNextSubmissionPreparation = () => {
+    assert.equal(
+      submissionPreparationGate,
+      null,
+      "Expected no pending submission-preparation gate",
+    );
+    let resolveGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resolveGate = resolve;
+    });
+    submissionPreparationGate = gate;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (submissionPreparationGate === gate) submissionPreparationGate = null;
+      if (releaseSubmissionPreparationGate === release) {
+        releaseSubmissionPreparationGate = undefined;
+      }
+      resolveGate();
+    };
+    releaseSubmissionPreparationGate = release;
+    return release;
   };
   const onChatThreadNavigation = (
     nextThreadId: string,
@@ -840,7 +907,22 @@ export function renderRuntimeHarness(
   });
   const previousWorkspaceState = useWorkspaceStateStore.getState();
   const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
   const originalMatchMedia = window.matchMedia;
+  let preDispatchDeadline: (() => void) | undefined;
+  if (options.capturePreDispatchDeadline) {
+    globalThis.setTimeout = ((
+      callback: (...callbackArgs: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay === 5_000 && typeof callback === "function") {
+        preDispatchDeadline = () => callback(...args);
+        return 0 as unknown as ReturnType<typeof globalThis.setTimeout>;
+      }
+      return originalSetTimeout(callback, delay, ...args);
+    }) as typeof globalThis.setTimeout;
+  }
   if (options.renderToaster && typeof originalMatchMedia !== "function") {
     window.matchMedia = (query: string) =>
       ({
@@ -875,6 +957,11 @@ export function renderRuntimeHarness(
     handoff: ActiveThreadSelectionHandoff | null,
   ) => {
     activeThreadSelectionHandoff = handoff;
+  };
+  const handlePendingSelections = (
+    entries: readonly PendingSelectionEntry[],
+  ) => {
+    latestPendingSelections = entries;
   };
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
@@ -1226,7 +1313,7 @@ export function renderRuntimeHarness(
       streamBodies.push(streamBody);
       options.onStreamRequest?.({ body: streamBody, threadId });
       events.push(`post:${threadId}`);
-      await streamResponseGate;
+      if (options.delayStreamResponse) await streamResponseGate;
       const responseLoss =
         options.streamResponseLossByRequest?.[streamBodies.length - 1];
       if (responseLoss === "before-admission") {
@@ -1341,6 +1428,7 @@ export function renderRuntimeHarness(
         { messageMetadata: options.streamMessageMetadata },
       );
       if (cleanupStarted) controlled.stream.abort();
+      if (options.delayStreamResponseAfterAdmission) await streamResponseGate;
       if (responseLoss === "after-admission") {
         throw new TypeError("Synthetic POST response loss after admission.");
       }
@@ -1427,6 +1515,7 @@ export function renderRuntimeHarness(
               createElement(
                 TestChatRuntimeProvider,
                 {
+                  beforePrepareSendMessagesRequest,
                   createController: createChatRuntimeTestController,
                   onController: handleTestController,
                 },
@@ -1449,6 +1538,7 @@ export function renderRuntimeHarness(
                         onActiveThreadSelectionHandoff:
                           handleActiveThreadSelectionHandoff,
                         onCapture: handleWorkspaceCapture,
+                        onPendingSelections: handlePendingSelections,
                         onSelectionControls: handleSelectionControls,
                         pendingSelectionText: options.pendingSelectionText,
                         workspaceCaptureReadiness,
@@ -1508,6 +1598,7 @@ export function renderRuntimeHarness(
         releaseInitialization();
         releaseMessages();
         releaseProjectThreads();
+        releaseSubmissionPreparationGate?.();
         releaseStreamResponse();
         resolvePendingNavigation?.();
         abortControlledStreams();
@@ -1528,6 +1619,7 @@ export function renderRuntimeHarness(
       deletedThreads.clear();
       ensuredThreads.length = 0;
       globalThis.fetch = originalFetch;
+      globalThis.setTimeout = originalSetTimeout;
       window.matchMedia = originalMatchMedia;
       try {
         for (
@@ -1565,6 +1657,13 @@ export function renderRuntimeHarness(
       for (const controller of controllers ?? []) controller.close();
     },
     events,
+    expirePreDispatchDeadline: () => {
+      const deadline = preDispatchDeadline;
+      preDispatchDeadline = undefined;
+      assert.ok(deadline, "Expected a pending pre-dispatch deadline");
+      deadline();
+    },
+    gateNextSubmissionPreparation,
     forkRequests,
     getCachedThread: (threadId) =>
       queryClient.getQueryData<ChatThread>(
@@ -1583,6 +1682,7 @@ export function renderRuntimeHarness(
       assert.equal(heldObservationEvents.has(threadId), false);
       heldObservationEvents.set(threadId, []);
     },
+    holdThreadMessages,
     invalidateThreadMessages: (threadId) =>
       queryClient.invalidateQueries({
         exact: true,
@@ -1594,6 +1694,7 @@ export function renderRuntimeHarness(
       )?.dataUpdateCount ?? 0,
     messageRequests,
     pendingQueryCount: () => queryClient.isFetching(),
+    pendingSelections: () => latestPendingSelections,
     navigationAttempts,
     observationRequestCount: (threadId) =>
       observationRequestsByThread.get(threadId) ?? 0,
@@ -1665,6 +1766,9 @@ export function renderRuntimeHarness(
       if (observation.activity === "running") runningThreads.add(threadId);
       else runningThreads.delete(threadId);
       emitObservation(threadId);
+    },
+    publishThreadObservation: (threadId, observation) => {
+      emitObservation(threadId, observation);
     },
     setWorkspaceCaptureReadiness: (readiness) => {
       assert.ok(updateWorkspaceCaptureReadiness);

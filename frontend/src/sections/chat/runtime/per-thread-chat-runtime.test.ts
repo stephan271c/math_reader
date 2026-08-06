@@ -196,6 +196,293 @@ test("canonical handoff requires matching history and settled activity", () => {
   );
 });
 
+test(
+  "pre-dispatch timeout preserves local ownership until observed revision history is importable",
+  { timeout: 5_000 },
+  async (t) => {
+    const canonicalBefore = [
+      historyMessage(threadA, "timeout-canonical-user", "human", "Earlier"),
+      historyMessage(
+        threadA,
+        "timeout-canonical-assistant",
+        "ai",
+        "Earlier answer",
+      ),
+    ];
+    const canonicalAfter = [
+      ...canonicalBefore,
+      historyMessage(
+        threadA,
+        "timeout-concurrent-user",
+        "human",
+        "Newer canonical turn",
+      ),
+    ];
+    const harness = renderRuntimeHarness(t, {
+      capturePreDispatchDeadline: true,
+      delayStreamResponse: true,
+      initialMessages: canonicalBefore,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      pendingSelectionText: "Timeout-owned selection",
+      renderChatPanel: true,
+      renderToaster: true,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    await waitFor(
+      () =>
+        assert.equal(selectedMessageText(runtime), "Earlier|Earlier answer"),
+      boundedWait,
+    );
+    const selectionBefore = harness.pendingSelections()[0];
+    assert.ok(selectionBefore);
+
+    harness.holdThreadMessages();
+    await act(async () => {
+      harness.publishThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: 3,
+      });
+    });
+    await waitFor(
+      () => assert.ok(harness.pendingQueryCount() > 0),
+      boundedWait,
+    );
+
+    const releasePreparation = harness.gateNextSubmissionPreparation();
+    const panel = within(harness.container);
+    const composer = panel.getByPlaceholderText(
+      "Ask about the open PDFs...",
+    ) as HTMLTextAreaElement;
+    await userEvent.setup().type(composer, "Question that times out");
+    fireEvent.click(panel.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      assert.equal(runtime.observation.getThread(threadA).isRunning, true);
+      assert.ok(harness.activeThreadSelectionHandoff());
+    }, boundedWait);
+    assert.equal(
+      harness.activeThreadSelectionHandoff()?.entries[0]?.highlightOwner,
+      selectionBefore.highlightOwner,
+    );
+    assert.deepEqual(
+      harness.activeThreadSelectionHandoff()?.entries[0]?.highlightRegions,
+      selectionBefore.highlightRegions,
+    );
+
+    await act(async () => {
+      harness.expirePreDispatchDeadline();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      assert.equal(runtime.observation.getThread(threadA).isRunning, false);
+      assert.equal(harness.postThreadIds.length, 0);
+      assert.equal(
+        harness.events.filter((event) =>
+          event.startsWith("selection-settlement:retired:"),
+        ).length,
+        1,
+      );
+    }, boundedWait);
+    assert.equal(selectedMessageText(runtime), "Earlier|Earlier answer");
+    assert.equal(
+      runtime.observation.getThread(threadA).composer.text,
+      "Question that times out",
+    );
+    assert.equal(harness.pendingSelections()[0], selectionBefore);
+    assert.deepEqual(selectionBefore.highlightRegions, [
+      { page_index: 0, bbox_2d: [0, 0, 10, 10] },
+    ]);
+    assert.equal(selectionBefore.selection.text, "Timeout-owned selection");
+    assert.equal(
+      harness.events.some((event) => event.startsWith("selection-remove:")),
+      false,
+    );
+    await within(document.body).findByText("Message was not sent.");
+
+    await act(async () => {
+      releasePreparation();
+      await Promise.resolve();
+    });
+    assert.equal(harness.postThreadIds.length, 0);
+
+    const restoredComposer = panel.getByPlaceholderText(
+      "Ask about the open PDFs...",
+    );
+    const retryUser = userEvent.setup();
+    await retryUser.clear(restoredComposer);
+    await retryUser.type(restoredComposer, "Retried question");
+    fireEvent.click(panel.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      assert.equal(harness.postThreadIds.length, 1);
+      assert.equal(runtime.observation.getThread(threadA).isRunning, true);
+    }, boundedWait);
+
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: 3,
+        messages: canonicalAfter,
+      });
+      harness.releaseMessages();
+    });
+    await waitFor(
+      () => assert.equal(harness.pendingQueryCount(), 0),
+      boundedWait,
+    );
+    assert.equal(
+      selectedMessageText(runtime),
+      "Earlier|Earlier answer|Retried question",
+    );
+    assert.doesNotMatch(selectedMessageText(runtime), /Newer canonical turn/);
+    assert.equal(runtime.observation.getThread(threadA).isRunning, true);
+    assert.equal(harness.pendingSelections()[0], selectionBefore);
+
+    await act(async () => {
+      harness.releaseStreamResponse();
+    });
+    await waitFor(
+      () =>
+        assert.equal(
+          harness.events.filter((event) =>
+            event.startsWith("selection-settlement:admitted:"),
+          ).length,
+          1,
+        ),
+      boundedWait,
+    );
+    await act(async () => {
+      harness.stream(threadA).pushText("Retried answer");
+      harness.stream(threadA).finish();
+    });
+    await waitForStopped(runtime, [threadA]);
+    await waitFor(
+      () =>
+        assert.equal(
+          selectedMessageText(runtime),
+          "Earlier|Earlier answer|Newer canonical turn|Retried question|Retried answer",
+        ),
+      boundedWait,
+    );
+  },
+);
+
+test(
+  "pre-dispatch timeout does not overwrite newer composer input",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      capturePreDispatchDeadline: true,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderChatPanel: true,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    const releasePreparation = harness.gateNextSubmissionPreparation();
+    const panel = within(harness.container);
+    const composer = panel.getByPlaceholderText(
+      "Ask about the open PDFs...",
+    ) as HTMLTextAreaElement;
+    const user = userEvent.setup();
+    await user.type(composer, "Original timed-out draft");
+    fireEvent.click(panel.getByRole("button", { name: "Send" }));
+    await waitFor(
+      () =>
+        assert.equal(runtime.observation.getThread(threadA).isRunning, true),
+      boundedWait,
+    );
+
+    await user.clear(composer);
+    await user.type(composer, "Newer typing survives timeout");
+    await act(async () => {
+      harness.expirePreDispatchDeadline();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      assert.equal(runtime.observation.getThread(threadA).isRunning, false);
+      assert.equal(
+        runtime.observation.getThread(threadA).composer.text,
+        "Newer typing survives timeout",
+      );
+    }, boundedWait);
+    assert.deepEqual(harness.postThreadIds, []);
+
+    await act(async () => {
+      releasePreparation();
+      await Promise.resolve();
+    });
+    assert.deepEqual(harness.postThreadIds, []);
+  },
+);
+
+test(
+  "pre-dispatch Stop preserves newer typing and selection geometry without backend cancellation",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      pendingSelectionText: "Stop-owned selection",
+      renderChatPanel: true,
+      renderToaster: true,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    const selectionBefore = harness.pendingSelections()[0];
+    assert.ok(selectionBefore);
+    const releasePreparation = harness.gateNextSubmissionPreparation();
+    await submitComposer(harness, "Question stopped before dispatch");
+    await waitFor(() => {
+      assert.equal(runtime.observation.getThread(threadA).isRunning, true);
+      assert.ok(harness.activeThreadSelectionHandoff());
+    }, boundedWait);
+    assert.equal(
+      harness.activeThreadSelectionHandoff()?.entries[0]?.highlightOwner,
+      selectionBefore.highlightOwner,
+    );
+    assert.deepEqual(
+      harness.activeThreadSelectionHandoff()?.entries[0]?.highlightRegions,
+      selectionBefore.highlightRegions,
+    );
+
+    const panel = within(harness.container);
+    const composer = panel.getByPlaceholderText(
+      "Ask about the open PDFs...",
+    ) as HTMLTextAreaElement;
+    const newerTyping = userEvent.setup();
+    await newerTyping.clear(composer);
+    await newerTyping.type(composer, "Newer typing survives");
+    fireEvent.click(panel.getByRole("button", { name: "Stop" }));
+    await waitFor(() => {
+      assert.equal(runtime.observation.getThread(threadA).isRunning, false);
+      assert.equal(
+        runtime.observation.getThread(threadA).composer.text,
+        "Newer typing survives",
+      );
+      assert.equal(harness.activeThreadSelectionHandoff(), null);
+    }, boundedWait);
+    assert.deepEqual(harness.stopRequests, []);
+    assert.deepEqual(harness.postThreadIds, []);
+    assert.equal(
+      harness.events.some((event) => event.startsWith("selection-remove:")),
+      false,
+    );
+    assert.equal(harness.pendingSelections()[0], selectionBefore);
+    assert.deepEqual(selectionBefore.highlightRegions, [
+      { page_index: 0, bbox_2d: [0, 0, 10, 10] },
+    ]);
+    assert.equal(selectionBefore.selection.text, "Stop-owned selection");
+    assert.doesNotMatch(
+      document.body.textContent ?? "",
+      /Message was not sent/,
+    );
+
+    await act(async () => {
+      releasePreparation();
+      await Promise.resolve();
+    });
+    assert.deepEqual(harness.postThreadIds, []);
+  },
+);
+
 function userMessage(
   id: string,
   text: string,

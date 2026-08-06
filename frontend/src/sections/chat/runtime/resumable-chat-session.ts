@@ -41,6 +41,7 @@ export type PreDispatchRetirementReason = "stopped" | "timeout";
 export type ChatStopOutcome = "stopped" | "unconfirmed";
 
 export type ResumableChatSessionPorts = Readonly<{
+  beforePrepareSendMessagesRequest?: () => Promise<void>;
   observation: ChatThreadObservationState;
   onSubmissionError: (scope: ResumableChatScope, error: unknown) => void;
   onSubmissionPreparationFailed: (
@@ -248,6 +249,7 @@ export class ResumableChatSession {
       {
         fetch: (input, init) => this.#transportFetch(input, init),
         prepareSendMessagesRequest: async (requestOptions) => {
+          await this.#ports.beforePrepareSendMessagesRequest?.();
           const retirementReason = this.transport.retirementReason(
             requestOptions.messages,
           );
