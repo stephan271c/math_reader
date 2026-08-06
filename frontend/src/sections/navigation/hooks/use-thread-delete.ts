@@ -111,6 +111,11 @@ export function useThreadDelete({
 
   return {
     deleteThread,
-    deletingThreadId: isPending ? (variables?.threadId ?? null) : null,
+    deletingThreadId:
+      isPending &&
+      variables &&
+      visibleScopeMatchesRequest({ apiUrl, projectId, threadId }, variables)
+        ? variables.threadId
+        : null,
   };
 }

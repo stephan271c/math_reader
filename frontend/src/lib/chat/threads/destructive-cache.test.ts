@@ -165,6 +165,7 @@ test("project deletion empties and removes every captured thread highlight famil
   const listedThread = threadFixture("thread-listed");
   const infiniteThread = threadFixture("thread-infinite");
   const directThread = threadFixture("thread-direct");
+  const highlightOnlyThread = threadFixture("thread-highlight-only");
   const otherProjectThread = threadFixture("thread-other", "project-2");
   const projectDocumentsKey = queryKeys.projectDocuments(apiUrl, "project-1");
   const projectDocumentsPaginationKey = queryKeys.projectDocumentsPagination(
@@ -194,21 +195,30 @@ test("project deletion empties and removes every captured thread highlight famil
   const otherProjectListKey = queryKeys.projectThreads(apiUrl, "project-2");
   const otherApiListKey = queryKeys.projectThreads(otherApiUrl, "project-1");
   const removedThreads = [listedThread, infiniteThread, directThread];
-  const removedHighlightKeys = removedThreads.map((thread) =>
-    queryKeys.threadSelectionHighlights(
-      apiUrl,
-      "project-1",
-      thread.id,
-      `document-${thread.id}`,
-      0,
-      8,
-    ),
+  const removedHighlightKeys = [...removedThreads, highlightOnlyThread].map(
+    (thread) =>
+      queryKeys.threadSelectionHighlights(
+        apiUrl,
+        "project-1",
+        thread.id,
+        `document-${thread.id}`,
+        0,
+        8,
+      ),
   );
   const otherProjectHighlightKey = queryKeys.threadSelectionHighlights(
     apiUrl,
     "project-2",
     otherProjectThread.id,
     "document-other",
+    0,
+    8,
+  );
+  const otherApiHighlightKey = queryKeys.threadSelectionHighlights(
+    otherApiUrl,
+    "project-1",
+    listedThread.id,
+    "document-other-api",
     0,
     8,
   );
@@ -244,7 +254,33 @@ test("project deletion empties and removes every captured thread highlight famil
     t.after(unsubscribe);
     return results;
   });
+  const highlightOnlyLifecycle: string[] = [];
+  t.after(
+    queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type === "removed" &&
+        isDeepStrictEqual(event.query.queryKey, removedHighlightKeys.at(-1))
+      ) {
+        highlightOnlyLifecycle.push("removed");
+      }
+    }),
+  );
+  const highlightOnlyResults = removedHighlightResults.at(-1)!;
+  const highlightOnlyResultCount = highlightOnlyResults.length;
+  const highlightOnlyObserver = new QueryObserver<string[]>(queryClient, {
+    queryKey: removedHighlightKeys.at(-1)!,
+    queryFn: () => new Promise<string[]>(() => undefined),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  t.after(
+    highlightOnlyObserver.subscribe((result) => {
+      if (isDeepStrictEqual(result.data, [])) {
+        highlightOnlyLifecycle.push("empty");
+      }
+    }),
+  );
   queryClient.setQueryData(otherProjectHighlightKey, ["other-geometry"]);
+  queryClient.setQueryData(otherApiHighlightKey, ["other-api-geometry"]);
   const otherProjectHighlightResults: (string[] | undefined)[] = [];
   const otherProjectObserver = new QueryObserver<string[]>(queryClient, {
     queryKey: otherProjectHighlightKey,
@@ -254,6 +290,17 @@ test("project deletion empties and removes every captured thread highlight famil
   t.after(
     otherProjectObserver.subscribe((result) => {
       otherProjectHighlightResults.push(result.data);
+    }),
+  );
+  const otherApiHighlightResults: (string[] | undefined)[] = [];
+  const otherApiObserver = new QueryObserver<string[]>(queryClient, {
+    queryKey: otherApiHighlightKey,
+    queryFn: () => new Promise<string[]>(() => undefined),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  t.after(
+    otherApiObserver.subscribe((result) => {
+      otherApiHighlightResults.push(result.data);
     }),
   );
 
@@ -319,6 +366,8 @@ test("project deletion empties and removes every captured thread highlight famil
     );
     assert.equal(queryClient.getQueryState(queryKey), undefined);
   });
+  assert.equal(highlightOnlyResults.length, highlightOnlyResultCount + 1);
+  assert.deepEqual(highlightOnlyLifecycle, ["empty", "removed"]);
 
   assert.deepEqual(queryClient.getQueryData(otherProjectListKey), [
     otherProjectThread,
@@ -353,6 +402,13 @@ test("project deletion empties and removes every captured thread highlight famil
   ]);
   assert.equal(
     otherProjectHighlightResults.some((data) => isDeepStrictEqual(data, [])),
+    false,
+  );
+  assert.deepEqual(queryClient.getQueryData(otherApiHighlightKey), [
+    "other-api-geometry",
+  ]);
+  assert.equal(
+    otherApiHighlightResults.some((data) => isDeepStrictEqual(data, [])),
     false,
   );
 });

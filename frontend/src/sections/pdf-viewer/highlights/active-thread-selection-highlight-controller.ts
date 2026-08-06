@@ -161,15 +161,6 @@ export class ActiveThreadSelectionHighlightController {
     return false;
   }
 
-  clearIfCurrent(
-    reservation: ActiveThreadHighlightReservation,
-    clear: ClearTransientHighlightOwner,
-  ): boolean {
-    if (!this.isCurrent(reservation)) return false;
-    clear({ type: "all" }, ACTIVE_THREAD_SELECTION_HIGHLIGHT_OWNER);
-    return true;
-  }
-
   fail(
     reservation: ActiveThreadHighlightReservation,
     error: unknown,

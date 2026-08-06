@@ -187,12 +187,6 @@ export function ActiveThreadHighlightApplicationRuntime({
   useLayoutEffect(() => {
     reservationRef.current = controller.reconcileScope(scope, clear);
   }, [clear, controller, scope]);
-  useLayoutEffect(() => {
-    if (!scope || canApplyRegions) return;
-    const reservation = reservationRef.current;
-    if (!reservation || reservation.scope !== scope) return;
-    controller.clearIfCurrent(reservation, clear);
-  }, [canApplyRegions, clear, controller, scope]);
   useLayoutEffect(() => () => controller.dispose(clear), [clear, controller]);
 
   const regionsRef = useLatestRef(regions);

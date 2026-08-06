@@ -40,7 +40,7 @@ test("Toaster owns its presentation through unstyled class names", async (t) => 
 
   const toastElement = (
     await within(document.body).findByText("Theme contrast check")
-  ).closest("[data-sonner-toast]");
+  ).closest<HTMLElement>("[data-sonner-toast]");
   assert.ok(toastElement);
 
   assert.equal(toastElement.getAttribute("data-styled"), "false");

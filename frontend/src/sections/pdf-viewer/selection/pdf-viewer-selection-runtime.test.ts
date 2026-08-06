@@ -7,7 +7,13 @@ import { act, render } from "@testing-library/react";
 
 import type { PdfSelectionEvent } from "@/sections/pdf-viewer/adapter/types";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import {
+  createPendingSelection,
+  reidentifyPendingSelection,
+} from "@/lib/chat/scope";
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
+import type { PendingSelectionEntry } from "@/providers/selection";
+import { pendingSelectionHighlightOwnerKey } from "@/sections/pdf-viewer/highlights/transient-highlights";
 import type { ActiveThreadSelectionHandoff } from "./pdf-viewer-selection-context";
 import type {
   SelectionResolutionContext,
@@ -39,6 +45,33 @@ const viewerState = {
   openDocumentIds: ["backend-doc"],
 };
 
+function pendingSelectionEntry(
+  id: string,
+  highlightRegions: DrawableHighlightRegion[],
+): PendingSelectionEntry {
+  const viewerDocumentId = `viewer-${id}`;
+  const backendDocumentId = `backend-${id}`;
+  const rawSelection = createPendingSelection({
+    identity: { type: "viewer", viewerDocumentId },
+    pages: [{ page_index: 0, rects: [{ x0: 0, x1: 1, y0: 0, y1: 1 }] }],
+    text: id,
+  });
+  return {
+    backendDocumentId,
+    highlightOwner: pendingSelectionHighlightOwnerKey(id),
+    highlightRegions,
+    id,
+    rawSelection,
+    selection: reidentifyPendingSelection(rawSelection, {
+      backendDocumentId,
+      type: "backend",
+      viewerDocumentId,
+    }),
+    status: "ready",
+    viewerDocumentId,
+  } satisfies PendingSelectionEntry;
+}
+
 test("handoff acknowledgement removes only proven regions and retires the complete copy", () => {
   const regionA: DrawableHighlightRegion = {
     page_index: 1,
@@ -49,12 +82,17 @@ test("handoff acknowledgement removes only proven regions and retires the comple
     bbox_2d: [5, 6, 7, 8],
   };
   const handoff = {
+    apiUrl: "http://api.test",
     entries: [
-      { id: "entry-a", highlightRegions: [regionA, regionB] },
-      { id: "entry-b", highlightRegions: [regionB] },
+      pendingSelectionEntry("entry-a", [regionA, regionB]),
+      pendingSelectionEntry("entry-b", [regionB]),
     ],
+    localThreadId: "local-thread",
+    projectId: "project-1",
     revision: 3,
-  } as unknown as ActiveThreadSelectionHandoff;
+    submissionId: "submission-1",
+    threadId: canonicalThreadId("thread-1"),
+  } satisfies ActiveThreadSelectionHandoff;
 
   assert.equal(
     acknowledgeActiveThreadSelectionHandoffRegions(handoff, 3, []),
@@ -82,12 +120,13 @@ test("handoff acknowledgement removes only proven regions and retires the comple
 test("submission settlement consumes only an admitted exact handoff", () => {
   const handoff = {
     apiUrl: "http://api.test",
-    entries: [{ id: "captured-entry" }],
+    entries: [pendingSelectionEntry("captured-entry", [])],
+    localThreadId: "local-thread",
     projectId: "project-1",
     revision: 2,
     submissionId: "submission-1",
-    threadId: "thread-1",
-  } as ActiveThreadSelectionHandoff;
+    threadId: canonicalThreadId("thread-1"),
+  } satisfies ActiveThreadSelectionHandoff;
   const rejection = {
     apiUrl: "http://api.test",
     outcome: "rejected" as const,

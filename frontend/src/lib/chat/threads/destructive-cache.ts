@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryFilters } from "@tanstack/react-query";
 
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import { removeChatAnchorsForThreadFromCachedDocuments } from "@/lib/chat/threads/anchor-cache";
@@ -48,15 +48,34 @@ function removeThreadSelectionHighlights(
   projectId: string,
   threadId: CanonicalThreadId,
 ): void {
-  const filters = {
+  emptyAndRemoveSelectionHighlights(queryClient, {
     queryKey: queryKeys.threadSelectionHighlightsRoot(
       apiUrl,
       projectId,
       threadId,
     ),
-  };
+  });
+}
+
+function emptyAndRemoveSelectionHighlights(
+  queryClient: QueryClient,
+  filters: QueryFilters,
+): void {
   queryClient.setQueriesData(filters, []);
   queryClient.removeQueries(filters);
+}
+
+function removeProjectSelectionHighlights(
+  queryClient: QueryClient,
+  scope: DeletedProjectCacheScope,
+): void {
+  const root = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
+  emptyAndRemoveSelectionHighlights(queryClient, {
+    queryKey: root,
+    predicate: (query) =>
+      typeof query.queryKey[root.length] === "string" &&
+      query.queryKey[root.length + 1] === "selection-highlights",
+  });
 }
 
 export function removeDocumentCaches(
@@ -157,13 +176,8 @@ export function removeDeletedProjectFromCache(
     ) ?? [];
   const threads = cachedProjectThreads(queryClient, scope);
 
+  removeProjectSelectionHighlights(queryClient, scope);
   for (const thread of threads) {
-    removeThreadSelectionHighlights(
-      queryClient,
-      scope.apiUrl,
-      scope.projectId,
-      thread.id,
-    );
     removeSingleChatThread(queryClient, scope.apiUrl, thread.id);
     removeThreadMessages(queryClient, scope.apiUrl, thread.id);
   }

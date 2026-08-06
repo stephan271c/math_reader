@@ -2,6 +2,7 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { createElement } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 import {
@@ -179,6 +180,7 @@ test("unavailable annotations do not poll and a readiness change retries once", 
 test("thread deletion publishes empty query data before removal clears installed geometry", async (t) => {
   const clears: string[] = [];
   const replacements: DrawableHighlightRegion[][] = [];
+  let visibleRegions: DrawableHighlightRegion[] = [];
   const queryClient = new QueryClient({
     defaultOptions: { queries: { gcTime: 0, retry: false } },
   });
@@ -203,6 +205,7 @@ test("thread deletion publishes empty query data before removal clears installed
   });
   const clear = () => {
     clears.push("clear");
+    visibleRegions = [];
     return true;
   };
   const replace = (
@@ -211,6 +214,7 @@ test("thread deletion publishes empty query data before removal clears installed
     regions: DrawableHighlightRegion[],
   ) => {
     replacements.push(regions);
+    visibleRegions = [...regions];
     return { status: "applied" as const };
   };
   function QueryBackedHighlightRuntime() {
@@ -246,8 +250,10 @@ test("thread deletion publishes empty query data before removal clears installed
   });
   await act(async () => Promise.resolve());
   assert.deepEqual(replacements, [[regionA]]);
+  assert.deepEqual(visibleRegions, [regionA]);
 
   const clearsBeforeDeletion = clears.length;
+  const replacementsBeforeDeletion = replacements.length;
   await act(async () => {
     removeDeletedThreadFromCache(queryClient, {
       apiUrl: scopeA.apiUrl,
@@ -258,12 +264,17 @@ test("thread deletion publishes empty query data before removal clears installed
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
   });
   await waitFor(() =>
-    assert.equal(clears.length, clearsBeforeDeletion + 1),
+    assert.ok(
+      replacements
+        .slice(replacementsBeforeDeletion)
+        .some((regions) => isDeepStrictEqual(regions, [])),
+    ),
   );
   assert.ok(publishedData.some((data) => data?.length === 0));
-  assert.deepEqual(replacements[0], [regionA]);
-  assert.ok(replacements.slice(1).every((regions) => regions.length === 0));
+  assert.equal(clears.length, clearsBeforeDeletion);
+  assert.deepEqual(visibleRegions, []);
 
+  const replacementsBeforeLateRender = replacements.length;
   view.rerender(
     createElement(
       QueryClientProvider,
@@ -272,9 +283,11 @@ test("thread deletion publishes empty query data before removal clears installed
     ),
   );
   await act(async () => Promise.resolve());
-  assert.deepEqual(replacements[0], [regionA]);
-  assert.ok(replacements.slice(1).every((regions) => regions.length === 0));
-  unsubscribeObserver();
-  view.unmount();
-  queryClient.clear();
+  assert.deepEqual(visibleRegions, []);
+  assert.equal(
+    replacements
+      .slice(replacementsBeforeLateRender)
+      .some((regions) => regions.length > 0),
+    false,
+  );
 });

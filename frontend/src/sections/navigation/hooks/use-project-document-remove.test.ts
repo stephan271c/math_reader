@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
+import type { ToastT } from "sonner";
 
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
@@ -63,6 +64,13 @@ function createDeferred<T>(): {
     resolve = resolvePromise;
   });
   return { promise, resolve };
+}
+
+function lastToast(): ToastT {
+  const toastEntry = toast.getToasts().at(-1);
+  assert.ok(toastEntry);
+  assert.equal("dismiss" in toastEntry, false);
+  return toastEntry;
 }
 
 function renderProjectDocumentRemoveHarness(
@@ -148,11 +156,10 @@ test("current document removal reconciles its cache and shows one success toast"
   assert.deepEqual(queryClient.getQueryData(projectKey), [
     documentFixture("doc-2"),
   ]);
-  const addedToasts = toast.getToasts().slice(toastCount);
-  assert.equal(addedToasts.length, 1);
-  assert.equal(addedToasts[0]?.title, "Document removed");
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(lastToast().title, "Document removed");
   assert.equal(
-    addedToasts[0]?.description,
+    lastToast().description,
     "doc-1.pdf was removed from this project.",
   );
 });
@@ -198,13 +205,9 @@ test("current document removal failure logs and shows the converted backend erro
   assert.equal(metadata.error_message, "The document could not be removed.");
   assert.equal(metadata.code, "project_document_remove_failed");
   assert.equal(metadata.request_id, "req_document_remove_failed");
-  const addedToasts = toast.getToasts().slice(toastCount);
-  assert.equal(addedToasts.length, 1);
-  assert.equal(addedToasts[0]?.title, "Could not remove document");
-  assert.equal(
-    addedToasts[0]?.description,
-    "The document could not be removed.",
-  );
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(lastToast().title, "Could not remove document");
+  assert.equal(lastToast().description, "The document could not be removed.");
 });
 
 test("project navigation suppresses stale success presentation without replaying or skipping captured cache cleanup", async (t) => {
@@ -235,6 +238,7 @@ test("project navigation suppresses stale success presentation without replaying
       await waitFor(() => assert.equal(calls.length, 1));
 
       harness.rerender({ apiUrl: API_URL, projectId: "project-2" });
+      assert.equal(harness.controls.current!.removingDocumentId, null);
 
       await act(async () => {
         response.resolve(new Response(null, { status: 204 }));
@@ -255,6 +259,80 @@ test("project navigation suppresses stale success presentation without replaying
     documentFixture("doc-3"),
   ]);
   assert.equal(toast.getToasts().length, toastCount);
+});
+
+test("new project can remove the same document id while the prior removal is pending", async (t) => {
+  const queryClient = createQueryClient();
+  const firstKey = queryKeys.projectDocuments(API_URL, PROJECT_ID);
+  const secondKey = queryKeys.projectDocuments(API_URL, "project-2");
+  queryClient.setQueryData(firstKey, [
+    documentFixture("doc-1"),
+    documentFixture("doc-2"),
+  ]);
+  queryClient.setQueryData(secondKey, [
+    documentFixture("doc-1"),
+    documentFixture("doc-3"),
+  ]);
+  const harness = renderProjectDocumentRemoveHarness(queryClient);
+  t.after(() => settleHarness(harness));
+  const calls: RecordedFetchRequest[] = [];
+  const firstResponse = createDeferred<Response>();
+  const secondResponse = createDeferred<Response>();
+  const toastCount = toast.getToasts().length;
+  let firstRemoval!: Promise<void>;
+  let secondRemoval!: Promise<void>;
+
+  await withMockFetch(
+    async (input, init) => {
+      calls.push(await captureFetchRequest(input, init));
+      return calls.length === 1
+        ? firstResponse.promise
+        : secondResponse.promise;
+    },
+    async () => {
+      act(() => {
+        firstRemoval = harness.controls.current!.removeDocument(request);
+      });
+      await waitFor(() => {
+        assert.equal(calls.length, 1);
+        assert.equal(harness.controls.current!.removingDocumentId, "doc-1");
+      });
+
+      harness.rerender({ apiUrl: API_URL, projectId: "project-2" });
+      assert.equal(harness.controls.current!.removingDocumentId, null);
+
+      act(() => {
+        secondRemoval = harness.controls.current!.removeDocument({
+          ...request,
+          projectId: "project-2",
+        });
+      });
+      await waitFor(() => {
+        assert.equal(calls.length, 2);
+        assert.equal(harness.controls.current!.removingDocumentId, "doc-1");
+      });
+
+      await act(async () => {
+        secondResponse.resolve(new Response(null, { status: 204 }));
+        await secondRemoval;
+      });
+      await act(async () => {
+        firstResponse.resolve(new Response(null, { status: 204 }));
+        await firstRemoval;
+      });
+    },
+  );
+
+  assert.match(calls[0]!.url, /projects\/project-1\/documents\/doc-1$/);
+  assert.match(calls[1]!.url, /projects\/project-2\/documents\/doc-1$/);
+  assert.deepEqual(queryClient.getQueryData(firstKey), [
+    documentFixture("doc-2"),
+  ]);
+  assert.deepEqual(queryClient.getQueryData(secondKey), [
+    documentFixture("doc-3"),
+  ]);
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(lastToast().title, "Document removed");
 });
 
 for (const replacement of [
@@ -295,6 +373,7 @@ for (const replacement of [
         await waitFor(() => assert.equal(calls.length, 1));
 
         harness.rerender(replacement.scope);
+        assert.equal(harness.controls.current!.removingDocumentId, null);
 
         await act(async () => {
           response.resolve(

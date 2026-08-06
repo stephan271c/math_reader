@@ -51,9 +51,7 @@ export function useProjectDocumentRemove({
         request,
       }),
     onError: (error, request) => {
-      if (
-        !visibleScopeMatchesRequest(latestVisibleScopeRef.current, request)
-      ) {
+      if (!visibleScopeMatchesRequest(latestVisibleScopeRef.current, request)) {
         return;
       }
       const commandError = toDestructiveChatCommandError(error);
@@ -63,9 +61,7 @@ export function useProjectDocumentRemove({
       });
     },
     onSuccess: (_result, request) => {
-      if (
-        !visibleScopeMatchesRequest(latestVisibleScopeRef.current, request)
-      ) {
+      if (!visibleScopeMatchesRequest(latestVisibleScopeRef.current, request)) {
         return;
       }
       toast.success("Document removed", {
@@ -81,6 +77,11 @@ export function useProjectDocumentRemove({
 
   return {
     removeDocument,
-    removingDocumentId: isPending ? (variables?.documentId ?? null) : null,
+    removingDocumentId:
+      isPending &&
+      variables &&
+      visibleScopeMatchesRequest({ apiUrl, projectId }, variables)
+        ? variables.documentId
+        : null,
   };
 }
