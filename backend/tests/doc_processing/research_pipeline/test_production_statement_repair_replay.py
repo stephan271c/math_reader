@@ -109,6 +109,16 @@ def test_checked_jsonl_parses_complete_positive_and_negative_labels() -> None:
     )
 
 
+def test_replay_rejects_unknown_proof_ownership_fields(tmp_path: Path) -> None:
+    paper = json.loads(PAPERS.read_text(encoding="utf-8").splitlines()[0])
+    paper["proof_rows"][0]["ownership"]["claim_number"] = None
+    malformed = tmp_path / "papers.jsonl"
+    malformed.write_text(json.dumps(paper) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="proof ownership has an invalid vocabulary"):
+        replay.load_papers(malformed)
+
+
 def test_replay_adapter_matches_canonical_raw_exact_target_counts() -> None:
     labels = {label.key: label for label in replay.load_labels(LABELS)}
     decisions = {
@@ -211,7 +221,7 @@ def test_replay_observations_come_from_shared_production_application(
         applied = real_applier(linked_statement, decision)
         if decision.action == "replace_from_ocr":
             applied["statement"] = linked_statement.statement
-            applied["author_label"] = "mutated-by-test"
+            applied["proof"] = "mutated-by-test"
         return applied
 
     monkeypatch.setattr(
@@ -237,12 +247,17 @@ def test_replay_preserves_actual_final_union_order_and_tex_mapping() -> None:
     development = [row for row in rows if row["paper_id"] == "paper-development"]
     observations = [row["observations"] for row in development]
 
-    assert {row["tex_to_final_index"] for row in observations} == {0, 1, None}  # type: ignore[index]
+    assert {
+        _tex_id(row): row["observations"]["tex_to_final_index"]  # type: ignore[index]
+        for row in development
+    } == {"tex-a": 0, "tex-extra": 1, "tex-negative": None}
     assert all(
         row["ordering_or_mapping_mutation"] is False  # type: ignore[index]
         for row in observations
     )
-    assert len({row["final_union_sha256"] for row in observations}) == 1  # type: ignore[index]
+    assert {row["final_union_sha256"] for row in observations} == {  # type: ignore[index]
+        "d17f1813ace2ae685855264bf10f4145ea528008344656483be577a71c81b556"
+    }
 
 
 def test_unreviewed_non_seed_decision_enters_queue_and_completeness_denominator() -> (

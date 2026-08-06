@@ -20,6 +20,8 @@ from doc_processing.tex_source.contracts import (
     TexDocumentPosition,
     TexExtractionResult,
     TexProofCandidate,
+    TexReferenceMention,
+    TexReferenceTarget,
     TexSourceSpan,
     TexStatement,
     TexStatementNumberAuthority,
@@ -213,6 +215,35 @@ def tex_result(
         reference_mentions=(),
         reference_targets=(),
         aux=AuxCompilationResult(),
+    )
+
+
+def tex_result_with_statement_reference(
+    source: TexStatement,
+    target: TexStatement,
+) -> TexExtractionResult:
+    reference_target = TexReferenceTarget(
+        target_id="target-recovery",
+        target_kind="statement",
+        latex_label=target.latex_label,
+        display_number=target.display_number,
+        statement_id=target.tex_id,
+    )
+    mention = TexReferenceMention(
+        mention_id="mention-recovery",
+        owner_kind="statement",
+        owner_id=source.tex_id,
+        raw_tex=r"\ref{thm:1}",
+        command="ref",
+        labels=("thm:1",),
+        span=source_span(40),
+        resolution_status="linked",
+        target_ids=(reference_target.target_id,),
+    )
+    return replace(
+        tex_result((source, target)),
+        reference_mentions=(mention,),
+        reference_targets=(reference_target,),
     )
 
 

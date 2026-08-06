@@ -22,10 +22,8 @@ from doc_processing.reconciliation.statement_linker import (
 )
 from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import (
-    TexExtractionResult,
     TexReferenceMention,
     TexReferenceTarget,
-    TexStatement,
     TexStatementDisplayProjection,
 )
 from tests.doc_processing.reconciliation.scenarios import (
@@ -34,37 +32,9 @@ from tests.doc_processing.reconciliation.scenarios import (
     source_span as _span,
     tex_proof as _proof,
     tex_result as _tex,
+    tex_result_with_statement_reference as _tex_with_statement_reference,
     tex_statement as _statement,
 )
-
-
-def _tex_with_statement_reference(
-    source: TexStatement,
-    target_statement: TexStatement,
-) -> TexExtractionResult:
-    target = TexReferenceTarget(
-        target_id="target-recovery",
-        target_kind="statement",
-        latex_label=target_statement.latex_label,
-        display_number=target_statement.display_number,
-        statement_id=target_statement.tex_id,
-    )
-    mention = TexReferenceMention(
-        mention_id="mention-recovery",
-        owner_kind="statement",
-        owner_id=source.tex_id,
-        raw_tex=r"\ref{thm:1}",
-        command="ref",
-        labels=("thm:1",),
-        span=_span(40),
-        resolution_status="linked",
-        target_ids=(target.target_id,),
-    )
-    return replace(
-        _tex((source, target_statement)),
-        reference_mentions=(mention,),
-        reference_targets=(target,),
-    )
 
 
 def _part(markdown: str) -> StatementSearchSourceScope:

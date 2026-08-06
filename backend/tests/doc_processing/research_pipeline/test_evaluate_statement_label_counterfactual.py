@@ -28,16 +28,12 @@ from doc_processing.tex_source import (
     extract_tex_directory,
 )
 from doc_processing.tex_source.contracts import (
-    TexExtractionResult,
-    TexReferenceMention,
-    TexReferenceTarget,
-    TexStatement,
     TexStatementDisplayProjection,
 )
 from tests.doc_processing.reconciliation.scenarios import (
     llm_statement,
-    source_span,
     tex_result,
+    tex_result_with_statement_reference,
     tex_statement,
 )
 
@@ -66,35 +62,6 @@ def _extract(tmp_path: Path, tex: str, labels: dict[str, str]):
             label_to_display_number=labels,
             label_mapping_evidence=evidence,
         ),
-    )
-
-
-def _tex_result_with_statement_reference(
-    source: TexStatement,
-    target: TexStatement,
-) -> TexExtractionResult:
-    reference_target = TexReferenceTarget(
-        target_id="target-recovery",
-        target_kind="statement",
-        latex_label=target.latex_label,
-        display_number=target.display_number,
-        statement_id=target.tex_id,
-    )
-    mention = TexReferenceMention(
-        mention_id="mention-recovery",
-        owner_kind="statement",
-        owner_id=source.tex_id,
-        raw_tex=r"\ref{thm:1}",
-        command="ref",
-        labels=("thm:1",),
-        span=source_span(40),
-        resolution_status="linked",
-        target_ids=(reference_target.target_id,),
-    )
-    return replace(
-        tex_result((source, target)),
-        reference_mentions=(mention,),
-        reference_targets=(reference_target,),
     )
 
 
@@ -264,7 +231,7 @@ def test_mapping_classification_reports_real_reference_alias() -> None:
             llm_statement(target_llm_body, 1, author_label="2"),
         ),
         markdown_text=markdown,
-        tex_result=_tex_result_with_statement_reference(source, target),
+        tex_result=tex_result_with_statement_reference(source, target),
         llm_spans={
             0: (
                 markdown.index(source_body),
@@ -294,7 +261,7 @@ def test_mapping_classification_reports_real_reference_admission() -> None:
     target_fragment = "alpha beta gamma delta epsilon zeta"
     source = tex_statement(0, source_body, display_number="1")
     target = tex_statement(1, target_body, display_number="2")
-    tex_source = _tex_result_with_statement_reference(source, target)
+    tex_source = tex_result_with_statement_reference(source, target)
     tex_source = replace(
         tex_source,
         statement_display_projections={
