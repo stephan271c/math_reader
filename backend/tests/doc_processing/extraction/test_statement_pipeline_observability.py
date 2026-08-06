@@ -577,6 +577,161 @@ async def test_optional_field_repair_is_observable_without_output_retry(
     assert output_attempts[0]["fields"]["repaired_optional_candidate_count"] == 1
 
 
+async def test_output_retry_attempts_preserve_order_and_distinct_call_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observer = _RecordingObserver()
+    request_call_ids: list[str] = []
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
+        del args
+        request_call_ids.append(kwargs["llm_call_id"])
+        if len(request_call_ids) == 1:
+            completion = _provider_completion([])
+            completion["choices"][0]["message"]["content"] = "not-json"
+            return completion
+        return _provider_completion([])
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send,
+    )
+
+    await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
+        ExtractionConfig(
+            api_key="key",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        system_prompt="Extract statements.",
+        cached_payloads={},
+        observer=observer,
+        include_diagnostic_details=False,
+    )
+
+    attempts = [
+        event for event in observer.events if event["stage"] == "output_attempt"
+    ]
+    assert [
+        (
+            event["status"],
+            event["fields"]["output_attempt"],
+            event["fields"]["llm_call_id"],
+        )
+        for event in attempts
+    ] == [
+        ("failed", 1, request_call_ids[0]),
+        ("completed", 2, request_call_ids[1]),
+    ]
+    assert len(set(request_call_ids)) == 2
+    assert attempts[0]["fields"]["output_classification"] == "malformed_json"
+    assert attempts[0]["fields"]["repaired_optional_candidate_count"] is None
+    assert _terminal_chunk_events(observer.events) == []
+
+
+@pytest.mark.parametrize(
+    ("first_response", "finish_reason", "expected_classification"),
+    [
+        pytest.param(
+            [
+                _statement_payload(statement="Incomplete repaired candidate")
+                | {"author_label": {"unexpected": True}}
+            ],
+            "length",
+            "incomplete_finish_reason",
+            id="incomplete-finish",
+        ),
+        pytest.param(
+            _statement_payload(statement="Singleton repaired candidate")
+            | {"author_label": {"unexpected": True}},
+            "stop",
+            "singleton_requires_retry",
+            id="singleton-retry",
+        ),
+        pytest.param(
+            [
+                _statement_payload(statement="Valid repaired candidate")
+                | {"author_label": {"unexpected": True}},
+                _statement_payload(
+                    statement="Invalid required field candidate",
+                    statement_type="Invalid",
+                ),
+            ],
+            "stop",
+            "invalid_candidates",
+            id="invalid-candidates",
+        ),
+    ],
+)
+async def test_failed_output_attempt_records_available_repaired_candidate_count(
+    monkeypatch: pytest.MonkeyPatch,
+    first_response: object,
+    finish_reason: str,
+    expected_classification: str,
+) -> None:
+    observer = _RecordingObserver()
+    provider_calls = 0
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal provider_calls
+        del args, kwargs
+        provider_calls += 1
+        completion = _provider_completion(first_response if provider_calls == 1 else [])
+        if provider_calls == 1:
+            completion["choices"][0]["finish_reason"] = finish_reason
+        return completion
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send,
+    )
+
+    await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
+        ExtractionConfig(
+            api_key="key",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        system_prompt="Extract statements.",
+        cached_payloads={},
+        observer=observer,
+        include_diagnostic_details=False,
+    )
+
+    attempts = [
+        event for event in observer.events if event["stage"] == "output_attempt"
+    ]
+    assert provider_calls == 2
+    attempts_by_number = {
+        event["fields"]["output_attempt"]: event for event in attempts
+    }
+    assert set(attempts_by_number) == {1, 2}
+    failed_attempt = attempts_by_number[1]
+    assert failed_attempt["status"] == "failed"
+    assert failed_attempt["fields"]["output_classification"] == expected_classification
+    assert failed_attempt["fields"]["repaired_optional_candidate_count"] == 1
+
+
 async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
     monkeypatch,
 ) -> None:

@@ -212,6 +212,15 @@ def test_invalid_json_escape_is_retryable_instead_of_silently_repaired() -> None
 
     assert exc_info.value.reason is ExtractionOutputFailureReason.MALFORMED_JSON
     assert exc_info.value.parse_provenance == "repaired_response"
+    assert exc_info.value.repaired_optional_candidate_count is None
+
+
+def test_unsupported_top_level_has_no_repaired_candidate_count() -> None:
+    with pytest.raises(ExtractionOutputContractError) as exc_info:
+        normalize_extraction_completion(Path("chunk.md"), _completion("not candidates"))
+
+    assert exc_info.value.reason is ExtractionOutputFailureReason.UNSUPPORTED_TOP_LEVEL
+    assert exc_info.value.repaired_optional_candidate_count is None
 
 
 def test_invalid_json_escape_in_fence_is_retryable() -> None:

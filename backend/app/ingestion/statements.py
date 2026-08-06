@@ -211,10 +211,7 @@ class StatementExtractionService:
         pipeline_observer = (
             None
             if not diagnostics_enabled
-            else StatementPipelineTelemetryAdapter(
-                stage_recorder,
-                verbose=verbose,
-            )
+            else StatementPipelineTelemetryAdapter(stage_recorder)
         )
         result = await run_statement_pipeline_async(
             document_id=str(document_id),

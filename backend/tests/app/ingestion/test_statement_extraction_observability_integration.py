@@ -474,24 +474,23 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
     stage_events = await _statement_observability_events(session_factory, document_id)
     output_attempts = _output_attempt_events(stage_events)
     assert len(output_attempts) == 2
-    assert [
-        (event.status, event.payload_json["output_attempt"])
-        for event in output_attempts
-    ] == [
-        ("failed", 1),
-        ("completed", 2),
-    ]
-    assert output_attempts[0].payload_json["output_classification"] == (
-        "malformed_json"
-    )
-    assert output_attempts[0].payload_json["cache_persisted"] is False
-    assert output_attempts[1].payload_json["output_classification"] == "accepted"
-    assert output_attempts[1].payload_json["parse_provenance"] == "whole_response"
-    assert output_attempts[1].payload_json["parsed_top_level_type"] == "object"
-    assert output_attempts[1].payload_json["raw_candidate_count"] == 1
-    assert output_attempts[1].payload_json["admitted_candidate_count"] == 1
-    assert output_attempts[1].payload_json["repaired_optional_candidate_count"] == 0
-    assert output_attempts[1].payload_json["cache_persisted"] is True
+    attempts_by_number = {
+        event.payload_json["output_attempt"]: event for event in output_attempts
+    }
+    assert set(attempts_by_number) == {1, 2}
+    failed_attempt = attempts_by_number[1]
+    completed_attempt = attempts_by_number[2]
+    assert failed_attempt.status == "failed"
+    assert failed_attempt.payload_json["output_classification"] == "malformed_json"
+    assert failed_attempt.payload_json["cache_persisted"] is False
+    assert completed_attempt.status == "completed"
+    assert completed_attempt.payload_json["output_classification"] == "accepted"
+    assert completed_attempt.payload_json["parse_provenance"] == "whole_response"
+    assert completed_attempt.payload_json["parsed_top_level_type"] == "object"
+    assert completed_attempt.payload_json["raw_candidate_count"] == 1
+    assert completed_attempt.payload_json["admitted_candidate_count"] == 1
+    assert completed_attempt.payload_json["repaired_optional_candidate_count"] == 0
+    assert completed_attempt.payload_json["cache_persisted"] is True
     assert {event.payload_json["llm_call_id"] for event in output_attempts} == {
         event.llm_call_id for event in usage_events
     }
@@ -503,7 +502,7 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
         terminal_event = _single_terminal_chunk_event(stage_events)
         assert (
             terminal_event.payload_json["llm_call_id"]
-            == output_attempts[1].payload_json["llm_call_id"]
+            == completed_attempt.payload_json["llm_call_id"]
         )
     else:
         assert all(

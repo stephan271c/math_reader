@@ -371,7 +371,9 @@ async def _extract_markdown_chunk(
                             parsed_top_level_type=exc.parsed_top_level_type,
                             raw_candidate_count=exc.raw_candidate_count,
                             admitted_candidate_count=(exc.admitted_candidate_count),
-                            repaired_optional_candidate_count=None,
+                            repaired_optional_candidate_count=(
+                                exc.repaired_optional_candidate_count
+                            ),
                             cache_persisted=False,
                             include_verbose_details=include_diagnostic_details,
                         ),

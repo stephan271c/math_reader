@@ -71,6 +71,7 @@ class ExtractionOutputContractError(ValueError):
         parsed_top_level_type: str | None = None,
         raw_candidate_count: int | None = None,
         admitted_candidate_count: int | None = None,
+        repaired_optional_candidate_count: int | None = None,
     ) -> None:
         super().__init__(message)
         self.reason = reason
@@ -80,6 +81,7 @@ class ExtractionOutputContractError(ValueError):
         self.parsed_top_level_type = parsed_top_level_type
         self.raw_candidate_count = raw_candidate_count
         self.admitted_candidate_count = admitted_candidate_count
+        self.repaired_optional_candidate_count = repaired_optional_candidate_count
 
 
 @dataclass(frozen=True, slots=True)
@@ -379,6 +381,7 @@ def _output_contract_error(
     finish_reason: str | None = None,
     raw_candidate_count: int | None = None,
     admitted_candidate_count: int | None = None,
+    repaired_optional_candidate_count: int | None = None,
     raw_response_chars: int | None = None,
 ) -> ExtractionOutputContractError:
     return ExtractionOutputContractError(
@@ -396,6 +399,7 @@ def _output_contract_error(
         ),
         raw_candidate_count=raw_candidate_count,
         admitted_candidate_count=admitted_candidate_count,
+        repaired_optional_candidate_count=repaired_optional_candidate_count,
     )
 
 
@@ -532,6 +536,7 @@ def classify_extraction_completion(
             finish_reason=finish_reason,
             raw_candidate_count=raw_candidate_count,
             admitted_candidate_count=admitted_candidate_count,
+            repaired_optional_candidate_count=repaired_optional_candidate_count,
         )
 
     if singleton and not allow_singleton:
@@ -542,6 +547,7 @@ def classify_extraction_completion(
             finish_reason=finish_reason,
             raw_candidate_count=1,
             admitted_candidate_count=1,
+            repaired_optional_candidate_count=repaired_optional_candidate_count,
         )
 
     if admitted_candidate_count != raw_candidate_count:
@@ -560,6 +566,7 @@ def classify_extraction_completion(
             finish_reason=finish_reason,
             raw_candidate_count=raw_candidate_count,
             admitted_candidate_count=admitted_candidate_count,
+            repaired_optional_candidate_count=repaired_optional_candidate_count,
         )
 
     if repaired_optional_candidate_count:

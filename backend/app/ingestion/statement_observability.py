@@ -23,27 +23,15 @@ from doc_processing.extraction.observability import StatementPipelineTelemetryRe
 
 
 class StatementPipelineTelemetryAdapter:
-    """Translate framework-neutral extraction telemetry to app diagnostics.
+    """Translate framework-neutral extraction telemetry to app diagnostics."""
 
-    Standard diagnostics retain safe output-attempt metadata. Verbose diagnostics
-    additionally retain per-chunk completion details.
-    """
-
-    def __init__(
-        self,
-        recorder: PipelineStageRecorder,
-        *,
-        verbose: bool,
-    ) -> None:
+    def __init__(self, recorder: PipelineStageRecorder) -> None:
         self.recorder = recorder
-        self.verbose = verbose
 
     async def record(
         self,
         record: StatementPipelineTelemetryRecord,
     ) -> None:
-        if not self.verbose and record.stage.value == "chunk_completed":
-            return
         await self.recorder.record(
             stage=record.stage.value,
             status=record.status.value,

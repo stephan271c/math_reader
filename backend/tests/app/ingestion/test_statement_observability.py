@@ -45,10 +45,7 @@ async def test_statement_pipeline_adapter_keeps_db_persistence_best_effort(
         pipeline_phase="statement_extraction",
         event_name_prefix="document_pipeline.statement_extraction",
     )
-    adapter = StatementPipelineTelemetryAdapter(
-        recorder,
-        verbose=False,
-    )
+    adapter = StatementPipelineTelemetryAdapter(recorder)
     with capture_app_logger(caplog, logging.WARNING, "app.observability.diagnostics"):
         await adapter.record(
             StatementPipelineTelemetryRecord(
@@ -61,39 +58,13 @@ async def test_statement_pipeline_adapter_keeps_db_persistence_best_effort(
     assert "Failed to persist diagnostic event" in caplog.text
 
 
-@pytest.mark.parametrize(
-    ("verbose", "expected_stages"),
-    [
-        (
-            False,
-            [
-                StatementTelemetryStage.OUTPUT_ATTEMPT,
-                StatementTelemetryStage.CACHE_SUMMARY,
-            ],
-        ),
-        (
-            True,
-            [
-                StatementTelemetryStage.OUTPUT_ATTEMPT,
-                StatementTelemetryStage.CHUNK_COMPLETED,
-                StatementTelemetryStage.CACHE_SUMMARY,
-            ],
-        ),
-    ],
-)
-async def test_statement_pipeline_adapter_applies_level_filtering(
+async def test_statement_pipeline_adapter_translates_records_directly(
     monkeypatch: pytest.MonkeyPatch,
-    verbose: bool,
-    expected_stages: list[StatementTelemetryStage],
 ) -> None:
     settings = Settings(_env_file=None)
     recorder = PipelineStageRecorder(
         DiagnosticRecorder(None, settings),
-        detail=(
-            PipelineDiagnosticDetail.VERBOSE
-            if verbose
-            else PipelineDiagnosticDetail.STANDARD
-        ),
+        detail=PipelineDiagnosticDetail.STANDARD,
         document_id=uuid4(),
         correlation=CorrelationSnapshot(pipeline_phase="statement_extraction"),
         pipeline_phase="statement_extraction",
@@ -105,10 +76,7 @@ async def test_statement_pipeline_adapter_applies_level_filtering(
         recorded.append(kwargs)
 
     monkeypatch.setattr(recorder, "record", capture_record)
-    adapter = StatementPipelineTelemetryAdapter(
-        recorder,
-        verbose=verbose,
-    )
+    adapter = StatementPipelineTelemetryAdapter(recorder)
     records = [
         StatementPipelineTelemetryRecord(
             stage=StatementTelemetryStage.OUTPUT_ATTEMPT,
@@ -131,7 +99,9 @@ async def test_statement_pipeline_adapter_applies_level_filtering(
         await adapter.record(record)
 
     assert [record["stage"] for record in recorded] == [
-        stage.value for stage in expected_stages
+        StatementTelemetryStage.OUTPUT_ATTEMPT.value,
+        StatementTelemetryStage.CHUNK_COMPLETED.value,
+        StatementTelemetryStage.CACHE_SUMMARY.value,
     ]
     assert recorded[0]["fields"] == {
         "chunk_id": "chunk_001",
