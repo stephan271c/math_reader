@@ -77,7 +77,9 @@ function lastToast(): ToastT {
 function renderThreadDeleteHarness(
   options: {
     apiUrl?: string;
-    clearActiveThreadId?: () => Promise<unknown> | unknown;
+    clearActiveThreadId?: Parameters<
+      typeof useThreadDelete
+    >[0]["clearActiveThreadId"];
     projectId?: string;
     queryClient?: QueryClient;
     runtimeActions?: SessionCleanupActions;
@@ -302,16 +304,16 @@ test("useThreadDelete reports and throws backend failures", async (t) => {
   assert.equal(lastToast().description, "The thread could not be deleted.");
 });
 
-test("useThreadDelete suppresses stale failure presentation after route scope changes", async (t) => {
+test("API navigation with the same project id hides pending state and suppresses stale failure presentation", async (t) => {
   const calls: RecordedFetchRequest[] = [];
   const response = createDeferred<Response>();
   const queryClient = createQueryClient();
   const replacementKey = queryKeys.projectThreads(
     "http://api-b.test",
-    "project-b",
+    request.projectId,
   );
   const replacementThreads = [
-    { ...threadFixture("thread-b"), project_id: "project-b" },
+    { ...threadFixture("thread-b"), project_id: request.projectId },
   ];
   let clearActiveThreadCalls = 0;
   let deleteRequest: Promise<void> | undefined;
@@ -338,7 +340,7 @@ test("useThreadDelete suppresses stale failure presentation after route scope ch
         assert.equal(calls.length, 1);
       });
 
-      rerender({ apiUrl: "http://api-b.test", projectId: "project-b" });
+      rerender({ apiUrl: "http://api-b.test" });
       assert.equal(controls.current!.deletingThreadId, null);
 
       await act(async () => {
@@ -382,64 +384,104 @@ test("useThreadDelete suppresses stale failure presentation after route scope ch
   });
 });
 
-test("thread deletion hides pending state after navigation while captured cleanup settles", async () => {
+test("new project can delete the same thread id while prior captured cleanup settles", async () => {
   const calls: RecordedFetchRequest[] = [];
-  const response = createDeferred<Response>();
+  const firstResponse = createDeferred<Response>();
+  const secondResponse = createDeferred<Response>();
   const queryClient = createQueryClient();
-  const originalKey = queryKeys.projectThreads(
-    request.apiUrl,
-    request.projectId,
-  );
-  const replacementKey = queryKeys.projectThreads(
-    "http://api-b.test",
-    "project-b",
-  );
-  const replacementThreads = [
-    { ...threadFixture("thread-1"), project_id: "project-b" },
+  const firstKey = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  const secondKey = queryKeys.projectThreads(request.apiUrl, "project-2");
+  const secondThreads = [
+    { ...threadFixture("thread-1"), project_id: "project-2" },
+    { ...threadFixture("thread-3"), project_id: "project-2" },
   ];
-  queryClient.setQueryData(originalKey, [
+  queryClient.setQueryData(firstKey, [
     threadFixture("thread-1"),
     threadFixture("thread-2"),
   ]);
-  queryClient.setQueryData(replacementKey, replacementThreads);
+  queryClient.setQueryData(secondKey, secondThreads);
+  const detachedTargets: Parameters<
+    SessionCleanupActions["detachThreadReader"]
+  >[0][] = [];
+  const clearedTargets: Array<{ projectId: string; threadId: string }> = [];
   const { controls, rerender, unmount } = renderThreadDeleteHarness({
+    clearActiveThreadId: (target) => {
+      clearedTargets.push(target);
+    },
     queryClient,
+    runtimeActions: {
+      detachProjectReaders: () => undefined,
+      detachThreadReader: (target) => {
+        detachedTargets.push(target);
+      },
+    },
   });
   const toastCount = toast.getToasts().length;
-  let deletion!: Promise<void>;
+  let firstDeletion!: Promise<void>;
+  let secondDeletion!: Promise<void>;
+  const secondRequest = { ...request, projectId: "project-2" };
 
   await withMockFetch(
     async (input, init) => {
       calls.push(await captureFetchRequest(input, init));
-      return response.promise;
+      return calls.length === 1
+        ? firstResponse.promise
+        : secondResponse.promise;
     },
     async () => {
       act(() => {
-        deletion = controls.current!.deleteThread(request);
+        firstDeletion = controls.current!.deleteThread(request);
       });
       await waitFor(() => {
         assert.equal(calls.length, 1);
         assert.equal(controls.current!.deletingThreadId, request.threadId);
       });
 
-      rerender({ apiUrl: "http://api-b.test", projectId: "project-b" });
+      rerender({ projectId: secondRequest.projectId });
       assert.equal(controls.current!.deletingThreadId, null);
 
+      act(() => {
+        secondDeletion = controls.current!.deleteThread(secondRequest);
+      });
+      await waitFor(() => {
+        assert.equal(calls.length, 2);
+        assert.equal(controls.current!.deletingThreadId, request.threadId);
+      });
+
       await act(async () => {
-        response.resolve(new Response(null, { status: 204 }));
-        await deletion;
+        firstResponse.resolve(new Response(null, { status: 204 }));
+        await firstDeletion;
+      });
+      assert.equal(controls.current!.deletingThreadId, request.threadId);
+      assert.deepEqual(queryClient.getQueryData(firstKey), [
+        threadFixture("thread-2"),
+      ]);
+      assert.deepEqual(queryClient.getQueryData(secondKey), secondThreads);
+      assert.deepEqual(detachedTargets, [request]);
+      assert.deepEqual(clearedTargets, []);
+      assert.equal(toast.getToasts().length, toastCount);
+
+      await act(async () => {
+        secondResponse.resolve(new Response(null, { status: 204 }));
+        await secondDeletion;
       });
     },
   );
 
-  assert.deepEqual(queryClient.getQueryData(originalKey), [
+  assert.equal(calls.length, 2);
+  assert.match(calls[0]!.url, /projects\/project-1\/chat\/threads\/thread-1$/);
+  assert.match(calls[1]!.url, /projects\/project-2\/chat\/threads\/thread-1$/);
+  assert.deepEqual(queryClient.getQueryData(firstKey), [
     threadFixture("thread-2"),
   ]);
-  assert.deepEqual(
-    queryClient.getQueryData(replacementKey),
-    replacementThreads,
-  );
-  assert.equal(toast.getToasts().length, toastCount);
+  assert.deepEqual(queryClient.getQueryData(secondKey), [secondThreads[1]]);
+  assert.deepEqual(detachedTargets, [request, secondRequest]);
+  assert.deepEqual(clearedTargets, [
+    { projectId: secondRequest.projectId, threadId: secondRequest.threadId },
+  ]);
+  await waitFor(() => assert.equal(controls.current!.deletingThreadId, null));
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(lastToast().title, "Thread deleted");
   await act(async () => {
     unmount();
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
