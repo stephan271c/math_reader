@@ -67,8 +67,6 @@ def test_safe_recovery_changes_only_union_admission() -> None:
     assert dict(enabled.statement_locations)[0].span == TextSpan(
         markdown.index(body), len(markdown)
     )
-    with pytest.raises(ValueError, match="TeX mapping disagrees"):
-        replace(enabled, tex_to_final_index=())
 
 
 def test_recovery_classifies_the_final_ocr_payload() -> None:

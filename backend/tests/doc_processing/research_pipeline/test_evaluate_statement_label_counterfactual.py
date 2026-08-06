@@ -3,18 +3,14 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import cast
 
 import pytest
 
 from doc_processing.reconciliation import reconcile_statements
-from doc_processing.reconciliation.contracts import ReconciliationResult
 from doc_processing.research_pipeline.s06_analysis.evaluate_statement_label_counterfactual import (
     CURRENT_EVALUATION_SCHEMA_VERSION,
     _label_relation,
-    _mapping_classifications,
-    _statement_recoveries,
     aggregate_current_evaluation,
     compare_reviewed_proof_policy_decisions,
     evaluate_corpus,
@@ -98,6 +94,9 @@ def test_qualified_policy_corrects_reviewed_theorem_48_identity(
     assert policy["statements"]["canonical_label_corrections"] == 1
     assert policy["final_union"]["duplicate_final_mapping_count"] == 0
     assert policy["final_union"]["mapped_tex_statement_count"] == 1
+    assert policy["final_union"]["tex_to_final_mapping_sha256"] == (
+        "b0d317a3ada5818326ed8cf9a2c369a0833045f2d94f5144cd19ddd7bf978738"
+    )
     assert paper["counts"]["current_policy_rejections"] == 0
     assert paper["current"]["rejected_links"] == 0
     assert "baseline" not in paper
@@ -784,43 +783,3 @@ def test_aggregate_rejects_old_v2_authority_policy_shape_independently() -> None
             compile_aux=False,
             requested_paper_count=1,
         )
-
-
-def test_mapping_classification_separates_aliases_from_real_recoveries() -> None:
-    result = cast(
-        ReconciliationResult,
-        SimpleNamespace(
-            tex_to_final_index=((0, 0), (1, 1), (2, 2)),
-            reference_recovery_decisions=(
-                SimpleNamespace(target_tex_index=0, action="aliased"),
-                SimpleNamespace(target_tex_index=2, action="admitted"),
-            ),
-            merged_row_recovery_decisions=(),
-            link_decisions=(
-                SimpleNamespace(
-                    tex_id="tex-alias",
-                    outcome="linked",
-                    link_method="reference_recovery",
-                ),
-                SimpleNamespace(
-                    tex_id="tex-ordinary",
-                    outcome="unlinked",
-                    link_method="definitive_alignment",
-                ),
-                SimpleNamespace(
-                    tex_id="tex-admitted",
-                    outcome="linked",
-                    link_method="reference_recovery",
-                ),
-            ),
-        ),
-    )
-
-    classifications = _mapping_classifications(result)
-
-    assert classifications == {
-        "reference_alias": 1,
-        "ordinary_statement_recovery": 1,
-        "reference_admitted": 1,
-    }
-    assert _statement_recoveries(classifications) == 2

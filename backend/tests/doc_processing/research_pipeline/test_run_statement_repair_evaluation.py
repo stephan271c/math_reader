@@ -599,7 +599,6 @@ def test_canonical_body_repairs_attach_exactly_to_research_cases(
     reconciliation = ReconciliationResult(
         statements=tuple(final_statements),
         statement_text_origins=("llm", "ocr", "tex", "tex"),
-        tex_to_final_index=((0, 0), (1, 1), (2, 2), (3, 3)),
         link_decisions=links,
         body_repair_decisions=repairs,
         proof_decisions=(),

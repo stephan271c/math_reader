@@ -407,7 +407,6 @@ class ReconciliationResult:
 
     statements: tuple[ReconciledStatementPayload, ...]
     statement_text_origins: tuple[StatementTextOrigin, ...]
-    tex_to_final_index: tuple[tuple[int, int], ...]
     link_decisions: tuple[StatementLinkDecision, ...]
     body_repair_decisions: tuple[StatementBodyRepairDecision, ...]
     proof_decisions: tuple[ProofDecision, ...]
@@ -531,55 +530,7 @@ class ReconciliationResult:
         linked_pairs = {(row.tex_id, row.llm_stable_id) for row in linked}
         if set(repair_by_pair) != linked_pairs:
             raise ValueError("body repair decisions must cover every linked pair")
-        if any(
-            isinstance(index, bool) or not isinstance(index, int) or index < 0
-            for pair in self.tex_to_final_index
-            for index in pair
-        ):
-            raise ValueError("TeX mapping indices must be non-negative integers")
         mapping = dict(self.tex_to_final_index)
-        if len(mapping) != len(self.tex_to_final_index):
-            raise ValueError("TeX mapping keys must be unique")
-        if tuple(mapping) != tuple(sorted(mapping)):
-            raise ValueError("TeX mapping keys must be sorted")
-        if len(set(mapping.values())) != len(mapping):
-            raise ValueError("TeX mapping must be one-to-one")
-        if any(index >= len(self.statements) for index in mapping.values()):
-            raise ValueError("TeX mapping contains an invalid final index")
-        if any(index >= len(self.link_decisions) for index in mapping):
-            raise ValueError("TeX mapping contains an invalid source index")
-        tex_index_by_id = {
-            row.tex_id: index for index, row in enumerate(self.link_decisions)
-        }
-        expected_mapping: dict[int, int] = {}
-        for final_index, identity in enumerate(self.statement_identity_decisions):
-            if identity.tex_id is None:
-                continue
-            tex_index = tex_index_by_id.get(identity.tex_id)
-            if tex_index is None:
-                raise ValueError(
-                    "reconciled TeX identity is absent from statement decisions"
-                )
-            expected_mapping[tex_index] = final_index
-            if identity.llm_stable_id is not None:
-                link = self.link_decisions[tex_index]
-                if (
-                    link.outcome != "linked"
-                    or link.llm_stable_id != identity.llm_stable_id
-                ):
-                    raise ValueError(
-                        "reconciled linked identity disagrees with statement decision"
-                    )
-        if mapping != expected_mapping:
-            raise ValueError("TeX mapping disagrees with reconciled identities")
-        for tex_index, final_index in mapping.items():
-            if (
-                self.statement_identity_decisions[final_index].tex_id
-                != self.link_decisions[tex_index].tex_id
-            ):
-                raise ValueError(
-                    "reconciled TeX identity is out of final statement order"
-                )
         recovery_targets = tuple(
             row.target_tex_index for row in self.reference_recovery_decisions
         )
@@ -677,6 +628,34 @@ class ReconciliationResult:
         ]
         if len(accepted_owner_indices) != len(set(accepted_owner_indices)):
             raise ValueError("a final statement can accept at most one TeX proof")
+
+    @property
+    def tex_to_final_index(self) -> tuple[tuple[int, int], ...]:
+        """Derive the stable TeX-to-final projection from reconciled identities."""
+
+        tex_index_by_id = {
+            row.tex_id: index for index, row in enumerate(self.link_decisions)
+        }
+        mapping: list[tuple[int, int]] = []
+        for final_index, identity in enumerate(self.statement_identity_decisions):
+            if identity.tex_id is None:
+                continue
+            tex_index = tex_index_by_id.get(identity.tex_id)
+            if tex_index is None:
+                raise ValueError(
+                    "reconciled TeX identity is absent from statement decisions"
+                )
+            mapping.append((tex_index, final_index))
+            if identity.llm_stable_id is not None:
+                link = self.link_decisions[tex_index]
+                if (
+                    link.outcome != "linked"
+                    or link.llm_stable_id != identity.llm_stable_id
+                ):
+                    raise ValueError(
+                        "reconciled linked identity disagrees with statement decision"
+                    )
+        return tuple(sorted(mapping))
 
     def final_index_for_tex(self, tex_index: int) -> int | None:
         return dict(self.tex_to_final_index).get(tex_index)

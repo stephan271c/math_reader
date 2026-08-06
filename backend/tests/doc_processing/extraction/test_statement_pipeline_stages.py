@@ -33,6 +33,7 @@ from doc_processing.extraction.statement_pipeline import (
 from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
 from doc_processing.references.resolved_graph import ResolvedReferenceGraph
 from doc_processing.references.stats import ResolutionStats
+from doc_processing.tex_source.contracts import TexStatementDisplayProjection
 from tests.app.ingestion.tex_source.scenarios import (
     _reconciliation_summary,
     _tex_result,
@@ -50,6 +51,10 @@ from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     _pdf_backed_layout_context,
     _statement_payload,
     build_test_extraction_stage_result,
+)
+from tests.doc_processing.reconciliation.scenarios import (
+    tex_result as reconciliation_tex_result,
+    tex_statement as reconciliation_tex_statement,
 )
 
 
@@ -432,6 +437,45 @@ def test_real_stage_functions_return_declared_types_and_restore_locations(
     assert "proof_location" in published[0]
     assert "statement_location" in published[1]
     assert "proof_location" not in published[1]
+
+
+def test_structural_stage_uses_derived_tex_mapping_for_ocr_repair_provenance() -> None:
+    complete = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu"
+    partial = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
+    extraction = build_test_extraction_stage_result(
+        complete,
+        [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[_statement_payload(statement=partial)],
+            )
+        ],
+    )
+    tex_statement = reconciliation_tex_statement(
+        0,
+        complete,
+        display_number="1",
+    )
+    tex_result = replace(
+        reconciliation_tex_result((tex_statement,)),
+        statement_display_projections={
+            tex_statement.tex_id: TexStatementDisplayProjection(
+                status="rendered",
+                markdown=complete,
+            )
+        },
+    )
+
+    structural = run_structural_reconciliation_stage(
+        extraction,
+        markdown_text=complete,
+        tex_result=tex_result,
+    )
+
+    [repair] = structural.reconciliation.body_repair_decisions
+    assert repair.action == "replace_from_ocr"
+    assert structural.reconciliation.tex_to_final_index == ((0, 0),)
+    assert structural.provenance_by_final_index == {0: repair}
 
 
 def test_publication_fails_when_location_evidence_entry_is_missing() -> None:

@@ -429,11 +429,11 @@ def test_result_rejects_nullable_final_system_number() -> None:
 
 
 def test_result_requires_identity_decisions_as_a_structural_field() -> None:
-    identity_parameter = signature(ReconciliationResult).parameters[
-        "statement_identity_decisions"
-    ]
+    parameters = signature(ReconciliationResult).parameters
+    identity_parameter = parameters["statement_identity_decisions"]
 
     assert identity_parameter.default is Parameter.empty
+    assert "tex_to_final_index" not in parameters
 
 
 def test_result_rejects_missing_or_extra_identity_coverage() -> None:
@@ -505,7 +505,6 @@ def test_empty_result_with_empty_identity_coverage_remains_valid() -> None:
     result = ReconciliationResult(
         statements=(),
         statement_text_origins=(),
-        tex_to_final_index=(),
         link_decisions=(),
         body_repair_decisions=(),
         proof_decisions=(),
@@ -531,6 +530,72 @@ def test_production_result_paths_publish_complete_identity_coverage() -> None:
         identity = result.statement_identity_decisions[0]
         assert identity.canonical_type == "theorem"
         assert identity.canonical_author_label == result.statements[0]["author_label"]
+
+
+def test_result_rejects_tex_identity_absent_from_link_decisions() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+    markdown = f"# Theorem 1\n{text}"
+    result = reconcile_statements(
+        [],
+        markdown_text=markdown,
+        tex_result=_tex((_statement(0, text, display_number="1"),)),
+    )
+    identity = result.statement_identity_decisions[0]
+
+    with pytest.raises(
+        ValueError,
+        match="reconciled TeX identity is absent from statement decisions",
+    ):
+        replace(
+            result,
+            statement_identity_decisions=(replace(identity, tex_id="missing-tex"),),
+        )
+
+
+def test_result_rejects_linked_identity_llm_disagreement() -> None:
+    first = "Every compact metric space has a finite epsilon net."
+    second = "Every finite metric space is compact."
+    markdown = f"{first}\n{second}"
+    result = reconcile_statements(
+        [_llm(first, 0), _llm(second, 1)],
+        markdown_text=markdown,
+        tex_result=_tex((_statement(0, first), _statement(1, second))),
+        llm_spans={
+            0: (0, len(first)),
+            1: (len(first) + 1, len(markdown)),
+        },
+    )
+    first_identity, second_identity = result.statement_identity_decisions
+    first_eligibility = first_identity.correction_eligibility
+    second_eligibility = second_identity.correction_eligibility
+    assert first_eligibility is not None
+    assert second_eligibility is not None
+
+    with pytest.raises(
+        ValueError,
+        match="reconciled linked identity disagrees with statement decision",
+    ):
+        replace(
+            result,
+            statement_identity_decisions=(
+                replace(
+                    first_identity,
+                    tex_id=second_identity.tex_id,
+                    correction_eligibility=replace(
+                        first_eligibility,
+                        tex_id=second_identity.tex_id,
+                    ),
+                ),
+                replace(
+                    second_identity,
+                    tex_id=first_identity.tex_id,
+                    correction_eligibility=replace(
+                        second_eligibility,
+                        tex_id=first_identity.tex_id,
+                    ),
+                ),
+            ),
+        )
 
 
 @pytest.mark.parametrize(
@@ -578,32 +643,6 @@ def test_reconciliation_rejects_noncontiguous_llm_indices_at_admission() -> None
             markdown_text=text,
             tex_result=None,
         )
-
-
-def test_invalid_result_mapping_is_rejected() -> None:
-    text = "Every compact metric space has a finite epsilon net."
-    result = reconcile_statements(
-        [_llm(text, 0)],
-        markdown_text=text,
-        tex_result=_tex((_statement(0, text),)),
-        llm_spans={0: (0, len(text))},
-    )
-    with pytest.raises(ValueError, match="disagrees"):
-        replace(result, tex_to_final_index=())
-
-
-@pytest.mark.parametrize("invalid_index", [True, 1.0])
-def test_result_rejects_non_integer_mapping_indices(invalid_index: object) -> None:
-    text = "Every compact metric space has a finite epsilon net."
-    result = reconcile_statements(
-        [_llm(text, 0)],
-        markdown_text=text,
-        tex_result=_tex((_statement(0, text),)),
-        llm_spans={0: (0, len(text))},
-    )
-
-    with pytest.raises(ValueError, match="mapping indices"):
-        replace(result, tex_to_final_index=((0, invalid_index),))
 
 
 def test_policy_default_content_gates_preserve_current_thresholds() -> None:

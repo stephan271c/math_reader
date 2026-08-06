@@ -224,7 +224,6 @@ def _reconciliation(
     return ReconciliationResult(
         statements=final,  # type: ignore[arg-type]
         statement_text_origins=("llm",) * len(final),
-        tex_to_final_index=tuple(sorted(selected_mapping.items())),
         link_decisions=link_decisions,
         body_repair_decisions=body_repair_decisions,
         proof_decisions=proof_decisions,

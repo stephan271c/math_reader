@@ -6,7 +6,6 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
-from types import SimpleNamespace
 
 import pytest
 
@@ -244,45 +243,6 @@ def test_replay_preserves_actual_final_union_order_and_tex_mapping() -> None:
         for row in observations
     )
     assert len({row["final_union_sha256"] for row in observations}) == 1  # type: ignore[index]
-
-
-def test_replay_rejects_duplicate_original_identity_in_actual_final_union(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    real_reconcile = replay.production_reconciler.reconcile_statements
-
-    def duplicate_first_row(*args: object, **kwargs: object) -> object:
-        result = real_reconcile(*args, **kwargs)  # type: ignore[arg-type]
-        if len(result.statements) != 2:
-            return result
-        duplicated = [deepcopy(result.statements[0]), *deepcopy(result.statements)]
-        for index, payload in enumerate(duplicated):
-            payload["index"] = index
-            payload["system_number"] = str(index + 1)
-        return SimpleNamespace(
-            statements=tuple(duplicated),
-            link_decisions=result.link_decisions,
-            body_repair_decisions=result.body_repair_decisions,
-            tex_to_final_index=((0, 1), (1, 2)),
-        )
-
-    monkeypatch.setattr(
-        replay.production_reconciler,
-        "reconcile_statements",
-        duplicate_first_row,
-    )
-    development = next(
-        paper
-        for paper in replay.load_papers(PAPERS)
-        if paper.paper_id == "paper-development"
-    )
-
-    rows = replay._execute_once((development,))
-
-    assert all(
-        row["observations"]["ordering_or_mapping_mutation"] is True  # type: ignore[index]
-        for row in rows
-    )
 
 
 def test_unreviewed_non_seed_decision_enters_queue_and_completeness_denominator() -> (

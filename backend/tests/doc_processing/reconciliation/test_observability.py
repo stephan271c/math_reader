@@ -43,7 +43,6 @@ def _empty_reconciliation() -> ReconciliationResult:
     return ReconciliationResult(
         statements=(),
         statement_text_origins=(),
-        tex_to_final_index=(),
         link_decisions=(),
         body_repair_decisions=(),
         proof_decisions=(),
@@ -95,7 +94,6 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
             },
         ),
         statement_text_origins=("llm",),
-        tex_to_final_index=((0, 0),),
         link_decisions=links,
         body_repair_decisions=repairs,
         proof_decisions=(),
@@ -277,7 +275,6 @@ def test_observability_reports_split_abstention_and_label_conflict_examples() ->
     result = ReconciliationResult(
         statements=(),
         statement_text_origins=(),
-        tex_to_final_index=(),
         link_decisions=run.decisions,
         statement_link_identity_conflicts=run.identity_conflicts,
         body_repair_decisions=(),
