@@ -500,16 +500,23 @@ test("buildProjectDocumentListItems exposes statement extraction retry actions",
   ]);
 });
 
-test("buildProjectDocumentListItems disables resume while statements are pending", () => {
+test("buildProjectDocumentListItems resumes pending statements exactly once", () => {
   const document: ProjectDocumentSummaryRead = {
     ...documentFixture("doc-1"),
     status: "statements_pending",
+    processing_progress: {
+      phase: "statement_extraction",
+      completed: 1,
+      total: 17,
+      unit: "parts",
+    },
   };
+  const retryRequests: DocumentProcessingRetryIntent[] = [];
 
   const [item] = buildProjectDocumentListItems({
     activateDocument: () => {},
     closeDocument: () => {},
-    onRetryProcessing: () => {},
+    onRetryProcessing: (intent) => retryRequests.push(intent),
     openDocument: () => {},
     projectDocuments: [document],
     retryingDocumentIds: new Set(),
@@ -525,14 +532,77 @@ test("buildProjectDocumentListItems disables resume while statements are pending
     },
   });
 
-  assert.equal(item.statusLabel, "Preparing statement extraction");
+  assert.equal(item.statusLabel, "Extracting statements 1/17 parts");
   assert.deepEqual(
     item.retryActions.map((action) => ({
       disabled: action.disabled,
       label: action.label,
       loading: action.loading,
     })),
-    [{ disabled: true, label: "Resume extraction", loading: false }],
+    [{ disabled: false, label: "Resume extraction", loading: false }],
+  );
+
+  const [retryAction] = item.retryActions;
+  assert.ok(retryAction);
+  retryAction.onClick();
+
+  assert.deepEqual(retryRequests, [
+    { type: "resume-statements", documentId: "doc-1" },
+  ]);
+});
+
+test("buildProjectDocumentListItems limits pending-statement loading to the retrying document", () => {
+  const documents: ProjectDocumentSummaryRead[] = [
+    {
+      ...documentFixture("doc-1"),
+      status: "statements_pending",
+    },
+    {
+      ...documentFixture("doc-2"),
+      status: "statements_pending",
+    },
+  ];
+  const viewerState: ViewerState = {
+    activeDocumentId: null,
+    documents: {},
+    openDocumentIds: [],
+  };
+  const buildItems = (retryingDocumentIds: Set<string>) =>
+    buildProjectDocumentListItems({
+      activateDocument: () => {},
+      closeDocument: () => {},
+      onRetryProcessing: () => {},
+      openDocument: () => {},
+      projectDocuments: documents,
+      retryingDocumentIds,
+      viewerIdentity: navigationViewerIdentity(viewerState),
+      viewerState,
+    });
+
+  const [retryingItem, unrelatedItem] = buildItems(new Set(["doc-1"]));
+
+  assert.deepEqual(
+    retryingItem.retryActions.map(({ disabled, loading }) => ({
+      disabled,
+      loading,
+    })),
+    [{ disabled: true, loading: true }],
+  );
+  assert.deepEqual(
+    unrelatedItem.retryActions.map(({ disabled, loading }) => ({
+      disabled,
+      loading,
+    })),
+    [{ disabled: false, loading: false }],
+  );
+
+  const [settledItem] = buildItems(new Set());
+  assert.deepEqual(
+    settledItem.retryActions.map(({ disabled, loading }) => ({
+      disabled,
+      loading,
+    })),
+    [{ disabled: false, loading: false }],
   );
 });
 

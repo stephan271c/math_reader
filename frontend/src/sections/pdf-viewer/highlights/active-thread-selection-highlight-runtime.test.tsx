@@ -3,9 +3,18 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
-import { act, render } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+  useQuery,
+} from "@tanstack/react-query";
 
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import { removeDeletedThreadFromCache } from "@/lib/chat/threads/destructive-cache";
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
+import { queryKeys } from "@/lib/query-keys";
 import { ActiveThreadHighlightApplicationRuntime } from "./active-thread-selection-highlight-runtime";
 import type { ActiveThreadHighlightScope } from "./active-thread-selection-highlight-controller";
 
@@ -167,9 +176,31 @@ test("unavailable annotations do not poll and a readiness change retries once", 
   view.unmount();
 });
 
-test("query removal clears installed geometry before the selected-thread route settles", async () => {
+test("thread deletion publishes empty query data before removal clears installed geometry", async (t) => {
   const clears: string[] = [];
   const replacements: DrawableHighlightRegion[][] = [];
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { gcTime: 0, retry: false } },
+  });
+  const threadId = canonicalThreadId(scopeA.threadId);
+  const highlightsKey = queryKeys.threadSelectionHighlights(
+    scopeA.apiUrl,
+    scopeA.projectId,
+    threadId,
+    scopeA.backendDocumentId,
+    scopeA.pageStart,
+    scopeA.pageEnd,
+  );
+  queryClient.setQueryData(highlightsKey, [regionA]);
+  const publishedData: (DrawableHighlightRegion[] | undefined)[] = [];
+  const observer = new QueryObserver<DrawableHighlightRegion[]>(queryClient, {
+    queryKey: highlightsKey,
+    queryFn: async () => [],
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const unsubscribeObserver = observer.subscribe((result) => {
+    publishedData.push(result.data);
+  });
   const clear = () => {
     clears.push("clear");
     return true;
@@ -182,43 +213,68 @@ test("query removal clears installed geometry before the selected-thread route s
     replacements.push(regions);
     return { status: "applied" as const };
   };
-  const props = {
-    canApplyRegions: true,
-    clear,
-    optimisticRegionsAvailable: false,
-    queryFailure: null,
-    readiness: {},
-    regions: [regionA],
-    replace,
-    reportApplyFailure: (error: unknown) => assert.fail(String(error)),
-    reportLoadFailure: (error: unknown) => assert.fail(String(error)),
-    scope: scopeA,
-  };
+  function QueryBackedHighlightRuntime() {
+    const highlights = useQuery({
+      queryKey: highlightsKey,
+      queryFn: async () => [],
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    return createElement(ActiveThreadHighlightApplicationRuntime, {
+      canApplyRegions: highlights.isSuccess,
+      clear,
+      optimisticRegionsAvailable: false,
+      queryFailure: null,
+      readiness: queryClient,
+      regions: highlights.data ?? [],
+      replace,
+      reportApplyFailure: (error: unknown) => assert.fail(String(error)),
+      reportLoadFailure: (error: unknown) => assert.fail(String(error)),
+      scope: scopeA,
+    });
+  }
   const view = render(
-    createElement(ActiveThreadHighlightApplicationRuntime, props),
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(QueryBackedHighlightRuntime),
+    ),
   );
+  t.after(() => {
+    unsubscribeObserver();
+    view.unmount();
+    queryClient.clear();
+  });
   await act(async () => Promise.resolve());
   assert.deepEqual(replacements, [[regionA]]);
 
-  const clearsBeforeRemoval = clears.length;
-  view.rerender(
-    createElement(ActiveThreadHighlightApplicationRuntime, {
-      ...props,
-      canApplyRegions: false,
-      regions: [],
-    }),
+  const clearsBeforeDeletion = clears.length;
+  await act(async () => {
+    removeDeletedThreadFromCache(queryClient, {
+      apiUrl: scopeA.apiUrl,
+      projectId: scopeA.projectId,
+      threadId,
+    });
+    assert.equal(queryClient.getQueryState(highlightsKey), undefined);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+  await waitFor(() =>
+    assert.equal(clears.length, clearsBeforeDeletion + 1),
   );
-  await act(async () => Promise.resolve());
-  assert.equal(clears.length, clearsBeforeRemoval + 1);
-  assert.equal(replacements.length, 1);
+  assert.ok(publishedData.some((data) => data?.length === 0));
+  assert.deepEqual(replacements[0], [regionA]);
+  assert.ok(replacements.slice(1).every((regions) => regions.length === 0));
 
   view.rerender(
-    createElement(ActiveThreadHighlightApplicationRuntime, {
-      ...props,
-      regions: [regionB],
-    }),
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(QueryBackedHighlightRuntime),
+    ),
   );
   await act(async () => Promise.resolve());
-  assert.deepEqual(replacements, [[regionA], [regionB]]);
+  assert.deepEqual(replacements[0], [regionA]);
+  assert.ok(replacements.slice(1).every((regions) => regions.length === 0));
+  unsubscribeObserver();
   view.unmount();
+  queryClient.clear();
 });

@@ -42,6 +42,23 @@ function removeSingleChatThread(
   });
 }
 
+function removeThreadSelectionHighlights(
+  queryClient: QueryClient,
+  apiUrl: string,
+  projectId: string,
+  threadId: CanonicalThreadId,
+): void {
+  const filters = {
+    queryKey: queryKeys.threadSelectionHighlightsRoot(
+      apiUrl,
+      projectId,
+      threadId,
+    ),
+  };
+  queryClient.setQueriesData(filters, []);
+  queryClient.removeQueries(filters);
+}
+
 export function removeDocumentCaches(
   queryClient: QueryClient,
   apiUrl: string,
@@ -122,13 +139,12 @@ export function removeDeletedThreadFromCache(
     scope.apiUrl,
     scope.threadId,
   );
-  queryClient.removeQueries({
-    queryKey: queryKeys.threadSelectionHighlightsRoot(
-      scope.apiUrl,
-      scope.projectId,
-      scope.threadId,
-    ),
-  });
+  removeThreadSelectionHighlights(
+    queryClient,
+    scope.apiUrl,
+    scope.projectId,
+    scope.threadId,
+  );
 }
 
 export function removeDeletedProjectFromCache(
@@ -142,6 +158,12 @@ export function removeDeletedProjectFromCache(
   const threads = cachedProjectThreads(queryClient, scope);
 
   for (const thread of threads) {
+    removeThreadSelectionHighlights(
+      queryClient,
+      scope.apiUrl,
+      scope.projectId,
+      thread.id,
+    );
     removeSingleChatThread(queryClient, scope.apiUrl, thread.id);
     removeThreadMessages(queryClient, scope.apiUrl, thread.id);
   }

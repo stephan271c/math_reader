@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -160,7 +160,7 @@ test("deleted-thread cleanup removes every scoped representation and owns detail
   ]);
 });
 
-test("project deletion removes list-discovered and direct-only thread details", () => {
+test("project deletion empties and removes every captured thread highlight family", (t) => {
   const queryClient = new QueryClient();
   const listedThread = threadFixture("thread-listed");
   const infiniteThread = threadFixture("thread-infinite");
@@ -194,6 +194,24 @@ test("project deletion removes list-discovered and direct-only thread details", 
   const otherProjectListKey = queryKeys.projectThreads(apiUrl, "project-2");
   const otherApiListKey = queryKeys.projectThreads(otherApiUrl, "project-1");
   const removedThreads = [listedThread, infiniteThread, directThread];
+  const removedHighlightKeys = removedThreads.map((thread) =>
+    queryKeys.threadSelectionHighlights(
+      apiUrl,
+      "project-1",
+      thread.id,
+      `document-${thread.id}`,
+      0,
+      8,
+    ),
+  );
+  const otherProjectHighlightKey = queryKeys.threadSelectionHighlights(
+    apiUrl,
+    "project-2",
+    otherProjectThread.id,
+    "document-other",
+    0,
+    8,
+  );
 
   queryClient.setQueryData(projectDocumentsKey, [{ id: "document-1" }]);
   queryClient.setQueryData(projectDocumentsPaginationKey, "document-1");
@@ -211,6 +229,33 @@ test("project deletion removes list-discovered and direct-only thread details", 
   } satisfies ProjectThreadInfiniteData);
   queryClient.setQueryData(otherProjectListKey, [otherProjectThread]);
   queryClient.setQueryData(otherApiListKey, [listedThread]);
+
+  const removedHighlightResults = removedHighlightKeys.map((queryKey) => {
+    queryClient.setQueryData(queryKey, ["geometry"]);
+    const results: (string[] | undefined)[] = [];
+    const observer = new QueryObserver<string[]>(queryClient, {
+      queryKey,
+      queryFn: () => new Promise<string[]>(() => undefined),
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    const unsubscribe = observer.subscribe((result) => {
+      results.push(result.data);
+    });
+    t.after(unsubscribe);
+    return results;
+  });
+  queryClient.setQueryData(otherProjectHighlightKey, ["other-geometry"]);
+  const otherProjectHighlightResults: (string[] | undefined)[] = [];
+  const otherProjectObserver = new QueryObserver<string[]>(queryClient, {
+    queryKey: otherProjectHighlightKey,
+    queryFn: () => new Promise<string[]>(() => undefined),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  t.after(
+    otherProjectObserver.subscribe((result) => {
+      otherProjectHighlightResults.push(result.data);
+    }),
+  );
 
   for (const thread of removedThreads) {
     queryClient.setQueryData(queryKeys.chatThread(apiUrl, thread.id), thread);
@@ -266,6 +311,14 @@ test("project deletion removes list-discovered and direct-only thread details", 
       undefined,
     );
   }
+  removedHighlightKeys.forEach((queryKey, index) => {
+    assert.ok(
+      removedHighlightResults[index]?.some((data) =>
+        isDeepStrictEqual(data, []),
+      ),
+    );
+    assert.equal(queryClient.getQueryState(queryKey), undefined);
+  });
 
   assert.deepEqual(queryClient.getQueryData(otherProjectListKey), [
     otherProjectThread,
@@ -294,5 +347,12 @@ test("project deletion removes list-discovered and direct-only thread details", 
       queryKeys.threadMessages(otherApiUrl, listedThread.id),
     ),
     [{ id: "message-other-api" }],
+  );
+  assert.deepEqual(queryClient.getQueryData(otherProjectHighlightKey), [
+    "other-geometry",
+  ]);
+  assert.equal(
+    otherProjectHighlightResults.some((data) => isDeepStrictEqual(data, [])),
+    false,
   );
 });
