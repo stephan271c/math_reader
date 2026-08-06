@@ -11,7 +11,7 @@ import {
 import { createPendingSelection } from "@/lib/chat/scope";
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import {
-  createProjectViewerDocumentSnapshot,
+  createLocalUploadViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf/viewer-state";
 import {
@@ -26,6 +26,7 @@ import { TransientHighlightController } from "@/sections/pdf-viewer/highlights/t
 import { createVisibleAnnotationAdapter } from "@/sections/pdf-viewer/highlights/transient-highlight-test-utils";
 import { TRANSIENT_HIGHLIGHT_CONTENTS } from "@/sections/pdf-viewer/highlights/transient-highlights";
 import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import {
   PdfViewerSelectionContext,
   type ActiveThreadSelectionHandoff,
@@ -47,38 +48,22 @@ const FIXTURE_REGIONS = [
 const fixtureViewerState: ViewerState = {
   activeDocumentId: FIXTURE_VIEWER_DOCUMENT_ID,
   documents: {
-    [FIXTURE_VIEWER_DOCUMENT_ID]: createProjectViewerDocumentSnapshot({
+    [FIXTURE_VIEWER_DOCUMENT_ID]: createLocalUploadViewerDocumentSnapshot({
       error: null,
-      id: FIXTURE_VIEWER_DOCUMENT_ID,
       name: "fixture.pdf",
       status: "loaded",
+      viewerId: FIXTURE_VIEWER_DOCUMENT_ID,
     }),
   },
   openDocumentIds: [FIXTURE_VIEWER_DOCUMENT_ID],
 };
 
-const fixtureViewerIdentity = {
-  backendDocumentIdForViewerId: (viewerDocumentId: string) =>
-    viewerDocumentId === FIXTURE_VIEWER_DOCUMENT_ID
-      ? FIXTURE_BACKEND_DOCUMENT_ID
-      : null,
-  isBackendDocumentOpen: (backendDocumentId: string) =>
-    backendDocumentId === FIXTURE_BACKEND_DOCUMENT_ID,
-  openViewerDocumentIdForBackendId: (backendDocumentId: string) =>
-    backendDocumentId === FIXTURE_BACKEND_DOCUMENT_ID
-      ? FIXTURE_VIEWER_DOCUMENT_ID
-      : null,
-  viewerDocumentIdsForBackendId: (backendDocumentId: string) =>
-    backendDocumentId === FIXTURE_BACKEND_DOCUMENT_ID
-      ? [FIXTURE_VIEWER_DOCUMENT_ID]
-      : [],
-  viewerDocumentMatchesBackendDocumentId: (
-    viewerDocumentId: string,
-    backendDocumentId: string,
-  ) =>
-    viewerDocumentId === FIXTURE_VIEWER_DOCUMENT_ID &&
-    backendDocumentId === FIXTURE_BACKEND_DOCUMENT_ID,
-};
+const fixtureViewerIdentity = createViewerIdentityTestResolver({
+  getLocalUploadBackendDocumentIds: () => ({
+    [FIXTURE_VIEWER_DOCUMENT_ID]: FIXTURE_BACKEND_DOCUMENT_ID,
+  }),
+  getViewerState: () => fixtureViewerState,
+});
 
 export type ChatRuntimeHighlightOwnerHarness = Readonly<{
   controller: TransientHighlightController;
