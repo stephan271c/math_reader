@@ -780,6 +780,11 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
 
     chunk_event = _single_terminal_chunk_event(observer.events)
     completed_payload = chunk_event["fields"]
+    [attempt] = [
+        event for event in observer.events if event["stage"] == "output_attempt"
+    ]
+    for field in ("chunk_char_count", "source_offsets"):
+        assert attempt["fields"][field] == completed_payload[field]
     assert request_kwargs[0]["llm_call_id"] == completed_payload["llm_call_id"]
     assert completed_payload["cache_persisted"] is False
     assert "observability_metadata" not in request_kwargs[0]

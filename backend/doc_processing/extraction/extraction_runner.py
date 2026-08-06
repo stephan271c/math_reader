@@ -241,8 +241,13 @@ def _output_attempt_diagnostic_fields(
     cache_persisted: bool,
     include_verbose_details: bool,
 ) -> dict[str, JsonValue]:
+    chunk_fields = (
+        _chunk_diagnostic_fields(chunk=chunk, idx=idx, total=total)
+        if include_verbose_details
+        else _chunk_identity_diagnostic_fields(chunk=chunk, idx=idx, total=total)
+    )
     fields: dict[str, JsonValue] = {
-        **_chunk_identity_diagnostic_fields(chunk=chunk, idx=idx, total=total),
+        **chunk_fields,
         "output_attempt": output_attempt,
         "output_attempt_max": OUTPUT_ATTEMPT_MAX,
         "llm_call_id": llm_call_id,
@@ -258,13 +263,6 @@ def _output_attempt_diagnostic_fields(
         "repaired_optional_candidate_count": repaired_optional_candidate_count,
         "cache_persisted": cache_persisted,
     }
-    if include_verbose_details:
-        fields.update(
-            {
-                "chunk_char_count": len(chunk.source_text),
-                "source_offsets": {"start": chunk.start, "end": chunk.end},
-            }
-        )
     return fields
 
 
