@@ -222,10 +222,14 @@ def tex_result_with_statement_reference(
     source: TexStatement,
     target: TexStatement,
 ) -> TexExtractionResult:
+    target_label = target.latex_label
+    if not target_label:
+        raise ValueError("statement reference target requires a LaTeX label")
+
     reference_target = TexReferenceTarget(
         target_id="target-recovery",
         target_kind="statement",
-        latex_label=target.latex_label,
+        latex_label=target_label,
         display_number=target.display_number,
         statement_id=target.tex_id,
     )
@@ -233,9 +237,9 @@ def tex_result_with_statement_reference(
         mention_id="mention-recovery",
         owner_kind="statement",
         owner_id=source.tex_id,
-        raw_tex=r"\ref{thm:1}",
+        raw_tex=rf"\ref{{{target_label}}}",
         command="ref",
-        labels=("thm:1",),
+        labels=(target_label,),
         span=source_span(40),
         resolution_status="linked",
         target_ids=(reference_target.target_id,),

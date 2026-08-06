@@ -48,6 +48,30 @@ def _part(markdown: str) -> StatementSearchSourceScope:
     )
 
 
+def test_statement_reference_scenario_derives_evidence_from_target_label() -> None:
+    source = _statement(0, "Every finite metric space is compact.")
+    target = _statement(2, "Every compact metric space is complete.")
+
+    result = _tex_with_statement_reference(source, target)
+
+    [mention] = result.reference_mentions
+    [reference_target] = result.reference_targets
+    assert mention.raw_tex == r"\ref{thm:2}"
+    assert mention.labels == ("thm:2",)
+    assert reference_target.latex_label == "thm:2"
+
+
+def test_statement_reference_scenario_rejects_unlabeled_target() -> None:
+    source = _statement(0, "Every finite metric space is compact.")
+    target = replace(
+        _statement(1, "Every compact metric space is complete."),
+        latex_label=None,
+    )
+
+    with pytest.raises(ValueError, match="requires a LaTeX label"):
+        _tex_with_statement_reference(source, target)
+
+
 def test_reference_backed_pass_aliases_strong_unclaimed_llm_statement() -> None:
     source_body = "Every finite metric space is compact."
     tex_target_body = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
