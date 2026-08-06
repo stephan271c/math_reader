@@ -588,6 +588,13 @@ test(
     await panel.findByRole("group", {
       name: "Selection: Transferred selection",
     });
+    const transferredSelection = harness.pendingSelections()[0];
+    assert.ok(transferredSelection);
+    const transferredRefs = harness.highlightOwnerRefs(
+      transferredSelection.highlightOwner,
+    );
+    assert.equal(transferredRefs.length, 1);
+    assert.deepEqual(harness.visibleHighlightRefs(), transferredRefs);
     await userEvent.setup().type(input, "Send the selected context");
     harness.holdThreadObservationEvents(threadA);
 
@@ -621,6 +628,11 @@ test(
       }),
       null,
     );
+    assert.deepEqual(
+      harness.highlightOwnerRefs(transferredSelection.highlightOwner),
+      [],
+    );
+    assert.deepEqual(harness.visibleHighlightRefs(), []);
 
     await act(async () => {
       harness.releaseThreadObservationEvents(threadA);
@@ -665,6 +677,12 @@ test(
     const input = await panel.findByPlaceholderText(
       "Ask about the open PDFs...",
     );
+    const observedSelection = harness.pendingSelections()[0];
+    assert.ok(observedSelection);
+    assert.equal(
+      harness.highlightOwnerRefs(observedSelection.highlightOwner).length,
+      1,
+    );
     await userEvent.setup().type(input, "Observe admission before headers");
     fireEvent.submit(input.closest("form")!);
 
@@ -686,6 +704,10 @@ test(
           name: "Selection: Observed admission selection",
         }),
         null,
+      );
+      assert.deepEqual(
+        harness.highlightOwnerRefs(observedSelection.highlightOwner),
+        [],
       );
     }, boundedWait);
 
@@ -751,7 +773,13 @@ test(
       assert.ok(harness.activeThreadSelectionHandoff());
     }, boundedWait);
     const capturedId = harness.activeThreadSelectionHandoff()?.entries[0]?.id;
+    const capturedOwner =
+      harness.activeThreadSelectionHandoff()?.entries[0]?.highlightOwner;
     assert.ok(capturedId);
+    assert.ok(capturedOwner);
+    const capturedRefs = harness.highlightOwnerRefs(capturedOwner);
+    assert.equal(capturedRefs.length, 1);
+    assert.deepEqual(harness.visibleHighlightRefs(), capturedRefs);
     assert.ok(
       panel.getByRole("group", { name: "Selection: Captured selection" }),
     );
@@ -761,6 +789,12 @@ test(
       newerId = harness.addPendingSelection("Newer selection");
     });
     assert.ok(newerId);
+    const newerSelection = harness
+      .pendingSelections()
+      .find(({ id }) => id === newerId);
+    assert.ok(newerSelection);
+    const newerRefs = harness.highlightOwnerRefs(newerSelection.highlightOwner);
+    assert.equal(newerRefs.length, 1);
     assert.ok(panel.getByRole("group", { name: "Selection: Newer selection" }));
 
     await act(async () => {
@@ -781,6 +815,12 @@ test(
       assert.ok(
         panel.getByRole("group", { name: "Selection: Newer selection" }),
       );
+      assert.deepEqual(harness.highlightOwnerRefs(capturedOwner), []);
+      assert.deepEqual(
+        harness.highlightOwnerRefs(newerSelection.highlightOwner),
+        newerRefs,
+      );
+      assert.deepEqual(harness.visibleHighlightRefs(), newerRefs);
     }, boundedWait);
 
     await act(async () => {

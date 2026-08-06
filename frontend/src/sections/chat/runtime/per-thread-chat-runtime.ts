@@ -47,6 +47,7 @@ import type { ResumableChatScope } from "./resumable-chat";
 import {
   useResumableChatSession,
   type ChatStopOutcome,
+  type ResumableChatSessionFactory,
 } from "./resumable-chat-session";
 import { ChatThreadObservationState } from "./chat-thread-observation";
 import type { ChatThreadPresentationStore } from "./chat-thread-presentation";
@@ -120,7 +121,6 @@ export type RegisterStopHandler = (
 
 export type PerThreadChatRuntimePorts = Readonly<{
   apiUrl: string;
-  beforePrepareSendMessagesRequest?: () => Promise<void>;
   chatUiThrottleMs?: number | null;
   consumePendingCreatedThreadNavigation: (
     localThreadId: string,
@@ -144,20 +144,22 @@ export type PerThreadChatRuntimePorts = Readonly<{
  * disposable stream readers. Its captured API/project defaults never follow the
  * currently visible route after this assistant-ui thread has mounted.
  */
-export function usePerThreadChatRuntime({
-  apiUrl,
-  beforePrepareSendMessagesRequest,
-  chatUiThrottleMs,
-  consumePendingCreatedThreadNavigation,
-  ownershipForCanonical,
-  projectId,
-  registerStopHandler,
-  sessionCleanupRegistry,
-  settingsRef,
-  presentationStore,
-  reportSubmissionSettlement,
-  threadOwnerships,
-}: PerThreadChatRuntimePorts) {
+export function usePerThreadChatRuntime(
+  {
+    apiUrl,
+    chatUiThrottleMs,
+    consumePendingCreatedThreadNavigation,
+    ownershipForCanonical,
+    projectId,
+    registerStopHandler,
+    sessionCleanupRegistry,
+    settingsRef,
+    presentationStore,
+    reportSubmissionSettlement,
+    threadOwnerships,
+  }: PerThreadChatRuntimePorts,
+  createResumableChatSession?: ResumableChatSessionFactory,
+) {
   const queryClient = useQueryClient();
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const remoteId = useAuiState((state) => state.threadListItem.remoteId);
@@ -290,151 +292,153 @@ export function usePerThreadChatRuntime({
     [ownedApiUrl, ownedProjectId, queryClient],
   );
 
-  const resumableSession = useResumableChatSession(resumableScope, {
-    beforePrepareSendMessagesRequest,
-    observation: observationState,
-    resolveSubmissionScope() {
-      const canonicalId = resolveCanonicalThreadId();
-      const owner = readOwnership();
-      return {
-        apiUrl: owner?.apiUrl ?? ownedApiUrl,
-        threadId: canonicalId,
-      };
-    },
-    prepareSendMessagesRequest(options, scope) {
-      const localSubmissionId =
-        mathReaderRunContext(options.requestMetadata)?.localSubmissionId ??
-        options.messages.at(-1)?.metadata?.local_submission_id;
-      handoffSubmissionRef.current = localSubmissionId
-        ? { id: localSubmissionId, state: "prepared" }
-        : undefined;
-      const action = buildMathReaderStreamAction({
-        fallbackSettings: settingsRef.current,
-        messages: options.messages,
-        requestMetadata: options.requestMetadata,
-        trigger: options.trigger,
-      });
-      ownedAnchorMutationScopeRef.current =
-        action.kind === "submit"
-          ? {
-              kind: "exact",
-              targets: action.selections.flatMap((selection) =>
-                selection.pages.map((page) => ({
-                  documentId: selection.document_id,
-                  pageIndex: page.page_index,
-                })),
-              ),
-            }
-          : { kind: "unknown" };
-      ownedSelectionHighlightMutationScopeRef.current =
-        action.kind === "submit"
-          ? {
-              kind: "exact",
-              targets: action.selections.flatMap((selection) =>
-                selection.pages.map((page) => ({
-                  documentId: selection.document_id,
-                  pageIndex: page.page_index,
-                })),
-              ),
-            }
-          : { kind: "unknown" };
-      return prepareMathReaderStreamRequest({
-        action,
-        apiUrl: scope.apiUrl,
-        canonicalThreadId: scope.threadId,
-      });
-    },
-    onSubmissionStarted(scope) {
-      ownedSubmissionRef.current = true;
-      ownedSubmissionStopRequestedRef.current = false;
-      selectionGeometryFreshnessInvalidatedRef.current = false;
-      const handoff = handoffSubmissionRef.current;
-      if (handoff) {
-        const startCanonicalRevision = observationState.newestCanonicalRevision(
-          scope.threadId,
-        );
-        handoffSubmissionRef.current = {
-          ...handoff,
-          state: "started",
-          ...(startCanonicalRevision >= 0 ? { startCanonicalRevision } : {}),
+  const resumableSession = useResumableChatSession(
+    resumableScope,
+    {
+      observation: observationState,
+      resolveSubmissionScope() {
+        const canonicalId = resolveCanonicalThreadId();
+        const owner = readOwnership();
+        return {
+          apiUrl: owner?.apiUrl ?? ownedApiUrl,
+          threadId: canonicalId,
         };
-      }
-      consumePendingCreatedThreadNavigation(localThreadId, scope.threadId);
-    },
-    onSubmissionPreparationFailed(scope) {
-      const handoff = handoffSubmissionRef.current;
-      if (!handoff) return;
-      reportSubmissionSettlement({
-        apiUrl: scope.apiUrl,
-        outcome: "rejected",
-        projectId: ownedProjectId,
-        submissionId: handoff.id,
-        threadId: scope.threadId,
-      });
-      handoffSubmissionRef.current = undefined;
-    },
-    onSubmissionPreDispatchRetired(scope, localSubmissionId, reason) {
-      handoffSubmissionRef.current = undefined;
-      if (localSubmissionId) {
-        reportSubmissionSettlement({
+      },
+      prepareSendMessagesRequest(options, scope) {
+        const localSubmissionId =
+          mathReaderRunContext(options.requestMetadata)?.localSubmissionId ??
+          options.messages.at(-1)?.metadata?.local_submission_id;
+        handoffSubmissionRef.current = localSubmissionId
+          ? { id: localSubmissionId, state: "prepared" }
+          : undefined;
+        const action = buildMathReaderStreamAction({
+          fallbackSettings: settingsRef.current,
+          messages: options.messages,
+          requestMetadata: options.requestMetadata,
+          trigger: options.trigger,
+        });
+        ownedAnchorMutationScopeRef.current =
+          action.kind === "submit"
+            ? {
+                kind: "exact",
+                targets: action.selections.flatMap((selection) =>
+                  selection.pages.map((page) => ({
+                    documentId: selection.document_id,
+                    pageIndex: page.page_index,
+                  })),
+                ),
+              }
+            : { kind: "unknown" };
+        ownedSelectionHighlightMutationScopeRef.current =
+          action.kind === "submit"
+            ? {
+                kind: "exact",
+                targets: action.selections.flatMap((selection) =>
+                  selection.pages.map((page) => ({
+                    documentId: selection.document_id,
+                    pageIndex: page.page_index,
+                  })),
+                ),
+              }
+            : { kind: "unknown" };
+        return prepareMathReaderStreamRequest({
+          action,
           apiUrl: scope.apiUrl,
-          outcome: "retired",
-          projectId: ownedProjectId,
-          submissionId: localSubmissionId,
-          threadId: scope.threadId,
+          canonicalThreadId: scope.threadId,
         });
-      }
-      setForcedCanonicalImportGeneration((generation) => generation + 1);
-      void queryClient.invalidateQueries({
-        exact: true,
-        queryKey: queryKeys.threadMessages(scope.apiUrl, scope.threadId),
-        refetchType: "active",
-      });
-      if (reason === "timeout") {
-        toast.error("Message was not sent.", {
-          description:
-            "The request did not start. Your draft and selections were restored.",
-        });
-      }
-    },
-    onSubmissionResponse(scope, response) {
-      const handoff = handoffSubmissionRef.current;
-      if (!response.ok) {
+      },
+      onSubmissionStarted(scope) {
+        ownedSubmissionRef.current = true;
+        ownedSubmissionStopRequestedRef.current = false;
+        selectionGeometryFreshnessInvalidatedRef.current = false;
+        const handoff = handoffSubmissionRef.current;
         if (handoff) {
-          reportSubmissionSettlement({
-            apiUrl: scope.apiUrl,
-            outcome: "rejected",
-            projectId: ownedProjectId,
-            submissionId: handoff.id,
-            threadId: scope.threadId,
-          });
-          handoffSubmissionRef.current = undefined;
+          const startCanonicalRevision =
+            observationState.newestCanonicalRevision(scope.threadId);
+          handoffSubmissionRef.current = {
+            ...handoff,
+            state: "started",
+            ...(startCanonicalRevision >= 0 ? { startCanonicalRevision } : {}),
+          };
         }
-        return;
-      }
-      if (handoff && handoff.state !== "admitted") {
-        handoffSubmissionRef.current = { ...handoff, state: "admitted" };
+        consumePendingCreatedThreadNavigation(localThreadId, scope.threadId);
+      },
+      onSubmissionPreparationFailed(scope) {
+        const handoff = handoffSubmissionRef.current;
+        if (!handoff) return;
         reportSubmissionSettlement({
           apiUrl: scope.apiUrl,
-          outcome: "admitted",
+          outcome: "rejected",
           projectId: ownedProjectId,
           submissionId: handoff.id,
           threadId: scope.threadId,
         });
-      }
-      void invalidateOwnedSelectionGeometry(scope.threadId);
+        handoffSubmissionRef.current = undefined;
+      },
+      onSubmissionPreDispatchRetired(scope, localSubmissionId, reason) {
+        handoffSubmissionRef.current = undefined;
+        if (localSubmissionId) {
+          reportSubmissionSettlement({
+            apiUrl: scope.apiUrl,
+            outcome: "retired",
+            projectId: ownedProjectId,
+            submissionId: localSubmissionId,
+            threadId: scope.threadId,
+          });
+        }
+        setForcedCanonicalImportGeneration((generation) => generation + 1);
+        void queryClient.invalidateQueries({
+          exact: true,
+          queryKey: queryKeys.threadMessages(scope.apiUrl, scope.threadId),
+          refetchType: "active",
+        });
+        if (reason === "timeout") {
+          toast.error("Message was not sent.", {
+            description:
+              "The request did not start. Your draft and selections were restored.",
+          });
+        }
+      },
+      onSubmissionResponse(scope, response) {
+        const handoff = handoffSubmissionRef.current;
+        if (!response.ok) {
+          if (handoff) {
+            reportSubmissionSettlement({
+              apiUrl: scope.apiUrl,
+              outcome: "rejected",
+              projectId: ownedProjectId,
+              submissionId: handoff.id,
+              threadId: scope.threadId,
+            });
+            handoffSubmissionRef.current = undefined;
+          }
+          return;
+        }
+        if (handoff && handoff.state !== "admitted") {
+          handoffSubmissionRef.current = { ...handoff, state: "admitted" };
+          reportSubmissionSettlement({
+            apiUrl: scope.apiUrl,
+            outcome: "admitted",
+            projectId: ownedProjectId,
+            submissionId: handoff.id,
+            threadId: scope.threadId,
+          });
+        }
+        void invalidateOwnedSelectionGeometry(scope.threadId);
+      },
+      onSubmissionError() {
+        const handoff = handoffSubmissionRef.current;
+        if (!handoff || handoff.state === "admitted") return;
+        handoffSubmissionRef.current = {
+          ...handoff,
+          responseLossObservationSequence:
+            observationState.getSnapshot().sequence,
+          state: "response-lost",
+        };
+      },
     },
-    onSubmissionError() {
-      const handoff = handoffSubmissionRef.current;
-      if (!handoff || handoff.state === "admitted") return;
-      handoffSubmissionRef.current = {
-        ...handoff,
-        responseLossObservationSequence:
-          observationState.getSnapshot().sequence,
-        state: "response-lost",
-      };
-    },
-  });
+    createResumableChatSession,
+  );
 
   // Leave production unthrottled so every streamed UI-message chunk can paint.
   // The optional value exists only for focused scheduling tests. The pinned

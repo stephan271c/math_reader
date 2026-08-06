@@ -41,7 +41,6 @@ export type PreDispatchRetirementReason = "stopped" | "timeout";
 export type ChatStopOutcome = "stopped" | "unconfirmed";
 
 export type ResumableChatSessionPorts = Readonly<{
-  beforePrepareSendMessagesRequest?: () => Promise<void>;
   observation: ChatThreadObservationState;
   onSubmissionError: (scope: ResumableChatScope, error: unknown) => void;
   onSubmissionPreparationFailed: (
@@ -64,11 +63,16 @@ export type ResumableChatSessionPorts = Readonly<{
 
 type ResumableChatSessionOptions = Readonly<{
   fetch?: typeof globalThis.fetch;
+  preDispatchReady?: () => Promise<void>;
   preDispatchScheduler?: ChatStopScheduler;
   preDispatchTimeoutMs?: number;
   stopScheduler?: ChatStopScheduler;
   stopTimeoutMs?: number;
 }>;
+
+export type ResumableChatSessionFactory = (
+  ports: ResumableChatSessionPorts,
+) => ResumableChatSession;
 
 export type ChatStopScheduler = Readonly<{
   schedule: (callback: () => void, delayMs: number) => () => void;
@@ -245,35 +249,41 @@ export class ResumableChatSession {
     this.#stopTimeoutMs = options.stopTimeoutMs ?? 10_000;
     const preDispatchScheduler =
       options.preDispatchScheduler ?? browserStopScheduler;
+    const preDispatchReady = options.preDispatchReady;
+    const prepareSendMessagesRequest = (requestOptions: SendRequestOptions) => {
+      const retirementReason = this.transport.retirementReason(
+        requestOptions.messages,
+      );
+      if (retirementReason) {
+        throw new PreDispatchRetiredError(retirementReason);
+      }
+      const scope = this.#ports.resolveSubmissionScope();
+      this.#storage.beginStreamIdCapture(scope);
+      this.#observation().markSubmissionStarted(scope.threadId);
+      try {
+        this.assignScope(scope);
+        const prepared = this.#ports.prepareSendMessagesRequest(
+          requestOptions,
+          scope,
+        );
+        this.#activeScope = scope;
+        return prepared;
+      } catch (error) {
+        this.#storage.clear();
+        this.#activeScope = null;
+        this.#ports.onSubmissionPreparationFailed(scope, error);
+        throw error;
+      }
+    };
     this.transport = new PreDispatchWatchdogTransport(
       {
         fetch: (input, init) => this.#transportFetch(input, init),
-        prepareSendMessagesRequest: async (requestOptions) => {
-          await this.#ports.beforePrepareSendMessagesRequest?.();
-          const retirementReason = this.transport.retirementReason(
-            requestOptions.messages,
-          );
-          if (retirementReason) {
-            throw new PreDispatchRetiredError(retirementReason);
-          }
-          const scope = this.#ports.resolveSubmissionScope();
-          this.#storage.beginStreamIdCapture(scope);
-          this.#observation().markSubmissionStarted(scope.threadId);
-          try {
-            this.assignScope(scope);
-            const prepared = this.#ports.prepareSendMessagesRequest(
-              requestOptions,
-              scope,
-            );
-            this.#activeScope = scope;
-            return prepared;
-          } catch (error) {
-            this.#storage.clear();
-            this.#activeScope = null;
-            this.#ports.onSubmissionPreparationFailed(scope, error);
-            throw error;
-          }
-        },
+        prepareSendMessagesRequest: preDispatchReady
+          ? async (requestOptions) => {
+              await preDispatchReady();
+              return prepareSendMessagesRequest(requestOptions);
+            }
+          : prepareSendMessagesRequest,
         resumable: {
           // Finish records are parser data, not authority to retire a capability.
           isFinishEvent: () => false,
@@ -544,11 +554,15 @@ export class ResumableChatSession {
   }
 }
 
+const createResumableChatSession: ResumableChatSessionFactory = (ports) =>
+  new ResumableChatSession(ports);
+
 export function useResumableChatSession(
   scope: ResumableChatScope | null,
   ports: ResumableChatSessionPorts,
+  createSession: ResumableChatSessionFactory = createResumableChatSession,
 ): ResumableChatSession {
-  const [session] = useState(() => new ResumableChatSession(ports));
+  const [session] = useState(() => createSession(ports));
   useLayoutEffect(() => {
     session.updatePorts(ports);
     session.assignScope(scope);

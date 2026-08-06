@@ -219,8 +219,6 @@ test(
       ),
     ];
     const harness = renderRuntimeHarness(t, {
-      capturePreDispatchDeadline: true,
-      delayStreamResponse: true,
       initialMessages: canonicalBefore,
       initialProjectId: projectA,
       initialThreadId: threadA,
@@ -236,6 +234,11 @@ test(
     );
     const selectionBefore = harness.pendingSelections()[0];
     assert.ok(selectionBefore);
+    const highlightRefsBefore = harness.highlightOwnerRefs(
+      selectionBefore.highlightOwner,
+    );
+    assert.equal(highlightRefsBefore.length, 1);
+    assert.deepEqual(harness.visibleHighlightRefs(), highlightRefsBefore);
 
     harness.holdThreadMessages();
     await act(async () => {
@@ -249,7 +252,7 @@ test(
       boundedWait,
     );
 
-    const releasePreparation = harness.gateNextSubmissionPreparation();
+    const releasePreDispatch = harness.gateNextPreDispatch();
     const panel = within(harness.container);
     const composer = panel.getByPlaceholderText(
       "Ask about the open PDFs...",
@@ -289,6 +292,11 @@ test(
       "Question that times out",
     );
     assert.equal(harness.pendingSelections()[0], selectionBefore);
+    assert.deepEqual(
+      harness.highlightOwnerRefs(selectionBefore.highlightOwner),
+      highlightRefsBefore,
+    );
+    assert.deepEqual(harness.visibleHighlightRefs(), highlightRefsBefore);
     assert.deepEqual(selectionBefore.highlightRegions, [
       { page_index: 0, bbox_2d: [0, 0, 10, 10] },
     ]);
@@ -300,69 +308,160 @@ test(
     await within(document.body).findByText("Message was not sent.");
 
     await act(async () => {
-      releasePreparation();
+      releasePreDispatch();
       await Promise.resolve();
     });
     assert.equal(harness.postThreadIds.length, 0);
-
-    const restoredComposer = panel.getByPlaceholderText(
-      "Ask about the open PDFs...",
-    );
-    const retryUser = userEvent.setup();
-    await retryUser.clear(restoredComposer);
-    await retryUser.type(restoredComposer, "Retried question");
-    fireEvent.click(panel.getByRole("button", { name: "Send" }));
-    await waitFor(() => {
-      assert.equal(harness.postThreadIds.length, 1);
-      assert.equal(runtime.observation.getThread(threadA).isRunning, true);
-    }, boundedWait);
-
+    const cacheUpdatesBeforeMatchingHistory =
+      harness.messageCacheUpdateCount(threadA);
     await act(async () => {
-      harness.setThreadObservation(threadA, {
+      harness.setThreadMessages(threadA, canonicalAfter, 3);
+      harness.releaseMessages();
+    });
+    await waitFor(() => {
+      assert.equal(harness.pendingQueryCount(), 0);
+      assert.equal(
+        selectedMessageText(runtime),
+        "Earlier|Earlier answer|Newer canonical turn",
+      );
+    }, boundedWait);
+    assert.equal(
+      harness.messageCacheUpdateCount(threadA),
+      cacheUpdatesBeforeMatchingHistory + 1,
+    );
+    assert.equal(runtime.observation.getThread(threadA).isRunning, false);
+    assert.equal(
+      runtime.observation.getThread(threadA).composer.text,
+      "Question that times out",
+    );
+    assert.deepEqual(harness.postThreadIds, []);
+    assert.equal(harness.pendingSelections()[0], selectionBefore);
+    assert.deepEqual(
+      harness.highlightOwnerRefs(selectionBefore.highlightOwner),
+      highlightRefsBefore,
+    );
+    assert.equal(
+      harness.events.some((event) =>
+        event.startsWith("selection-settlement:admitted:"),
+      ),
+      false,
+    );
+  },
+);
+
+test(
+  "pending forced import stays fenced by the mounted parser and active stream capability",
+  { timeout: 5_000 },
+  async (t) => {
+    const canonicalBefore = [
+      historyMessage(threadA, "guard-canonical-user", "human", "Earlier"),
+      historyMessage(
+        threadA,
+        "guard-canonical-assistant",
+        "ai",
+        "Earlier answer",
+      ),
+    ];
+    const canonicalMatching = [
+      ...canonicalBefore,
+      historyMessage(
+        threadA,
+        "guard-canonical-replacement",
+        "human",
+        "Canonical replacement",
+      ),
+    ];
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: canonicalBefore,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderChatPanel: true,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    await waitFor(
+      () =>
+        assert.equal(selectedMessageText(runtime), "Earlier|Earlier answer"),
+      boundedWait,
+    );
+
+    harness.holdThreadMessages();
+    await act(async () => {
+      harness.publishThreadObservation(threadA, {
         activity: "idle",
         canonicalRevision: 3,
-        messages: canonicalAfter,
       });
+    });
+    await waitFor(
+      () => assert.ok(harness.pendingQueryCount() > 0),
+      boundedWait,
+    );
+
+    const releaseRetiredPreparation = harness.gateNextPreDispatch();
+    const panel = within(harness.container);
+    const composer = panel.getByPlaceholderText(
+      "Ask about the open PDFs...",
+    ) as HTMLTextAreaElement;
+    await userEvent.setup().type(composer, "Parser-owned retry");
+    fireEvent.click(panel.getByRole("button", { name: "Send" }));
+    await waitFor(
+      () =>
+        assert.equal(runtime.observation.getThread(threadA).isRunning, true),
+      boundedWait,
+    );
+    await act(async () => {
+      harness.expirePreDispatchDeadline();
+      releaseRetiredPreparation();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      assert.equal(runtime.observation.getThread(threadA).isRunning, false);
+      assert.equal(
+        runtime.observation.getThread(threadA).composer.text,
+        "Parser-owned retry",
+      );
+    }, boundedWait);
+
+    harness.holdThreadObservationEvents(threadA);
+    fireEvent.click(panel.getByRole("button", { name: "Send" }));
+    await waitForStream(harness, threadA);
+    await waitFor(
+      () =>
+        assert.equal(runtime.observation.getThread(threadA).isRunning, true),
+      boundedWait,
+    );
+
+    await act(async () => {
+      harness.setThreadMessages(threadA, canonicalMatching, 3);
       harness.releaseMessages();
     });
     await waitFor(
       () => assert.equal(harness.pendingQueryCount(), 0),
       boundedWait,
     );
-    assert.equal(
-      selectedMessageText(runtime),
-      "Earlier|Earlier answer|Retried question",
-    );
-    assert.doesNotMatch(selectedMessageText(runtime), /Newer canonical turn/);
-    assert.equal(runtime.observation.getThread(threadA).isRunning, true);
-    assert.equal(harness.pendingSelections()[0], selectionBefore);
+    assert.match(selectedMessageText(runtime), /Parser-owned retry/);
+    assert.doesNotMatch(selectedMessageText(runtime), /Canonical replacement/);
 
     await act(async () => {
-      harness.releaseStreamResponse();
+      harness.releaseThreadObservationEvents(threadA);
     });
-    await waitFor(
-      () =>
-        assert.equal(
-          harness.events.filter((event) =>
-            event.startsWith("selection-settlement:admitted:"),
-          ).length,
-          1,
-        ),
-      boundedWait,
-    );
+    const cacheUpdatesBeforeRunningRefresh =
+      harness.messageCacheUpdateCount(threadA);
     await act(async () => {
-      harness.stream(threadA).pushText("Retried answer");
-      harness.stream(threadA).finish();
+      await harness.invalidateThreadMessages(threadA);
     });
-    await waitForStopped(runtime, [threadA]);
     await waitFor(
       () =>
         assert.equal(
-          selectedMessageText(runtime),
-          "Earlier|Earlier answer|Newer canonical turn|Retried question|Retried answer",
+          harness.messageCacheUpdateCount(threadA),
+          cacheUpdatesBeforeRunningRefresh + 1,
         ),
       boundedWait,
     );
+    assert.match(selectedMessageText(runtime), /Parser-owned retry/);
+    assert.doesNotMatch(selectedMessageText(runtime), /Canonical replacement/);
+
+    await act(async () => harness.stream(threadA).finish());
+    await waitForStopped(runtime, [threadA]);
   },
 );
 
@@ -371,13 +470,12 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
-      capturePreDispatchDeadline: true,
       initialProjectId: projectA,
       initialThreadId: threadA,
       renderChatPanel: true,
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
-    const releasePreparation = harness.gateNextSubmissionPreparation();
+    const releasePreDispatch = harness.gateNextPreDispatch();
     const panel = within(harness.container);
     const composer = panel.getByPlaceholderText(
       "Ask about the open PDFs...",
@@ -407,7 +505,7 @@ test(
     assert.deepEqual(harness.postThreadIds, []);
 
     await act(async () => {
-      releasePreparation();
+      releasePreDispatch();
       await Promise.resolve();
     });
     assert.deepEqual(harness.postThreadIds, []);
@@ -428,7 +526,12 @@ test(
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     const selectionBefore = harness.pendingSelections()[0];
     assert.ok(selectionBefore);
-    const releasePreparation = harness.gateNextSubmissionPreparation();
+    const highlightRefsBefore = harness.highlightOwnerRefs(
+      selectionBefore.highlightOwner,
+    );
+    assert.equal(highlightRefsBefore.length, 1);
+    assert.deepEqual(harness.visibleHighlightRefs(), highlightRefsBefore);
+    const releasePreDispatch = harness.gateNextPreDispatch();
     await submitComposer(harness, "Question stopped before dispatch");
     await waitFor(() => {
       assert.equal(runtime.observation.getThread(threadA).isRunning, true);
@@ -466,6 +569,11 @@ test(
       false,
     );
     assert.equal(harness.pendingSelections()[0], selectionBefore);
+    assert.deepEqual(
+      harness.highlightOwnerRefs(selectionBefore.highlightOwner),
+      highlightRefsBefore,
+    );
+    assert.deepEqual(harness.visibleHighlightRefs(), highlightRefsBefore);
     assert.deepEqual(selectionBefore.highlightRegions, [
       { page_index: 0, bbox_2d: [0, 0, 10, 10] },
     ]);
@@ -476,7 +584,7 @@ test(
     );
 
     await act(async () => {
-      releasePreparation();
+      releasePreDispatch();
       await Promise.resolve();
     });
     assert.deepEqual(harness.postThreadIds, []);

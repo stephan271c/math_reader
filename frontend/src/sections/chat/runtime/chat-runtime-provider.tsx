@@ -46,7 +46,10 @@ import {
   SessionCleanupProvider,
   SessionCleanupRegistry,
 } from "./session-chat-runtime";
-import type { ChatStopOutcome } from "./resumable-chat-session";
+import type {
+  ChatStopOutcome,
+  ResumableChatSessionFactory,
+} from "./resumable-chat-session";
 import {
   usePerThreadChatRuntime,
   type RegisterStopHandler,
@@ -95,9 +98,9 @@ type ChatRuntimeContextValue = Readonly<{
 type ChatRuntimeProviderImplementationProps<TController> = Readonly<{
   children?: ReactNode;
   inspection?: Readonly<{
-    beforePrepareSendMessagesRequest?: () => Promise<void>;
     chatUiThrottleMs?: number | null;
     createController: (runtime: AssistantRuntime) => TController;
+    createResumableChatSession?: ResumableChatSessionFactory;
     onController: (controller: TController | null) => void;
   }>;
 }>;
@@ -105,10 +108,10 @@ type ChatRuntimeProviderImplementationProps<TController> = Readonly<{
 type ChatRuntimeProviderProps = Readonly<{ children?: ReactNode }>;
 
 type ChatRuntimeProviderTestBoundaryProps<TController> = Readonly<{
-  beforePrepareSendMessagesRequest?: () => Promise<void>;
   chatUiThrottleMs?: number | null;
   children?: ReactNode;
   createController: (runtime: AssistantRuntime) => TController;
+  createResumableChatSession?: ResumableChatSessionFactory;
   onController: (controller: TController | null) => void;
 }>;
 
@@ -165,23 +168,23 @@ export function ChatRuntimeProvider({ children }: ChatRuntimeProviderProps) {
 }
 
 export function ChatRuntimeProviderTestBoundary<TController>({
-  beforePrepareSendMessagesRequest,
   chatUiThrottleMs,
   children,
   createController,
+  createResumableChatSession,
   onController,
 }: ChatRuntimeProviderTestBoundaryProps<TController>) {
   const inspection = useMemo(
     () => ({
-      beforePrepareSendMessagesRequest,
       chatUiThrottleMs,
       createController,
+      createResumableChatSession,
       onController,
     }),
     [
-      beforePrepareSendMessagesRequest,
       chatUiThrottleMs,
       createController,
+      createResumableChatSession,
       onController,
     ],
   );
@@ -461,21 +464,22 @@ function ChatRuntimeProviderImplementation<TController>({
       navigateToOwnedThread(ownership, canonicalId);
     },
     runtimeHook: function MathReaderThreadRuntime() {
-      return usePerThreadChatRuntime({
-        apiUrl,
-        beforePrepareSendMessagesRequest:
-          inspection?.beforePrepareSendMessagesRequest,
-        chatUiThrottleMs: inspection?.chatUiThrottleMs,
-        consumePendingCreatedThreadNavigation,
-        ownershipForCanonical,
-        projectId,
-        registerStopHandler,
-        sessionCleanupRegistry,
-        settingsRef: agentSettingsRef,
-        presentationStore,
-        reportSubmissionSettlement,
-        threadOwnerships,
-      });
+      return usePerThreadChatRuntime(
+        {
+          apiUrl,
+          chatUiThrottleMs: inspection?.chatUiThrottleMs,
+          consumePendingCreatedThreadNavigation,
+          ownershipForCanonical,
+          projectId,
+          registerStopHandler,
+          sessionCleanupRegistry,
+          settingsRef: agentSettingsRef,
+          presentationStore,
+          reportSubmissionSettlement,
+          threadOwnerships,
+        },
+        inspection?.createResumableChatSession,
+      );
     },
   });
   useLayoutEffect(() => {
