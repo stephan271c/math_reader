@@ -63,7 +63,6 @@ export type ResumableChatSessionPorts = Readonly<{
 
 type ResumableChatSessionOptions = Readonly<{
   fetch?: typeof globalThis.fetch;
-  preDispatchReady?: () => Promise<void>;
   preDispatchScheduler?: ChatStopScheduler;
   preDispatchTimeoutMs?: number;
   stopScheduler?: ChatStopScheduler;
@@ -249,7 +248,6 @@ export class ResumableChatSession {
     this.#stopTimeoutMs = options.stopTimeoutMs ?? 10_000;
     const preDispatchScheduler =
       options.preDispatchScheduler ?? browserStopScheduler;
-    const preDispatchReady = options.preDispatchReady;
     const prepareSendMessagesRequest = (requestOptions: SendRequestOptions) => {
       const retirementReason = this.transport.retirementReason(
         requestOptions.messages,
@@ -278,12 +276,7 @@ export class ResumableChatSession {
     this.transport = new PreDispatchWatchdogTransport(
       {
         fetch: (input, init) => this.#transportFetch(input, init),
-        prepareSendMessagesRequest: preDispatchReady
-          ? async (requestOptions) => {
-              await preDispatchReady();
-              return prepareSendMessagesRequest(requestOptions);
-            }
-          : prepareSendMessagesRequest,
+        prepareSendMessagesRequest,
         resumable: {
           // Finish records are parser data, not authority to retire a capability.
           isFinishEvent: () => false,

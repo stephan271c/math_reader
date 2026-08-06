@@ -1,6 +1,10 @@
 "use client";
 
-import { useAuiState, type AppendMessage } from "@assistant-ui/react";
+import {
+  useAuiState,
+  type AppendMessage,
+  type MessageFormatRepository,
+} from "@assistant-ui/react";
 import {
   useChatRuntime,
   type UseChatRuntimeOptions,
@@ -122,6 +126,9 @@ export type RegisterStopHandler = (
 export type PerThreadChatRuntimePorts = Readonly<{
   apiUrl: string;
   chatUiThrottleMs?: number | null;
+  recordCanonicalImport?: (
+    repository: MessageFormatRepository<PdfChatMessage>,
+  ) => void;
   consumePendingCreatedThreadNavigation: (
     localThreadId: string,
     remoteThreadId: CanonicalThreadId,
@@ -151,6 +158,7 @@ export function usePerThreadChatRuntime(
     consumePendingCreatedThreadNavigation,
     ownershipForCanonical,
     projectId,
+    recordCanonicalImport,
     registerStopHandler,
     sessionCleanupRegistry,
     settingsRef,
@@ -762,9 +770,9 @@ export function usePerThreadChatRuntime(
       return;
     }
     const importCanonicalHistory = () => {
-      runtime.thread.importExternalState(
-        canonicalMessageRepository(history.messages),
-      );
+      const repository = canonicalMessageRepository(history.messages);
+      recordCanonicalImport?.(repository);
+      runtime.thread.importExternalState(repository);
       importedHistoryRef.current = {
         history,
         sequence: observationSnapshot.sequence,
@@ -790,6 +798,7 @@ export function usePerThreadChatRuntime(
     observationSnapshot.observation,
     observationSnapshot.sequence,
     ownsPromotedCanonicalRuntime,
+    recordCanonicalImport,
     resumableSession,
     runtime,
   ]);

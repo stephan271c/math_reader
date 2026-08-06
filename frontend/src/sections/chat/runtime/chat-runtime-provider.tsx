@@ -5,6 +5,7 @@
 import {
   AssistantRuntimeProvider,
   type AssistantRuntime,
+  type MessageFormatRepository,
   useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
 import { flushTapSync } from "@assistant-ui/tap";
@@ -29,6 +30,7 @@ import {
   canonicalThreadId,
   type CanonicalThreadId,
 } from "@/lib/chat/canonical-thread-id";
+import type { PdfChatMessage } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import { projectThreadDirectoryForQuery } from "@/lib/chat/threads/list-cache";
@@ -102,6 +104,9 @@ type ChatRuntimeProviderImplementationProps<TController> = Readonly<{
     createController: (runtime: AssistantRuntime) => TController;
     createResumableChatSession?: ResumableChatSessionFactory;
     onController: (controller: TController | null) => void;
+    recordCanonicalImport?: (
+      repository: MessageFormatRepository<PdfChatMessage>,
+    ) => void;
   }>;
 }>;
 
@@ -113,6 +118,9 @@ type ChatRuntimeProviderTestBoundaryProps<TController> = Readonly<{
   createController: (runtime: AssistantRuntime) => TController;
   createResumableChatSession?: ResumableChatSessionFactory;
   onController: (controller: TController | null) => void;
+  recordCanonicalImport?: (
+    repository: MessageFormatRepository<PdfChatMessage>,
+  ) => void;
 }>;
 
 const ChatRuntimeContext = createContext<ChatRuntimeContextValue | null>(null);
@@ -173,6 +181,7 @@ export function ChatRuntimeProviderTestBoundary<TController>({
   createController,
   createResumableChatSession,
   onController,
+  recordCanonicalImport,
 }: ChatRuntimeProviderTestBoundaryProps<TController>) {
   const inspection = useMemo(
     () => ({
@@ -180,12 +189,14 @@ export function ChatRuntimeProviderTestBoundary<TController>({
       createController,
       createResumableChatSession,
       onController,
+      recordCanonicalImport,
     }),
     [
       chatUiThrottleMs,
       createController,
       createResumableChatSession,
       onController,
+      recordCanonicalImport,
     ],
   );
   return (
@@ -471,6 +482,7 @@ function ChatRuntimeProviderImplementation<TController>({
           consumePendingCreatedThreadNavigation,
           ownershipForCanonical,
           projectId,
+          recordCanonicalImport: inspection?.recordCanonicalImport,
           registerStopHandler,
           sessionCleanupRegistry,
           settingsRef: agentSettingsRef,

@@ -18,13 +18,18 @@ import {
 } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useAuiState } from "@assistant-ui/react";
+import {
+  useAuiState,
+  type MessageFormatRepository,
+} from "@assistant-ui/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
 import type {
   ChatStreamRequest,
   ChatThreadCreate,
+  ProjectDocumentSummaryPageRead,
+  ProjectDocumentSummaryRead,
 } from "@/lib/api-client/types.gen";
 import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -166,6 +171,8 @@ export type RuntimeSnapshot = Readonly<{
   localThreadId: string;
   projectId: string;
 }>;
+
+export type CanonicalImportSnapshot = MessageFormatRepository<PdfChatMessage>;
 
 type ProbeSnapshot = Omit<RuntimeSnapshot, "controller">;
 
@@ -321,11 +328,19 @@ export type RuntimeHarness = Readonly<{
   addPendingSelection: (text: string, ready?: boolean) => string;
   aborted: Set<string>;
   completePendingSelection: (id: string) => void;
+  canonicalImports: () => readonly CanonicalImportSnapshot[];
   container: HTMLElement;
+  customSessionFactoryCount: () => number;
   disconnectThreadObservation: (threadId: string) => void;
   forkRequests: string[];
   getCachedThread: (threadId: string) => ChatThread | undefined;
   getCachedMessages: (threadId: string) => PdfChatMessage[] | undefined;
+  getCachedProjectDocuments: (
+    projectId: string,
+  ) => ProjectDocumentSummaryRead[] | undefined;
+  getCachedProjectDocumentsPagination: (
+    projectId: string,
+  ) => string | null | undefined;
   getCachedDocumentAnchors: (
     documentId: string,
     pageIndex?: number,
@@ -415,6 +430,7 @@ export function renderRuntimeHarness(
   t: TestContext,
   options: Readonly<{
     assistantMessageIds?: readonly string[];
+    enablePreDispatchControl?: boolean;
     delayInitialization?: boolean;
     delayMessages?: boolean;
     delayProjectThreads?: boolean;
@@ -540,6 +556,7 @@ export function renderRuntimeHarness(
     ChatHistoryFixtureMessage[]
   >();
   const canonicalRevisionByThread = new Map<string, number>();
+  const canonicalImports: CanonicalImportSnapshot[] = [];
   const observationControllers = new Map<
     string,
     Set<ReadableStreamDefaultController<Uint8Array>>
@@ -698,6 +715,7 @@ export function renderRuntimeHarness(
   const pendingPreDispatchDeadlines = new Set<() => void>();
   let nextPreDispatchGate: PreDispatchGate | null = null;
   let workspaceCaptureCount = 0;
+  let customSessionFactoryCount = 0;
   let createdThreadSequence = 1;
   const createdThreadByIdempotencyKey = new Map<string, ChatThread>();
   const initializationGate = options.delayInitialization
@@ -743,6 +761,11 @@ export function renderRuntimeHarness(
   };
   const gateNextPreDispatch = () => {
     assert.equal(
+      options.enablePreDispatchControl,
+      true,
+      "Pre-dispatch control must be enabled explicitly for this harness",
+    );
+    assert.equal(
       nextPreDispatchGate,
       null,
       "Expected no pending pre-dispatch gate",
@@ -775,17 +798,38 @@ export function renderRuntimeHarness(
       return () => pendingPreDispatchDeadlines.delete(callback);
     },
   };
-  const createResumableChatSession: ResumableChatSessionFactory = (ports) => {
+  const createControlledResumableChatSession: ResumableChatSessionFactory = (
+    ports,
+  ) => {
+    customSessionFactoryCount += 1;
     const session = new ResumableChatSession(ports, {
-      preDispatchReady: async () => {
-        const gate = nextPreDispatchGate;
-        nextPreDispatchGate = null;
-        await gate?.promise;
-      },
       preDispatchScheduler,
     });
+    const setThreadListItem =
+      session.transport.__internal_setGetThreadListItem.bind(session.transport);
+    session.transport.__internal_setGetThreadListItem = (getThreadListItem) => {
+      setThreadListItem(() => {
+        const threadListItem = getThreadListItem();
+        if (!threadListItem) return undefined;
+        return {
+          async initialize() {
+            const gate = nextPreDispatchGate;
+            nextPreDispatchGate = null;
+            await gate?.promise;
+            return threadListItem.initialize();
+          },
+        };
+      });
+    };
     return session;
   };
+  const createResumableChatSession = options.enablePreDispatchControl
+    ? createControlledResumableChatSession
+    : undefined;
+  const recordCanonicalImport = (repository: CanonicalImportSnapshot) => {
+    canonicalImports.push(repository);
+  };
+
   const onChatThreadNavigation = (
     nextThreadId: string,
     commit: () => Promise<void>,
@@ -895,7 +939,11 @@ export function renderRuntimeHarness(
       request.method === "GET" &&
       /^\/api\/v1\/projects\/[^/]+\/documents$/.test(url.pathname)
     ) {
-      return Response.json([]);
+      const page = {
+        items: [],
+        next_cursor: null,
+      } satisfies ProjectDocumentSummaryPageRead;
+      return Response.json(page);
     }
     if (
       request.method === "GET" &&
@@ -1407,8 +1455,11 @@ export function renderRuntimeHarness(
                 TestChatRuntimeProvider,
                 {
                   createController: createChatRuntimeTestController,
-                  createResumableChatSession,
+                  ...(createResumableChatSession
+                    ? { createResumableChatSession }
+                    : {}),
                   onController: handleTestController,
+                  recordCanonicalImport,
                 },
                 createElement(
                   Fragment,
@@ -1540,11 +1591,13 @@ export function renderRuntimeHarness(
       return selectionControls.addPendingSelection(text, ready);
     },
     aborted,
+    canonicalImports: () => canonicalImports,
     completePendingSelection: (id) => {
       assert.ok(selectionControls);
       selectionControls.completePendingSelection(id);
     },
     container: view.container,
+    customSessionFactoryCount: () => customSessionFactoryCount,
     disconnectThreadObservation: (threadId) => {
       const controllers = observationControllers.get(threadId);
       observationControllers.delete(threadId);
@@ -1575,6 +1628,14 @@ export function renderRuntimeHarness(
       queryClient.getQueryData<CanonicalChatHistory>(
         queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
       )?.messages,
+    getCachedProjectDocuments: (projectId) =>
+      queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
+        queryKeys.projectDocuments(apiUrl, projectId),
+      ),
+    getCachedProjectDocumentsPagination: (projectId) =>
+      queryClient.getQueryData<string | null>(
+        queryKeys.projectDocumentsPagination(apiUrl, projectId),
+      ),
     invalidatedQueryKeys,
     highlightOwnerRefs: highlightOwnerHarness.ownerRefs,
     holdThreadObservationEvents: (threadId) => {
