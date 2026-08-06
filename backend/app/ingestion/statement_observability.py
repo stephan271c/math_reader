@@ -14,8 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.observability.contracts import (
     CorrelationSnapshot,
-    DiagnosticFields,
-    JsonValue,
     LlmUsageRecord,
     LlmUsageTelemetry,
 )
@@ -27,8 +25,8 @@ from doc_processing.extraction.observability import StatementPipelineTelemetryRe
 class StatementPipelineTelemetryAdapter:
     """Translate framework-neutral extraction telemetry to app diagnostics.
 
-    Verbose diagnostics include one safe metadata event per output attempt plus
-    one ``chunk_completed`` event after the normalized cache part is durable.
+    Standard diagnostics retain safe output-attempt metadata. Verbose diagnostics
+    additionally retain per-chunk completion details.
     """
 
     def __init__(
@@ -44,10 +42,7 @@ class StatementPipelineTelemetryAdapter:
         self,
         record: StatementPipelineTelemetryRecord,
     ) -> None:
-        if not self.verbose and (
-            record.status.value == "started"
-            or record.stage.value in {"chunk_completed", "output_attempt"}
-        ):
+        if not self.verbose and record.stage.value == "chunk_completed":
             return
         await self.recorder.record(
             stage=record.stage.value,
@@ -60,24 +55,8 @@ class StatementPipelineTelemetryAdapter:
             duration_ms=record.duration_ms,
             error_type=record.error_type,
             error_message=record.error_message,
-            fields=self._fields(record),
+            fields=record.fields,
         )
-
-    def _fields(
-        self,
-        record: StatementPipelineTelemetryRecord,
-    ) -> DiagnosticFields | None:
-        diagnostic_fields = record.fields
-        if diagnostic_fields is None or self.verbose:
-            return diagnostic_fields
-        filtered: dict[str, JsonValue] = {
-            key: value
-            for key, value in diagnostic_fields.items()
-            if key not in {"cached_chunk_ids", "chunk_ids"}
-            and not key.endswith("_examples")
-            and key not in {"statement_matcher_diagnostics"}
-        }
-        return filtered
 
 
 class StatementLlmUsageRecorder:

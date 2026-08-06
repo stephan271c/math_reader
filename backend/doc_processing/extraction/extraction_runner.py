@@ -165,18 +165,29 @@ def _extraction_part_from_payload(
     )
 
 
+def _chunk_identity_diagnostic_fields(
+    *,
+    chunk: MarkdownChunk,
+    idx: int,
+    total: int,
+) -> dict[str, JsonValue]:
+    return {
+        "chunk_id": chunk.chunk_id,
+        "chunk_index": idx,
+        "chunk_total": total,
+    }
+
+
 def _chunk_diagnostic_fields(
     *,
     chunk: MarkdownChunk,
     idx: int,
     total: int,
 ) -> dict[str, JsonValue]:
-    """Small diagnostic field set that avoids recording chunk text."""
+    """Verbose chunk fields that avoid recording chunk text."""
 
     return {
-        "chunk_id": chunk.chunk_id,
-        "chunk_index": idx,
-        "chunk_total": total,
+        **_chunk_identity_diagnostic_fields(chunk=chunk, idx=idx, total=total),
         "chunk_char_count": len(chunk.source_text),
         "source_offsets": {"start": chunk.start, "end": chunk.end},
     }
@@ -228,30 +239,32 @@ def _output_attempt_diagnostic_fields(
     admitted_candidate_count: int | None,
     repaired_optional_candidate_count: int | None,
     cache_persisted: bool,
+    include_verbose_details: bool,
 ) -> dict[str, JsonValue]:
-    fields = _llm_post_provider_diagnostic_fields(
-        chunk=chunk,
-        idx=idx,
-        total=total,
-        llm_call_id=llm_call_id,
-        model=model,
-        provider=provider,
-        response_char_count=raw_response_chars,
-    )
-    fields.update(
-        {
-            "output_attempt": output_attempt,
-            "output_attempt_max": OUTPUT_ATTEMPT_MAX,
-            "output_classification": classification,
-            "finish_reason": finish_reason,
-            "parse_provenance": parse_provenance or "none",
-            "parsed_top_level_type": parsed_top_level_type,
-            "raw_candidate_count": raw_candidate_count,
-            "admitted_candidate_count": admitted_candidate_count,
-            "repaired_optional_candidate_count": repaired_optional_candidate_count,
-            "cache_persisted": cache_persisted,
-        }
-    )
+    fields: dict[str, JsonValue] = {
+        **_chunk_identity_diagnostic_fields(chunk=chunk, idx=idx, total=total),
+        "output_attempt": output_attempt,
+        "output_attempt_max": OUTPUT_ATTEMPT_MAX,
+        "llm_call_id": llm_call_id,
+        "model": model,
+        "provider": provider,
+        "output_classification": classification,
+        "finish_reason": finish_reason,
+        "raw_response_chars": raw_response_chars,
+        "parse_provenance": parse_provenance or "none",
+        "parsed_top_level_type": parsed_top_level_type,
+        "raw_candidate_count": raw_candidate_count,
+        "admitted_candidate_count": admitted_candidate_count,
+        "repaired_optional_candidate_count": repaired_optional_candidate_count,
+        "cache_persisted": cache_persisted,
+    }
+    if include_verbose_details:
+        fields.update(
+            {
+                "chunk_char_count": len(chunk.source_text),
+                "source_offsets": {"start": chunk.start, "end": chunk.end},
+            }
+        )
     return fields
 
 
@@ -295,8 +308,9 @@ async def _extract_markdown_chunk(
     usage_observer: LlmUsageObserver | None = None,
     include_diagnostic_details: bool = True,
 ) -> NormalizedExtractionPayload:
-    detailed_diagnostics = observer is not None and include_diagnostic_details
-    if detailed_diagnostics:
+    diagnostics_enabled = observer is not None
+    verbose_diagnostics = diagnostics_enabled and include_diagnostic_details
+    if verbose_diagnostics:
         logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
         started_at = perf_counter()
         chunk_fields = _chunk_diagnostic_fields(
@@ -334,7 +348,7 @@ async def _extract_markdown_chunk(
                     allow_singleton=output_attempt == OUTPUT_ATTEMPT_MAX,
                 )
             except ExtractionOutputContractError as exc:
-                if detailed_diagnostics:
+                if diagnostics_enabled:
                     await _notify_output_attempt(
                         observer,
                         status=StatementTelemetryStatus.FAILED,
@@ -359,6 +373,7 @@ async def _extract_markdown_chunk(
                             admitted_candidate_count=(exc.admitted_candidate_count),
                             repaired_optional_candidate_count=None,
                             cache_persisted=False,
+                            include_verbose_details=include_diagnostic_details,
                         ),
                     )
                 if output_attempt == OUTPUT_ATTEMPT_MAX:
@@ -386,7 +401,7 @@ async def _extract_markdown_chunk(
                 )
                 cache_persisted = True
         finally:
-            if detailed_diagnostics:
+            if diagnostics_enabled:
                 assert llm_call_id is not None
                 await _notify_output_attempt(
                     observer,
@@ -414,6 +429,7 @@ async def _extract_markdown_chunk(
                             normalized_attempt.repaired_optional_candidate_count
                         ),
                         cache_persisted=cache_persisted,
+                        include_verbose_details=include_diagnostic_details,
                     ),
                 )
     except Exception:
@@ -423,11 +439,11 @@ async def _extract_markdown_chunk(
                 **(
                     chunk_fields
                     if chunk_fields is not None
-                    else {
-                        "chunk_id": chunk.chunk_id,
-                        "chunk_index": idx,
-                        "chunk_total": total,
-                    }
+                    else _chunk_identity_diagnostic_fields(
+                        chunk=chunk,
+                        idx=idx,
+                        total=total,
+                    )
                 ),
                 "llm_call_id": llm_call_id,
                 "llm_model": model,
@@ -436,7 +452,7 @@ async def _extract_markdown_chunk(
         )
         raise
 
-    if not detailed_diagnostics:
+    if not verbose_diagnostics:
         return payload
 
     assert started_at is not None

@@ -62,21 +62,22 @@ async def test_statement_pipeline_adapter_keeps_db_persistence_best_effort(
 
 
 @pytest.mark.parametrize(
-    ("verbose", "expected_stages", "expect_detailed_fields"),
+    ("verbose", "expected_stages"),
     [
         (
             False,
-            [StatementTelemetryStage.CACHE_SUMMARY],
-            False,
+            [
+                StatementTelemetryStage.OUTPUT_ATTEMPT,
+                StatementTelemetryStage.CACHE_SUMMARY,
+            ],
         ),
         (
             True,
             [
-                StatementTelemetryStage.STRUCTURAL_RECONCILIATION,
+                StatementTelemetryStage.OUTPUT_ATTEMPT,
                 StatementTelemetryStage.CHUNK_COMPLETED,
                 StatementTelemetryStage.CACHE_SUMMARY,
             ],
-            True,
         ),
     ],
 )
@@ -84,7 +85,6 @@ async def test_statement_pipeline_adapter_applies_level_filtering(
     monkeypatch: pytest.MonkeyPatch,
     verbose: bool,
     expected_stages: list[StatementTelemetryStage],
-    expect_detailed_fields: bool,
 ) -> None:
     settings = Settings(_env_file=None)
     recorder = PipelineStageRecorder(
@@ -111,8 +111,9 @@ async def test_statement_pipeline_adapter_applies_level_filtering(
     )
     records = [
         StatementPipelineTelemetryRecord(
-            stage=StatementTelemetryStage.STRUCTURAL_RECONCILIATION,
-            status=StatementTelemetryStatus.STARTED,
+            stage=StatementTelemetryStage.OUTPUT_ATTEMPT,
+            status=StatementTelemetryStatus.COMPLETED,
+            fields={"chunk_id": "chunk_001", "output_attempt": 1},
         ),
         StatementPipelineTelemetryRecord(
             stage=StatementTelemetryStage.CHUNK_COMPLETED,
@@ -122,10 +123,7 @@ async def test_statement_pipeline_adapter_applies_level_filtering(
         StatementPipelineTelemetryRecord(
             stage=StatementTelemetryStage.CACHE_SUMMARY,
             status=StatementTelemetryStatus.COMPLETED,
-            fields={
-                "cached_chunk_count": 1,
-                "cached_chunk_ids": ["chunk_001"],
-            },
+            fields={"cached_chunk_count": 1},
         ),
     ]
 
@@ -135,9 +133,10 @@ async def test_statement_pipeline_adapter_applies_level_filtering(
     assert [record["stage"] for record in recorded] == [
         stage.value for stage in expected_stages
     ]
-    cache_fields = recorded[-1]["fields"]
-    assert isinstance(cache_fields, dict)
-    assert ("cached_chunk_ids" in cache_fields) is expect_detailed_fields
+    assert recorded[0]["fields"] == {
+        "chunk_id": "chunk_001",
+        "output_attempt": 1,
+    }
 
 
 async def test_statement_recorder_persists_llm_usage_with_statement_context(

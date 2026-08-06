@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import cast
 from uuid import UUID, uuid4
 
@@ -19,6 +20,7 @@ from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig,
 )
+from doc_processing.extraction.normalization import ExtractionOutputContractError
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
 )
@@ -123,6 +125,12 @@ def _chunk_events(events: list[ObservabilityEvent]) -> list[ObservabilityEvent]:
             "document_pipeline.statement_extraction.chunk_completed."
         )
     ]
+
+
+def _output_attempt_events(
+    events: list[ObservabilityEvent],
+) -> list[ObservabilityEvent]:
+    return [event for event in events if ".output_attempt." in event.event_type]
 
 
 def _single_terminal_chunk_event(
@@ -365,9 +373,14 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert '{"response": []}' not in persisted_json
 
 
+@pytest.mark.parametrize(
+    "detail",
+    [PipelineDiagnosticDetail.STANDARD, PipelineDiagnosticDetail.VERBOSE],
+)
 async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
+    detail: PipelineDiagnosticDetail,
 ) -> None:
     document_id = uuid4()
     source_text = "Theorem 1. Every retry has separate accounting."
@@ -378,6 +391,18 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
         blocks=canonical_ocr_payload(source_text, index=1),
     )
     provider_calls = 0
+    statement_text = "statement-text-must-not-persist-in-diagnostics"
+    proof_text = "proof-text-must-not-persist-in-diagnostics"
+    accepted_statement = {
+        "type": "Theorem",
+        "author_label": "1",
+        "system_number": "1",
+        "inferred": False,
+        "statement": statement_text,
+        "proof": proof_text,
+        "references": [],
+        "equations": [],
+    }
 
     class _Completion:
         def __init__(self, content: str) -> None:
@@ -404,7 +429,11 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
         del kwargs
         provider_calls += 1
         return _Completion(
-            "raw-secret-not-json" if provider_calls == 1 else '{"response": []}'
+            (
+                "raw-secret-not-json"
+                if provider_calls == 1
+                else json.dumps({"response": [accepted_statement]})
+            )
         )
 
     monkeypatch.setattr(
@@ -416,7 +445,7 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
         session_factory,
         settings=Settings(
             _env_file=None,
-            pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
+            pipeline_diagnostic_detail=detail,
             diagnostic_event_persistence_enabled=True,
         ),
     ).run_statement_extraction(
@@ -435,7 +464,7 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
         ),
     )
 
-    assert statement_count == 0
+    assert statement_count == 1
     assert provider_calls == 2
     usage_events = await _llm_usage_events(session_factory, document_id)
     assert len(usage_events) == 2
@@ -443,9 +472,8 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
     assert all(event.success is True for event in usage_events)
 
     stage_events = await _statement_observability_events(session_factory, document_id)
-    output_attempts = [
-        event for event in stage_events if ".output_attempt." in event.event_type
-    ]
+    output_attempts = _output_attempt_events(stage_events)
+    assert len(output_attempts) == 2
     assert [
         (event.status, event.payload_json["output_attempt"])
         for event in output_attempts
@@ -460,24 +488,143 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
     assert output_attempts[1].payload_json["output_classification"] == "accepted"
     assert output_attempts[1].payload_json["parse_provenance"] == "whole_response"
     assert output_attempts[1].payload_json["parsed_top_level_type"] == "object"
-    assert output_attempts[1].payload_json["raw_candidate_count"] == 0
-    assert output_attempts[1].payload_json["admitted_candidate_count"] == 0
+    assert output_attempts[1].payload_json["raw_candidate_count"] == 1
+    assert output_attempts[1].payload_json["admitted_candidate_count"] == 1
     assert output_attempts[1].payload_json["repaired_optional_candidate_count"] == 0
     assert output_attempts[1].payload_json["cache_persisted"] is True
     assert {event.payload_json["llm_call_id"] for event in output_attempts} == {
         event.llm_call_id for event in usage_events
     }
-    terminal_event = _single_terminal_chunk_event(stage_events)
-    assert (
-        terminal_event.payload_json["llm_call_id"]
-        == output_attempts[1].payload_json["llm_call_id"]
-    )
+    if detail is PipelineDiagnosticDetail.VERBOSE:
+        assert all(
+            "chunk_char_count" in event.payload_json for event in output_attempts
+        )
+        assert all("source_offsets" in event.payload_json for event in output_attempts)
+        terminal_event = _single_terminal_chunk_event(stage_events)
+        assert (
+            terminal_event.payload_json["llm_call_id"]
+            == output_attempts[1].payload_json["llm_call_id"]
+        )
+    else:
+        assert all(
+            "chunk_char_count" not in event.payload_json for event in output_attempts
+        )
+        assert all(
+            "source_offsets" not in event.payload_json for event in output_attempts
+        )
+        assert _chunk_events(stage_events) == []
 
     persisted_text = _persisted_payload_text(
         usage_events=usage_events,
         stage_events=stage_events,
     )
     assert "raw-secret-not-json" not in persisted_text
+    assert source_text not in persisted_text
+    assert statement_text not in persisted_text
+    assert proof_text not in persisted_text
+    assert "Output correction:" not in persisted_text
+    assert "api-key-should-not-persist" not in persisted_text
+
+
+async def test_standard_exhausted_output_retry_persists_two_safe_failures(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    source_text = "Theorem 1. Exhausted output remains diagnosable."
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=source_text,
+        blocks=canonical_ocr_payload(source_text, index=1),
+    )
+    provider_calls = 0
+
+    class _Completion:
+        def model_dump(self) -> dict[str, object]:
+            return {
+                "model": "provider/model",
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"content": "raw-exhausted-secret-["},
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 3,
+                    "completion_tokens": 2,
+                    "total_tokens": 5,
+                },
+            }
+
+    async def fake_acompletion(**kwargs):
+        nonlocal provider_calls
+        del kwargs
+        provider_calls += 1
+        return _Completion()
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
+    )
+
+    with pytest.raises(ExtractionOutputContractError):
+        await StatementExtractionService(
+            session_factory,
+            settings=_persistent_settings(PipelineDiagnosticDetail.STANDARD),
+        ).run_statement_extraction(
+            document_id=document_id,
+            expected_generation_id=await _generation(session_factory, document_id),
+            config=StatementPipelineConfig(
+                extraction=ExtractionConfig(
+                    api_key="api-key-should-not-persist",
+                    base_url="https://example.test",
+                    custom_llm_provider="openrouter",
+                    model="provider/model",
+                    concurrency=1,
+                    delay_seconds=0,
+                    delay_after_request=0,
+                )
+            ),
+        )
+
+    assert provider_calls == 2
+    usage_events = await _llm_usage_events(session_factory, document_id)
+    assert len(usage_events) == 2
+    stage_events = await _statement_observability_events(session_factory, document_id)
+    output_attempts = _output_attempt_events(stage_events)
+    assert len(output_attempts) == 2
+    attempts_by_number = {
+        event.payload_json["output_attempt"]: event for event in output_attempts
+    }
+    assert set(attempts_by_number) == {1, 2}
+    assert all(event.status == "failed" for event in output_attempts)
+    assert all(
+        event.payload_json["output_classification"] == "malformed_json"
+        for event in output_attempts
+    )
+    assert all(
+        event.payload_json["finish_reason"] == "length" for event in output_attempts
+    )
+    assert all(
+        event.payload_json["raw_response_chars"] == 22 for event in output_attempts
+    )
+    assert all(
+        event.payload_json["cache_persisted"] is False for event in output_attempts
+    )
+    assert all(
+        "chunk_char_count" not in event.payload_json for event in output_attempts
+    )
+    assert all("source_offsets" not in event.payload_json for event in output_attempts)
+    assert len({event.payload_json["llm_call_id"] for event in output_attempts}) == 2
+    assert {event.payload_json["llm_call_id"] for event in output_attempts} == {
+        event.llm_call_id for event in usage_events
+    }
+    persisted_text = _persisted_payload_text(
+        usage_events=usage_events,
+        stage_events=stage_events,
+    )
+    assert "raw-exhausted-secret-[" not in persisted_text
     assert source_text not in persisted_text
     assert "api-key-should-not-persist" not in persisted_text
 
@@ -530,7 +677,7 @@ async def test_statement_extraction_off_keeps_llm_usage_without_stage_events(
     assert usage_events[0].operation == "statement_extraction"
 
 
-async def test_statement_extraction_standard_keeps_coarse_events_without_chunks(
+async def test_statement_extraction_standard_keeps_safe_attempt_without_chunks(
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -542,7 +689,7 @@ async def test_statement_extraction_standard_keeps_coarse_events_without_chunks(
         markdown=source_text,
         blocks=canonical_ocr_payload(source_text, index=1),
     )
-    install_statement_litellm_transport(monkeypatch)
+    provider_calls = install_statement_litellm_transport(monkeypatch)
 
     await StatementExtractionService(
         session_factory,
@@ -565,6 +712,18 @@ async def test_statement_extraction_standard_keeps_coarse_events_without_chunks(
     assert (
         "document_pipeline.statement_extraction.resolved_statements.stored" in by_type
     )
+    assert len(provider_calls) == 1
+    output_attempts = _output_attempt_events(events)
+    assert len(output_attempts) == 1
+    attempt = output_attempts[0]
+    assert attempt.status == "completed"
+    assert attempt.payload_json["output_attempt"] == 1
+    assert attempt.payload_json["output_classification"] == "accepted"
+    assert attempt.payload_json["raw_candidate_count"] == 0
+    assert attempt.payload_json["admitted_candidate_count"] == 0
+    assert attempt.payload_json["cache_persisted"] is True
+    assert "chunk_char_count" not in attempt.payload_json
+    assert "source_offsets" not in attempt.payload_json
     assert _chunk_events(events) == []
     assert not any(event.status == "started" for event in events)
     cache_payload = by_type[
