@@ -39,6 +39,7 @@ from .contracts import (
     ReconciliationResult,
     ReconciledStatementPayload,
     StatementTextOrigin,
+    derive_tex_to_final_index,
 )
 from .intervals import SpanIndex, conflicting_span_indices
 from .location import (
@@ -936,7 +937,6 @@ def _build_union(
     list[ReconciledStatementPayload],
     list[StatementTextOrigin],
     list[StatementIdentityDecision],
-    dict[int, int],
     dict[int, CanonicalStatementLocation],
     dict[int, int],
 ]:
@@ -948,7 +948,6 @@ def _build_union(
     statements: list[FlattenedStatementPayload] = []
     origins: list[StatementTextOrigin] = []
     identities: list[StatementIdentityDecision] = []
-    mapping: dict[int, int] = {}
     llm_to_final: dict[int, int] = {}
     locations: dict[int, CanonicalStatementLocation] = {}
     for slot in range(len(llm_rows) + 1):
@@ -962,7 +961,6 @@ def _build_union(
         ):
             payload = _recovery_payload(row, markdown_text)
             payload["index"] = len(statements)
-            mapping[row.position] = len(statements)
             if row.canonical_location is not None:
                 locations[len(statements)] = row.canonical_location
             statements.append(payload)
@@ -977,7 +975,6 @@ def _build_union(
             llm_to_final[llm.position] = len(statements)
             if llm.tex_index is not None:
                 tex_row = tex_rows[llm.tex_index]
-                mapping[llm.tex_index] = len(statements)
                 repair = tex_row.body_repair_decision
                 if repair is None:
                     raise ValueError("linked statement has no body repair decision")
@@ -1042,7 +1039,7 @@ def _build_union(
         llm_rows=llm_rows,
         llm_to_final=llm_to_final,
     )
-    return finalized, origins, identities, mapping, locations, llm_to_final
+    return finalized, origins, identities, locations, llm_to_final
 
 
 def _reconcile_statements(
@@ -1065,7 +1062,7 @@ def _reconcile_statements(
         location_results=llm_location_results,
     )
     if tex_result is None or tex_result.status not in {"available", "partial"}:
-        union, origins, identities, _, statement_locations, _ = _build_union(
+        union, origins, identities, statement_locations, _ = _build_union(
             [], llm_rows, markdown_text, False
         )
         return ReconciliationResult(
@@ -1170,12 +1167,14 @@ def _reconcile_statements(
         proof_spans=proof_spans,
         policy=selected_policy,
     )
-    union, origins, identities, mapping, statement_locations, _ = _build_union(
+    union, origins, identities, statement_locations, _ = _build_union(
         tex_rows,
         llm_rows,
         markdown_text,
         selected_policy.automatic_recovery_enabled,
     )
+    tex_to_final_index = derive_tex_to_final_index(link_decisions, identities)
+    mapping = dict(tex_to_final_index)
     proof_decisions, union = reconcile_proofs(
         tex_result=tex_result,
         tex_rows=tex_rows,

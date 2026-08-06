@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 from typing import cast
@@ -11,6 +12,8 @@ from doc_processing.reconciliation import reconcile_statements
 from doc_processing.research_pipeline.s06_analysis.evaluate_statement_label_counterfactual import (
     CURRENT_EVALUATION_SCHEMA_VERSION,
     _label_relation,
+    _mapping_classifications,
+    _statement_recoveries,
     aggregate_current_evaluation,
     compare_reviewed_proof_policy_decisions,
     evaluate_corpus,
@@ -24,8 +27,18 @@ from doc_processing.tex_source import (
     AuxLabelMappingEvidence,
     extract_tex_directory,
 )
+from doc_processing.tex_source.contracts import (
+    TexExtractionResult,
+    TexReferenceMention,
+    TexReferenceTarget,
+    TexStatement,
+    TexStatementDisplayProjection,
+)
 from tests.doc_processing.reconciliation.scenarios import (
     llm_statement,
+    source_span,
+    tex_result,
+    tex_statement,
 )
 
 
@@ -53,6 +66,35 @@ def _extract(tmp_path: Path, tex: str, labels: dict[str, str]):
             label_to_display_number=labels,
             label_mapping_evidence=evidence,
         ),
+    )
+
+
+def _tex_result_with_statement_reference(
+    source: TexStatement,
+    target: TexStatement,
+) -> TexExtractionResult:
+    reference_target = TexReferenceTarget(
+        target_id="target-recovery",
+        target_kind="statement",
+        latex_label=target.latex_label,
+        display_number=target.display_number,
+        statement_id=target.tex_id,
+    )
+    mention = TexReferenceMention(
+        mention_id="mention-recovery",
+        owner_kind="statement",
+        owner_id=source.tex_id,
+        raw_tex=r"\ref{thm:1}",
+        command="ref",
+        labels=("thm:1",),
+        span=source_span(40),
+        resolution_status="linked",
+        target_ids=(reference_target.target_id,),
+    )
+    return replace(
+        tex_result((source, target)),
+        reference_mentions=(mention,),
+        reference_targets=(reference_target,),
     )
 
 
@@ -203,6 +245,98 @@ def test_ocr_number_contradiction_abstains_from_identity_correction(
     assert statements["outcomes"] == {"ambiguous": 1}
     assert statements["canonical_type_corrections"] == 0
     assert statements["canonical_label_corrections"] == 0
+
+
+def test_mapping_classification_reports_real_reference_alias() -> None:
+    source_body = "Every finite metric space is compact."
+    target_tex_body = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
+    target_llm_body = (
+        f"{target_tex_body} and this explanatory paragraph records the useful "
+        "consequence for later applications"
+    )
+    source = tex_statement(0, source_body, display_number="1")
+    target = tex_statement(1, target_tex_body, display_number="2")
+    markdown = f"# Theorem 1\n{source_body}\n# Theorem 2\n{target_llm_body}"
+
+    result = reconcile_statements(
+        (
+            llm_statement(source_body, 0, author_label="1"),
+            llm_statement(target_llm_body, 1, author_label="2"),
+        ),
+        markdown_text=markdown,
+        tex_result=_tex_result_with_statement_reference(source, target),
+        llm_spans={
+            0: (
+                markdown.index(source_body),
+                markdown.index(source_body) + len(source_body),
+            ),
+            1: (
+                markdown.index(target_llm_body),
+                markdown.index(target_llm_body) + len(target_llm_body),
+            ),
+        },
+    )
+
+    classifications = _mapping_classifications(result)
+    assert dict(classifications) == {
+        "definitive_link": 1,
+        "reference_alias": 1,
+    }
+    assert _statement_recoveries(classifications) == 0
+
+
+def test_mapping_classification_reports_real_reference_admission() -> None:
+    source_body = "Every finite metric space is compact."
+    target_body = (
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu "
+        "nu xi omicron pi rho sigma tau upsilon"
+    )
+    target_fragment = "alpha beta gamma delta epsilon zeta"
+    source = tex_statement(0, source_body, display_number="1")
+    target = tex_statement(1, target_body, display_number="2")
+    tex_source = _tex_result_with_statement_reference(source, target)
+    tex_source = replace(
+        tex_source,
+        statement_display_projections={
+            source.tex_id: TexStatementDisplayProjection("rendered", source_body),
+            target.tex_id: TexStatementDisplayProjection("rendered", target_body),
+        },
+    )
+    markdown = f"# Theorem 1\n{source_body}\n# Theorem 2\n{target_fragment}"
+
+    result = reconcile_statements(
+        (llm_statement(source_body, 0, author_label="1"),),
+        markdown_text=markdown,
+        tex_result=tex_source,
+        llm_spans={
+            0: (
+                markdown.index(source_body),
+                markdown.index(source_body) + len(source_body),
+            )
+        },
+    )
+
+    classifications = _mapping_classifications(result)
+    assert dict(classifications) == {
+        "definitive_link": 1,
+        "reference_admitted": 1,
+    }
+    assert _statement_recoveries(classifications) == 1
+
+
+def test_mapping_classification_reports_real_ordinary_recovery() -> None:
+    body = "Every continuous function on a compact set is uniformly continuous."
+    markdown = f"# Theorem 1\n{body}"
+
+    result = reconcile_statements(
+        (),
+        markdown_text=markdown,
+        tex_result=tex_result((tex_statement(0, body, display_number="1"),)),
+    )
+
+    classifications = _mapping_classifications(result)
+    assert dict(classifications) == {"ordinary_statement_recovery": 1}
+    assert _statement_recoveries(classifications) == 1
 
 
 def test_aggregate_reports_label_coverage_and_shadow_limitations() -> None:
