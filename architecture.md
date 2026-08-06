@@ -955,7 +955,9 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
   OCR/pipeline worker as exact host-owned process groups. The MinerU adapter
   therefore runs in the same namespace as its POSIX executable. Linux, macOS,
   and WSL2 use this same launcher path; native Windows and Cygwin are unsupported.
-- FastAPI allows local frontend CORS origins on `localhost:3000` and `127.0.0.1:3000`.
+- The development launcher resolves `.env` once with process-environment
+  precedence, then uses one effective frontend port for the listener and the
+  backend's exact `localhost`/`127.0.0.1` CORS origins.
 - OCR boot selection uses either the optional launcher-managed GLM Compose
   service or an externally installed host MinerU executable; both adapters
   produce the same canonical artifacts.

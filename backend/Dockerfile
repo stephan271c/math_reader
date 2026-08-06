@@ -18,10 +18,10 @@ WORKDIR /src
 
 # Resolve dependencies from the lockfile first so source changes do not
 # invalidate the dependency layer. `--no-dev` excludes the dev group; the
-# configured research dependencies remain part of this shared runtime image.
+# research-only and development groups stay outside this shared runtime image.
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-install-project --no-dev
+    uv sync --frozen --no-install-project --no-dev --no-group research
 
 # Install the project itself. Copy the complete small runtime source trees so
 # imports, prompts, JSON vocabularies, and other package assets cannot drift
@@ -34,7 +34,7 @@ COPY alembic ./alembic
 COPY alembic.ini ./
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev
+    uv sync --frozen --no-dev --no-group research
 
 # ---------- runtime ----------
 FROM python:3.13-slim-bookworm AS runtime

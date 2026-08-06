@@ -4,11 +4,22 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 
 import pytest
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
+_DOCKER_EXECUTION_ENVIRONMENT = (
+    "DOCKER_CONFIG",
+    "DOCKER_CONTEXT",
+    "DOCKER_HOST",
+    "HOME",
+    "PATH",
+    "SSH_AUTH_SOCK",
+    "TMPDIR",
+    "XDG_RUNTIME_DIR",
+)
 
 
 def _render_compose(**environment: str) -> dict[str, object]:
@@ -28,7 +39,11 @@ def _render_compose(**environment: str) -> dict[str, object]:
         ],
         cwd=REPOSITORY_ROOT,
         env={
-            **os.environ,
+            **{
+                name: os.environ[name]
+                for name in _DOCKER_EXECUTION_ENVIRONMENT
+                if name in os.environ
+            },
             "MATH_READER_OCR_BOOT_PREFERENCE": '{"provider":"glmocr"}',
             **environment,
         },
@@ -45,7 +60,12 @@ def _published_port(service: dict[str, object]) -> tuple[str, str]:
 
 
 @pytest.mark.toolchain
-def test_compose_uses_loopback_ports_scoped_contexts_and_matching_cors_port() -> None:
+def test_compose_uses_loopback_ports_scoped_contexts_and_matching_cors_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BACKEND_PORT", "8999")
+    monkeypatch.setenv("FRONTEND_PORT", "3999")
+    monkeypatch.setenv("NEXT_PUBLIC_API_URL", "https://ambient.invalid")
     default = _render_compose()
     custom = _render_compose(
         BACKEND_PORT="8123",
@@ -142,3 +162,127 @@ def test_effective_docker_contexts_exclude_local_state_and_keep_runtime_inputs(
     assert (frontend_export / "src").is_dir()
     assert (frontend_export / "public").is_dir()
     assert (frontend_export / ".openapi").is_dir()
+
+
+@pytest.mark.toolchain
+def test_frontend_runtime_image_uses_standalone_artifact_and_embeds_api_url() -> None:
+    sentinel_url = "https://api.contract.invalid:9443/frontend-image-boundary"
+    image = f"math-reader-frontend-contract:{os.getpid()}"
+    container = f"math-reader-frontend-contract-{os.getpid()}"
+    try:
+        subprocess.run(
+            [
+                "docker",
+                "build",
+                "--file",
+                str(REPOSITORY_ROOT / "frontend" / "Dockerfile"),
+                "--build-arg",
+                f"NEXT_PUBLIC_API_URL={sentinel_url}",
+                "--tag",
+                image,
+                str(REPOSITORY_ROOT / "frontend"),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--entrypoint",
+                "grep",
+                image,
+                "-R",
+                "-F",
+                sentinel_url,
+                "/app/.next",
+            ],
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+        subprocess.run(
+            ["docker", "run", "--detach", "--name", container, image],
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+        asset_smoke = r"""
+const fs = require("fs");
+const path = require("path");
+function firstFile(directory) {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const candidate = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      const nested = firstFile(candidate);
+      if (nested) return nested;
+    } else {
+      return candidate;
+    }
+  }
+  return null;
+}
+const staticRoot = "/app/.next/static";
+const staticFile = firstFile(staticRoot);
+if (!staticFile) process.exit(2);
+const staticUrl = "/_next/static/" + path.relative(staticRoot, staticFile).split(path.sep).join("/");
+Promise.all([
+  fetch("http://127.0.0.1:3000/new_favicon.png"),
+  fetch("http://127.0.0.1:3000" + staticUrl),
+]).then((responses) => process.exit(responses.every((response) => response.ok) ? 0 : 3))
+  .catch(() => process.exit(4));
+"""
+        for _attempt in range(30):
+            readiness = subprocess.run(
+                ["docker", "exec", container, "node", "-e", asset_smoke],
+                capture_output=True,
+                check=False,
+                text=True,
+            )
+            if readiness.returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            logs = subprocess.run(
+                ["docker", "logs", container],
+                capture_output=True,
+                check=False,
+                text=True,
+            )
+            pytest.fail(f"standalone frontend did not serve assets:\n{logs.stderr}")
+
+        subprocess.run(
+            [
+                "docker",
+                "exec",
+                container,
+                "sh",
+                "-c",
+                " && ".join(
+                    (
+                        "test -f /app/server.js",
+                        "test ! -e /app/src",
+                        "test ! -e /app/tests",
+                        "test ! -e /app/node_modules/@playwright",
+                        "test ! -e /app/node_modules/eslint",
+                        "test ! -e /root/.cache/ms-playwright",
+                    )
+                ),
+            ],
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+    finally:
+        subprocess.run(
+            ["docker", "rm", "--force", container],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        subprocess.run(
+            ["docker", "image", "rm", "--force", image],
+            capture_output=True,
+            check=False,
+            text=True,
+        )

@@ -20,7 +20,18 @@ docker build --file "${repo_root}/backend/Dockerfile" --tag "${image}" "${repo_r
 docker run --rm \
   --env "MATH_READER_OCR_BOOT_PREFERENCE=${boot_preference}" \
   "${image}" \
-  python -c 'import app.main; from app.celery_app import celery_app; assert celery_app.main == "math_reader"'
+  python -c '
+import importlib.util
+import app.main
+import dotenv
+import litellm
+import rapidfuzz
+from app.celery_app import celery_app
+from doc_processing.matching.content import PreparedStatementContent
+assert celery_app.main == "math_reader"
+assert PreparedStatementContent.preparation_version
+assert importlib.util.find_spec("kagglehub") is None
+'
 
 docker run --rm "${image}" python -c '
 from doc_processing.extraction.contracts import DEFAULT_EXTRACTION_PROMPT_FILE

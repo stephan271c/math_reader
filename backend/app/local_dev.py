@@ -332,6 +332,21 @@ def _environment_float(
     return value
 
 
+def resolve_launch_environment(
+    *,
+    root: Path,
+    environ: Mapping[str, str],
+) -> dict[str, str]:
+    """Load one launcher environment with process values taking precedence."""
+
+    dotenv_environment = {
+        name: value
+        for name, value in dotenv_values(root / ".env", encoding="utf-8").items()
+        if value is not None
+    }
+    return {**dotenv_environment, **environ}
+
+
 def build_launch_plan(
     preference: OcrPreference,
     *,
@@ -422,15 +437,13 @@ def build_launch_plan(
         "APP_EXTRACTION_DELAY_AFTER_REQUEST": "5",
     }
     configured_worker_names = {name.upper() for name in environment}
-    configured_worker_names.update(
-        name.upper() for name in dotenv_values(root / ".env", encoding="utf-8")
-    )
     for name, value in worker_defaults.items():
         if name not in configured_worker_names:
             worker_environment[name] = value
 
     backend_port = environment.get("BACKEND_PORT", "8000")
     frontend_port = environment.get("FRONTEND_PORT", "3000")
+    host_environment["FRONTEND_PORT"] = frontend_port
     frontend_host = environment.get("FRONTEND_HOST", "127.0.0.1")
     frontend_environment = environment.copy()
     frontend_environment["NEXT_PUBLIC_API_URL"] = environment.get(
@@ -974,7 +987,10 @@ def main(argv: Sequence[str] = ()) -> int:
     previous_handlers = _install_signal_handlers(interruptions)
     try:
         platform_name = sys.platform
-        environment = dict(os.environ)
+        environment = resolve_launch_environment(
+            root=REPOSITORY_ROOT,
+            environ=os.environ,
+        )
         home = Path.home()
         _require_supported_platform(platform_name)
         repository = OcrConfigRepository(

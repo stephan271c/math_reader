@@ -1367,12 +1367,15 @@ dependencies = [
     { name = "langchain-litellm" },
     { name = "langgraph" },
     { name = "langgraph-checkpoint-postgres" },
+    { name = "litellm" },
     { name = "numba" },
     { name = "pgvector" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic-settings" },
     { name = "pymupdf" },
+    { name = "python-dotenv" },
     { name = "python-multipart" },
+    { name = "rapidfuzz" },
     { name = "requests" },
     { name = "sentence-transformers" },
     { name = "sqlalchemy" },
@@ -1393,11 +1396,8 @@ dev = [
 research = [
     { name = "aiohttp" },
     { name = "kagglehub" },
-    { name = "litellm" },
     { name = "openai" },
     { name = "pandas" },
-    { name = "python-dotenv" },
-    { name = "rapidfuzz" },
 ]
 
 [package.metadata]
@@ -1412,12 +1412,15 @@ requires-dist = [
     { name = "langchain-litellm", specifier = ">=0.6.4" },
     { name = "langgraph", specifier = ">=1.1.6" },
     { name = "langgraph-checkpoint-postgres", specifier = ">=3.0.5" },
+    { name = "litellm", specifier = ">=1.83.0" },
     { name = "numba", specifier = ">=0.66.0" },
     { name = "pgvector", specifier = ">=0.4.2" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.3" },
     { name = "pydantic-settings", specifier = ">=2.13.1" },
     { name = "pymupdf", specifier = ">=1.27.2.2" },
+    { name = "python-dotenv", specifier = ">=1.2.1" },
     { name = "python-multipart", specifier = ">=0.0.22" },
+    { name = "rapidfuzz", specifier = ">=3.14.3" },
     { name = "requests", specifier = ">=2.32.0" },
     { name = "sentence-transformers", specifier = ">=4.0.0" },
     { name = "sqlalchemy", specifier = ">=2.0.49" },
@@ -1438,11 +1441,8 @@ dev = [
 research = [
     { name = "aiohttp", specifier = ">=3.13.3" },
     { name = "kagglehub", specifier = ">=0.3.13" },
-    { name = "litellm", specifier = ">=1.83.0" },
     { name = "openai", specifier = ">=2.17.0" },
     { name = "pandas", specifier = ">=3.0.0" },
-    { name = "python-dotenv", specifier = ">=1.2.1" },
-    { name = "rapidfuzz", specifier = ">=3.14.3" },
 ]
 
 [[package]]

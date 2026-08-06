@@ -1,17 +1,14 @@
 # Math Reader frontend — production Next.js image.
 #
-# Multi-stage build: install deps + build in a full Node image, then copy only
-# the standalone server output into a slim runtime. `next.config.mjs` does not
-# enable `output: 'standalone'`, so we ship the full .next build plus node_modules
-# (prod deps only). Switching to standalone would shrink this further but requires
-# a config change; left as a documented optimization.
+# Multi-stage build: install and build with the locked toolchain, then copy the
+# framework-traced standalone server and static/public assets into the runtime.
 
 # ---------- deps ----------
 FROM node:24-bookworm-slim AS deps
 WORKDIR /app
 
-# pnpm is pinned via packageManager in package.json (pnpm@11.18.0). Enable it
-# through corepack so the exact version from the lockfile is used.
+# pnpm is pinned via packageManager in package.json. Enable it through corepack
+# so the exact repository version is used.
 RUN corepack enable
 
 # Copy only lockfile + manifest so the install layer caches on dependency
@@ -24,6 +21,7 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 # ---------- builder ----------
 FROM node:24-bookworm-slim AS builder
 WORKDIR /app
+ENV NODE_ENV=production
 RUN corepack enable
 
 COPY --from=deps /app/node_modules ./node_modules
@@ -44,18 +42,20 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 FROM node:24-bookworm-slim AS runtime
 WORKDIR /app
 
-ENV NODE_ENV=production
+ENV NODE_ENV=production \
+    HOSTNAME=0.0.0.0 \
+    PORT=3000
 
 RUN groupadd --system --gid 1001 nextjs \
-    && useradd --system --uid 1001 --gid nextjs nextjs
+    && useradd --system --uid 1001 --gid nextjs nextjs \
+    && install -d -o nextjs -g nextjs /app/.next
 
-COPY --from=builder --chown=nextjs:nextjs /app/.next ./.next
+COPY --from=builder --chown=nextjs:nextjs /app/.next/standalone ./
+COPY --from=builder --chown=nextjs:nextjs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nextjs /app/public ./public
-COPY --from=builder --chown=nextjs:nextjs /app/node_modules ./node_modules
-COPY --from=builder --chown=nextjs:nextjs /app/package.json ./package.json
 
 USER nextjs
 
 EXPOSE 3000
 
-CMD ["node_modules/.bin/next", "start", "-H", "0.0.0.0", "-p", "3000"]
+CMD ["node", "server.js"]

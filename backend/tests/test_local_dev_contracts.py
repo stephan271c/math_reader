@@ -28,6 +28,7 @@ from app.local_dev import (
     UrlLauncherReadinessPort,
     build_launch_plan,
     compose_system_local_dev_launcher,
+    resolve_launch_environment,
 )
 from app.settings.ocr import (
     GlmOcrPreference,
@@ -398,8 +399,11 @@ def test_default_plan_keeps_development_reload_servers() -> None:
     )
 
     assert "--reload" in plan.backend.argv
+    assert plan.backend.env is not None
+    assert plan.backend.env["FRONTEND_PORT"] == "3000"
     assert plan.frontend_build is None
     assert plan.frontend.argv[:2] == ("pnpm", "dev")
+    assert plan.frontend.argv[-2:] == ("-p", "3000")
 
 
 def test_explicit_environment_overrides_translated_worker_default() -> None:
@@ -414,23 +418,50 @@ def test_explicit_environment_overrides_translated_worker_default() -> None:
     assert plan.worker.env["APP_EXTRACTION_CONCURRENCY"] == "7"
 
 
-def test_dotenv_worker_config_is_not_shadowed_by_launcher_default(
+def test_dotenv_launch_configuration_drives_frontend_backend_and_worker(
     tmp_path: Path,
 ) -> None:
     (tmp_path / ".env").write_text(
-        "APP_EXTRACTION_CONCURRENCY=9\n",
+        "FRONTEND_PORT=3123\nAPP_EXTRACTION_CONCURRENCY=9\n",
         encoding="utf-8",
+    )
+    environment = resolve_launch_environment(root=tmp_path, environ={})
+
+    plan = build_launch_plan(
+        GlmOcrPreference(provider="glmocr"),
+        root=tmp_path,
+        platform_name="linux",
+        environ=environment,
+    )
+
+    assert plan.frontend.argv[-2:] == ("-p", "3123")
+    assert plan.frontend_ready_url == "http://127.0.0.1:3123"
+    assert plan.backend.env is not None
+    assert plan.backend.env["FRONTEND_PORT"] == "3123"
+    assert plan.worker.env is not None
+    assert plan.worker.env["APP_EXTRACTION_CONCURRENCY"] == "9"
+
+
+def test_process_environment_overrides_dotenv_for_both_frontend_and_backend(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".env").write_text("FRONTEND_PORT=3123\n", encoding="utf-8")
+    environment = resolve_launch_environment(
+        root=tmp_path,
+        environ={"FRONTEND_PORT": "3210"},
     )
 
     plan = build_launch_plan(
         GlmOcrPreference(provider="glmocr"),
         root=tmp_path,
         platform_name="linux",
-        environ={},
+        environ=environment,
     )
 
-    assert plan.worker.env is not None
-    assert "APP_EXTRACTION_CONCURRENCY" not in plan.worker.env
+    assert plan.frontend.argv[-2:] == ("-p", "3210")
+    assert plan.frontend_ready_url == "http://127.0.0.1:3210"
+    assert plan.backend.env is not None
+    assert plan.backend.env["FRONTEND_PORT"] == "3210"
 
 
 @pytest.mark.parametrize(

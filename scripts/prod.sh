@@ -1,39 +1,30 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Math Reader — local production launcher.
+# Start the local production environment for Math Reader.
 #
-# This is prod's counterpart to scripts/dev.sh. Like dev.sh it is NOT just a
-# docker compose forwarder: it reads the saved OCR preference (config.json,
-# the file the Settings UI writes), derives the matching topology, and brings
-# up the right containers — mirroring how local_dev.py derives the same values
-# for the dev launcher.
+# The launcher reads the OCR preference saved by the Settings UI and starts the
+# services required for that provider.
 #
-# The OCR provider is NOT chosen by .env. It is chosen by the user in
-# Settings -> OCR service, persisted to config.json, and read here at startup.
-# Switching in the UI + restarting prod.sh picks up the new mode.
+# The selected provider comes from config.json rather than .env. After changing
+# it under Settings -> OCR service, run `scripts/prod.sh up` to apply it.
 #
-# Two modes (selected by config.json):
+# Supported providers:
 #
-#   glmocr  Fully containerized. Compose runs postgres, redis, migrate,
-#           backend, ocr (GPU container), worker (slim, calls ocr over HTTP),
-#           and frontend. prod.sh just runs `docker compose up`.
+#   glmocr  Runs the database, Redis, migrations, backend, OCR service, worker,
+#           and frontend in containers.
 #
-#   mineru  HYBRID. Compose runs postgres, redis, migrate, backend, frontend.
-#           There is NO worker container and NO ocr container. prod.sh ALSO
-#           starts the Celery worker ON THE HOST (same as dev.sh), where it
-#           uses the host's already-installed `mineru` binary and the host GPU.
-#           postgres/redis are published to 127.0.0.1 so the host worker can
-#           reach them.
+#   mineru  Runs the database, Redis, migrations, backend, and frontend in
+#           containers. The Celery worker runs on the host so it can use the
+#           installed `mineru` binary and host GPU. PostgreSQL and Redis are
+#           exposed on loopback for the worker.
 #
-# config.json is stored in a named Docker volume (math-reader-prod-config)
-# mounted into the backend container at /var/lib/math-reader/config.json.
-# The Settings UI writes there; prod.sh reads the same file from the host via
-# `docker run --rm -v ... cat`. This is the cross-boundary bridge.
+# config.json is stored in the math-reader-prod-config Docker volume and mounted
+# in the backend at /var/lib/math-reader/config.json.
 #
-# USAGE
-#   scripts/prod.sh up       build images (if needed) + start matching stack
+# Usage:
+#   scripts/prod.sh up       build images as needed and start the selected stack
 #   scripts/prod.sh down     stop containers and the host worker
-#   scripts/prod.sh restart  down then up (re-reads config.json for the mode)
+#   scripts/prod.sh restart  restart using the current OCR preference
 #   scripts/prod.sh logs     tail container logs
 #   scripts/prod.sh ps       show status
 # =============================================================================
@@ -53,7 +44,7 @@ WORKER_OWNER_FILE="$RUNTIME_DIR/prod-worker.owner"
 WORKER_LOG_FILE="$RUNTIME_DIR/prod-worker.log"
 
 # -----------------------------------------------------------------------------
-# Load .env (LLM keys, ports, DB creds). Fail loudly if missing.
+# Load credentials, ports, and model settings from .env.
 # -----------------------------------------------------------------------------
 if [[ ! -f "$ENV_FILE" ]]; then
   printf '%s No .env found. Copy docker/.env.example first:\n' "$PROD_PREFIX" >&2
@@ -65,19 +56,15 @@ set -a
 . "$ENV_FILE"
 set +a
 
-# Exported so Compose interpolates the same values.
+# Make these values available to Compose interpolation.
 export DB_NAME DB_USER DB_PASSWORD BACKEND_PORT FRONTEND_PORT
 export NEXT_PUBLIC_API_URL LLM_API_KEY LLM_MODEL LLM_PROVIDER LLM_BASE_URL
 
 # -----------------------------------------------------------------------------
-# Read the saved OCR preference from config.json in the named volume.
+# Read the saved OCR preference from the named Docker volume.
 #
-# The file is written by the in-container Settings UI, so it lives inside the
-# Docker volume, not on the host filesystem. We extract it with a one-shot
-# `docker run --rm -v`. This is the only cross-boundary read.
-#
-# If the volume or file is absent, we fall back to the GLM default (matching
-# OcrConfigRepository.read()'s FileNotFoundError -> DEFAULT_OCR_PREFERENCE).
+# If config.json does not exist, use the same glmocr default as
+# OcrConfigRepository.read().
 # -----------------------------------------------------------------------------
 ensure_config_volume() {
   if ! docker volume inspect "$CONFIG_VOLUME" >/dev/null 2>&1; then
@@ -86,33 +73,45 @@ ensure_config_volume() {
 }
 
 read_config_preference() {
-  # Prints the raw config.json contents to stdout, or "MISSING" if absent.
-  # Uses a throwaway alpine container with the volume mounted read-only.
-  docker run --rm -v "${CONFIG_VOLUME}:/cfg:ro" alpine:3 \
-    sh -c "cat '/cfg/config.json' 2>/dev/null || echo MISSING" 2>/dev/null
+  # Exit 3 indicates that config.json does not exist. Other failures are errors.
+  docker run --rm --user 1001:1001 -v "${CONFIG_VOLUME}:/cfg:ro" alpine:3 \
+    sh -c '
+      if test -e /cfg/config.json || test -L /cfg/config.json; then
+        cat /cfg/config.json
+      elif test -x /cfg; then
+        exit 3
+      else
+        exit 4
+      fi
+    ' \
+    2>/dev/null
 }
 
-ensure_backend_parser_image() {
-  if docker image inspect "$BACKEND_IMAGE" >/dev/null 2>&1; then
-    return
-  fi
+build_backend_parser_image() {
   printf '%s Building backend image for canonical OCR configuration parsing...\n' "$PROD_PREFIX"
   docker build --file "$ROOT/backend/Dockerfile" --tag "$BACKEND_IMAGE" "$ROOT/backend"
 }
 
 load_ocr_preference() {
   ensure_config_volume
-  local config_raw parsed
+  local config_raw config_status parsed
   local -a parsed_lines
-  config_raw="$(read_config_preference)"
+  if config_raw="$(read_config_preference)"; then
+    config_status=0
+  else
+    config_status=$?
+  fi
 
-  if [[ "$config_raw" == "MISSING" ]]; then
+  if [[ "$config_status" -eq 3 ]]; then
     provider="glmocr"
     boot_preference='{"provider":"glmocr"}'
     printf '%s No OCR preference saved yet; starting in glmocr mode (default).\n' "$PROD_PREFIX"
-    printf '%s Switch in Settings -> OCR service and run scripts/prod.sh restart to change.\n' "$PROD_PREFIX"
+    printf '%s Switch in Settings -> OCR service and run scripts/prod.sh up to change.\n' "$PROD_PREFIX"
+  elif [[ "$config_status" -ne 0 ]]; then
+    printf '%s Could not read OCR preference from config.json.\n' "$PROD_PREFIX" >&2
+    return 1
   else
-    ensure_backend_parser_image
+    build_backend_parser_image
     if ! parsed="$(printf '%s' "$config_raw" | docker run --rm --interactive "$BACKEND_IMAGE" python -m app.settings.ocr_launcher)"; then
       printf '%s Could not load OCR preference from config.json.\n' "$PROD_PREFIX" >&2
       return 1
@@ -136,7 +135,7 @@ load_ocr_preference() {
 }
 
 # -----------------------------------------------------------------------------
-# Compose invocation helpers.
+# Compose helpers.
 # -----------------------------------------------------------------------------
 compose_cmd() {
   if [[ -n "$compose_profile" ]]; then
@@ -151,13 +150,10 @@ compose_all_cmd() {
 }
 
 # -----------------------------------------------------------------------------
-# Host Celery worker (mineru mode only).
+# Run the Celery worker on the host for mineru.
 #
-# Mirrors local_dev.py's worker command: `uv run celery -A app.celery_app worker
-# --queues=math_reader.ocr --concurrency=1` from backend/, with the host
-# environment pointing at the loopback-published postgres/redis and the host's
-# mineru on PATH. We run it in a new session group so we can signal the whole
-# tree on shutdown, same as dev.sh.
+# This uses the same command and environment as the development launcher. A
+# separate session group allows the complete worker process tree to be stopped.
 # -----------------------------------------------------------------------------
 HOST_WORKER_PID=""
 
@@ -166,6 +162,10 @@ process_start_time() {
   stat="$(<"/proc/$1/stat")" || return 1
   remainder="${stat#*) }"
   awk '{print $20}' <<<"$remainder"
+}
+
+process_group_is_alive() {
+  kill -0 -- "-$1" 2>/dev/null
 }
 
 worker_owner_is_valid() {
@@ -218,15 +218,14 @@ persist_worker_owner() {
 start_host_worker() {
   printf '%s Starting host Celery worker (mineru subprocess mode)...\n' "$PROD_PREFIX"
 
-  # Verify mineru is reachable on the host, since this whole mode depends on it.
+  # Warn if neither supported mineru executable is on PATH.
   if ! command -v mineru >/dev/null 2>&1 \
      && ! command -v mineru2 >/dev/null 2>&1; then
     printf '%s WARNING: no `mineru` on host PATH. OCR tasks will fail until it is installed.\n' "$PROD_PREFIX" >&2
     printf '%s          See ocr_how_to.md.\n' "$PROD_PREFIX" >&2
   fi
 
-  # Assemble the worker env. These mirror local_dev.py's host_environment +
-  # worker_defaults exactly so the host worker behaves like the dev one.
+  # Keep the host worker configuration aligned with local_dev.py.
   WORKER_TOKEN="${$}-$(date +%s%N)-${RANDOM}"
   local -a worker_env=(
     "DATABASE_URL=postgresql+asyncpg://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@localhost:5433/${DB_NAME:-math_reader}"
@@ -246,14 +245,16 @@ start_host_worker() {
     "APP_EXTRACTION_DELAY_AFTER_REQUEST=5"
   )
 
-  # Merge in the LLM keys from .env so the worker can call the model.
+  # Pass model settings from .env to the worker.
   export LLM_API_KEY LLM_MODEL LLM_PROVIDER LLM_BASE_URL
 
   mkdir -p -- "$RUNTIME_DIR"
-  setsid env "${worker_env[@]}" uv run --project "$ROOT/backend" \
-    celery -A app.celery_app worker \
-    --loglevel=info --queues=math_reader.ocr --concurrency=1 \
-    >"$WORKER_LOG_FILE" 2>&1 &
+  (
+    cd "$ROOT/backend"
+    exec setsid env "${worker_env[@]}" uv run --project "$ROOT/backend" \
+      celery -A app.celery_app worker \
+      --loglevel=info --queues=math_reader.ocr --concurrency=1
+  ) >"$WORKER_LOG_FILE" 2>&1 &
   HOST_WORKER_PID=$!
   for _attempt in $(seq 1 50); do
     if [[ "$(ps -o pgid= -p "$HOST_WORKER_PID" 2>/dev/null | tr -d '[:space:]')" == "$HOST_WORKER_PID" ]]; then
@@ -276,21 +277,37 @@ stop_host_worker() {
   if ! load_worker_owner; then
     return
   fi
-  printf '%s Stopping host worker (PID %s)...\n' "$PROD_PREFIX" "$HOST_WORKER_PID"
-  # Signal the whole session group; celery spawns subprocesses.
-  if kill -TERM "-$HOST_WORKER_PID" 2>/dev/null; then
-    # Wait up to 15s for graceful shutdown, matching dev's shutdown timeout.
+  local worker_pgid="$HOST_WORKER_PID"
+  printf '%s Stopping host worker (process group %s)...\n' "$PROD_PREFIX" "$worker_pgid"
+
+  # Continue targeting the validated process group if its leader exits first.
+  if ! kill -TERM -- "-$worker_pgid" 2>/dev/null \
+     && process_group_is_alive "$worker_pgid"; then
+    printf '%s Could not signal owned host worker process group %s.\n' \
+      "$PROD_PREFIX" "$worker_pgid" >&2
+    return 1
+  fi
+  for _ in $(seq 1 150); do
+    process_group_is_alive "$worker_pgid" || break
+    sleep 0.1
+  done
+  if process_group_is_alive "$worker_pgid"; then
+    printf '%s Force-stopping host worker process group %s...\n' "$PROD_PREFIX" "$worker_pgid"
+    if ! kill -KILL -- "-$worker_pgid" 2>/dev/null \
+       && process_group_is_alive "$worker_pgid"; then
+      printf '%s Could not force-stop owned host worker process group %s.\n' \
+        "$PROD_PREFIX" "$worker_pgid" >&2
+      return 1
+    fi
     for _ in $(seq 1 150); do
-      kill -0 "-$HOST_WORKER_PID" 2>/dev/null || break
+      process_group_is_alive "$worker_pgid" || break
       sleep 0.1
     done
-    if kill -0 "-$HOST_WORKER_PID" 2>/dev/null; then
-      if worker_owner_is_valid "$HOST_WORKER_PID" "$WORKER_START_TIME" "$WORKER_TOKEN"; then
-        kill -KILL "-$HOST_WORKER_PID" 2>/dev/null || true
-      else
-        printf '%s Host worker ownership changed during shutdown; refusing force signal.\n' "$PROD_PREFIX" >&2
-      fi
-    fi
+  fi
+  if process_group_is_alive "$worker_pgid"; then
+    printf '%s Owned host worker process group %s did not settle.\n' \
+      "$PROD_PREFIX" "$worker_pgid" >&2
+    return 1
   fi
   rm -f -- "$WORKER_OWNER_FILE"
   HOST_WORKER_PID=""
@@ -300,8 +317,12 @@ stop_host_worker() {
 # Subcommands.
 # -----------------------------------------------------------------------------
 cmd_up() {
-  load_ocr_preference
   stop_host_worker
+  load_ocr_preference
+  if [[ "$provider" == "mineru" ]]; then
+    printf '%s Stopping incompatible Compose OCR workers...\n' "$PROD_PREFIX"
+    compose_all_cmd stop worker ocr
+  fi
   printf '%s Building images (if needed)...\n' "$PROD_PREFIX"
   compose_cmd build
   printf '%s Starting containers...\n' "$PROD_PREFIX"
@@ -323,8 +344,7 @@ cmd_down() {
 }
 
 # -----------------------------------------------------------------------------
-# Dispatch. Worker ownership is settled independently of the newly selected OCR
-# mode, so down never needs to parse configuration and up cannot duplicate one.
+# Resolve an existing host worker before handling the selected OCR provider.
 # -----------------------------------------------------------------------------
 SUBCOMMAND="${1:-up}"
 shift || true
@@ -353,7 +373,7 @@ case "$SUBCOMMAND" in
     fi
     ;;
   *)
-    # Forward unknown subcommands to compose (e.g. `build`, `pull`, `config`).
+    # Pass other subcommands through to Compose.
     compose_all_cmd "$SUBCOMMAND" "$@"
     ;;
 esac
