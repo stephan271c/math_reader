@@ -1,8 +1,4 @@
-import {
-  Toaster as Sonner,
-  type ToastClassnames,
-  type ToasterProps,
-} from "sonner";
+import { Toaster as Sonner, type ToastClassnames } from "sonner";
 
 const toastClassNames = {
   toast:
@@ -20,7 +16,7 @@ const toastClassNames = {
   loader: "text-toast-foreground",
 } satisfies ToastClassnames;
 
-const Toaster = ({ ...props }: ToasterProps) => {
+const Toaster = () => {
   return (
     <Sonner
       // Application tokens own both color modes; Sonner's dark theme still
@@ -31,7 +27,6 @@ const Toaster = ({ ...props }: ToasterProps) => {
         unstyled: true,
         classNames: toastClassNames,
       }}
-      {...props}
     />
   );
 };
