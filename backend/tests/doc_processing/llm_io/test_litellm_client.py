@@ -862,3 +862,108 @@ async def test_send_llm_request_does_not_retry_non_retryable_api_error(
     assert len(observer.records) == 1
     assert observer.records[0].success is False
     assert observer.records[0].error_type == "_FakeAPIError"
+
+
+async def test_send_llm_request_retries_unclassified_server_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeAPIConnectionError(Exception):
+        pass
+
+    class _FakeAPIError(Exception):
+        pass
+
+    class _FakeRateLimitError(Exception):
+        pass
+
+    class _UnclassifiedServerError(Exception):
+        status_code = 500
+
+    calls = 0
+    sleeps: list[float] = []
+    observer = _UsageObserver()
+
+    async def fake_acompletion(**kwargs: Any):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise _UnclassifiedServerError("malformed provider response")
+        return {"choices": [], "usage": {"prompt_tokens": 1}}
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            _FakeAPIConnectionError,
+            _FakeAPIError,
+            _FakeRateLimitError,
+        ),
+    )
+    monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 2)
+    monkeypatch.setattr("doc_processing.llm_io.litellm_client.INITIAL_RETRY_DELAY", 0.5)
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client.asyncio.sleep", fake_sleep
+    )
+
+    completion = await send_llm_request(
+        get_client(api_key="key", base_url="https://example.test"),
+        "content",
+        "system",
+        "model",
+        usage_observer=observer,
+    )
+
+    assert completion == {"choices": [], "usage": {"prompt_tokens": 1}}
+    assert calls == 2
+    assert sleeps == [0.5]
+    assert len(observer.records) == 1
+    assert observer.records[0].success is True
+
+
+async def test_send_llm_request_records_unclassified_provider_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeAPIConnectionError(Exception):
+        pass
+
+    class _FakeAPIError(Exception):
+        pass
+
+    class _FakeRateLimitError(Exception):
+        pass
+
+    class _UnclassifiedProviderError(Exception):
+        pass
+
+    observer = _UsageObserver()
+
+    async def fake_acompletion(**kwargs: Any):
+        raise _UnclassifiedProviderError("unexpected provider failure")
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            _FakeAPIConnectionError,
+            _FakeAPIError,
+            _FakeRateLimitError,
+        ),
+    )
+
+    with pytest.raises(_UnclassifiedProviderError, match="unexpected provider failure"):
+        await send_llm_request(
+            get_client(api_key="key", base_url="https://example.test"),
+            "content",
+            "system",
+            "model",
+            llm_call_id="llm_unclassified_failure",
+            usage_observer=observer,
+        )
+
+    assert len(observer.records) == 1
+    assert observer.records[0].llm_call_id == "llm_unclassified_failure"
+    assert observer.records[0].success is False
+    assert observer.records[0].error_type == "_UnclassifiedProviderError"

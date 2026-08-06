@@ -96,67 +96,31 @@ async def send_llm_request(
                 extra_body=client.extra_body,
                 **(client.model_kwargs or {}),
             )
-        except RateLimitError as exc:
-            retry_after = None
-            if hasattr(exc, "response") and hasattr(exc.response, "headers"):
-                retry_after = exc.response.headers.get(
-                    "retry-after"
-                ) or exc.response.headers.get("Retry-After")
-            if attempt < MAX_RETRIES - 1:
+        except Exception as exc:  # noqa: BLE001
+            status_code = getattr(exc, "status_code", None)
+            retryable = (
+                isinstance(exc, (RateLimitError, APIConnectionError))
+                or isinstance(status_code, int)
+                and status_code >= 500
+            )
+            if retryable and attempt < MAX_RETRIES - 1:
+                retry_after = None
+                if isinstance(exc, RateLimitError):
+                    response = getattr(exc, "response", None)
+                    headers = getattr(response, "headers", None)
+                    if headers is not None:
+                        retry_after = headers.get("retry-after") or headers.get(
+                            "Retry-After"
+                        )
                 retry_info = f" (Retry-After: {retry_after})" if retry_after else ""
                 logger.warning(
-                    "Rate limited (attempt %d/%d). Waiting %.1fs...%s",
+                    "Retryable %s error %s (attempt %d/%d). Retrying in %.1fs...%s",
+                    "API" if isinstance(exc, APIError) else "provider",
+                    type(exc).__name__,
                     attempt + 1,
                     MAX_RETRIES,
                     retry_delay,
                     retry_info,
-                )
-                await asyncio.sleep(retry_delay)
-                retry_delay *= 2
-                continue
-            await _record_litellm_failure(
-                llm_call_id=llm_call_id,
-                usage_observer=usage_observer,
-                duration_ms=_duration_ms(request_start),
-                provider=client.custom_llm_provider,
-                model=model,
-                exc=exc,
-            )
-            raise
-        except APIError as exc:
-            status_code = getattr(exc, "status_code", None)
-            if (
-                attempt < MAX_RETRIES - 1
-                and isinstance(status_code, int)
-                and status_code >= 500
-            ):
-                logger.warning(
-                    "API error %s (attempt %d/%d). Retrying in %.1fs...",
-                    status_code,
-                    attempt + 1,
-                    MAX_RETRIES,
-                    retry_delay,
-                )
-                await asyncio.sleep(retry_delay)
-                retry_delay *= 2
-                continue
-            await _record_litellm_failure(
-                llm_call_id=llm_call_id,
-                usage_observer=usage_observer,
-                duration_ms=_duration_ms(request_start),
-                provider=client.custom_llm_provider,
-                model=model,
-                exc=exc,
-            )
-            raise
-        except APIConnectionError as exc:
-            if attempt < MAX_RETRIES - 1:
-                logger.warning(
-                    "Connection/Timeout error: %s (attempt %d/%d). Retrying in %.1fs...",
-                    str(exc),
-                    attempt + 1,
-                    MAX_RETRIES,
-                    retry_delay,
                 )
                 await asyncio.sleep(retry_delay)
                 retry_delay *= 2
