@@ -27,16 +27,19 @@ test("starts in light mode without a saved preference and toggles binary modes",
   });
 
   assert.equal(document.documentElement.classList.contains("dark"), false);
+  assert.equal(document.documentElement.style.colorScheme, "light");
   assert.equal(localStorage.getItem("theme"), null);
 
   await user.click(darkAction);
   await view.findByRole("button", { name: "Switch to light mode" });
   assert.equal(document.documentElement.classList.contains("dark"), true);
+  assert.equal(document.documentElement.style.colorScheme, "dark");
   assert.equal(localStorage.getItem("theme"), "dark");
 
   await user.click(view.getByRole("button", { name: "Switch to light mode" }));
   await view.findByRole("button", { name: "Switch to dark mode" });
   assert.equal(document.documentElement.classList.contains("dark"), false);
+  assert.equal(document.documentElement.style.colorScheme, "light");
   assert.equal(localStorage.getItem("theme"), "light");
 });
 
@@ -45,10 +48,12 @@ test("restores saved dark and light preferences across remounts", async () => {
   const darkView = await renderThemeToggle();
   await darkView.findByRole("button", { name: "Switch to light mode" });
   assert.equal(document.documentElement.classList.contains("dark"), true);
+  assert.equal(document.documentElement.style.colorScheme, "dark");
 
   await act(async () => darkView.unmount());
   localStorage.setItem("theme", "light");
   const lightView = await renderThemeToggle();
   await lightView.findByRole("button", { name: "Switch to dark mode" });
   assert.equal(document.documentElement.classList.contains("dark"), false);
+  assert.equal(document.documentElement.style.colorScheme, "light");
 });

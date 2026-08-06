@@ -71,7 +71,6 @@
   --toast-cancel: #263f5b;
   --toast-cancel-foreground: #eaf2fb;
   --panel: rgb(255 255 255 / 0.82);
-  --panel-strong: rgb(255 255 255 / 0.96);
   --panel-border: rgb(255 255 255 / 0.7);
   --workspace-shadow: rgb(15 23 42 / 0.35);
 }
@@ -115,7 +114,6 @@
   --toast-cancel: #9ebce0;
   --toast-cancel-foreground: #0b1c2e;
   --panel: rgb(10 10 10 / 0.9);
-  --panel-strong: rgb(12 12 12 / 0.97);
   --panel-border: rgb(255 255 255 / 0.08);
   --workspace-shadow: rgb(0 0 0 / 0.62);
 }
@@ -168,7 +166,6 @@
   --color-toast-cancel: var(--toast-cancel);
   --color-toast-cancel-foreground: var(--toast-cancel-foreground);
   --color-panel: var(--panel);
-  --color-panel-strong: var(--panel-strong);
   --color-panel-border: var(--panel-border);
 }
 
@@ -179,10 +176,6 @@
 
   body {
     @apply bg-background text-foreground;
-  }
-
-  html.dark {
-    color-scheme: dark;
   }
 
   :root {

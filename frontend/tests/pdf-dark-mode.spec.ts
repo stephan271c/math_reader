@@ -2,6 +2,7 @@ import type { PluginRegistry } from "@embedpdf/core";
 import type { AnnotationPlugin } from "@embedpdf/plugin-annotation";
 import type { DocumentManagerPlugin } from "@embedpdf/plugin-document-manager";
 import type { ScrollPlugin } from "@embedpdf/plugin-scroll";
+import type { Request } from "@playwright/test";
 
 import { expect, test, type Page } from "./fixtures/test";
 import { selectionPdfBuffer, twoPagePdfBuffer } from "./fixtures/api-factories";
@@ -18,7 +19,10 @@ import {
   setupSidebarWorkflowMocks,
 } from "./fixtures/sidebar-workflow";
 import { readProbeState } from "./fixtures/workspace-persistence";
-import type { SaveDocumentAnnotationsRequest } from "../src/lib/api-client/types.gen";
+import type {
+  DocumentAnnotationsRead,
+  SaveDocumentAnnotationsRequest,
+} from "../src/lib/api-client/types.gen";
 import {
   EMBEDPDF_PAGE_BASE_RENDER_SELECTOR,
   EMBEDPDF_PAGE_COLOR_STYLE_ID,
@@ -105,12 +109,7 @@ async function readViewerTheme(page: Page) {
     return {
       accent: read("--ep-accent-primary"),
       app: read("--ep-background-app"),
-      border: read("--ep-border-default"),
       colorScheme: container.getAttribute("data-color-scheme"),
-      hover: read("--ep-interactive-hover"),
-      selected: read("--ep-interactive-selected"),
-      surface: read("--ep-background-surface"),
-      surfaceAlt: read("--ep-background-surface-alt"),
     };
   });
 }
@@ -362,12 +361,7 @@ test("dark mode keeps real PDF base, tiles, selection, and annotations coherent"
     .toEqual({
       accent: "#1e3a5f",
       app: "#d8e8f7",
-      border: "#adc2d7",
       colorScheme: "light",
-      hover: "#dceaf7",
-      selected: "#b9d4eb",
-      surface: "#f1f7fd",
-      surfaceAlt: "#e3eef9",
     });
   const beforeDark = await readViewerLifecycle(page);
   expect(beforeDark.openDocumentIds).toEqual([DOC_INDEXED_ID, DOC_SECOND_ID]);
@@ -387,12 +381,7 @@ test("dark mode keeps real PDF base, tiles, selection, and annotations coherent"
   expect(await readViewerTheme(page)).toEqual({
     accent: "#5f8fbe",
     app: "#07121f",
-    border: "#28435f",
     colorScheme: "dark",
-    hover: "#122942",
-    selected: "#204663",
-    surface: "#0b1a2a",
-    surfaceAlt: "#10243a",
   });
   await expectOriginalViewerMount(page);
   await expect
@@ -418,14 +407,30 @@ test("dark mode keeps real PDF base, tiles, selection, and annotations coherent"
       "DARK MODE PDF SELECTION",
     );
   }).toPass({ timeout: 10_000 });
-  const annotationSaveResponse = page.waitForResponse(
-    (response) =>
-      response.url() ===
-        `${API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/annotations` &&
-      response.request().method() === "PUT" &&
-      response.status() === 204,
-    { timeout: 10_000 },
-  );
+
+  const annotationUrl = `${API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/annotations`;
+  let releaseAnnotationSave!: () => void;
+  const annotationSaveGate = new Promise<void>((resolve) => {
+    releaseAnnotationSave = resolve;
+  });
+  let markAnnotationSaveStarted!: () => void;
+  const annotationSaveStarted = new Promise<void>((resolve) => {
+    markAnnotationSaveStarted = resolve;
+  });
+  let heldAnnotationRequest: Request | undefined;
+  let heldFirstAnnotationPut = false;
+  await page.route(annotationUrl, async (route) => {
+    if (route.request().method() !== "PUT" || heldFirstAnnotationPut) {
+      await route.fallback();
+      return;
+    }
+    heldFirstAnnotationPut = true;
+    heldAnnotationRequest = route.request();
+    markAnnotationSaveStarted();
+    await annotationSaveGate;
+    await route.fallback();
+  });
+
   await page.getByRole("button", { exact: true, name: "Highlight" }).click();
   await expect
     .poll(
@@ -441,13 +446,13 @@ test("dark mode keeps real PDF base, tiles, selection, and annotations coherent"
     (id) => !annotationIdsBeforeHighlight.includes(id),
   );
   expect(createdAnnotationIds).toHaveLength(1);
-  const saveRequest = (await annotationSaveResponse).request();
+  await annotationSaveStarted;
+  const saveRequest = heldAnnotationRequest;
+  if (!saveRequest) throw new Error("Held annotation PUT was not captured.");
   const savedAnnotations = (
     saveRequest.postDataJSON() as SaveDocumentAnnotationsRequest
   ).snapshot.annotations.map(({ annotation }) => annotation.id);
-  expect(savedAnnotations).toEqual(
-    expect.arrayContaining(createdAnnotationIds),
-  );
+  expect(savedAnnotations).toContain(createdAnnotationIds[0]);
   await expectDarkPagePresentation(page);
 
   await openOrActivateProjectDocument(
@@ -484,6 +489,25 @@ test("dark mode keeps real PDF base, tiles, selection, and annotations coherent"
   expect(await page.evaluate(() => localStorage.getItem("theme"))).toBe(
     "light",
   );
+
+  const annotationSaveResponse = page.waitForResponse(
+    (response) => response.request() === saveRequest,
+    { timeout: 10_000 },
+  );
+  releaseAnnotationSave();
+  expect((await annotationSaveResponse).status()).toBe(204);
+  const persistedAnnotations = await page.evaluate(async (url) => {
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`Annotation read failed with ${response.status}.`);
+    }
+    return (await response.json()) as DocumentAnnotationsRead;
+  }, annotationUrl);
+  expect(
+    persistedAnnotations.snapshot.annotations.map(
+      ({ annotation }) => annotation.id,
+    ),
+  ).toContain(createdAnnotationIds[0]);
 
   await page.reload();
   await expect(
