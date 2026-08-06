@@ -7,6 +7,7 @@ import pytest
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
     StatementSearchSourceScope,
+    extraction_part_source_scope,
 )
 from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
 from doc_processing.matching.content import PreparedStatementContent
@@ -67,11 +68,13 @@ def _tex_with_statement_reference(
 
 
 def _part(markdown: str) -> StatementSearchSourceScope:
-    return StatementSearchSourceScope(
-        scope_id="part:part.json:part",
+    return extraction_part_source_scope(
+        part_name="part.json",
+        source_chunk_id="part",
         raw_text=markdown,
         document_start=0,
         document_end=len(markdown),
+        document_markdown=markdown,
     )
 
 

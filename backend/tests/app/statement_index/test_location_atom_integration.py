@@ -14,6 +14,7 @@ from doc_processing.extraction.location_evidence import (
 )
 from doc_processing.extraction.prepared_statement_search import (
     StatementSearchSourceScope,
+    extraction_part_source_scope,
 )
 from doc_processing.extraction.statement_location import (
     LocatedSpan,
@@ -40,11 +41,13 @@ from tests.ocr_fixtures import canonical_ocr_payload
 
 
 def _part(markdown: str, *, name: str, chunk_id: str) -> StatementSearchSourceScope:
-    return StatementSearchSourceScope(
-        scope_id=f"part:{name}:{chunk_id}",
+    return extraction_part_source_scope(
+        part_name=name,
+        source_chunk_id=chunk_id,
         raw_text=markdown,
         document_start=0,
         document_end=len(markdown),
+        document_markdown=markdown,
     )
 
 

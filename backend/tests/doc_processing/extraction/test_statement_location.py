@@ -29,6 +29,7 @@ from doc_processing.extraction.statement_location import (
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
     StatementSearchSourceScope,
+    extraction_part_source_scope,
     prepare_statement_search_scope,
 )
 from doc_processing.extraction.proof_assignment import proof_candidate_hazard_spans
@@ -67,14 +68,18 @@ def _request_locations(
 def _part_scope(
     text: str,
     *,
-    scope_id: str = "part:chunk.json:chunk",
+    document_markdown: str,
+    part_name: str = "chunk.json",
+    source_chunk_id: str = "chunk",
     document_start: int = 0,
 ) -> StatementSearchSourceScope:
-    return StatementSearchSourceScope(
-        scope_id=scope_id,
+    return extraction_part_source_scope(
+        part_name=part_name,
+        source_chunk_id=source_chunk_id,
         raw_text=text,
         document_start=document_start,
         document_end=document_start + len(text),
+        document_markdown=document_markdown,
     )
 
 
@@ -90,7 +95,7 @@ def test_proof_occurrences_union_both_exact_profiles() -> None:
     proof = r"Proof. x \in A."
     unicode_proof = "Proof. x ∈ A."
     markdown = f"{statement}\n\n{proof}\n\n{unicode_proof}"
-    part = _part_scope(markdown)
+    part = _part_scope(markdown, document_markdown=markdown)
     [result] = locate_statement_rows_joint(
         [StatementLocationRequest(statement, part, proof)],
         document_markdown=markdown,
@@ -130,7 +135,7 @@ def test_document_and_part_requests_preserve_locations_atoms_and_proof_decisions
     part_start = markdown.index(statement)
     source_scope = _part_scope(
         part_text,
-        scope_id="part:chunk.json:chunk",
+        document_markdown=markdown,
         document_start=part_start,
     )
 
@@ -180,7 +185,7 @@ def test_repeated_proof_content_abstains_without_semantic_owner_inputs() -> None
             proof,
         ]
     )
-    part = _part_scope(markdown)
+    part = _part_scope(markdown, document_markdown=markdown)
 
     rows = locate_statement_rows_joint(
         [
@@ -573,10 +578,17 @@ def test_monotonic_assignment_resets_between_originating_parts() -> None:
     second = "Theorem B. The second source part has one exact statement."
     markdown = f"{first}\n\n{second}"
     second_start = len(first) + 2
-    first_part = _part_scope(first, scope_id="part:chunk_001.json:chunk_001")
+    first_part = _part_scope(
+        first,
+        document_markdown=markdown,
+        part_name="chunk_001.json",
+        source_chunk_id="chunk_001",
+    )
     second_part = _part_scope(
         second,
-        scope_id="part:chunk_002.json:chunk_002",
+        document_markdown=markdown,
+        part_name="chunk_002.json",
+        source_chunk_id="chunk_002",
         document_start=second_start,
     )
 
@@ -618,7 +630,9 @@ def test_outside_part_exact_match_blocks_weaker_local_tiers() -> None:
     markdown = f"{near_local}\n\n{exact}"
     part = _part_scope(
         near_local,
-        scope_id="part:chunk_001.json:chunk_001",
+        document_markdown=markdown,
+        part_name="chunk_001.json",
+        source_chunk_id="chunk_001",
     )
     [located] = _request_locations(
         [StatementLocationRequest(exact, part)],

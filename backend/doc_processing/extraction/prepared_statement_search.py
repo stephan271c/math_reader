@@ -52,16 +52,6 @@ class StatementSearchSourceScope:
                 "statement search scope bounds must match its raw text length"
             )
 
-    def validate_document(self, document_markdown: str) -> None:
-        if not isinstance(document_markdown, str):
-            raise TypeError("statement search document must be a string")
-        if self.document_end > len(document_markdown):
-            raise ValueError("statement search scope extends beyond the document")
-        if document_markdown[self.document_start : self.document_end] != self.raw_text:
-            raise ValueError(
-                "statement search scope text does not match its document bounds"
-            )
-
     def source_span(
         self, document_span: tuple[int, int] | None
     ) -> tuple[int, int] | None:
@@ -90,7 +80,17 @@ def extraction_part_source_scope(
         document_start=document_start,
         document_end=document_end,
     )
-    source_scope.validate_document(document_markdown)
+    if not isinstance(document_markdown, str):
+        raise TypeError("statement search document must be a string")
+    if source_scope.document_end > len(document_markdown):
+        raise ValueError("statement search scope extends beyond the document")
+    if (
+        document_markdown[source_scope.document_start : source_scope.document_end]
+        != source_scope.raw_text
+    ):
+        raise ValueError(
+            "statement search scope text does not match its document bounds"
+        )
     return source_scope
 
 
@@ -315,9 +315,6 @@ def prepare_statement_search_scope(
             raw_text=document_markdown,
             document_start=0,
         )
-    if not isinstance(source_scope, StatementSearchSourceScope):
-        raise TypeError("statement search source must use StatementSearchSourceScope")
-    source_scope.validate_document(document_markdown)
     return context.prepare_scope(
         scope_id=source_scope.scope_id,
         raw_text=source_scope.raw_text,

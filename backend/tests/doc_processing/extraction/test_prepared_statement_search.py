@@ -5,6 +5,7 @@ import pytest
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
     StatementSearchSourceScope,
+    extraction_part_source_scope,
     prepare_statement_search_scope,
     prepared_scope_key,
 )
@@ -12,6 +13,20 @@ from doc_processing.extraction.statement_offsets import (
     enumerate_light_exact_span_matches,
     enumerate_offset_token_exact_span_matches,
 )
+
+
+class _SliceCountingMarkdown(str):
+    slice_reads: int
+
+    def __new__(cls, value: str) -> _SliceCountingMarkdown:
+        instance = super().__new__(cls, value)
+        instance.slice_reads = 0
+        return instance
+
+    def __getitem__(self, key: int | slice) -> str:
+        if isinstance(key, slice):
+            self.slice_reads += 1
+        return super().__getitem__(key)
 
 
 @pytest.mark.parametrize(
@@ -37,26 +52,79 @@ def test_source_scope_rejects_invalid_bounds(
         )
 
 
-def test_source_scope_fails_before_preparation_when_outside_document() -> None:
-    source_scope = StatementSearchSourceScope(
-        scope_id="part:one",
+def test_extraction_part_source_scope_rejects_bounds_outside_document() -> None:
+    with pytest.raises(ValueError, match="beyond the document"):
+        extraction_part_source_scope(
+            part_name="one.json",
+            source_chunk_id="one",
+            raw_text="target",
+            document_start=5,
+            document_end=11,
+            document_markdown="short",
+        )
+
+
+def test_extraction_part_source_scope_rejects_text_outside_declared_slice() -> None:
+    with pytest.raises(ValueError, match="does not match its document bounds"):
+        extraction_part_source_scope(
+            part_name="one.json",
+            source_chunk_id="one",
+            raw_text="targat",
+            document_start=0,
+            document_end=6,
+            document_markdown="target",
+        )
+
+
+def test_preparing_valid_part_scope_does_not_repeat_document_validation() -> None:
+    markdown = _SliceCountingMarkdown("target")
+    source_scope = extraction_part_source_scope(
+        part_name="one.json",
+        source_chunk_id="one",
         raw_text="target",
-        document_start=5,
-        document_end=11,
+        document_start=0,
+        document_end=6,
+        document_markdown=markdown,
+    )
+    context = PreparedStatementSearchContext()
+
+    first = prepare_statement_search_scope(
+        context, document_markdown=markdown, source_scope=source_scope
+    )
+    second = prepare_statement_search_scope(
+        context, document_markdown=markdown, source_scope=source_scope
     )
 
-    with pytest.raises(ValueError, match="beyond the document"):
-        prepare_statement_search_scope(
-            PreparedStatementSearchContext(),
-            document_markdown="short",
-            source_scope=source_scope,
-        )
+    assert first is second
+    assert markdown.slice_reads == 1
 
 
 def test_canonical_scope_key_is_stable_and_equal_text_parts_do_not_collide() -> None:
     markdown = "same\n\nsame"
-    first_source = StatementSearchSourceScope("part:first", "same", 0, 4)
-    second_source = StatementSearchSourceScope("part:second", "same", 6, 10)
+    first_source = extraction_part_source_scope(
+        part_name="first.json",
+        source_chunk_id="first",
+        raw_text="same",
+        document_start=0,
+        document_end=4,
+        document_markdown=markdown,
+    )
+    equivalent_source = extraction_part_source_scope(
+        part_name="first.json",
+        source_chunk_id="first",
+        raw_text="same",
+        document_start=0,
+        document_end=4,
+        document_markdown=markdown,
+    )
+    second_source = extraction_part_source_scope(
+        part_name="second.json",
+        source_chunk_id="second",
+        raw_text="same",
+        document_start=6,
+        document_end=10,
+        document_markdown=markdown,
+    )
     context = PreparedStatementSearchContext()
 
     first = prepare_statement_search_scope(
@@ -65,15 +133,15 @@ def test_canonical_scope_key_is_stable_and_equal_text_parts_do_not_collide() -> 
     equivalent = prepare_statement_search_scope(
         context,
         document_markdown=markdown,
-        source_scope=StatementSearchSourceScope("part:first", "same", 0, 4),
+        source_scope=equivalent_source,
     )
     second = prepare_statement_search_scope(
         context, document_markdown=markdown, source_scope=second_source
     )
 
     assert first is equivalent
-    assert prepared_scope_key(first) == ("part:first", 0, 4)
-    assert prepared_scope_key(second) == ("part:second", 6, 10)
+    assert prepared_scope_key(first) == ("part:first.json:first", 0, 4)
+    assert prepared_scope_key(second) == ("part:second.json:second", 6, 10)
     assert prepared_scope_key(first) != prepared_scope_key(second)
 
 

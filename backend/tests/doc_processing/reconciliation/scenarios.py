@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
-    StatementSearchSourceScope,
+    extraction_part_source_scope,
 )
 from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
 from doc_processing.latex_utils.references.normalization import (
@@ -73,11 +73,13 @@ def reconcile_with_part_scope(
 
     rows = list(statements)
     resolved_part_end = len(markdown_text) if part_end is None else part_end
-    part = StatementSearchSourceScope(
-        scope_id="part:part.json:part",
+    part = extraction_part_source_scope(
+        part_name="part.json",
+        source_chunk_id="part",
         raw_text=markdown_text[part_start:resolved_part_end],
         document_start=part_start,
         document_end=resolved_part_end,
+        document_markdown=markdown_text,
     )
     carried = _pre_reconciliation_locations(
         rows,

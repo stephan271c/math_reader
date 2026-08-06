@@ -18,6 +18,7 @@ from doc_processing.extraction.region_enrichment import _attach_statement_region
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
     StatementSearchSourceScope,
+    extraction_part_source_scope,
     prepare_statement_search_scope,
 )
 from doc_processing.extraction.statement_pipeline import (
@@ -59,11 +60,13 @@ def _proof_location_part(
     part_name: str = "chunk_001.json",
     source_chunk_id: str = "chunk_001",
 ) -> StatementSearchSourceScope:
-    return StatementSearchSourceScope(
-        scope_id=f"part:{part_name}:{source_chunk_id}",
+    return extraction_part_source_scope(
+        part_name=part_name,
+        source_chunk_id=source_chunk_id,
         raw_text=markdown,
         document_start=0,
         document_end=len(markdown),
+        document_markdown=markdown,
     )
 
 
