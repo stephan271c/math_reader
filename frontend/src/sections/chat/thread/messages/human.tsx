@@ -26,7 +26,7 @@ function SentSelectionCard({
   const title = selectionDocumentTitle(selection, projectDocuments);
 
   return (
-    <div className="ml-auto min-w-0 max-w-sm rounded-2xl border border-[#2F6868]/20 bg-[#2F6868]/5 px-3 py-2 text-xs text-slate-600">
+    <div className="ml-auto min-w-0 max-w-sm rounded-2xl border border-brand/20 bg-brand/5 px-3 py-2 text-xs text-muted-foreground">
       <button
         type="button"
         className="flex w-full min-w-0 items-start justify-between gap-3 text-left"
@@ -34,23 +34,23 @@ function SentSelectionCard({
         onClick={() => setExpanded((current) => !current)}
       >
         <span className="min-w-0">
-          <span className="block font-semibold uppercase tracking-[0.16em] text-[#2F6868]">
+          <span className="block font-semibold uppercase tracking-[0.16em] text-brand">
             Selection sent
           </span>
-          <span className="mt-1 block break-words text-slate-600">
+          <span className="mt-1 block break-words text-muted-foreground">
             {title}, {formatSelectionPages(selection.pages)}
           </span>
         </span>
         <ChevronDown
           className={cn(
-            "mt-0.5 size-4 shrink-0 text-[#2F6868] transition-transform",
+            "mt-0.5 size-4 shrink-0 text-brand transition-transform",
             expanded && "rotate-180",
           )}
         />
       </button>
       <div
         className={cn(
-          "mt-2 min-w-0 text-slate-700",
+          "mt-2 min-w-0 text-foreground/80",
           !expanded && "line-clamp-2",
         )}
       >

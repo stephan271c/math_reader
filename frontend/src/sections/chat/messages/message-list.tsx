@@ -100,14 +100,14 @@ function RuntimeMessageList({
   return (
     <ThreadPrimitive.Viewport
       autoScroll
-      className="absolute inset-0 min-w-0 overflow-x-hidden overflow-y-auto px-4 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar]:w-1.5"
+      className="absolute inset-0 min-w-0 overflow-x-hidden overflow-y-auto px-4 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border [&::-webkit-scrollbar]:w-1.5"
     >
       <div
         className={`mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 pt-6 pb-20 ${!chatStarted ? "pt-24" : ""}`}
       >
         {runPresentation.hasMoreOlderMessages ? (
           <button
-            className="mx-auto rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-60"
+            className="mx-auto rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted disabled:opacity-60"
             disabled={runPresentation.isLoadingOlderMessages}
             onClick={() => void runPresentation.loadOlderMessages()}
             type="button"
@@ -320,11 +320,14 @@ function RuntimeUserEditComposer({ isRunning }: { isRunning: boolean }) {
         autoFocus
         aria-invalid={messageIsTooLong}
         maxLength={CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH}
-        className="min-h-20 min-w-0 resize-y rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none"
+        className="min-h-20 min-w-0 resize-y rounded-2xl border border-border bg-card px-3 py-2 text-sm outline-none"
       />
       <div className="ml-auto flex items-center gap-1">
         {messageIsTooLong ? (
-          <span aria-live="polite" className="mr-1 text-xs text-red-600">
+          <span
+            aria-live="polite"
+            className="mr-1 text-xs text-red-600 dark:text-red-400"
+          >
             Message must be 20,000 characters or fewer.
           </span>
         ) : null}

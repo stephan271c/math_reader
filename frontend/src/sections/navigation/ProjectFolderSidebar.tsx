@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { FolderPlus, PanelLeftClose } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { ProjectRead } from "@/lib/api/backend";
 import { useProjectActions } from "@/hooks/use-project-actions";
@@ -113,18 +114,19 @@ export function ProjectFolderSidebar({
 
   return (
     <>
-      <div className="border-b border-slate-200 px-3 py-4">
+      <div className="border-b border-border px-3 py-4">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="truncate text-sm font-semibold uppercase tracking-wider text-slate-500">
+            <p className="truncate text-sm font-semibold uppercase tracking-wider text-muted-foreground">
               Workspace
             </p>
-            <h2 className="truncate text-xl font-semibold text-slate-900">
+            <h2 className="truncate text-xl font-semibold text-foreground">
               Projects
             </h2>
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <SettingsDialog apiUrl={apiUrl} />
+            <ThemeToggle />
             <Button
               type="button"
               variant="ghost"
@@ -158,10 +160,10 @@ export function ProjectFolderSidebar({
             ))}
 
           {createDraft.showingCreate && (
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+            <div className="rounded-2xl border border-border bg-muted p-3">
               <label
                 htmlFor="projectName"
-                className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500"
+                className="text-xs font-semibold uppercase tracking-[0.2em] text-muted-foreground"
               >
                 New project
               </label>

@@ -21,9 +21,9 @@ export function ResizeHandle(props: {
       onPointerDown={props.onPointerDown}
       onKeyDown={props.onKeyDown}
       className={cn(
-        "absolute top-0 z-30 flex h-full w-3 cursor-col-resize items-center justify-center text-slate-400 outline-none transition-colors hover:bg-[#2F6868]/8 hover:text-[#2F6868] focus-visible:bg-[#2F6868]/10 focus-visible:text-[#2F6868]",
+        "absolute top-0 z-30 flex h-full w-3 cursor-col-resize items-center justify-center text-muted-foreground outline-none transition-colors hover:bg-brand/8 hover:text-brand focus-visible:bg-brand/10 focus-visible:text-brand",
         "-left-1.5",
-        props.active && "bg-[#2F6868]/10 text-[#2F6868]",
+        props.active && "bg-brand/10 text-brand",
       )}
     >
       <GripVertical className="size-4" />

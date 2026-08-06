@@ -25,6 +25,8 @@ plugins directly.
 - `embedpdf-capabilities.ts`, `use-viewer-registry.ts`, and
   `embedpdf-viewer-config.ts` translate the plugin registry into typed
   capabilities, subscriptions, and application-specific viewer configuration.
+- `embedpdf-page-color-mode.ts` owns the unsupported EmbedPDF 2.14.x open
+  Shadow DOM compatibility boundary used for screen-only dark page rendering.
 - `pdf-viewer-runtime-store.ts`, `use-viewer-documents.ts`, and
   `use-viewer-document-controls.ts` maintain the reader-facing document,
   ordering, activation, load-status, and current-page snapshot.
@@ -90,3 +92,11 @@ enters through `openLocalBuffer` with a temporary viewer document ID.
   same commit.
 - Page restoration is not considered complete until viewer events confirm it;
   the workaround guards against EmbedPDF's delayed page-one event during mount.
+- Application theme changes call the mounted container's `setTheme` method and
+  do not remount the viewer. Dark PDF pages use a Shadow DOM CSS filter only on
+  EmbedPDF's RenderLayer bitmap and TilingLayer tiles. Viewer UI, selection,
+  search, annotations, stamps, signatures, saved PDF bytes, export, capture,
+  and print output remain unfiltered and faithful to the original document.
+  Whole-page inversion intentionally shifts colors in plots, photographs, and
+  scanned pages; that screen-only distortion is accepted for this option-1
+  night treatment and disappears immediately in light mode.

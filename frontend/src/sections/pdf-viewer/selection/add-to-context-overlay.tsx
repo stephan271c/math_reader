@@ -53,7 +53,7 @@ export function AddToContextOverlay() {
         ) : (
           <div
             role="status"
-            className="absolute rounded-md border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 shadow-md"
+            className="absolute rounded-md border border-border bg-card px-3 py-2 text-xs text-foreground/80 shadow-md"
             style={{
               left: position.left,
               minHeight: ADD_TO_CONTEXT_HEIGHT,

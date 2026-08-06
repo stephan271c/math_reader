@@ -63,7 +63,7 @@ function ThreadActionMenu({
             Rename
           </DropdownMenuItem>
           <DropdownMenuItem
-            className="text-red-600 focus:bg-red-50 data-[highlighted]:bg-red-50"
+            className="text-red-600 focus:bg-red-50 data-[highlighted]:bg-red-50 dark:text-red-400 dark:focus:bg-red-950/50 dark:data-[highlighted]:bg-red-950/50"
             disabled={deleting}
             textValue="Delete"
             onSelect={actionSelection(onDelete)}
@@ -79,14 +79,14 @@ function ThreadActionMenu({
 
 export function ThreadList(props: ThreadListProps) {
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-1">
       {props.loading &&
         Array.from({ length: 10 }).map((_, index) => (
           <Skeleton key={index} className="h-12 w-full rounded-2xl" />
         ))}
 
       {!props.loading && props.threads.length === 0 && (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-sm text-slate-600">
+        <div className="rounded-2xl border border-dashed border-border bg-muted px-4 py-5 text-sm text-muted-foreground">
           No threads yet for this project.
         </div>
       )}
@@ -95,16 +95,16 @@ export function ThreadList(props: ThreadListProps) {
         <div
           key={thread.id}
           className={cn(
-            "group flex items-center gap-2 rounded-2xl border px-4 py-2 text-left transition-colors",
+            "group flex items-center gap-2 rounded-2xl px-4 py-2 text-left transition-colors",
             thread.id === props.activeThreadId
-              ? "border-[#2F6868] bg-[#2F6868]/8"
-              : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50",
+              ? "bg-brand/12 dark:bg-brand/8"
+              : "bg-transparent hover:bg-brand/10 dark:hover:bg-accent",
           )}
         >
           {props.rename.renamingThreadId === thread.id ? (
             <RenameProjectInlineForm
               ariaLabel={`Rename thread ${thread.title}`}
-              inputClassName="h-9 rounded-lg bg-white pr-9 text-sm"
+              inputClassName="h-9 rounded-lg bg-card pr-9 text-sm"
               name={props.rename.name}
               pending={props.rename.pending}
               onCancel={props.rename.onCancel}
@@ -121,7 +121,7 @@ export function ThreadList(props: ThreadListProps) {
                 onClick={() => props.onSelectThread(thread.id)}
                 className="min-w-0 flex-1 text-left"
               >
-                <p className="truncate text-sm font-medium text-slate-900">
+                <p className="truncate text-sm font-medium text-foreground">
                   {thread.title}
                 </p>
               </button>

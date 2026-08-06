@@ -60,36 +60,64 @@
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.87 0 0);
+  --brand: #1e3a5f;
+  --brand-foreground: #ffffff;
+  --toast: #102a46;
+  --toast-foreground: #f8fafc;
+  --toast-muted-foreground: #c9d8e8;
+  --toast-border: #3b5778;
+  --toast-action: #f8fafc;
+  --toast-action-foreground: #102a46;
+  --toast-cancel: #263f5b;
+  --toast-cancel-foreground: #eaf2fb;
+  --panel: rgb(255 255 255 / 0.82);
+  --panel-strong: rgb(255 255 255 / 0.96);
+  --panel-border: rgb(255 255 255 / 0.7);
+  --workspace-shadow: rgb(15 23 42 / 0.35);
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
+  --background: #000000;
   --foreground: oklch(0.985 0 0);
-  --card: oklch(0.145 0 0);
+  --card: #101010;
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.145 0 0);
+  --popover: #101010;
   --popover-foreground: oklch(0.985 0 0);
   --primary: oklch(0.985 0 0);
   --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
+  --secondary: #1f1f1f;
   --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
+  --muted: #1f1f1f;
   --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
+  --accent: #1f1f1f;
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.396 0.141 25.723);
   --destructive-foreground: oklch(0.637 0.237 25.331);
-  --border: oklch(0.269 0 0);
-  --input: oklch(0.269 0 0);
+  --border: #292929;
+  --input: #292929;
   --ring: oklch(0.439 0 0);
-  --sidebar: oklch(0.205 0 0);
+  --sidebar: #0a0a0a;
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.488 0.243 264.376);
   --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent: #1f1f1f;
   --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(0.269 0 0);
+  --sidebar-border: #292929;
   --sidebar-ring: oklch(0.439 0 0);
+  --brand: #7ea6d4;
+  --brand-foreground: #091624;
+  --toast: #7ea6d4;
+  --toast-foreground: #091624;
+  --toast-muted-foreground: #173252;
+  --toast-border: #a8c4e2;
+  --toast-action: #091624;
+  --toast-action-foreground: #eaf2fb;
+  --toast-cancel: #9ebce0;
+  --toast-cancel-foreground: #0b1c2e;
+  --panel: rgb(10 10 10 / 0.9);
+  --panel-strong: rgb(12 12 12 / 0.97);
+  --panel-border: rgb(255 255 255 / 0.08);
+  --workspace-shadow: rgb(0 0 0 / 0.62);
 }
 
 @theme inline {
@@ -129,6 +157,19 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-toast: var(--toast);
+  --color-toast-foreground: var(--toast-foreground);
+  --color-toast-muted-foreground: var(--toast-muted-foreground);
+  --color-toast-border: var(--toast-border);
+  --color-toast-action: var(--toast-action);
+  --color-toast-action-foreground: var(--toast-action-foreground);
+  --color-toast-cancel: var(--toast-cancel);
+  --color-toast-cancel-foreground: var(--toast-cancel-foreground);
+  --color-panel: var(--panel);
+  --color-panel-strong: var(--panel-strong);
+  --color-panel-border: var(--panel-border);
 }
 
 @layer base {
@@ -138,6 +179,10 @@
 
   body {
     @apply bg-background text-foreground;
+  }
+
+  html.dark {
+    color-scheme: dark;
   }
 
   :root {
@@ -162,7 +207,7 @@
     background:
       radial-gradient(
         circle at top left,
-        rgba(47, 104, 104, 0.14),
+        rgb(30 58 95 / 0.14),
         transparent 28%
       ),
       radial-gradient(
@@ -171,6 +216,32 @@
         transparent 22%
       ),
       linear-gradient(180deg, #f7fafc 0%, #eef4f7 100%);
+  }
+
+  .dark .bg-workspace-gradient {
+    background: #000000;
+  }
+
+  .bg-pdf-empty-surface {
+    background:
+      radial-gradient(circle at top, rgb(30 58 95 / 0.08), transparent 45%),
+      linear-gradient(180deg, rgb(248 250 252 / 0.7), rgb(255 255 255 / 0.96));
+  }
+
+  .dark .bg-pdf-empty-surface {
+    background: #000000;
+  }
+
+  .bg-pdf-error-surface {
+    background:
+      radial-gradient(circle at top, rgb(127 29 29 / 0.08), transparent 45%),
+      linear-gradient(180deg, rgb(248 250 252 / 0.82), rgb(255 255 255 / 0.98));
+  }
+
+  .dark .bg-pdf-error-surface {
+    background:
+      radial-gradient(circle at top, rgb(248 113 113 / 0.1), transparent 45%),
+      linear-gradient(180deg, rgb(24 18 18 / 0.88), rgb(8 8 8 / 0.98));
   }
 
   .shadow-inner-right {

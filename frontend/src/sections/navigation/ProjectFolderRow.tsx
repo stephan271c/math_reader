@@ -64,15 +64,15 @@ export function ProjectFolderRow({
         className={cn(
           "flex min-h-11 items-center gap-2 rounded-xl border px-2 py-1.5 transition-colors",
           active
-            ? "border-[#2F6868]/40 bg-[#2F6868]/8"
-            : "border-transparent hover:border-slate-200 hover:bg-slate-50",
-          rename.renaming && "border-slate-300 bg-white",
+            ? "border-brand/40 bg-brand/8"
+            : "border-transparent hover:border-border hover:bg-muted",
+          rename.renaming && "border-border bg-card",
         )}
       >
         {rename.renaming ? (
           <RenameProjectInlineForm
             ariaLabel={`Rename project ${project.name}`}
-            inputClassName="h-8 rounded-lg bg-white pr-9 text-sm"
+            inputClassName="h-8 rounded-lg bg-card pr-9 text-sm"
             name={rename.name}
             pending={rename.pending}
             onCancel={rename.onCancel}
@@ -82,14 +82,14 @@ export function ProjectFolderRow({
         ) : (
           <button
             type="button"
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1 py-1 text-left text-sm font-medium text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F6868]/35"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1 py-1 text-left text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/35"
             aria-expanded={expanded}
             onClick={() => onToggleExpanded(project.id)}
           >
             {expanded ? (
-              <FolderOpen className="size-4 shrink-0 text-[#2F6868]" />
+              <FolderOpen className="size-4 shrink-0 text-brand" />
             ) : (
-              <Folder className="size-4 shrink-0 text-slate-500" />
+              <Folder className="size-4 shrink-0 text-muted-foreground" />
             )}
             <span className="truncate">{project.name}</span>
           </button>
@@ -101,7 +101,7 @@ export function ProjectFolderRow({
               type="button"
               variant="ghost"
               size="icon"
-              className="size-8 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              className="size-8 text-muted-foreground hover:bg-accent hover:text-foreground"
               title={`New thread in ${project.name}`}
               aria-label={`New thread in ${project.name}`}
               onClick={(event) => {

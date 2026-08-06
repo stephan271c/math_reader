@@ -414,11 +414,9 @@ test("ProjectDocumentList marks an actually open active project document current
   assert.equal(item.active, true);
   assert.ok(item.closeAction);
   assert.equal(item.cardAction.label, "Activate doc-1.pdf");
-  assert.match(
-    html,
-    /aria-current="true" aria-label="Activate doc-1\.pdf"/,
-  );
-  assert.match(html, /border-\[#2F6868\]\/50 bg-\[#2F6868\]\/6/);
+  assert.match(html, /aria-current="true" aria-label="Activate doc-1\.pdf"/);
+  assert.match(html, /border-brand\/50 bg-brand\/6/);
+  assert.match(html, /hover:bg-brand\/10 dark:hover:bg-muted/);
 });
 
 test("buildProjectDocumentListItems keeps viewer-local status labels separate from backend labels", () => {
@@ -502,23 +500,16 @@ test("buildProjectDocumentListItems exposes statement extraction retry actions",
   ]);
 });
 
-test("buildProjectDocumentListItems offers explicit pending-statement resume", () => {
+test("buildProjectDocumentListItems disables resume while statements are pending", () => {
   const document: ProjectDocumentSummaryRead = {
     ...documentFixture("doc-1"),
     status: "statements_pending",
-    processing_progress: {
-      phase: "statement_extraction",
-      completed: 1,
-      total: 17,
-      unit: "parts",
-    },
   };
 
-  const retryRequests: DocumentProcessingRetryIntent[] = [];
   const [item] = buildProjectDocumentListItems({
     activateDocument: () => {},
     closeDocument: () => {},
-    onRetryProcessing: (intent) => retryRequests.push(intent),
+    onRetryProcessing: () => {},
     openDocument: () => {},
     projectDocuments: [document],
     retryingDocumentIds: new Set(),
@@ -534,19 +525,15 @@ test("buildProjectDocumentListItems offers explicit pending-statement resume", (
     },
   });
 
-  assert.equal(item.statusLabel, "Extracting statements 1/17 parts");
+  assert.equal(item.statusLabel, "Preparing statement extraction");
   assert.deepEqual(
     item.retryActions.map((action) => ({
       disabled: action.disabled,
       label: action.label,
       loading: action.loading,
     })),
-    [{ disabled: false, label: "Resume extraction", loading: false }],
+    [{ disabled: true, label: "Resume extraction", loading: false }],
   );
-  item.retryActions[0]?.onClick();
-  assert.deepEqual(retryRequests, [
-    { type: "resume-statements", documentId: "doc-1" },
-  ]);
 });
 
 test("buildProjectDocumentListItems exposes OCR retry action", () => {

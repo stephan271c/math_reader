@@ -49,7 +49,7 @@ export function SidebarOverflowMenu({
             variant="ghost"
             size="icon"
             className={cn(
-              "size-8 hover:bg-slate-100 hover:text-slate-900",
+              "size-8 hover:bg-accent hover:text-foreground",
               triggerClassName,
             )}
             aria-label={triggerLabel}

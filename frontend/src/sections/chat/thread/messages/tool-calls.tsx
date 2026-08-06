@@ -40,25 +40,25 @@ export function ToolResult({
   const header = (
     <div className="flex min-w-0 items-start gap-2 px-3 py-2">
       {isDone ? (
-        <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-[#2F6868]" />
+        <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-brand" />
       ) : isError ? (
-        <XCircle className="mt-0.5 size-4 shrink-0 text-red-600" />
+        <XCircle className="mt-0.5 size-4 shrink-0 text-red-600 dark:text-red-400" />
       ) : (
-        <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-slate-500" />
+        <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-muted-foreground" />
       )}
       <div className="min-w-0 flex-1">
         <p className="truncate">{toolTitle(part)}</p>
         {visibleInputSummary ? (
-          <p className="mt-0.5 line-clamp-2 text-xs text-slate-500">
+          <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
             {visibleInputSummary}
           </p>
         ) : isError ? (
-          <p className="mt-0.5 line-clamp-2 text-xs text-red-700">
+          <p className="mt-0.5 line-clamp-2 text-xs text-red-700 dark:text-red-300">
             {String(part.errorText)}
           </p>
         ) : null}
         {isError && visibleInputSummary ? (
-          <p className="mt-0.5 line-clamp-2 text-xs text-red-700">
+          <p className="mt-0.5 line-clamp-2 text-xs text-red-700 dark:text-red-300">
             {String(part.errorText)}
           </p>
         ) : null}
@@ -66,14 +66,15 @@ export function ToolResult({
       {isExpandable ? (
         <ChevronDown
           aria-hidden="true"
-          className="mt-0.5 size-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180"
+          className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
         />
       ) : null}
     </div>
   );
   const className = cn(
-    "mr-auto w-full min-w-0 max-w-xl rounded-2xl border border-slate-200 bg-slate-50 text-sm text-slate-700",
-    isError && "border-red-200 bg-red-50 text-red-900",
+    "mr-auto w-full min-w-0 max-w-xl rounded-2xl border border-brand/20 bg-brand/10 text-sm text-foreground/80 dark:border-border dark:bg-muted",
+    isError &&
+      "border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200",
   );
 
   if (isExpandable && presentation) {
@@ -83,7 +84,7 @@ export function ToolResult({
         aria-label={`${toolTitle(part)}: ${stateLabel}`}
         className={cn(className, "group")}
       >
-        <summary className="cursor-pointer list-none rounded-2xl marker:content-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2F6868]/35">
+        <summary className="cursor-pointer list-none rounded-2xl marker:content-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/35">
           {header}
         </summary>
         <ToolPresentationDetails
@@ -117,7 +118,7 @@ function ToolPresentationDetails({
 }) {
   if (presentation.kind === "retrieve") {
     return (
-      <div className="space-y-2 border-t border-slate-200 px-3 py-2">
+      <div className="space-y-2 border-t border-border px-3 py-2">
         {presentation.sources.length ? (
           presentation.sources.map((source, index) => (
             <SourcePreviewRow
@@ -129,7 +130,9 @@ function ToolPresentationDetails({
             />
           ))
         ) : (
-          <p className="text-xs text-slate-500">No source previews returned.</p>
+          <p className="text-xs text-muted-foreground">
+            No source previews returned.
+          </p>
         )}
       </div>
     );
@@ -139,22 +142,22 @@ function ToolPresentationDetails({
     const { result } = presentation;
     const requestedEnd = result.requested_offset + result.requested_limit - 1;
     return (
-      <div className="space-y-2 border-t border-slate-200 px-3 py-2">
+      <div className="space-y-2 border-t border-border px-3 py-2">
         {presentation.documentLabel ? (
-          <p className="text-xs font-medium text-slate-600">
+          <p className="text-xs font-medium text-muted-foreground">
             {presentation.documentLabel}
           </p>
         ) : null}
-        <p className="text-xs text-slate-500">
+        <p className="text-xs text-muted-foreground">
           Requested lines {result.requested_offset}–{requestedEnd}; read lines{" "}
           {result.start_line}–{result.end_line} of {result.total_lines}.
         </p>
-        <p className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-white p-2 text-xs text-slate-700">
+        <p className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-card p-2 text-xs text-foreground/80">
           {result.preview}
         </p>
         {presentation.sources.some((source) => source.target) ? (
           <>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-muted-foreground">
               Sources mark indexed chunks that overlap the returned lines;
               highlights may extend beyond the requested and read ranges.
             </p>
@@ -173,7 +176,7 @@ function ToolPresentationDetails({
             </div>
           </>
         ) : (
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-muted-foreground">
             {presentation.sources.length
               ? "Indexed chunks overlap, but no navigable source marker is available."
               : "No indexed chunk overlaps this line range."}
@@ -186,7 +189,7 @@ function ToolPresentationDetails({
   if (presentation.kind === "statement") {
     const { source } = presentation;
     return (
-      <div className="space-y-2 border-t border-slate-200 px-3 py-2">
+      <div className="space-y-2 border-t border-border px-3 py-2">
         {source ? (
           <>
             <div className="flex min-w-0 items-center gap-2">
@@ -201,12 +204,12 @@ function ToolPresentationDetails({
               ) : null}
             </div>
             {presentation.documentLabel ? (
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-muted-foreground">
                 {presentation.documentLabel}
               </p>
             ) : null}
             {presentation.resolutionCaveat ? (
-              <p className="text-xs text-amber-800">
+              <p className="text-xs text-amber-800 dark:text-amber-300">
                 {presentation.resolutionCaveat}
               </p>
             ) : null}
@@ -217,7 +220,9 @@ function ToolPresentationDetails({
             ) : null}
           </>
         ) : (
-          <p className="text-xs text-slate-500">No matching statement found.</p>
+          <p className="text-xs text-muted-foreground">
+            No matching statement found.
+          </p>
         )}
       </div>
     );
@@ -225,8 +230,8 @@ function ToolPresentationDetails({
 
   const { result } = presentation;
   return (
-    <div className="space-y-2 border-t border-slate-200 px-3 py-2">
-      <p className="text-xs text-slate-500">
+    <div className="space-y-2 border-t border-border px-3 py-2">
+      <p className="text-xs text-muted-foreground">
         {result.document_count} document
         {result.document_count === 1 ? "" : "s"} returned
         {result.truncated ? "; more are available" : ""}.
@@ -236,7 +241,7 @@ function ToolPresentationDetails({
           {result.documents.map((document, index) => (
             <li key={`${document.title}-${index}`} className="flex gap-2">
               <span className="min-w-0 flex-1 truncate">{document.title}</span>
-              <span className="shrink-0 text-slate-500">
+              <span className="shrink-0 text-muted-foreground">
                 {documentStatusLabel(document.status)}
               </span>
             </li>
@@ -244,7 +249,7 @@ function ToolPresentationDetails({
         </ul>
       ) : null}
       {result.omitted_count ? (
-        <p className="text-xs text-slate-500">
+        <p className="text-xs text-muted-foreground">
           and {result.omitted_count} more
         </p>
       ) : null}
@@ -264,14 +269,14 @@ function SourcePreviewRow({
   onCitationClick?: (target: CitationTarget) => void;
 }) {
   return (
-    <div className="flex min-w-0 items-start gap-2 rounded-lg bg-white p-2 text-xs">
+    <div className="flex min-w-0 items-start gap-2 rounded-lg bg-card p-2 text-xs">
       <div className="min-w-0 flex-1">
         {source.documentLabel ? (
-          <p className="mb-0.5 truncate font-medium text-slate-600">
+          <p className="mb-0.5 truncate font-medium text-muted-foreground">
             {source.documentLabel}
           </p>
         ) : null}
-        <p className="break-words text-slate-700">
+        <p className="break-words text-foreground/80">
           {source.preview ?? "Source preview unavailable."}
         </p>
       </div>

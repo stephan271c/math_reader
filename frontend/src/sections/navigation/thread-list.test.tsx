@@ -20,7 +20,7 @@ const threadB: ThreadListItem = {
   title: "Thread B (3)",
 };
 
-test("thread cards keep the title primary and isolate the overflow menu from selection", async () => {
+test("thread rows keep the title primary and isolate the overflow menu from selection", async () => {
   const events: string[] = [];
   const user = userEvent.setup();
   const view = render(
@@ -50,6 +50,8 @@ test("thread cards keep the title primary and isolate the overflow menu from sel
     name: `Thread actions for ${threadA.title}`,
   });
   assert.equal(titleButton.getAttribute("aria-current"), "page");
+  assert.ok(titleButton.parentElement?.classList.contains("bg-brand/12"));
+  assert.ok(titleButton.parentElement?.classList.contains("dark:bg-brand/8"));
   assert.equal(titleButton.querySelector("svg"), null);
   const title = titleButton.querySelector("p");
   assert.ok(title);
@@ -180,6 +182,12 @@ test("thread actions target the opened row without retaining a stale target", as
     }),
   );
 
+  const inactiveThreadRow = view.getByRole("button", {
+    name: threadB.title,
+  }).parentElement;
+  assert.ok(inactiveThreadRow?.classList.contains("hover:bg-brand/10"));
+  assert.ok(inactiveThreadRow?.classList.contains("dark:hover:bg-accent"));
+
   await user.click(
     view.getByRole("button", {
       name: "Thread actions for Thread A (2)",
@@ -262,7 +270,7 @@ test("pending rename and delete state disable duplicate thread actions", async (
   );
 });
 
-test("thread cards do not expose thread IDs in text or accessible names", () => {
+test("thread rows do not expose thread IDs in text or accessible names", () => {
   const view = render(
     createElement(ThreadList, {
       activeThreadId: threadA.id,

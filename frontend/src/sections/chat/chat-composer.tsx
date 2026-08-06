@@ -91,7 +91,7 @@ export function ChatComposer({
     <ComposerPrimitive.Root
       autoComplete="off"
       onSubmit={handleSubmitCapture}
-      className="w-full min-w-0 max-w-full rounded-3xl border border-slate-200 bg-slate-50 shadow-sm"
+      className="w-full min-w-0 max-w-full rounded-3xl border border-border bg-muted shadow-sm"
     >
       <div className="grid min-w-0 grid-rows-[1fr_auto] gap-2">
         <ComposerPrimitive.Input
@@ -110,7 +110,10 @@ export function ChatComposer({
               checked={hideToolCalls}
               onCheckedChange={onHideToolCallsChange}
             />
-            <Label htmlFor={hideToolCallsId} className="text-sm text-slate-600">
+            <Label
+              htmlFor={hideToolCallsId}
+              className="text-sm text-muted-foreground"
+            >
               Hide Steps
             </Label>
           </div>
@@ -120,7 +123,10 @@ export function ChatComposer({
               checked={showReasoning}
               onCheckedChange={onShowReasoningChange}
             />
-            <Label htmlFor={showReasoningId} className="text-sm text-slate-600">
+            <Label
+              htmlFor={showReasoningId}
+              className="text-sm text-muted-foreground"
+            >
               Show Reasoning
             </Label>
           </div>
@@ -140,7 +146,10 @@ export function ChatComposer({
           ) : (
             <div className="flex items-center gap-2">
               {messageIsTooLong ? (
-                <span aria-live="polite" className="text-xs text-red-600">
+                <span
+                  aria-live="polite"
+                  className="text-xs text-red-600 dark:text-red-400"
+                >
                   Message must be 20,000 characters or fewer.
                 </span>
               ) : null}
@@ -148,7 +157,7 @@ export function ChatComposer({
                 <span
                   aria-label="Preparing reader..."
                   aria-live="polite"
-                  className="flex items-center gap-1.5 text-xs text-slate-500"
+                  className="flex items-center gap-1.5 text-xs text-muted-foreground"
                   role="status"
                 >
                   <LoaderCircle className="h-3.5 w-3.5 animate-spin" />

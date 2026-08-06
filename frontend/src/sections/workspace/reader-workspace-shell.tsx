@@ -73,8 +73,8 @@ export function ReaderWorkspaceShell({
     <>
       <aside
         className={cn(
-          "relative z-20 flex h-full min-w-0 flex-col overflow-hidden border-r border-white/70 bg-white/78 backdrop-blur-xl",
-          leftPanelCollapsed && "items-center bg-white/90 py-3",
+          "relative z-20 flex h-full min-w-0 flex-col overflow-hidden border-r border-panel-border bg-panel backdrop-blur-xl",
+          leftPanelCollapsed && "items-center bg-panel py-3",
         )}
       >
         {leftPanelCollapsed && (
@@ -111,7 +111,7 @@ export function ReaderWorkspaceShell({
         </main>
       </div>
 
-      <aside className="relative z-20 flex h-full min-w-0 flex-col overflow-hidden border-l border-white/70 bg-white/82 backdrop-blur-xl">
+      <aside className="relative z-20 flex h-full min-w-0 flex-col overflow-hidden border-l border-panel-border bg-panel backdrop-blur-xl">
         <ResizeHandle
           label="Resize chat panel"
           active={resizingTarget === "right"}

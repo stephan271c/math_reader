@@ -24,7 +24,7 @@ export function DocumentActionMenu({
   return (
     <SidebarOverflowMenu
       disabled={disabled}
-      triggerClassName="text-slate-500"
+      triggerClassName="text-muted-foreground"
       triggerLabel={`Document actions for ${documentTitle}`}
     >
       {(actionSelection) => (
@@ -40,7 +40,7 @@ export function DocumentActionMenu({
           ) : null}
           {removeAction ? (
             <DropdownMenuItem
-              className="text-red-600 focus:bg-red-50 data-[highlighted]:bg-red-50"
+              className="text-red-600 focus:bg-red-50 data-[highlighted]:bg-red-50 dark:text-red-400 dark:focus:bg-red-950/50 dark:data-[highlighted]:bg-red-950/50"
               textValue="Remove"
               onSelect={actionSelection(removeAction.onClick)}
             >

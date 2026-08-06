@@ -24,25 +24,25 @@ export function PdfWorkspaceHydrationFailureSurface({
   const titleId = useId();
 
   return (
-    <div className="pointer-events-auto absolute inset-0 z-10 flex items-center justify-center bg-[radial-gradient(circle_at_top,rgba(127,29,29,0.08),transparent_45%),linear-gradient(180deg,rgba(248,250,252,0.82),rgba(255,255,255,0.98))] p-8">
-      <div className="w-full max-w-md rounded-3xl border border-red-200 bg-white px-7 py-8 text-center shadow-lg">
+    <div className="bg-pdf-error-surface pointer-events-auto absolute inset-0 z-10 flex items-center justify-center p-8">
+      <div className="w-full max-w-md rounded-3xl border border-red-200 bg-card px-7 py-8 text-center shadow-lg dark:border-red-900">
         <div
           aria-atomic="true"
           aria-describedby={descriptionId}
           aria-labelledby={titleId}
           role="alert"
         >
-          <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-red-50 text-red-700">
+          <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300">
             <CircleAlert aria-hidden="true" className="size-7" />
           </div>
           <h2
-            className="mt-4 text-xl font-semibold text-slate-900"
+            className="mt-4 text-xl font-semibold text-foreground"
             id={titleId}
           >
             {failure.title ?? "Failed to load PDF workspace"}
           </h2>
           <p
-            className="mt-2 text-sm leading-6 text-slate-600"
+            className="mt-2 text-sm leading-6 text-muted-foreground"
             id={descriptionId}
           >
             {hydrationErrorDescription(failure.error)}

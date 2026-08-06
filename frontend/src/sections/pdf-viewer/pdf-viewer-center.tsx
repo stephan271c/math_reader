@@ -35,7 +35,7 @@ export function PdfViewerCenter() {
   };
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_24px_60px_-30px_rgba(15,23,42,0.35)]">
+    <div className="relative flex h-full flex-col overflow-hidden rounded-[28px] border border-border bg-card shadow-[0_24px_60px_-30px_var(--workspace-shadow)]">
       <div className="isolate relative min-h-0 flex-1">
         <div
           aria-hidden={viewerInteractionDisabled ? "true" : undefined}
@@ -68,22 +68,22 @@ export function PdfViewerCenter() {
           <PdfWorkspaceHydrationFailureSurface failure={hydrationFailure} />
         ) : !hasOpenDocuments ? (
           <div
-            className="pointer-events-auto absolute inset-0 z-10 flex items-center justify-center bg-[radial-gradient(circle_at_top,rgba(47,104,104,0.08),transparent_45%),linear-gradient(180deg,rgba(248,250,252,0.7),rgba(255,255,255,0.96))]"
+            className="bg-pdf-empty-surface pointer-events-auto absolute inset-0 z-10 flex items-center justify-center"
             onDrop={handleDrop}
             onDragOver={handleDragOver}
           >
-            <div className="max-w-md rounded-3xl border border-dashed border-slate-300 bg-white/90 px-6 py-7 text-center shadow-sm backdrop-blur">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#2F6868]/10 text-[#2F6868]">
+            <div className="max-w-md rounded-3xl border border-dashed border-border bg-panel px-6 py-7 text-center shadow-sm backdrop-blur">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-brand/10 text-brand">
                 <PanelsTopLeft className="size-7" />
               </div>
-              <h2 className="mt-4 text-xl font-semibold text-slate-900">
+              <h2 className="mt-4 text-xl font-semibold text-foreground">
                 Open a paper to start reading
               </h2>
-              <p className="mt-2 text-sm leading-6 text-slate-600">
+              <p className="mt-2 text-sm leading-6 text-muted-foreground">
                 Drop a PDF here, or use the sidebar to open project documents.
                 Each open tab stays in the chat scope until you close it.
               </p>
-              <div className="mt-4 flex items-center justify-center gap-2 text-xs font-medium uppercase tracking-[0.18em] text-slate-500">
+              <div className="mt-4 flex items-center justify-center gap-2 text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground">
                 <FileText className="size-4" />
                 Multi-document reader
               </div>

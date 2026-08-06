@@ -34,6 +34,19 @@ test("workspace layout controls resize, collapse, and fullscreen", async ({
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
   await expect(page.getByTestId("reader-workspace")).toBeVisible();
 
+  const composerFooter = page
+    .getByPlaceholder("Ask about the open PDFs...")
+    .locator("xpath=ancestor::form/parent::*");
+  const composerFooterBackground = () =>
+    composerFooter.evaluate(
+      (element) => window.getComputedStyle(element).backgroundColor,
+    );
+  await expect.poll(composerFooterBackground).toBe("rgba(0, 0, 0, 0)");
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await expect.poll(composerFooterBackground).toBe("rgba(0, 0, 0, 0)");
+  await page.getByRole("button", { name: "Switch to light mode" }).click();
+
   const headerActionBoxes = await Promise.all([
     requiredBoundingBox(page.getByTitle("Settings")),
     requiredBoundingBox(page.getByRole("button", { name: "New project" })),

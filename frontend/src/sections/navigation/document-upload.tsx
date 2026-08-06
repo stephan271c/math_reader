@@ -46,7 +46,7 @@ export function DocumentUpload({
       />
       <Button
         size="sm"
-        className="w-full bg-[#2F6868] text-white hover:bg-[#2F6868]/90"
+        className="w-full bg-brand text-brand-foreground hover:bg-brand/90"
         disabled={disabled}
         onClick={() => inputRef.current?.click()}
       >

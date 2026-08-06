@@ -280,10 +280,30 @@ function installScrollToFallback() {
   });
 }
 
+function installMatchMediaFallback() {
+  if (typeof window.matchMedia === "function") {
+    return;
+  }
+  defineOwnedProperty(window, "matchMedia", {
+    value: (query: string) => ({
+      addEventListener: () => undefined,
+      addListener: () => undefined,
+      dispatchEvent: () => true,
+      matches: false,
+      media: query,
+      onchange: null,
+      removeEventListener: () => undefined,
+      removeListener: () => undefined,
+    }),
+    writable: true,
+  });
+}
+
 function installDomEnvironment() {
   installGlobal("MessageChannel", undefined);
   installPointerEventFallback();
   installAnimationFrameFallback();
+  installMatchMediaFallback();
   installResizeObserverFake();
 
   installGlobal("window", window);

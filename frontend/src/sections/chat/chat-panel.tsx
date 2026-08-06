@@ -262,7 +262,7 @@ export function ChatPanel() {
         onFork={handleFork}
         projectDocuments={projectDocuments}
         footer={
-          <div className="sticky bottom-0 mx-auto flex w-full min-w-0 max-w-3xl flex-col items-center gap-4 bg-white/96 pb-4 pt-3 backdrop-blur">
+          <div className="sticky bottom-0 mx-auto flex w-full min-w-0 max-w-3xl flex-col items-center gap-4 pb-4 pt-3">
             {pendingSelections.length > 0 ? (
               <div className="max-h-64 w-full space-y-2 overflow-y-auto pr-1">
                 {pendingSelections.map((entry) => (

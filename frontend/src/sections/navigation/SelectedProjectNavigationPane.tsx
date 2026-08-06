@@ -7,10 +7,10 @@ import {
   Folder,
   MessageSquareText,
   PanelLeftClose,
-  Plus,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { ProjectDocumentsContent } from "@/sections/navigation/ProjectDocumentsContent";
 import { ProjectThreadHistory } from "@/sections/navigation/ProjectThreadHistory";
@@ -49,10 +49,10 @@ function DetailTabButton({
       type="button"
       aria-pressed={active}
       className={cn(
-        "inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-lg border px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F6868]/35",
+        "inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-lg border px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/35",
         active
-          ? "border-[#2F6868] bg-[#2F6868]/10 text-[#1F5151]"
-          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50",
+          ? "border-brand bg-brand/10 text-brand"
+          : "border-border bg-card text-foreground/80 hover:bg-muted",
       )}
       onClick={onClick}
     >
@@ -72,7 +72,6 @@ export function SelectedProjectNavigationPane({
     openProjectDocuments,
     selectProjectThread,
     showProjectThreadHistory,
-    startNewThreadInProject,
   } = useWorkspaceNavigation();
   const projectActions = useProjectActions();
   const selectedProjectId = requestedProjectId;
@@ -106,13 +105,6 @@ export function SelectedProjectNavigationPane({
     }
   };
 
-  const startNewThread = () => {
-    if (!selectedProject) {
-      return;
-    }
-    startNewThreadInProject(selectedProject.id);
-  };
-
   const selectThread = (nextThreadId: string) => {
     if (!selectedProject) {
       return undefined;
@@ -123,7 +115,7 @@ export function SelectedProjectNavigationPane({
 
   return (
     <>
-      <div className="border-b border-slate-200 px-3 py-4">
+      <div className="border-b border-border px-3 py-4">
         <div className="flex min-h-10 items-center gap-2">
           <Button
             type="button"
@@ -134,11 +126,11 @@ export function SelectedProjectNavigationPane({
           >
             <ArrowLeft className="size-4" />
           </Button>
-          <Folder className="size-4 shrink-0 text-[#2F6868]" />
+          <Folder className="size-4 shrink-0 text-brand" />
           {renamingSelectedProject && selectedProject ? (
             <RenameProjectInlineForm
               ariaLabel={`Rename project ${selectedProject.name}`}
-              inputClassName="h-9 rounded-lg bg-white pr-9 text-sm"
+              inputClassName="h-9 rounded-lg bg-card pr-9 text-sm"
               name={renameAction.renameName}
               pending={renameAction.renamePending}
               onCancel={renameAction.cancelRename}
@@ -146,24 +138,13 @@ export function SelectedProjectNavigationPane({
               onSubmit={() => renameAction.submitRename(selectedProject)}
             />
           ) : (
-            <h2 className="min-w-0 flex-1 truncate text-base font-semibold text-slate-900">
+            <h2 className="min-w-0 flex-1 truncate text-base font-semibold text-foreground">
               {projectTitle}
             </h2>
           )}
           <div className="flex shrink-0 items-center gap-1">
             <SettingsDialog apiUrl={apiUrl} />
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-8 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-              title={`New thread in ${projectTitle}`}
-              aria-label={`New thread in ${projectTitle}`}
-              disabled={!selectedProject}
-              onClick={startNewThread}
-            >
-              <Plus className="size-4" />
-            </Button>
+            <ThemeToggle />
             {selectedProject && (
               <ProjectActionMenu
                 disabled={renameAction.renamePending}
@@ -177,7 +158,7 @@ export function SelectedProjectNavigationPane({
               type="button"
               variant="ghost"
               size="icon"
-              className="size-8 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              className="size-8 text-muted-foreground hover:bg-accent hover:text-foreground"
               title="Collapse navigation panel"
               aria-label="Collapse navigation panel"
               onClick={onCollapse}
@@ -188,7 +169,7 @@ export function SelectedProjectNavigationPane({
         </div>
       </div>
 
-      <div className="border-b border-slate-200 px-3 py-3">
+      <div className="border-b border-border px-3 py-3">
         <div className="flex gap-2">
           <DetailTabButton
             active={selectedTab === "chats"}
@@ -208,7 +189,7 @@ export function SelectedProjectNavigationPane({
       </div>
 
       {!selectedProject && !loading ? (
-        <div className="min-h-0 flex-1 px-4 py-4 text-sm text-slate-600">
+        <div className="min-h-0 flex-1 px-4 py-4 text-sm text-muted-foreground">
           Project no longer exists.
         </div>
       ) : showingDocuments && selectedProject ? (

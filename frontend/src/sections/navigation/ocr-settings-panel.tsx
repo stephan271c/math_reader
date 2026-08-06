@@ -148,7 +148,7 @@ export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
           {restartRequired && activeProvider ? (
             <p
               role="status"
-              className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+              className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
             >
               Please restart the app for this change to take effect.
             </p>

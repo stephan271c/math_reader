@@ -7,6 +7,7 @@ import test from "node:test";
 import { act, createElement } from "react";
 
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
+import { ThemeProvider } from "@/providers/theme-provider";
 import {
   documentFixture,
   initialData,
@@ -14,6 +15,15 @@ import {
   SidebarHarness,
   threadFixture,
 } from "./navigation-sidebar-test-support";
+
+function assertButtonOrder(buttons: HTMLElement[]) {
+  for (let index = 1; index < buttons.length; index += 1) {
+    assert.ok(
+      buttons[index - 1]!.compareDocumentPosition(buttons[index]!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  }
+}
 
 test("default sidebar shows project folders instead of the old threads/projects switch", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
@@ -39,6 +49,12 @@ test("default sidebar shows project folders instead of the old threads/projects 
   await view.findByRole("heading", { name: "Projects" });
   assert.ok(view.getByRole("button", { name: "Project 1" }));
   assert.equal(view.getAllByRole("button", { name: "Settings" }).length, 1);
+  assertButtonOrder([
+    view.getByRole("button", { name: "Settings" }),
+    await view.findByRole("button", { name: "Switch to dark mode" }),
+    view.getByRole("button", { name: "New project" }),
+    view.getByRole("button", { name: "Collapse navigation panel" }),
+  ]);
   assert.equal(view.queryAllByRole("heading", { name: "Threads" }).length, 0);
   assert.equal(view.queryAllByRole("button", { name: "Projects" }).length, 0);
 });
@@ -186,7 +202,7 @@ test("cross-project thread click writes project and thread together and opens Ch
   assert.equal(latestSearchParams.get("threadId"), "project-2-thread-1");
 });
 
-test("project plus retires same-project pending new-thread submission and clears documents", async (t) => {
+test("project row plus opens a new-thread detail without a duplicate header shortcut", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const data = initialData({
     projectDocuments: [
@@ -209,19 +225,37 @@ test("project plus retires same-project pending new-thread submission and clears
 
   const user = userEvent.setup();
   const view = render(
-    createElement(SidebarHarness, {
-      initialData: data,
-      initialSearchParams: latestSearchParams.toString(),
-      onUrlUpdate: (event) => {
-        latestSearchParams = new URLSearchParams(event.searchParams);
-        urlUpdates.push(latestSearchParams);
-      },
-    }),
+    createElement(
+      ThemeProvider,
+      null,
+      createElement(SidebarHarness, {
+        initialData: data,
+        initialSearchParams: latestSearchParams.toString(),
+        onUrlUpdate: (event) => {
+          latestSearchParams = new URLSearchParams(event.searchParams);
+          urlUpdates.push(latestSearchParams);
+        },
+      }),
+    ),
   );
+
+  await user.click(
+    await view.findByRole("button", { name: "Switch to dark mode" }),
+  );
+  await view.findByRole("button", { name: "Switch to light mode" });
+  assert.equal(document.documentElement.classList.contains("dark"), true);
 
   await user.click(await view.findByLabelText("New thread in Project 1"));
 
   await view.findByLabelText("Back to projects");
+  assert.equal(view.queryAllByLabelText("New thread in Project 1").length, 0);
+  assertButtonOrder([
+    view.getByRole("button", { name: "Settings" }),
+    await view.findByRole("button", { name: "Switch to light mode" }),
+    view.getByRole("button", { name: "Project actions for Project 1" }),
+    view.getByRole("button", { name: "Collapse navigation panel" }),
+  ]);
+  assert.equal(document.documentElement.classList.contains("dark"), true);
   assert.equal(latestSearchParams.get("projectId"), "project-1");
   assert.equal(latestSearchParams.get("threadId"), null);
   assert.equal(latestSearchParams.get("documentIds"), null);

@@ -62,7 +62,7 @@ export function ChatAnchorOverlay() {
           <TooltipTrigger asChild>
             <button
               type="button"
-              className="pointer-events-auto absolute flex size-6 items-center justify-center rounded-full border border-[#2F6868]/30 bg-white text-[#2F6868] shadow-sm hover:bg-[#2F6868] hover:text-white"
+              className="pointer-events-auto absolute flex size-6 items-center justify-center rounded-full border border-brand/30 bg-card text-brand shadow-sm hover:bg-brand hover:text-brand-foreground"
               style={{ left: anchor.left, top: anchor.top }}
               onClick={() => {
                 selectThreadById(anchor.threadId);

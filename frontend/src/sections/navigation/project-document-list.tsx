@@ -72,7 +72,7 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
       {props.projectDocuments.length === 0 &&
         props.pendingArxivImports.length === 0 &&
         props.viewerState.openDocumentIds.length === 0 && (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-5 text-sm text-slate-600">
+          <div className="rounded-2xl border border-dashed border-border bg-card px-4 py-5 text-sm text-muted-foreground">
             No documents are linked to this project yet.
           </div>
         )}

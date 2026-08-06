@@ -128,7 +128,7 @@ export function AssistantMessageContent({
         ) : part.type === "reasoning" && showReasoning ? (
           <div
             key={`${message.id}-reasoning-${index}`}
-            className="min-w-0 max-w-full rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-600"
+            className="min-w-0 max-w-full rounded-2xl border border-dashed border-border bg-muted px-3 py-2 text-xs text-muted-foreground"
           >
             <MarkdownText>{part.text}</MarkdownText>
           </div>
@@ -143,7 +143,7 @@ export function AssistantMessageContent({
         ) : null;
       })}
       {sourceRow && (
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 py-1 text-xs text-slate-500">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 py-1 text-xs text-muted-foreground">
           <span className="min-w-0 break-words font-medium">
             {sourceRow.label}
           </span>
@@ -257,13 +257,13 @@ export function AssistantMessageErrorFallback({
 function AssistantMessageError({ onRetry }: { onRetry?: () => void }) {
   return (
     <MessagePrimitive.Error>
-      <ErrorPrimitive.Root className="flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+      <ErrorPrimitive.Root className="flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
         <ErrorPrimitive.Message />
         {onRetry ? (
           <button
             type="button"
             onClick={onRetry}
-            className="rounded-md border border-red-300 bg-white px-2 py-1 font-medium hover:bg-red-100"
+            className="rounded-md border border-red-300 bg-card px-2 py-1 font-medium hover:bg-red-100 dark:border-red-800 dark:hover:bg-red-950/60"
           >
             Retry
           </button>

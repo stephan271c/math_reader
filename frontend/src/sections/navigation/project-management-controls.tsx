@@ -60,12 +60,12 @@ export function CreateProjectInlineForm({
         disabled={pending}
         onChange={(event) => onNameChange(event.target.value)}
         onKeyDown={onKeyDown}
-        className="h-11 rounded-xl bg-white"
+        className="h-11 rounded-xl bg-card"
       />
       <Button
         type="submit"
         size="icon"
-        className="h-11 w-11 shrink-0 bg-[#2F6868] text-white hover:bg-[#2F6868]/90"
+        className="h-11 w-11 shrink-0 bg-brand text-brand-foreground hover:bg-brand/90"
         disabled={!name.trim() || pending}
         title="Create project"
       >
@@ -165,7 +165,7 @@ export function RenameProjectInlineForm({
         onKeyDown={handleKeyDown}
       />
       {pending && (
-        <Loader2 className="pointer-events-none absolute right-2 top-1/2 size-4 -translate-y-1/2 animate-spin text-slate-500" />
+        <Loader2 className="pointer-events-none absolute right-2 top-1/2 size-4 -translate-y-1/2 animate-spin text-muted-foreground" />
       )}
     </form>
   );

@@ -12,7 +12,7 @@ export function NavigationSidebar({ onCollapse }: { onCollapse: () => void }) {
   const presentation = useWorkspaceNavigationPresentation();
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col bg-white/90">
+    <div className="flex h-full min-h-0 w-full flex-col bg-panel">
       {presentation.view === "projects" ? (
         <ProjectFolderSidebar onCollapse={onCollapse} />
       ) : (
