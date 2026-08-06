@@ -593,6 +593,7 @@ async def test_standard_exhausted_output_retry_persists_two_safe_failures(
     stage_events = await _statement_observability_events(session_factory, document_id)
     output_attempts = _output_attempt_events(stage_events)
     assert len(output_attempts) == 2
+    assert _chunk_events(stage_events) == []
     attempts_by_number = {
         event.payload_json["output_attempt"]: event for event in output_attempts
     }

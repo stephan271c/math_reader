@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 import json
 
@@ -11,6 +12,7 @@ import doc_processing.extraction.observability as statement_observability
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
+    ExtractionPart,
     StatementPipelineConfig,
 )
 from doc_processing.extraction.extraction_runner import (
@@ -143,6 +145,43 @@ class _RecordingObserver:
 
     async def record(self, record: StatementPipelineTelemetryRecord):
         self.events.append(asdict(record))
+
+
+async def _run_one_chunk_output_attempt_scenario(
+    monkeypatch: pytest.MonkeyPatch,
+    send_behavior: Callable[..., Awaitable[dict[str, object]]],
+    *,
+    include_diagnostic_details: bool,
+) -> tuple[list[ExtractionPart], _RecordingObserver]:
+    observer = _RecordingObserver()
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        send_behavior,
+    )
+
+    parts = await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
+        ExtractionConfig(
+            api_key="key",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        system_prompt="Extract statements.",
+        cached_payloads={},
+        observer=observer,
+        include_diagnostic_details=include_diagnostic_details,
+    )
+    return parts, observer
 
 
 class _FailingObserver:
@@ -523,7 +562,6 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
 async def test_optional_field_repair_is_observable_without_output_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    observer = _RecordingObserver()
     provider_calls = 0
     statement = _statement_payload(statement="Theorem 1. Optional repair.")
     statement.update(
@@ -534,36 +572,16 @@ async def test_optional_field_repair_is_observable_without_output_retry(
         }
     )
 
-    class _FakeClient:
-        async def close(self) -> None:
-            return None
-
     async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
         nonlocal provider_calls
         del args, kwargs
         provider_calls += 1
         return _provider_completion([statement])
 
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
-        lambda **kwargs: _FakeClient(),
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.send_llm_request",
+    [part], observer = await _run_one_chunk_output_attempt_scenario(
+        monkeypatch,
         fake_send,
-    )
-
-    [part] = await _run_llm_extraction(
-        [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
-        ExtractionConfig(
-            api_key="key",
-            concurrency=1,
-            delay_seconds=0,
-            delay_after_request=0,
-        ),
-        system_prompt="Extract statements.",
-        cached_payloads={},
-        observer=observer,
+        include_diagnostic_details=True,
     )
 
     assert provider_calls == 1
@@ -580,12 +598,7 @@ async def test_optional_field_repair_is_observable_without_output_retry(
 async def test_output_retry_attempts_preserve_order_and_distinct_call_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    observer = _RecordingObserver()
     request_call_ids: list[str] = []
-
-    class _FakeClient:
-        async def close(self) -> None:
-            return None
 
     async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
         del args
@@ -596,26 +609,9 @@ async def test_output_retry_attempts_preserve_order_and_distinct_call_ids(
             return completion
         return _provider_completion([])
 
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
-        lambda **kwargs: _FakeClient(),
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.send_llm_request",
+    _, observer = await _run_one_chunk_output_attempt_scenario(
+        monkeypatch,
         fake_send,
-    )
-
-    await _run_llm_extraction(
-        [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
-        ExtractionConfig(
-            api_key="key",
-            concurrency=1,
-            delay_seconds=0,
-            delay_after_request=0,
-        ),
-        system_prompt="Extract statements.",
-        cached_payloads={},
-        observer=observer,
         include_diagnostic_details=False,
     )
 
@@ -679,12 +675,7 @@ async def test_failed_output_attempt_records_available_repaired_candidate_count(
     finish_reason: str,
     expected_classification: str,
 ) -> None:
-    observer = _RecordingObserver()
     provider_calls = 0
-
-    class _FakeClient:
-        async def close(self) -> None:
-            return None
 
     async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
         nonlocal provider_calls
@@ -695,26 +686,9 @@ async def test_failed_output_attempt_records_available_repaired_candidate_count(
             completion["choices"][0]["finish_reason"] = finish_reason
         return completion
 
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
-        lambda **kwargs: _FakeClient(),
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.send_llm_request",
+    _, observer = await _run_one_chunk_output_attempt_scenario(
+        monkeypatch,
         fake_send,
-    )
-
-    await _run_llm_extraction(
-        [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
-        ExtractionConfig(
-            api_key="key",
-            concurrency=1,
-            delay_seconds=0,
-            delay_after_request=0,
-        ),
-        system_prompt="Extract statements.",
-        cached_payloads={},
-        observer=observer,
         include_diagnostic_details=False,
     )
 

@@ -636,9 +636,12 @@ Generated data directories, caches, dependency folders, and large experiment out
   matching completed part and calls the LLM only for missing parts.
 - Resume preserves every compatible completed part. Redelivery and concurrent
   repair publication never clear successfully cached paid work.
-- Per-chunk durable diagnostics are limited to one best-effort
-  `chunk_completed` event after the cache commit. Provider usage/cost records
-  retain their exact call correlation independently.
+- STANDARD and VERBOSE diagnostics make one safe, best-effort `output_attempt`
+  event eligible per paid attempt. VERBOSE may add the canonical chunk detail
+  fields without persisting source, prompt, or response content. A separate
+  `chunk_completed` event is eligible only after compatible output is committed
+  to the resume cache and follows its existing detail policy. Provider usage/cost
+  records retain their exact call correlation independently of diagnostic detail.
 - User-visible extraction progress is written directly on the document at the
   initial state and after each committed part. The frontend displays exact
   `X/Y parts` progress, including the completed count retained after interruption.
