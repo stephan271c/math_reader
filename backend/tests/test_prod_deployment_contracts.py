@@ -195,7 +195,7 @@ def test_frontend_runtime_image_uses_standalone_artifact_and_embeds_api_url() ->
                 "-R",
                 "-F",
                 sentinel_url,
-                "/app/.next",
+                "/app/.next/static",
             ],
             capture_output=True,
             check=True,
@@ -207,7 +207,7 @@ def test_frontend_runtime_image_uses_standalone_artifact_and_embeds_api_url() ->
             check=True,
             text=True,
         )
-        asset_smoke = r"""
+        runtime_smoke = r"""
 const fs = require("fs");
 const path = require("path");
 function firstFile(directory) {
@@ -227,14 +227,19 @@ const staticFile = firstFile(staticRoot);
 if (!staticFile) process.exit(2);
 const staticUrl = "/_next/static/" + path.relative(staticRoot, staticFile).split(path.sep).join("/");
 Promise.all([
+  fetch("http://127.0.0.1:3000/"),
   fetch("http://127.0.0.1:3000/new_favicon.png"),
   fetch("http://127.0.0.1:3000" + staticUrl),
-]).then((responses) => process.exit(responses.every((response) => response.ok) ? 0 : 3))
+]).then(async ([root, ...assets]) => {
+  const html = await root.text();
+  const served = root.ok && assets.every((response) => response.ok);
+  process.exit(served && html.includes("Math Reader") ? 0 : 3);
+})
   .catch(() => process.exit(4));
 """
         for _attempt in range(30):
             readiness = subprocess.run(
-                ["docker", "exec", container, "node", "-e", asset_smoke],
+                ["docker", "exec", container, "node", "-e", runtime_smoke],
                 capture_output=True,
                 check=False,
                 text=True,
@@ -249,7 +254,10 @@ Promise.all([
                 check=False,
                 text=True,
             )
-            pytest.fail(f"standalone frontend did not serve assets:\n{logs.stderr}")
+            pytest.fail(
+                "standalone frontend did not serve the application and assets:\n"
+                f"{logs.stderr}"
+            )
 
         subprocess.run(
             [

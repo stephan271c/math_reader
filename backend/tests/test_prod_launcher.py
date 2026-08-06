@@ -54,7 +54,22 @@ def launcher(tmp_path: Path):
         """#!/usr/bin/env bash
 set -euo pipefail
 printf 'docker profiles=%s %s\n' "${COMPOSE_PROFILES-}" "$*" >>"$FAKE_EVENTS_LOG"
-if [[ "$1" == "volume" || "$1" == "build" ]]; then
+if [[ "$1" == "volume" ]]; then
+  exit 0
+fi
+if [[ "$1" == "build" ]]; then
+  actual=("$@")
+  expected=(
+    build
+    --file "$FAKE_CHECKOUT_ROOT/backend/Dockerfile"
+    --tag math-reader-backend:local
+    "$FAKE_CHECKOUT_ROOT/backend"
+  )
+  [[ "$#" -eq "${#expected[@]}" ]] || exit 41
+  for index in "${!expected[@]}"; do
+    [[ "${actual[$index]}" == "${expected[$index]}" ]] || exit 41
+  done
+  : >"$FAKE_CURRENT_PARSER_IMAGE"
   exit 0
 fi
 if [[ "$1" == "image" && "$2" == "inspect" ]]; then
@@ -74,6 +89,7 @@ if [[ "$1" == "run" ]]; then
       exit 3
     fi
     if [[ "$argument" == "app.settings.ocr_launcher" ]]; then
+      [[ -f "$FAKE_CURRENT_PARSER_IMAGE" ]] || exit 42
       printf 'parser\n' >>"$FAKE_EVENTS_LOG"
       PYTHONPATH="$REAL_BACKEND_ROOT" exec "$REAL_PYTHON" -m app.settings.ocr_launcher
     fi
@@ -155,6 +171,7 @@ fi
         **os.environ,
         "FAKE_CONFIG_FILE": str(config),
         "FAKE_CHECKOUT_ROOT": str(root),
+        "FAKE_CURRENT_PARSER_IMAGE": str(root / "current-parser-image"),
         "FAKE_DESCENDANT_PID_FILE": str(descendant_pid),
         "FAKE_EVENTS_LOG": str(events),
         "FAKE_WORKER_RECORDS": str(worker_records),
@@ -322,10 +339,14 @@ def test_saved_config_rebuilds_current_parser_image_before_parsing(launcher) -> 
 
     assert result.returncode == 0, result.stderr
     events = _events(events_path)
+    expected_build = (
+        "docker profiles= build "
+        f"--file {root / 'backend' / 'Dockerfile'} "
+        "--tag math-reader-backend:local "
+        f"{root / 'backend'}"
+    )
     build_index = next(
-        index
-        for index, event in enumerate(events)
-        if event.startswith("docker profiles= build ")
+        index for index, event in enumerate(events) if event == expected_build
     )
     parser_index = events.index("parser")
     assert build_index < parser_index
@@ -412,7 +433,7 @@ def test_glm_to_mineru_up_stops_profiled_services_before_host_worker(launcher) -
 def test_down_settles_host_owner_regardless_of_saved_preference(
     launcher, saved_provider: str
 ) -> None:
-    root, config, _events_path, _records, _descendant, environment = launcher
+    root, config, events_path, _records, _descendant, environment = launcher
     _write_preference(config, {"provider": "mineru", "mineru_executable": None})
     started = _run(root, environment, "up")
     assert started.returncode == 0, started.stderr
@@ -427,6 +448,10 @@ def test_down_settles_host_owner_regardless_of_saved_preference(
     assert stopped.returncode == 0, stopped.stderr
     assert not _group_is_alive(worker_pid)
     assert not (root / ".runtime" / "prod-worker.owner").exists()
+    assert (
+        "docker profiles=glmocr compose "
+        f"--env-file {root / '.env'} -f {root / 'compose.prod.yaml'} down"
+    ) in _events(events_path)
 
 
 def test_term_exited_leader_retains_group_capability_through_kill(launcher) -> None:

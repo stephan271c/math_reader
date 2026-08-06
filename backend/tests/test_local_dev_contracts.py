@@ -863,11 +863,25 @@ def test_launcher_main_returns_failed_command_status(
     assert local_dev_module.main() == 23
 
 
-def test_launcher_main_disables_reload_from_cli_flag(
+@pytest.mark.parametrize(
+    ("process_frontend_port", "expected_frontend_port"),
+    [(None, "3123"), ("3210", "3210")],
+)
+def test_launcher_main_resolves_dotenv_precedence_and_disables_reload(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    process_frontend_port: str | None,
+    expected_frontend_port: str,
 ) -> None:
     plan = launcher_scenario().plan
     received_reload_enabled: list[bool] = []
+    received_frontend_ports: list[str] = []
+    (tmp_path / ".env").write_text("FRONTEND_PORT=3123\n", encoding="utf-8")
+    monkeypatch.setattr(local_dev_module, "REPOSITORY_ROOT", tmp_path)
+    if process_frontend_port is None:
+        monkeypatch.delenv("FRONTEND_PORT", raising=False)
+    else:
+        monkeypatch.setenv("FRONTEND_PORT", process_frontend_port)
 
     class Repository:
         def __init__(self, _path: Path) -> None:
@@ -888,9 +902,10 @@ def test_launcher_main_disables_reload_from_cli_flag(
         environ,
         reload_enabled: bool,
     ):
-        assert root == REPO_ROOT
+        assert root == tmp_path
         assert platform_name == sys.platform
         assert isinstance(environ, dict)
+        received_frontend_ports.append(environ["FRONTEND_PORT"])
         received_reload_enabled.append(reload_enabled)
         return plan
 
@@ -905,6 +920,7 @@ def test_launcher_main_disables_reload_from_cli_flag(
     monkeypatch.setattr(local_dev_module, "_restore_signal_handlers", lambda _old: None)
 
     assert local_dev_module.main(("--no-reload",)) == 0
+    assert received_frontend_ports == [expected_frontend_port]
     assert received_reload_enabled == [False]
 
 
