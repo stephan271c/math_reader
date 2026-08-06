@@ -45,6 +45,10 @@ def _render_compose(**environment: str) -> dict[str, object]:
                 if name in os.environ
             },
             "MATH_READER_OCR_BOOT_PREFERENCE": '{"provider":"glmocr"}',
+            "MATH_READER_CONFIG_DIR": "/tmp/math-reader-config-contract",
+            "MATH_READER_CONFIG_BASENAME": "config.json",
+            "MATH_READER_HOST_UID": str(os.getuid()),
+            "MATH_READER_HOST_GID": str(os.getgid()),
             **environment,
         },
         capture_output=True,
@@ -92,6 +96,68 @@ def test_compose_uses_loopback_ports_scoped_contexts_and_matching_cors_port(
         }
     assert default_services["frontend"]["build"]["context"] == frontend_context
     assert default_services["frontend"]["build"]["dockerfile"] == "Dockerfile"
+
+
+@pytest.mark.toolchain
+def test_production_backend_has_no_deployment_llm_credentials() -> None:
+    services = _render_compose()["services"]
+
+    for service_name in ("backend", "worker"):
+        environment = services[service_name]["environment"]
+        assert "LLM_API_KEY" not in environment
+        assert "LLM_MODEL" not in environment
+        assert "LLM_PROVIDER" not in environment
+        assert "LLM_BASE_URL" not in environment
+
+
+@pytest.mark.toolchain
+def test_production_backend_uses_the_host_ocr_config_file() -> None:
+    rendered = _render_compose(
+        MATH_READER_CONFIG_DIR="/tmp/math-reader-shared-config",
+        MATH_READER_CONFIG_BASENAME="preference.json",
+        MATH_READER_HOST_UID="1234",
+        MATH_READER_HOST_GID="5678",
+    )
+    backend = rendered["services"]["backend"]
+
+    assert backend["user"] == "1234:5678"
+    assert backend["environment"]["MATH_READER_CONFIG_PATH"] == (
+        "/var/lib/math-reader/preference.json"
+    )
+    assert backend["environment"]["HOME"] == "/tmp/math-reader"
+    assert backend["environment"]["NUMBA_CACHE_DIR"] == ("/tmp/math-reader/numba-cache")
+    assert backend["volumes"] == [
+        {
+            "type": "bind",
+            "source": "/tmp/math-reader-shared-config",
+            "target": "/var/lib/math-reader",
+        }
+    ]
+    assert "volumes" not in rendered["services"]["migrate"]
+    assert "config_data" not in rendered["volumes"]
+
+
+@pytest.mark.toolchain
+def test_ocr_healthcheck_uses_an_executable_available_in_the_runtime_image() -> None:
+    ocr_healthcheck = _render_compose()["services"]["ocr"]["healthcheck"]
+
+    assert ocr_healthcheck["test"] == [
+        "CMD",
+        "curl",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "http://localhost:8080/health",
+    ]
+
+
+@pytest.mark.toolchain
+def test_ocr_warmup_does_not_block_the_application_or_worker_startup() -> None:
+    services = _render_compose()["services"]
+
+    assert "ocr" not in services["backend"]["depends_on"]
+    assert "ocr" not in services["frontend"]["depends_on"]
+    assert services["worker"]["depends_on"]["ocr"]["condition"] == ("service_started")
 
 
 def _export_context(context: Path, destination: Path) -> None:

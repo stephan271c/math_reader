@@ -37,15 +37,11 @@ their outputs or accept explicit input/output paths through their CLI options.
 
 ## Runtime Chat LLM Configuration
 
-The LangGraph PDF chat backend reads server-side LLM defaults from the root `.env`.
-Reasoning controls are provider-aware: OpenRouter routes `LLM_REASONING_EFFORT=low|medium|high`
-as `reasoning={"effort": ...}`, while native LiteLLM routes use `reasoning_effort`.
-`LLM_THINKING_ENABLED=true` explicitly opts into provider-specific `thinking`.
-Advanced LiteLLM kwargs can be merged last with `LLM_MODEL_KWARGS_JSON`, for example:
-
-```bash
-LLM_MODEL_KWARGS_JSON='{"reasoning":{"effort":"high","summary":"auto"}}'
-```
+Users enter chat and extraction credentials under **Settings → Language
+models**. Those values live in browser-local settings and are sent with the
+relevant request; production startup does not require LLM variables or a root
+`.env` file. Reasoning controls are provider-aware: OpenRouter uses its
+reasoning object while native LiteLLM routes use `reasoning_effort`.
 
 ## Document Ingestion Overrides
 

@@ -15,13 +15,13 @@
 # Usage
 #   scripts/prod.sh up       # Build and start the selected stack
 #   scripts/prod.sh down     # Stop containers and keep volumes
-#   scripts/prod.sh logs -f  # Tail container logs
+#   scripts/prod.sh logs     # Tail logs and show the host-worker log path
 #   scripts/prod.sh ps       # Show status
 #
 # Prerequisites
 #   - Docker; glmocr also requires NVIDIA Container Toolkit
 #   - mineru on the host PATH for mineru mode (see ocr_how_to.md)
-#   - LLM keys in .env (see docker/.env.example)
+#   - LLM credentials configured in Settings
 # =============================================================================
 
 name: math-reader-prod
@@ -91,15 +91,12 @@ services:
       SYNC_DATABASE_URL: postgresql+psycopg://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/${DB_NAME:-math_reader}
       # Alembic does not use OCR, but the settings loader requires this value.
       MATH_READER_OCR_BOOT_PREFERENCE: ${MATH_READER_OCR_BOOT_PREFERENCE}
-      MATH_READER_CONFIG_PATH: /var/lib/math-reader/config.json
-    volumes:
-      - config_data:/var/lib/math-reader
     depends_on:
       postgres:
         condition: service_healthy
 
   # ---------------------------------------------------------------------------
-  # FastAPI app. Share config.json with prod.sh and the Settings UI.
+  # FastAPI app. Share the host config with prod.sh and the Settings UI.
   # ---------------------------------------------------------------------------
   backend:
     image: math-reader-backend:local
@@ -107,7 +104,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     restart: unless-stopped
-    # The destructive single-user API is intentionally host-loopback only.
+    # Keep the single-user API on the host loopback interface.
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     environment: &app-env
@@ -118,19 +115,22 @@ services:
       # Injected by prod.sh from config.json.
       MATH_READER_OCR_BOOT_PREFERENCE: ${MATH_READER_OCR_BOOT_PREFERENCE}
       # In-container Settings path.
-      MATH_READER_CONFIG_PATH: /var/lib/math-reader/config.json
+      MATH_READER_CONFIG_PATH: /var/lib/math-reader/${MATH_READER_CONFIG_BASENAME:?Run this Compose file through scripts/prod.sh}
+      # Use writable temporary caches for the host-mapped runtime user.
+      HOME: /tmp/math-reader
+      NUMBA_CACHE_DIR: /tmp/math-reader/numba-cache
       OCR_ENABLED: "true"
       OCR_MANAGE_CONTAINER: "false"
       # Used by glmocr; unused by mineru.
       OCR_API_HOST: ocr
       OCR_API_PORT: "8080"
-      LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_MODEL: ${LLM_MODEL:-}
-      LLM_PROVIDER: ${LLM_PROVIDER:-}
-      LLM_BASE_URL: ${LLM_BASE_URL:-}
       FRONTEND_PORT: ${FRONTEND_PORT:-3000}
+    # Match the host owner so Settings can update the private config directory.
+    user: "${MATH_READER_HOST_UID:?Run this Compose file through scripts/prod.sh}:${MATH_READER_HOST_GID:?Run this Compose file through scripts/prod.sh}"
     volumes:
-      - config_data:/var/lib/math-reader
+      - type: bind
+        source: ${MATH_READER_CONFIG_DIR:?Run this Compose file through scripts/prod.sh}
+        target: /var/lib/math-reader
     depends_on:
       postgres:
         condition: service_healthy
@@ -147,7 +147,8 @@ services:
       start_period: 60s
 
   # ---------------------------------------------------------------------------
-  # Celery worker for glmocr only. It starts after the OCR service is healthy.
+  # Celery worker for glmocr only. It starts with the OCR container; task
+  # processing waits for model readiness without delaying the rest of the stack.
   # ---------------------------------------------------------------------------
   worker:
     profiles: ["glmocr"]
@@ -171,7 +172,7 @@ services:
       migrate:
         condition: service_completed_successfully
       ocr:
-        condition: service_healthy
+        condition: service_started
     command:
       - celery
       - -A
@@ -204,7 +205,7 @@ services:
               capabilities: [gpu]
     healthcheck:
       # Shared health endpoint for development and production.
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=3)\" || exit 1"]
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 30
@@ -233,8 +234,6 @@ volumes:
     name: math-reader-prod-postgres
   redis_data:
     name: math-reader-prod-redis
-  config_data:
-    name: math-reader-prod-config
   glmocr_hf_cache:
     name: math-reader-prod-glmocr-hf-cache
   glmocr_vllm_cache:
