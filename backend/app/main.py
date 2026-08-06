@@ -162,6 +162,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.middleware("http")(request_id_middleware)
     register_exception_handlers(app)
     app.include_router(api_router, prefix=settings.api_v1_prefix)
+
+    # Liveness probe for Compose healthchecks and the dev/prod launchers.
+    # Mounted at the root (not under /api/v1) because it is infrastructure, not
+    # API surface. Intentionally shallow: it confirms the ASGI process is
+    # accepting requests, not that dependencies (db/redis) are reachable —
+    # those are gated by Compose depends_on healthchecks on the callers.
+    @app.get("/health", tags=["health"])
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
     return app
 
 

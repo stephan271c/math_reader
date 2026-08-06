@@ -1,0 +1,35 @@
+# Keep the backend build context small and hermetic.
+.venv
+__pycache__
+**/__pycache__
+*.pyc
+
+# Tests never ship in the image.
+tests
+**/tests
+
+# Local dev artifacts.
+.runtime
+.env
+.env.*
+!.env.example
+
+# Coverage / caches.
+.pytest_cache
+.ruff_cache
+.mypy_cache
+htmlcov
+.coverage
+.coverage.*
+
+# Alembic version-generated artifacts (keep alembic/ itself — migrate needs it).
+alembic/versions/__pycache__
+
+# The OCR runtime has its own Dockerfile and is not part of the backend image.
+ocr_runtime
+
+# Git / editor noise.
+.git
+.gitignore
+.vscode
+.idea

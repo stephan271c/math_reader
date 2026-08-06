@@ -550,7 +550,7 @@ def build_launch_plan(
         cleanup_compose=cleanup_compose,
         glm_health_url="http://127.0.0.1:8080/health",
         glm_models_url="http://127.0.0.1:8080/v1/models",
-        backend_ready_url=f"http://127.0.0.1:{backend_port}/docs",
+        backend_ready_url=f"http://127.0.0.1:{backend_port}/health",
         frontend_ready_url=f"http://{frontend_host}:{frontend_port}",
     )
 
