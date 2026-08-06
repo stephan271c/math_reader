@@ -1,4 +1,16 @@
 node_modules
 .next
-.git
 .env
+.env.*
+.playwright-cli
+coverage
+playwright-report
+test-results
+tsconfig.tsbuildinfo
+*.log
+.cache
+.turbo
+.git
+.gitignore
+.vscode
+.idea

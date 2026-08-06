@@ -1,0 +1,25 @@
+"""Canonical OCR configuration adapter for the Docker-backed shell launcher."""
+
+from __future__ import annotations
+
+import sys
+
+from pydantic import ValidationError
+
+from app.settings.ocr import OcrConfigFile, serialize_ocr_boot_preference
+
+
+def main() -> int:
+    try:
+        config = OcrConfigFile.model_validate_json(sys.stdin.buffer.read())
+    except ValidationError as exc:
+        print(f"OCR configuration is invalid: {exc}", file=sys.stderr)
+        return 2
+
+    print(config.ocr.provider)
+    print(serialize_ocr_boot_preference(config.ocr))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

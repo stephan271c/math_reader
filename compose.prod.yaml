@@ -82,8 +82,8 @@ services:
   migrate:
     image: math-reader-backend:local
     build:
-      context: .
-      dockerfile: backend/Dockerfile
+      context: ./backend
+      dockerfile: Dockerfile
     restart: "no"
     command: ["alembic", "upgrade", "head"]
     environment:
@@ -104,11 +104,12 @@ services:
   backend:
     image: math-reader-backend:local
     build:
-      context: .
-      dockerfile: backend/Dockerfile
+      context: ./backend
+      dockerfile: Dockerfile
     restart: unless-stopped
+    # The destructive single-user API is intentionally host-loopback only.
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     environment: &app-env
       DATABASE_URL: postgresql+asyncpg://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/${DB_NAME:-math_reader}
       SYNC_DATABASE_URL: postgresql+psycopg://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/${DB_NAME:-math_reader}
@@ -127,6 +128,7 @@ services:
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
+      FRONTEND_PORT: ${FRONTEND_PORT:-3000}
     volumes:
       - config_data:/var/lib/math-reader
     depends_on:
@@ -151,8 +153,8 @@ services:
     profiles: ["glmocr"]
     image: math-reader-backend:local
     build:
-      context: .
-      dockerfile: backend/Dockerfile
+      context: ./backend
+      dockerfile: Dockerfile
     restart: unless-stopped
     environment:
       <<: *app-env
@@ -214,13 +216,14 @@ services:
   frontend:
     image: math-reader-frontend:local
     build:
-      context: .
-      dockerfile: frontend/Dockerfile
+      context: ./frontend
+      dockerfile: Dockerfile
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:${BACKEND_PORT:-8000}}
     restart: unless-stopped
+    # Keep the local UI on the host loopback interface.
     ports:
-      - "${FRONTEND_PORT:-3000}:3000"
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
     depends_on:
       backend:
         condition: service_healthy

@@ -16,7 +16,7 @@ RUN corepack enable
 
 # Copy only lockfile + manifest so the install layer caches on dependency
 # changes, not source changes.
-COPY frontend/package.json frontend/pnpm-lock.yaml ./
+COPY package.json pnpm-lock.yaml ./
 
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile
@@ -27,8 +27,8 @@ WORKDIR /app
 RUN corepack enable
 
 COPY --from=deps /app/node_modules ./node_modules
-COPY frontend/package.json frontend/pnpm-lock.yaml ./
-COPY frontend/ ./
+COPY package.json pnpm-lock.yaml ./
+COPY . ./
 
 # NEXT_PUBLIC_API_URL is baked into the client bundle at build time
 # (frontend/src/lib/chat/config.ts reads it). Point it at the public backend URL.

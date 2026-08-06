@@ -46,8 +46,11 @@ cd "$ROOT"
 COMPOSE_FILE="$ROOT/compose.prod.yaml"
 ENV_FILE="$ROOT/.env"
 CONFIG_VOLUME="math-reader-prod-config"
-CONFIG_CONTAINER_PATH="/var/lib/math-reader/config.json"
 PROD_PREFIX="[prod]"
+BACKEND_IMAGE="math-reader-backend:local"
+RUNTIME_DIR="$ROOT/.runtime"
+WORKER_OWNER_FILE="$RUNTIME_DIR/prod-worker.owner"
+WORKER_LOG_FILE="$RUNTIME_DIR/prod-worker.log"
 
 # -----------------------------------------------------------------------------
 # Load .env (LLM keys, ports, DB creds). Fail loudly if missing.
@@ -89,56 +92,48 @@ read_config_preference() {
     sh -c "cat '/cfg/config.json' 2>/dev/null || echo MISSING" 2>/dev/null
 }
 
-ensure_config_volume
-config_raw="$(read_config_preference)"
-
-if [[ "$config_raw" == "MISSING" ]]; then
-  # First run: no preference saved yet. Use the GLM default (matches
-  # OcrConfigRepository's DEFAULT_OCR_PREFERENCE) so the stack comes up and
-  # the user can then switch in Settings if they want mineru.
-  provider="glmocr"
-  printf '%s No OCR preference saved yet; starting in glmocr mode (default).\n' "$PROD_PREFIX"
-  printf '%s Switch in Settings -> OCR service and run scripts/prod.sh restart to change.\n' "$PROD_PREFIX"
-else
-  # Extract the provider field with grep/sed. config.json is a small,
-  # single-purpose file shaped like {"schema_version":1,"ocr":{"provider":"glmocr"}}.
-  # We avoid jq to keep the dependency surface at docker-only.
-  provider="$(printf '%s' "$config_raw" | sed -n 's/.*"provider"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
-  if [[ -z "$provider" ]]; then
-    printf '%s Could not parse OCR provider from config.json:\n' "$PROD_PREFIX" >&2
-    printf '%s   %s\n' "$PROD_PREFIX" "$config_raw" >&2
-    exit 1
+ensure_backend_parser_image() {
+  if docker image inspect "$BACKEND_IMAGE" >/dev/null 2>&1; then
+    return
   fi
-fi
+  printf '%s Building backend image for canonical OCR configuration parsing...\n' "$PROD_PREFIX"
+  docker build --file "$ROOT/backend/Dockerfile" --tag "$BACKEND_IMAGE" "$ROOT/backend"
+}
 
-# Serialize the boot preference (MATH_READER_OCR_BOOT_PREFERENCE). This must
-# be the INNER preference object only — {"provider":"glmocr"} — NOT wrapped in
-# the config.json envelope. This matches what serialize_ocr_boot_preference()
-# produces in app/settings/ocr.py and what local_dev.py injects.
-case "$provider" in
-  glmocr)
+load_ocr_preference() {
+  ensure_config_volume
+  local config_raw parsed
+  local -a parsed_lines
+  config_raw="$(read_config_preference)"
+
+  if [[ "$config_raw" == "MISSING" ]]; then
+    provider="glmocr"
     boot_preference='{"provider":"glmocr"}'
-    compose_profile="glmocr"
-    ;;
-  mineru)
-    # Preserve mineru_executable if config.json carried one; else null.
-    exec_field="$(printf '%s' "$config_raw" \
-      | sed -n 's/.*"mineru_executable"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
-    if [[ -n "$exec_field" ]]; then
-      boot_preference='{"provider":"mineru","mineru_executable":"'"$exec_field"'"}'
-    else
-      boot_preference='{"provider":"mineru","mineru_executable":null}'
+    printf '%s No OCR preference saved yet; starting in glmocr mode (default).\n' "$PROD_PREFIX"
+    printf '%s Switch in Settings -> OCR service and run scripts/prod.sh restart to change.\n' "$PROD_PREFIX"
+  else
+    ensure_backend_parser_image
+    if ! parsed="$(printf '%s' "$config_raw" | docker run --rm --interactive "$BACKEND_IMAGE" python -m app.settings.ocr_launcher)"; then
+      printf '%s Could not load OCR preference from config.json.\n' "$PROD_PREFIX" >&2
+      return 1
     fi
-    compose_profile=""
-    ;;
-  *)
-    printf '%s Unknown OCR provider "%s" in config.json.\n' "$PROD_PREFIX" "$provider" >&2
-    exit 1
-    ;;
-esac
+    mapfile -t parsed_lines <<<"$parsed"
+    if [[ "${#parsed_lines[@]}" -ne 2 ]]; then
+      printf '%s OCR configuration adapter returned an invalid response.\n' "$PROD_PREFIX" >&2
+      return 1
+    fi
+    provider="${parsed_lines[0]}"
+    boot_preference="${parsed_lines[1]}"
+  fi
 
-export MATH_READER_OCR_BOOT_PREFERENCE="$boot_preference"
-printf '%s OCR mode: %s\n' "$PROD_PREFIX" "$provider"
+  if [[ "$provider" == "glmocr" ]]; then
+    compose_profile="glmocr"
+  else
+    compose_profile=""
+  fi
+  export MATH_READER_OCR_BOOT_PREFERENCE="$boot_preference"
+  printf '%s OCR mode: %s\n' "$PROD_PREFIX" "$provider"
+}
 
 # -----------------------------------------------------------------------------
 # Compose invocation helpers.
@@ -149,6 +144,10 @@ compose_cmd() {
   else
     docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
   fi
+}
+
+compose_all_cmd() {
+  COMPOSE_PROFILES="glmocr" docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
 }
 
 # -----------------------------------------------------------------------------
@@ -162,6 +161,60 @@ compose_cmd() {
 # -----------------------------------------------------------------------------
 HOST_WORKER_PID=""
 
+process_start_time() {
+  local stat remainder
+  stat="$(<"/proc/$1/stat")" || return 1
+  remainder="${stat#*) }"
+  awk '{print $20}' <<<"$remainder"
+}
+
+worker_owner_is_valid() {
+  local pid="$1" start_time="$2" token="$3" pgid current_start
+  [[ "$pid" =~ ^[1-9][0-9]*$ && "$start_time" =~ ^[1-9][0-9]*$ && -n "$token" ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+  [[ "$pgid" == "$pid" ]] || return 1
+  current_start="$(process_start_time "$pid")" || return 1
+  [[ "$current_start" == "$start_time" ]] || return 1
+  tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null \
+    | grep -Fqx "MATH_READER_PROD_WORKER_TOKEN=$token"
+}
+
+load_worker_owner() {
+  HOST_WORKER_PID=""
+  [[ -f "$WORKER_OWNER_FILE" ]] || return 1
+  local pid="" start_time="" token="" key value
+  while IFS='=' read -r key value; do
+    case "$key" in
+      pid) pid="$value" ;;
+      start_time) start_time="$value" ;;
+      token) token="$value" ;;
+      *)
+        rm -f -- "$WORKER_OWNER_FILE"
+        return 1
+        ;;
+    esac
+  done <"$WORKER_OWNER_FILE"
+  if ! worker_owner_is_valid "$pid" "$start_time" "$token"; then
+    printf '%s Discarding stale or unverified host worker ownership.\n' "$PROD_PREFIX" >&2
+    rm -f -- "$WORKER_OWNER_FILE"
+    return 1
+  fi
+  HOST_WORKER_PID="$pid"
+  WORKER_START_TIME="$start_time"
+  WORKER_TOKEN="$token"
+}
+
+persist_worker_owner() {
+  mkdir -p -- "$RUNTIME_DIR"
+  chmod 0700 "$RUNTIME_DIR"
+  local temporary="$WORKER_OWNER_FILE.tmp.${$}"
+  umask 077
+  printf 'pid=%s\nstart_time=%s\ntoken=%s\n' \
+    "$HOST_WORKER_PID" "$WORKER_START_TIME" "$WORKER_TOKEN" >"$temporary"
+  mv -- "$temporary" "$WORKER_OWNER_FILE"
+}
+
 start_host_worker() {
   printf '%s Starting host Celery worker (mineru subprocess mode)...\n' "$PROD_PREFIX"
 
@@ -174,56 +227,72 @@ start_host_worker() {
 
   # Assemble the worker env. These mirror local_dev.py's host_environment +
   # worker_defaults exactly so the host worker behaves like the dev one.
-  local worker_env
-  worker_env="$(
-    cat <<EOF
-DATABASE_URL=postgresql+asyncpg://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@localhost:5433/${DB_NAME:-math_reader}
-SYNC_DATABASE_URL=postgresql+psycopg://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@localhost:5433/${DB_NAME:-math_reader}
-REDIS_URL=redis://localhost:6380/0
-CELERY_BROKER_URL=redis://localhost:6380/0
-MATH_READER_OCR_BOOT_PREFERENCE=${boot_preference}
-OCR_ENABLED=true
-OCR_MANAGE_CONTAINER=false
-OCR_API_HOST=127.0.0.1
-OCR_API_PORT=8080
-STATEMENT_TASK_SOFT_TIME_LIMIT_SECONDS=18000
-STATEMENT_TASK_TIME_LIMIT_SECONDS=18300
-APP_EXTRACTION_CONCURRENCY=2
-APP_EXTRACTION_DELAY_SECONDS=15
-APP_EXTRACTION_DELAY_AFTER_REQUEST=5
-EOF
-  )"
+  WORKER_TOKEN="${$}-$(date +%s%N)-${RANDOM}"
+  local -a worker_env=(
+    "DATABASE_URL=postgresql+asyncpg://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@localhost:5433/${DB_NAME:-math_reader}"
+    "SYNC_DATABASE_URL=postgresql+psycopg://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@localhost:5433/${DB_NAME:-math_reader}"
+    "REDIS_URL=redis://localhost:6380/0"
+    "CELERY_BROKER_URL=redis://localhost:6380/0"
+    "MATH_READER_OCR_BOOT_PREFERENCE=${boot_preference}"
+    "MATH_READER_PROD_WORKER_TOKEN=${WORKER_TOKEN}"
+    "OCR_ENABLED=true"
+    "OCR_MANAGE_CONTAINER=false"
+    "OCR_API_HOST=127.0.0.1"
+    "OCR_API_PORT=8080"
+    "STATEMENT_TASK_SOFT_TIME_LIMIT_SECONDS=18000"
+    "STATEMENT_TASK_TIME_LIMIT_SECONDS=18300"
+    "APP_EXTRACTION_CONCURRENCY=2"
+    "APP_EXTRACTION_DELAY_SECONDS=15"
+    "APP_EXTRACTION_DELAY_AFTER_REQUEST=5"
+  )
 
   # Merge in the LLM keys from .env so the worker can call the model.
   export LLM_API_KEY LLM_MODEL LLM_PROVIDER LLM_BASE_URL
 
-  # Start in a new session so SIGINT/SIGTERM reach the celery tree.
-  # `env` carries the worker_env file as KEY=VALUE lines.
-  setsid env $worker_env uv run --project "$ROOT/backend" \
+  mkdir -p -- "$RUNTIME_DIR"
+  setsid env "${worker_env[@]}" uv run --project "$ROOT/backend" \
     celery -A app.celery_app worker \
     --loglevel=info --queues=math_reader.ocr --concurrency=1 \
-    >/tmp/math-reader-prod-worker.log 2>&1 &
+    >"$WORKER_LOG_FILE" 2>&1 &
   HOST_WORKER_PID=$!
-  printf '%s Host worker PID %s (logs: /tmp/math-reader-prod-worker.log).\n' "$PROD_PREFIX" "$HOST_WORKER_PID"
+  for _attempt in $(seq 1 50); do
+    if [[ "$(ps -o pgid= -p "$HOST_WORKER_PID" 2>/dev/null | tr -d '[:space:]')" == "$HOST_WORKER_PID" ]]; then
+      break
+    fi
+    sleep 0.02
+  done
+  WORKER_START_TIME="$(process_start_time "$HOST_WORKER_PID")"
+  if ! worker_owner_is_valid "$HOST_WORKER_PID" "$WORKER_START_TIME" "$WORKER_TOKEN"; then
+    printf '%s Host worker did not establish verifiable ownership.\n' "$PROD_PREFIX" >&2
+    kill -TERM "-$HOST_WORKER_PID" 2>/dev/null || kill -TERM "$HOST_WORKER_PID" 2>/dev/null || true
+    HOST_WORKER_PID=""
+    return 1
+  fi
+  persist_worker_owner
+  printf '%s Host worker PID %s (logs: %s).\n' "$PROD_PREFIX" "$HOST_WORKER_PID" "$WORKER_LOG_FILE"
 }
 
 stop_host_worker() {
-  if [[ -z "$HOST_WORKER_PID" ]]; then
+  if ! load_worker_owner; then
     return
   fi
   printf '%s Stopping host worker (PID %s)...\n' "$PROD_PREFIX" "$HOST_WORKER_PID"
   # Signal the whole session group; celery spawns subprocesses.
-  set +e
   if kill -TERM "-$HOST_WORKER_PID" 2>/dev/null; then
     # Wait up to 15s for graceful shutdown, matching dev's shutdown timeout.
     for _ in $(seq 1 150); do
       kill -0 "-$HOST_WORKER_PID" 2>/dev/null || break
       sleep 0.1
     done
-    # Force-kill anything still alive in the group.
-    kill -KILL "-$HOST_WORKER_PID" 2>/dev/null
+    if kill -0 "-$HOST_WORKER_PID" 2>/dev/null; then
+      if worker_owner_is_valid "$HOST_WORKER_PID" "$WORKER_START_TIME" "$WORKER_TOKEN"; then
+        kill -KILL "-$HOST_WORKER_PID" 2>/dev/null || true
+      else
+        printf '%s Host worker ownership changed during shutdown; refusing force signal.\n' "$PROD_PREFIX" >&2
+      fi
+    fi
   fi
-  set -e
+  rm -f -- "$WORKER_OWNER_FILE"
   HOST_WORKER_PID=""
 }
 
@@ -231,6 +300,8 @@ stop_host_worker() {
 # Subcommands.
 # -----------------------------------------------------------------------------
 cmd_up() {
+  load_ocr_preference
+  stop_host_worker
   printf '%s Building images (if needed)...\n' "$PROD_PREFIX"
   compose_cmd build
   printf '%s Starting containers...\n' "$PROD_PREFIX"
@@ -247,58 +318,42 @@ cmd_up() {
 }
 
 cmd_down() {
-  if [[ "$provider" == "mineru" ]]; then
-    stop_host_worker
-  fi
-  compose_cmd down
+  stop_host_worker
+  compose_all_cmd down
 }
 
 # -----------------------------------------------------------------------------
-# Dispatch. We resolve the mode BEFORE dispatching so `down`/`restart` know
-# whether a host worker is running (it is tracked across restarts via a pidfile).
+# Dispatch. Worker ownership is settled independently of the newly selected OCR
+# mode, so down never needs to parse configuration and up cannot duplicate one.
 # -----------------------------------------------------------------------------
 SUBCOMMAND="${1:-up}"
 shift || true
 
-# Persist the host worker PID so `down` after a separate `up` invocation can
-# still find it.
-PIDFILE="/tmp/math-reader-prod-worker.pid"
-if [[ -f "$PIDFILE" ]]; then
-  HOST_WORKER_PID="$(cat "$PIDFILE" 2>/dev/null || echo "")"
-fi
-
 case "$SUBCOMMAND" in
   up)
     cmd_up
-    if [[ -n "$HOST_WORKER_PID" ]]; then
-      echo "$HOST_WORKER_PID" > "$PIDFILE"
-    fi
     ;;
   down)
     cmd_down
-    rm -f "$PIDFILE"
     ;;
   restart)
     cmd_down
     cmd_up
-    if [[ -n "$HOST_WORKER_PID" ]]; then
-      echo "$HOST_WORKER_PID" > "$PIDFILE"
-    fi
     ;;
   logs)
-    if [[ "$provider" == "mineru" ]]; then
-      printf '%s Host worker log: /tmp/math-reader-prod-worker.log (tail -f in another terminal).\n' "$PROD_PREFIX"
+    if load_worker_owner; then
+      printf '%s Host worker log: %s (tail -f in another terminal).\n' "$PROD_PREFIX" "$WORKER_LOG_FILE"
     fi
-    compose_cmd logs -f
+    compose_all_cmd logs -f
     ;;
   ps|status)
-    compose_cmd ps
-    if [[ -n "$HOST_WORKER_PID" ]] && kill -0 "$HOST_WORKER_PID" 2>/dev/null; then
+    compose_all_cmd ps
+    if load_worker_owner; then
       printf '%s Host worker running (PID %s).\n' "$PROD_PREFIX" "$HOST_WORKER_PID"
     fi
     ;;
   *)
     # Forward unknown subcommands to compose (e.g. `build`, `pull`, `config`).
-    compose_cmd "$SUBCOMMAND" "$@"
+    compose_all_cmd "$SUBCOMMAND" "$@"
     ;;
 esac

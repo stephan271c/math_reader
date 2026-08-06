@@ -30,6 +30,7 @@ class Settings(BaseSettings):
 
     app_name: str = "Math Reader API"
     api_v1_prefix: str = "/api/v1"
+    frontend_port: int = Field(default=3000, ge=1, le=65535)
     database_url: str = Field(
         default="postgresql+asyncpg://postgres:postgres@localhost:5433/math_reader"
     )
@@ -133,6 +134,15 @@ class Settings(BaseSettings):
         return self.database_url.replace(
             "postgresql+asyncpg://", "postgresql+psycopg://"
         ).replace("sqlite+aiosqlite://", "sqlite://")
+
+    @property
+    def frontend_origins(self) -> tuple[str, str]:
+        """Exact trusted-local browser origins for the configured frontend."""
+
+        return (
+            f"http://localhost:{self.frontend_port}",
+            f"http://127.0.0.1:{self.frontend_port}",
+        )
 
     @property
     def langgraph_checkpointer_url(self) -> str:
