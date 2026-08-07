@@ -3840,3 +3840,23 @@ export type UpdateOcrSettingsResponses = {
 };
 
 export type UpdateOcrSettingsResponse = UpdateOcrSettingsResponses[keyof UpdateOcrSettingsResponses];
+
+export type HealthHealthGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/health';
+};
+
+export type HealthHealthGetResponses = {
+    /**
+     * Response Health Health Get
+     *
+     * Successful Response
+     */
+    200: {
+        [key: string]: string;
+    };
+};
+
+export type HealthHealthGetResponse = HealthHealthGetResponses[keyof HealthHealthGetResponses];
