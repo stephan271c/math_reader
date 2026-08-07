@@ -64,7 +64,6 @@ _UNTRUSTED_SOURCE_CODES = frozenset(
         "dependency_unsafe_path",
         "dependency_missing",
         "diagnostics_truncated",
-        "unsupported_statement_declaration_syntax",
     }
 )
 

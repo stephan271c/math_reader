@@ -121,6 +121,7 @@ def test_unsupported_statement_diagnostics_are_bounded_before_preparation(
     assert prepared is not None
     assert prepared.unsupported_statement_declaration_count == declaration_count
     assert prepared_diagnostic_allocations <= tex_extraction_module._MAX_DIAGNOSTICS
+    assert prepared.diagnostics
     assert len(prepared.diagnostics) <= tex_extraction_module._MAX_DIAGNOSTICS
     assert all(
         diagnostic.code == "unsupported_statement_declaration_syntax"
@@ -133,7 +134,12 @@ def test_unsupported_statement_diagnostics_are_bounded_before_preparation(
     )
 
     assert result.unsupported_statement_declaration_count == declaration_count
+    assert result.diagnostics
     assert len(result.diagnostics) <= tex_extraction_module._MAX_DIAGNOSTICS
+    assert any(
+        diagnostic.code == "unsupported_statement_declaration_syntax"
+        for diagnostic in result.diagnostics
+    )
 
 
 def test_source_graph_traverses_reachable_style_and_ltx_dependencies(

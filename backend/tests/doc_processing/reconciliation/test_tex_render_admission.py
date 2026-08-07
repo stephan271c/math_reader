@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from doc_processing.reconciliation import reconcile_statements
+from doc_processing.references.prepared_tex_references import prepare_tex_reference_view
 from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
     AuxLabelMappingEvidence,
@@ -507,7 +508,92 @@ def test_malformed_theorem_declaration_rejects_real_extraction_row(
 
     assert extraction.unsupported_statement_declaration_count == 1
     assert result.render_admission_decisions[0].status == "ignored"
-    assert result.render_admission_decisions[0].reason == "untrusted_root"
+    assert result.render_admission_decisions[0].reason == "unsupported_type_mapping"
+
+
+def test_unsupported_declaration_does_not_poison_unrelated_exact_statement(
+    tmp_path: Path,
+) -> None:
+    proof_body = "The exact proof follows from compactness and finite intersection."
+    (tmp_path / "paper.tex").write_text(
+        r"\documentclass{article}"
+        r"\newtheorem{lemma}{Lemma}"
+        r"\newtheorem{theorem}"
+        r"\begin{document}"
+        r"\begin{lemma}\label{lem:good}"
+        r"Every compact source has a convergent subnet; see Lemma~\ref{lem:good}."
+        r"\end{lemma}"
+        rf"\begin{{proof}}{proof_body}\end{{proof}}"
+        r"\begin{theorem}Malformed declaration cannot authorize this row.\end{theorem}"
+        r"\end{document}",
+        encoding="utf-8",
+    )
+    evidence = AuxLabelMappingEvidence(
+        source_label="lem:good",
+        display_number="1",
+        origin="fresh_success",
+        aux_file="paper.aux",
+        compile_target="paper.tex",
+        engine="fixture",
+        attempt_ordinal=1,
+    )
+
+    extraction = extract_tex_directory(
+        tmp_path,
+        aux_compiler=lambda _root: AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            engine="fixture",
+            label_to_display_number={"lem:good": "1"},
+            label_mapping_evidence={"lem:good": evidence},
+        ),
+    )
+    good = next(
+        statement
+        for statement in extraction.statements
+        if statement.environment_name == "lemma"
+    )
+    affected = next(
+        statement
+        for statement in extraction.statements
+        if statement.environment_name == "theorem"
+    )
+    good_projection = extraction.statement_display_projections[good.tex_id].markdown
+    [proof] = extraction.proof_candidates
+    proof_projection = extraction.proof_display_projections[proof.proof_id].markdown
+    assert good_projection is not None
+    assert proof_projection is not None
+    markdown = f"{good_projection}\n\n{proof_projection}"
+
+    result = reconcile_statements([], markdown_text=markdown, tex_result=extraction)
+    admissions = {row.tex_id: row for row in result.render_admission_decisions}
+
+    assert extraction.unsupported_statement_declaration_count == 1
+    assert any(
+        diagnostic.code == "unsupported_statement_declaration_syntax"
+        for diagnostic in extraction.diagnostics
+    )
+    assert good.type_declaration_origin == "explicit"
+    assert affected.type_declaration_origin == "registry"
+    assert admissions[good.tex_id].status == "usable"
+    assert (admissions[affected.tex_id].status, admissions[affected.tex_id].reason) == (
+        "ignored",
+        "unsupported_type_mapping",
+    )
+    assert len(result.statements) == 1
+    assert result.statements[0]["type"] == "Lemma"
+    assert result.statements[0]["proof"] == proof_projection
+    assert result.proof_admission_decisions[0].status == "usable"
+    assert result.canonical_proof_decisions[0].origin == "ocr_from_tex"
+
+    [mention] = extraction.reference_mentions
+    assert mention.owner_id == good.tex_id
+    assert mention.resolution_status == "linked"
+    view = prepare_tex_reference_view(
+        tex_result=extraction,
+        reconciliation=result,
+    )
+    assert view.final_index_by_tex_index == {0: 0}
 
 
 def test_unresolved_visible_occurrence_title_rejects_render_admission(
