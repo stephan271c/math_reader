@@ -1537,6 +1537,11 @@
               }
             ]
           },
+          "statement_extraction_active": {
+            "default": false,
+            "title": "Statement Extraction Active",
+            "type": "boolean"
+          },
           "status": {
             "$ref": "#/components/schemas/DocumentStatus"
           }
@@ -1626,6 +1631,11 @@
                 "type": "null"
               }
             ]
+          },
+          "statement_extraction_active": {
+            "default": false,
+            "title": "Statement Extraction Active",
+            "type": "boolean"
           },
           "status": {
             "$ref": "#/components/schemas/DocumentStatus"

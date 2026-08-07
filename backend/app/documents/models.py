@@ -6,11 +6,13 @@ chat. JSON columns stay close to the serialized boundary shapes they cache.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
     CheckConstraint,
+    DateTime,
     Enum,
     ForeignKey,
     Index,
@@ -46,6 +48,24 @@ if TYPE_CHECKING:
     from app.statement_index.models import DocumentStatement
 
 
+def statement_extraction_lease_is_active(
+    *,
+    status: DocumentStatus,
+    celery_task_id: str | None,
+    expires_at: datetime | None,
+) -> bool:
+    """Interpret persisted lease timestamps consistently across DB drivers."""
+
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    return (
+        status == DocumentStatus.statements_pending
+        and celery_task_id is not None
+        and expires_at is not None
+        and expires_at > datetime.now(UTC)
+    )
+
+
 class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Document identity and pipeline state.
 
@@ -54,7 +74,14 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """
 
     __tablename__ = "documents"
-    __table_args__ = (Index("ix_documents_status", "status"),)
+    __table_args__ = (
+        Index("ix_documents_status", "status"),
+        CheckConstraint(
+            "(statement_extraction_task_id IS NULL) = "
+            "(statement_extraction_lease_expires_at IS NULL)",
+            name="ck_documents_statement_extraction_lease_pair",
+        ),
+    )
 
     title: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
     original_filename: Mapped[str] = mapped_column(
@@ -78,6 +105,15 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingJSON(),
         nullable=True,
     )
+    # Statement extraction has a short renewable execution lease. The durable
+    # statements_pending status alone cannot distinguish live work from an
+    # interrupted task that the user should be allowed to resume.
+    statement_extraction_task_id: Mapped[str | None] = mapped_column(
+        NulStrippingString(255), nullable=True
+    )
+    statement_extraction_lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # A run token plus pipeline generation fences resumable embedding writes.
     rag_indexing_state: Mapped[RAGIndexingState | None] = mapped_column(
         Enum(RAGIndexingState, native_enum=False), nullable=True
@@ -94,6 +130,16 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         if self.processing_progress_json is None:
             return None
         return DocumentProcessingProgress.model_validate(self.processing_progress_json)
+
+    @property
+    def statement_extraction_active(self) -> bool:
+        """Whether a current statement task owns an unexpired execution lease."""
+
+        return statement_extraction_lease_is_active(
+            status=self.status,
+            celery_task_id=self.statement_extraction_task_id,
+            expires_at=self.statement_extraction_lease_expires_at,
+        )
 
     artifact: Mapped["DocumentArtifact | None"] = relationship(
         back_populates="document",

@@ -301,6 +301,10 @@ class ProjectDocumentSummaryRead(BaseModel):
     status: DocumentStatus
     processing_progress: ProjectDocumentProcessingProgress | None = None
     rag_indexing_state: RAGIndexingState | None = None
+    statement_extraction_active: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+    )
 
 
 class ProjectDocumentSummaryPageRead(BaseModel):
@@ -351,6 +355,10 @@ class ProjectDocumentStatusRead(BaseModel):
     status: DocumentStatus
     processing_progress: ProjectDocumentProcessingProgress | None = None
     rag_indexing_state: RAGIndexingState | None = None
+    statement_extraction_active: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+    )
 
 
 class DocumentStatementLinesCitationTarget(BaseModel):

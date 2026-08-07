@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import event
@@ -685,6 +685,34 @@ async def test_project_document_listing_includes_processing_progress(
             "rag_indexing_state": None,
         }
     ]
+
+
+async def test_project_document_listing_marks_live_statement_extraction_active(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        project = Project(name=f"Project {uuid4()}")
+        document = Document(
+            title="Active extraction",
+            original_filename="active.pdf",
+            file_size=8,
+            checksum_sha256="2" * 64,
+            status=DocumentStatus.statements_pending,
+            statement_extraction_task_id="active-task",
+            statement_extraction_lease_expires_at=datetime.now(UTC)
+            + timedelta(seconds=90),
+        )
+        session.add_all([project, document])
+        await session.flush()
+        session.add(ProjectDocument(project_id=project.id, document_id=document.id))
+        await session.commit()
+        project_id = project.id
+
+    response = await client.get(f"/api/v1/projects/{project_id}/documents")
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["statement_extraction_active"] is True
 
 
 async def test_project_document_listing_default_max_and_stable_keyset_pages(

@@ -72,9 +72,9 @@ their own sessions.
 ## Key invariants
 
 - State that a separate worker must observe is committed before task publication.
-  Initial admission and OCR/RAG retries avoid duplicate work, while an explicit
-  statement resume may deliberately republish same-source `statements_pending`
-  work under the best-effort contract in `app.document_pipeline`.
+  Initial admission and OCR/RAG retries avoid duplicate work. Statement resume
+  republishes `statements_pending` work only after its renewable task lease is
+  absent or expired, under the ownership contract in `app.document_pipeline`.
 - Request credentials cross the task boundary only through a short-lived,
   document-scoped database row. Environment references resolve credentials from the
   worker's settings rather than serializing them into task arguments.

@@ -9,6 +9,9 @@ import pytest
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 import app.document_pipeline.publication as publication
 from app.document_pipeline.publication import EnqueuedPipelineTask
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document
+from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 import app.document_pipeline.tasks as pipeline_tasks
 import app.observability.pipeline as pipeline_observability
 from tests.app.apply_async_capture import ApplyAsyncCapture
@@ -221,6 +224,39 @@ def test_dispatch_does_not_translate_non_transport_apply_async_errors() -> None:
             task_args=["phase-argument"],
             parent_request_id=None,
         )
+
+
+async def test_statement_dispatch_records_live_task_ownership(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_document(status=DocumentStatus.ocr_ready)
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        generation_id = document.pipeline_generation_id
+
+    apply_async = ApplyAsyncCapture()
+    monkeypatch.setattr(
+        pipeline_tasks.process_document_statements_task,
+        "apply_async",
+        apply_async,
+    )
+
+    dispatch = await _publisher(session_factory).dispatch_statements(
+        document_id,
+        ExtractionConfigReference.environment().to_task_arg(),
+        expected_generation_id=generation_id,
+        parent_request_id=None,
+    )
+
+    async with session_factory() as session:
+        stored = await session.get(Document, document_id)
+    assert stored is not None
+    assert stored.status == DocumentStatus.statements_pending
+    assert stored.statement_extraction_task_id == dispatch.celery_task_id
+    assert stored.statement_extraction_active
 
 
 async def test_enqueue_records_after_success_with_parent_request_header(

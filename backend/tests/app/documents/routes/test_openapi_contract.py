@@ -79,12 +79,14 @@ def test_openapi_project_document_contracts_are_bounded_and_compact(
         "status",
         "processing_progress",
         "rag_indexing_state",
+        "statement_extraction_active",
     }
     assert set(status["properties"]) == {
         "id",
         "status",
         "processing_progress",
         "rag_indexing_state",
+        "statement_extraction_active",
     }
     assert set(progress["properties"]) == {
         "phase",

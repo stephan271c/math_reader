@@ -882,6 +882,10 @@ export type ProjectDocumentStatusRead = {
     id: string;
     processing_progress?: ProjectDocumentProcessingProgress | null;
     rag_indexing_state?: RagIndexingState | null;
+    /**
+     * Statement Extraction Active
+     */
+    statement_extraction_active?: boolean;
     status: DocumentStatus;
 };
 
@@ -925,6 +929,10 @@ export type ProjectDocumentSummaryRead = {
     id: string;
     processing_progress?: ProjectDocumentProcessingProgress | null;
     rag_indexing_state?: RagIndexingState | null;
+    /**
+     * Statement Extraction Active
+     */
+    statement_extraction_active?: boolean;
     status: DocumentStatus;
     /**
      * Title

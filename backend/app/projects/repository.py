@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select
@@ -29,6 +30,8 @@ class ProjectDocumentSummaryRow:
     status: DocumentStatus
     processing_progress_json: dict[str, object] | None
     rag_indexing_state: RAGIndexingState | None
+    statement_extraction_task_id: str | None
+    statement_extraction_lease_expires_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +40,8 @@ class ProjectDocumentStatusRow:
     status: DocumentStatus
     processing_progress_json: dict[str, object] | None
     rag_indexing_state: RAGIndexingState | None
+    statement_extraction_task_id: str | None
+    statement_extraction_lease_expires_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +133,8 @@ class ProjectsRepository:
                 Document.status,
                 Document.processing_progress_json,
                 Document.rag_indexing_state,
+                Document.statement_extraction_task_id,
+                Document.statement_extraction_lease_expires_at,
             )
             .join(ProjectDocument, ProjectDocument.document_id == Document.id)
             .where(ProjectDocument.project_id == project_id)
@@ -169,6 +176,8 @@ class ProjectsRepository:
                 Document.status,
                 Document.processing_progress_json,
                 Document.rag_indexing_state,
+                Document.statement_extraction_task_id,
+                Document.statement_extraction_lease_expires_at,
             )
             .join(ProjectDocument, ProjectDocument.document_id == Document.id)
             .where(
@@ -199,6 +208,8 @@ class ProjectsRepository:
                 Document.status,
                 Document.processing_progress_json,
                 Document.rag_indexing_state,
+                Document.statement_extraction_task_id,
+                Document.statement_extraction_lease_expires_at,
             )
             .join(ProjectDocument, ProjectDocument.document_id == Document.id)
             .where(

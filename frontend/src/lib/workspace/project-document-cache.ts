@@ -26,6 +26,8 @@ export function patchProjectDocumentStatuses(
       !status ||
       (document.status === status.status &&
         document.rag_indexing_state === status.rag_indexing_state &&
+        document.statement_extraction_active ===
+          status.statement_extraction_active &&
         sameProcessingProgress(
           document.processing_progress,
           status.processing_progress,
@@ -38,6 +40,7 @@ export function patchProjectDocumentStatuses(
       ...document,
       processing_progress: status.processing_progress,
       rag_indexing_state: status.rag_indexing_state,
+      statement_extraction_active: status.statement_extraction_active,
       status: status.status,
     };
   });

@@ -6,6 +6,7 @@ before a payload leaves the application process.
 
 from __future__ import annotations
 
+from datetime import timedelta
 import logging
 from typing import Any
 from uuid import UUID
@@ -20,6 +21,7 @@ from app.document_pipeline.publication import (
     RAG_RUN_TOKEN_HEADER,
     dispatch_pipeline_task,
 )
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.ingestion.extraction_config_handoff import (
     DatabaseExtractionConfigReference,
     EnvironmentExtractionConfigReference,
@@ -89,6 +91,41 @@ class CeleryDocumentPipelinePublisher:
         await self.observe_enqueue_best_effort(dispatch)
         return dispatch
 
+    async def record_statement_dispatch_best_effort(
+        self,
+        dispatch: EnqueuedPipelineTask,
+        *,
+        expected_generation_id: UUID,
+    ) -> None:
+        """Make successfully published statement work visible as active."""
+
+        # Keep queued work owned through one full task time limit. Once the task
+        # starts it replaces this with the short renewable worker lease.
+        lease_seconds = self.settings.statement_task_time_limit_seconds + int(
+            timedelta(minutes=5).total_seconds()
+        )
+        try:
+            async with self.session_factory() as session:
+                await DocumentPipelineStateService(
+                    session
+                ).claim_statement_extraction_task(
+                    document_id=dispatch.document_id,
+                    expected_generation_id=expected_generation_id,
+                    celery_task_id=dispatch.celery_task_id,
+                    lease_seconds=lease_seconds,
+                    renew_same_task=False,
+                )
+                await session.commit()
+        except Exception:
+            # Publication already succeeded. The worker claims the same lease
+            # when it starts, so bookkeeping failure must not be reported as an
+            # enqueue failure or overwrite publication truth.
+            logger.warning(
+                "Failed to record published statement task %s ownership.",
+                dispatch.celery_task_id,
+                exc_info=True,
+            )
+
     async def dispatch_statements(
         self,
         document_id: UUID,
@@ -112,6 +149,10 @@ class CeleryDocumentPipelinePublisher:
             expected_generation_id=expected_generation_id,
             task_args=[task_arg],
             parent_request_id=parent_request_id,
+        )
+        await self.record_statement_dispatch_best_effort(
+            dispatch,
+            expected_generation_id=expected_generation_id,
         )
         await self.observe_enqueue_best_effort(dispatch)
         return dispatch

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from contextlib import suppress
+import logging
 from uuid import UUID
 
 from sqlalchemy import select
@@ -67,6 +69,10 @@ from doc_processing.extraction.contracts import (
 
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
+
+STATEMENT_TASK_LEASE_SECONDS = 90
+STATEMENT_TASK_HEARTBEAT_SECONDS = 20
 
 
 def _build_document_pipeline_flow(
@@ -285,16 +291,36 @@ async def process_document_statements(
     }:
         # RAG has already claimed or completed the published statement index.
         return PipelineTaskOutcome.SKIPPED
+    statement_task_id = task_correlation.celery_task_id
+    heartbeat_task: asyncio.Task[None] | None = None
     try:
         async with session_factory() as session:
             # Pending is committed before config resolution so the UI reflects
             # task handoff even if worker-local setup fails.
-            await DocumentPipelineStateService(session).update_status(
-                document_id,
-                DocumentStatus.statements_pending,
+            state = DocumentPipelineStateService(session)
+            if statement_task_id is None:
+                await state.update_status(
+                    document_id,
+                    DocumentStatus.statements_pending,
+                    expected_generation_id=expected_generation_id,
+                )
+            elif not await state.claim_statement_extraction_task(
+                document_id=document_id,
                 expected_generation_id=expected_generation_id,
-            )
+                celery_task_id=statement_task_id,
+                lease_seconds=STATEMENT_TASK_LEASE_SECONDS,
+            ):
+                return PipelineTaskOutcome.SKIPPED
             await session.commit()
+        if statement_task_id is not None:
+            heartbeat_task = asyncio.create_task(
+                _heartbeat_statement_extraction_task(
+                    session_factory=session_factory,
+                    document_id=document_id,
+                    expected_generation_id=expected_generation_id,
+                    celery_task_id=statement_task_id,
+                )
+            )
         parsed_config = await ExtractionConfigResolver(
             session_factory,
             settings=settings,
@@ -330,6 +356,18 @@ async def process_document_statements(
         ):
             return PipelineTaskOutcome.SKIPPED
         raise
+    finally:
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await heartbeat_task
+        if statement_task_id is not None:
+            await _release_statement_extraction_task(
+                session_factory=session_factory,
+                document_id=document_id,
+                expected_generation_id=expected_generation_id,
+                celery_task_id=statement_task_id,
+            )
     return await _build_document_pipeline_flow(
         session_factory,
         settings,
@@ -339,6 +377,64 @@ async def process_document_statements(
         expected_generation_id=expected_generation_id,
         correlation=task_correlation,
     )
+
+
+async def _heartbeat_statement_extraction_task(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    document_id: UUID,
+    expected_generation_id: UUID,
+    celery_task_id: str,
+) -> None:
+    """Renew a live task lease until settlement or ownership loss."""
+
+    while True:
+        await asyncio.sleep(STATEMENT_TASK_HEARTBEAT_SECONDS)
+        try:
+            async with session_factory() as session:
+                renewed = await DocumentPipelineStateService(
+                    session
+                ).renew_statement_extraction_task(
+                    document_id=document_id,
+                    expected_generation_id=expected_generation_id,
+                    celery_task_id=celery_task_id,
+                    lease_seconds=STATEMENT_TASK_LEASE_SECONDS,
+                )
+                await session.commit()
+        except Exception:
+            logger.warning(
+                "Failed to renew statement extraction task lease.",
+                exc_info=True,
+                extra={"document_id": str(document_id)},
+            )
+            continue
+        if not renewed:
+            return
+
+
+async def _release_statement_extraction_task(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    document_id: UUID,
+    expected_generation_id: UUID,
+    celery_task_id: str,
+) -> None:
+    """Best-effort settlement cleanup for the matching task lease."""
+
+    try:
+        async with session_factory() as session:
+            await DocumentPipelineStateService(
+                session
+            ).release_statement_extraction_task(
+                document_id=document_id,
+                expected_generation_id=expected_generation_id,
+                celery_task_id=celery_task_id,
+            )
+            await session.commit()
+    except Exception:
+        # The lease expires on its own; cleanup failure must not change the task
+        # outcome after extraction has already settled.
+        return
 
 
 async def _run_document_statements_task(

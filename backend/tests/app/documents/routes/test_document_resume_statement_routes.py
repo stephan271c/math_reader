@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import func, select
 
@@ -133,7 +134,7 @@ async def test_resume_document_statements_starts_from_ocr_ready(
     assert captured_document_tasks.statement_payloads()[0][0] == str(document_id)
 
 
-async def test_repeated_resume_document_statements_republishes_pending_work(
+async def test_repeated_resume_document_statements_republishes_without_dispatch_lease(
     client,
     app_factory: AppTestFactory,
     pdf_bytes: bytes,
@@ -154,6 +155,33 @@ async def test_repeated_resume_document_statements_republishes_pending_work(
     assert first_response.status_code == 202
     assert second_response.status_code == 202
     assert len(captured_document_tasks.statement_calls) == 2
+
+
+async def test_resume_document_statements_does_not_republish_live_work(
+    client,
+    app_factory: AppTestFactory,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+) -> None:
+    _, document_id = await _statement_failed_document_for_resume(app_factory, pdf_bytes)
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.statements_pending
+        document.statement_extraction_task_id = "live-task"
+        document.statement_extraction_lease_expires_at = datetime.now(UTC) + timedelta(
+            seconds=90
+        )
+        await session.commit()
+
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/statements/resume",
+        json=_request_extraction_config("resume-key"),
+    )
+
+    assert response.status_code == 202
+    assert captured_document_tasks.statement_calls == []
 
 
 async def test_resume_document_statements_republishes_pending_work_without_clearing_cache(

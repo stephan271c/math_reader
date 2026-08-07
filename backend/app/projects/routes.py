@@ -27,9 +27,10 @@ from app.core.config import PipelineDiagnosticDetail
 from app.core.error_responses import error_response_metadata
 from app.core.request_id import get_request_id
 from app.documents.exceptions import DocumentNotFoundError
+from app.documents.enums import DocumentStatus
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.progress import DocumentProcessingProgress
-from app.documents.models import Document
+from app.documents.models import Document, statement_extraction_lease_is_active
 from app.documents.schemas import (
     ProjectDocumentProcessingProgress,
     PROJECT_DOCUMENT_PAGE_DEFAULT,
@@ -86,6 +87,7 @@ def _document_summary(
         status=source.status,
         processing_progress=_compact_progress(source.processing_progress_json),
         rag_indexing_state=source.rag_indexing_state,
+        statement_extraction_active=_statement_extraction_active(source),
     )
 
 
@@ -95,6 +97,22 @@ def _document_status(source: ProjectDocumentStatusRow) -> ProjectDocumentStatusR
         status=source.status,
         processing_progress=_compact_progress(source.processing_progress_json),
         rag_indexing_state=source.rag_indexing_state,
+        statement_extraction_active=_statement_extraction_active(source),
+    )
+
+
+def _statement_extraction_active(source: object) -> bool:
+    if isinstance(source, Document):
+        return source.statement_extraction_active
+    task_id = getattr(source, "statement_extraction_task_id", None)
+    expires_at = getattr(source, "statement_extraction_lease_expires_at", None)
+    status_value = getattr(source, "status", None)
+    if not isinstance(status_value, DocumentStatus):
+        return False
+    return statement_extraction_lease_is_active(
+        status=status_value,
+        celery_task_id=task_id,
+        expires_at=expires_at,
     )
 
 

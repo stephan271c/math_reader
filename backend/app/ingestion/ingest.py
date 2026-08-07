@@ -188,8 +188,11 @@ class DocumentIngestService:
             raise DocumentOcrNotReadyError() from exc
 
         if document.status == DocumentStatus.statements_pending:
-            # Pending is not durable proof of a live Celery task. Explicit resume
-            # republishes best effort; see app/document_pipeline/README.md.
+            if document.statement_extraction_active:
+                return DocumentWorkAdmission(document=document, should_enqueue=False)
+            # Pending without a live lease is interrupted work. Republishing
+            # repairs the process-death gap between the pending commit and task
+            # publication without duplicating healthy extraction.
             return DocumentWorkAdmission(document=document, should_enqueue=True)
 
         document = (
@@ -205,8 +208,11 @@ class DocumentIngestService:
                 document is not None
                 and document.status == DocumentStatus.statements_pending
             ):
-                # A concurrent admission has the same best-effort republish
-                # contract documented in app/document_pipeline/README.md.
+                if document.statement_extraction_active:
+                    return DocumentWorkAdmission(
+                        document=document,
+                        should_enqueue=False,
+                    )
                 return DocumentWorkAdmission(
                     document=document,
                     should_enqueue=True,

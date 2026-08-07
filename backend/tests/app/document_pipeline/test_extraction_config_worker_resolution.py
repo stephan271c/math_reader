@@ -77,6 +77,12 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
                 document = await session.get(Document, document_id)
                 assert document is not None
                 captured["status_when_service_called"] = document.status
+                captured["task_id_when_service_called"] = (
+                    document.statement_extraction_task_id
+                )
+                captured["lease_active_when_service_called"] = (
+                    document.statement_extraction_active
+                )
             return {"resolved_statements": {"statements": [], "summary": {}}}
 
     monkeypatch.setattr(
@@ -132,6 +138,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         expected_generation_id=document.pipeline_generation_id,
         correlation=CorrelationSnapshot(
             document_id=document_id,
+            celery_task_id="statement-task-1",
             pipeline_phase="statement_extraction",
             parent_request_id="req_parent",
         ),
@@ -144,16 +151,20 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
     assert captured["config_model"] == "openrouter/owl-alpha"
     assert captured["service_correlation"] == CorrelationSnapshot(
         document_id=document_id,
+        celery_task_id="statement-task-1",
         pipeline_phase="statement_extraction",
         parent_request_id="req_parent",
     )
     assert captured["status_when_service_called"] == DocumentStatus.statements_pending
+    assert captured["task_id_when_service_called"] == "statement-task-1"
+    assert captured["lease_active_when_service_called"] is True
     assert captured["flow_session_factory"] is session_factory
     assert captured["flow_phase"] == PipelinePhase.STATEMENT_EXTRACTION
     assert captured["flow_document_id"] == document_id
     assert captured["flow_extraction_config_reference"] is None
     assert captured["flow_correlation"] == CorrelationSnapshot(
         document_id=document_id,
+        celery_task_id="statement-task-1",
         pipeline_phase="statement_extraction",
         parent_request_id="req_parent",
     )
@@ -163,6 +174,8 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         document = await session.get(Document, document_id)
         assert document is not None
         assert document.status == DocumentStatus.statements_pending
+        assert document.statement_extraction_task_id is None
+        assert document.statement_extraction_lease_expires_at is None
 
 
 async def test_process_document_statements_task_delegates_config_and_continues_flow(

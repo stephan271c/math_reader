@@ -60,27 +60,23 @@ invalid generation and RAG run-token headers before phase execution. Unexpected
 phase failures are re-raised after the current authority records a user-visible
 failed state.
 
-### Pending statement republishing is best effort
+### Pending statement work has renewable ownership
 
-`statements_pending` is durable phase state, not proof that Celery owns a live
-task. An explicit user resume therefore republishes pending work so it can
-repair a process death between the pending-state commit and broker publication.
-The same policy can publish a duplicate attempt when the current-generation
-task is already running; no task identity, dispatch receipt, lease, outbox, or
-poller is maintained to distinguish those cases.
+`statements_pending` is durable phase state; a separate renewable task lease says
+whether Celery currently owns live work. Successful publication stores the task
+identity with a queue-safe lease, and the running worker replaces it with a short
+lease that it renews periodically. The project status API exposes only the derived
+active boolean, never the task identity.
 
-One accepted edge is that the duplicate broker publication can fail
-synchronously and record `statement_failed` while the original same-source task
-is still executing. That original attempt can then lose the strict
-`statements_pending` gate when it tries to publish the final statement index.
-Another explicit resume is the supported recovery. It reuses compatible,
-already committed normalized extraction-part rows, which are the paid-call
-idempotence boundary, and republishes the complete statement index atomically
-only after all parts are available.
+An explicit resume is a no-op while the lease is live. If the process dies between
+the pending-state commit and broker publication, no lease is created and resume can
+republish immediately. If a running worker dies, its heartbeat stops and resume
+becomes available after the short lease expires. A redelivered task keeps its
+Celery identity and can reclaim that lease without creating competing ownership.
 
 Pipeline-generation and OCR-revision checks still reject output from a replaced
-document or OCR source. This accepted race is only between attempts for the same
-current source; it does not authorize stale-source publication.
+document or OCR source. Compatible normalized extraction-part rows remain the
+paid-call idempotence boundary for a legitimate resumed attempt.
 
 ## Usage
 

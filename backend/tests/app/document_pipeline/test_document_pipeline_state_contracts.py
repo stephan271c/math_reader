@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -138,6 +139,58 @@ async def test_mark_statement_pending_if_resumable_updates_document(
     assert stored is not None
     assert stored.status == DocumentStatus.statements_pending
     assert stored.processing_progress_json is None
+
+
+async def test_statement_task_lease_rejects_competing_live_task_and_allows_expired_takeover(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id: UUID = await app_factory.create_document(
+        status=DocumentStatus.ocr_ready
+    )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        generation_id = document.pipeline_generation_id
+        state = DocumentPipelineStateService(session)
+        assert await state.claim_statement_extraction_task(
+            document_id=document_id,
+            expected_generation_id=generation_id,
+            celery_task_id="task-a",
+            lease_seconds=90,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        state = DocumentPipelineStateService(session)
+        assert not await state.claim_statement_extraction_task(
+            document_id=document_id,
+            expected_generation_id=generation_id,
+            celery_task_id="task-b",
+            lease_seconds=90,
+        )
+        await session.rollback()
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.statement_extraction_lease_expires_at = datetime.now(UTC) - timedelta(
+            seconds=1
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        state = DocumentPipelineStateService(session)
+        assert await state.claim_statement_extraction_task(
+            document_id=document_id,
+            expected_generation_id=generation_id,
+            celery_task_id="task-b",
+            lease_seconds=90,
+        )
+        await session.commit()
+        stored = await session.get(Document, document_id)
+        assert stored is not None
+        assert stored.statement_extraction_task_id == "task-b"
+        assert stored.statement_extraction_active
 
 
 async def test_indexing_failure_preserves_last_progress(

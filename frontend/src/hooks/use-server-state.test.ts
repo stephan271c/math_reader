@@ -1118,12 +1118,14 @@ test("status patches update only matching mutable summary fields", () => {
       unit: "chunks",
     },
     rag_indexing_state: null,
+    statement_extraction_active: true,
     status: "statements_pending",
   } satisfies ProjectDocumentStatusRead;
   const patched = patchProjectDocumentStatuses([first, second], [status]);
   assert.ok(patched);
   assert.equal(patched[0].title, first.title);
   assert.deepEqual(patched[0].processing_progress, status.processing_progress);
+  assert.equal(patched[0].statement_extraction_active, true);
   assert.equal(patched[1], second);
 });
 

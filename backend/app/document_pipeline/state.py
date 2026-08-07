@@ -6,6 +6,7 @@ remove downstream outputs when upstream artifacts are replaced.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import JSON, and_, delete, exists, func, or_, select, update
@@ -19,6 +20,7 @@ from app.documents.models import (
     DocumentAlignmentPage,
     DocumentArtifact,
     DocumentStatementExtractionPart,
+    statement_extraction_lease_is_active,
 )
 from app.documents.progress import DocumentProcessingProgress
 from app.ingestion.models import ExtractionPipelineConfigRecord
@@ -183,6 +185,8 @@ class DocumentPipelineStateService:
             lock=True,
         )
         document.status = status
+        if status != DocumentStatus.statements_pending:
+            _clear_statement_extraction_lease(document)
         preserves_active_embedding_progress = (
             status == DocumentStatus.indexing_pending
             and isinstance(document.processing_progress_json, dict)
@@ -200,6 +204,103 @@ class DocumentPipelineStateService:
         await self.session.flush()
         await self.session.refresh(document)
         return document
+
+    async def claim_statement_extraction_task(
+        self,
+        *,
+        document_id: UUID,
+        expected_generation_id: UUID,
+        celery_task_id: str,
+        lease_seconds: int,
+        renew_same_task: bool = True,
+    ) -> bool:
+        """Claim or renew one statement task without stealing a live lease."""
+
+        if not celery_task_id.strip():
+            raise ValueError("celery_task_id must be nonblank.")
+        if lease_seconds <= 0:
+            raise ValueError("lease_seconds must be positive.")
+        document = await self.require_current_generation(
+            document_id=document_id,
+            expected_generation_id=expected_generation_id,
+            lock=True,
+        )
+        if document.status not in {
+            DocumentStatus.ocr_ready,
+            DocumentStatus.statement_failed,
+            DocumentStatus.statements_pending,
+        }:
+            return False
+
+        now = datetime.now(UTC)
+        lease_is_live = statement_extraction_lease_is_active(
+            status=document.status,
+            celery_task_id=document.statement_extraction_task_id,
+            expires_at=document.statement_extraction_lease_expires_at,
+        )
+        if lease_is_live:
+            if document.statement_extraction_task_id != celery_task_id:
+                return False
+            if not renew_same_task:
+                return True
+
+        document.status = DocumentStatus.statements_pending
+        document.processing_progress_json = None
+        document.statement_extraction_task_id = celery_task_id
+        document.statement_extraction_lease_expires_at = now + timedelta(
+            seconds=lease_seconds
+        )
+        await self.session.flush()
+        return True
+
+    async def renew_statement_extraction_task(
+        self,
+        *,
+        document_id: UUID,
+        expected_generation_id: UUID,
+        celery_task_id: str,
+        lease_seconds: int,
+    ) -> bool:
+        """Extend the matching live task lease; False means ownership was lost."""
+
+        if lease_seconds <= 0:
+            raise ValueError("lease_seconds must be positive.")
+        result = await self.session.execute(
+            update(Document)
+            .where(
+                Document.id == document_id,
+                Document.pipeline_generation_id == expected_generation_id,
+                Document.status == DocumentStatus.statements_pending,
+                Document.statement_extraction_task_id == celery_task_id,
+            )
+            .values(
+                statement_extraction_lease_expires_at=datetime.now(UTC)
+                + timedelta(seconds=lease_seconds)
+            )
+        )
+        return dml_rowcount(result) == 1
+
+    async def release_statement_extraction_task(
+        self,
+        *,
+        document_id: UUID,
+        expected_generation_id: UUID,
+        celery_task_id: str,
+    ) -> None:
+        """Release only the matching task lease after settlement."""
+
+        await self.session.execute(
+            update(Document)
+            .where(
+                Document.id == document_id,
+                Document.pipeline_generation_id == expected_generation_id,
+                Document.statement_extraction_task_id == celery_task_id,
+            )
+            .values(
+                statement_extraction_task_id=None,
+                statement_extraction_lease_expires_at=None,
+            )
+        )
 
     async def mark_statement_extraction_pending_if_resumable(
         self, document_id: UUID
@@ -273,6 +374,8 @@ class DocumentPipelineStateService:
             .values(
                 status=DocumentStatus.ocr_pending,
                 processing_progress_json=None,
+                statement_extraction_task_id=None,
+                statement_extraction_lease_expires_at=None,
             )
         )
         if dml_rowcount(result) == 0:
@@ -352,6 +455,7 @@ class DocumentPipelineStateService:
             )
         document.status = status
         document.processing_progress_json = None
+        _clear_statement_extraction_lease(document)
         _clear_rag_generation(document)
         # OCR replacement invalidates every downstream artifact keyed by OCR text
         # or geometry.
@@ -415,6 +519,7 @@ class DocumentPipelineStateService:
         )
         document.status = status
         document.processing_progress_json = None
+        _clear_statement_extraction_lease(document)
         _clear_rag_generation(document)
         await self.session.flush()
         await self.session.refresh(document)
@@ -481,6 +586,7 @@ class DocumentPipelineStateService:
         document.pipeline_generation_id = new_generation_id
         document.status = DocumentStatus.uploaded
         document.processing_progress_json = None
+        _clear_statement_extraction_lease(document)
         _clear_rag_generation(document)
         await self.session.flush()
         return new_generation_id
@@ -561,6 +667,11 @@ def _clear_rag_generation(document: Document) -> None:
     document.rag_indexing_state = None
     document.rag_indexing_run_token = None
     document.rag_embedding_plan_key = None
+
+
+def _clear_statement_extraction_lease(document: Document) -> None:
+    document.statement_extraction_task_id = None
+    document.statement_extraction_lease_expires_at = None
 
 
 async def begin_fresh_pipeline_generation(
