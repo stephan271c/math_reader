@@ -50,6 +50,7 @@ def _render_compose(**environment: str) -> dict[str, object]:
             "MATH_READER_HF_CACHE_DIR": "/tmp/math-reader-huggingface-contract",
             "MATH_READER_HOST_UID": str(os.getuid()),
             "MATH_READER_HOST_GID": str(os.getgid()),
+            "MATH_READER_HOST_USERNAME": "math-reader-host",
             **environment,
         },
         capture_output=True,
@@ -120,6 +121,7 @@ def test_production_backend_uses_the_host_ocr_config_file() -> None:
         MATH_READER_CONFIG_BASENAME="preference.json",
         MATH_READER_HOST_UID="1234",
         MATH_READER_HOST_GID="5678",
+        MATH_READER_HOST_USERNAME="host-user",
     )
     backend = rendered["services"]["backend"]
 
@@ -128,7 +130,15 @@ def test_production_backend_uses_the_host_ocr_config_file() -> None:
         "/var/lib/math-reader/preference.json"
     )
     assert backend["environment"]["HOME"] == "/tmp/math-reader"
+    assert backend["environment"]["USER"] == "host-user"
+    assert backend["environment"]["LOGNAME"] == "host-user"
     assert backend["environment"]["NUMBA_CACHE_DIR"] == ("/tmp/math-reader/numba-cache")
+    assert backend["environment"]["TORCHINDUCTOR_CACHE_DIR"] == (
+        "/tmp/math-reader/torchinductor-cache"
+    )
+    worker_environment = rendered["services"]["worker"]["environment"]
+    for name in ("USER", "LOGNAME", "TORCHINDUCTOR_CACHE_DIR"):
+        assert worker_environment[name] == backend["environment"][name]
     assert backend["volumes"] == [
         {
             "type": "bind",

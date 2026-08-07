@@ -57,6 +57,7 @@ if [[ "$1" == "compose" ]]; then
   [[ "$MATH_READER_HF_CACHE_DIR" == "$FAKE_HF_CACHE_DIR" ]]
   [[ "$MATH_READER_HOST_UID" == "$(id -u)" ]]
   [[ "$MATH_READER_HOST_GID" == "$(id -g)" ]]
+  [[ "$MATH_READER_HOST_USERNAME" == "$(id -un)" ]]
   exit 0
 fi
 

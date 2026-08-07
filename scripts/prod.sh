@@ -68,6 +68,7 @@ configure_host_config() {
   export MATH_READER_CONFIG_BASENAME="$(basename -- "$CONFIG_PATH")"
   export MATH_READER_HOST_UID="$(id -u)"
   export MATH_READER_HOST_GID="$(id -g)"
+  export MATH_READER_HOST_USERNAME="$(id -un)"
 }
 
 configure_host_huggingface_cache() {

@@ -114,8 +114,12 @@ services:
       # In-container Settings path.
       MATH_READER_CONFIG_PATH: /var/lib/math-reader/${MATH_READER_CONFIG_BASENAME:?Run this Compose file through scripts/prod.sh}
       # Use writable temporary caches for the host-mapped runtime user.
+      # USER and LOGNAME support libraries that cannot resolve the numeric UID.
       HOME: /tmp/math-reader
+      USER: ${MATH_READER_HOST_USERNAME:?Run this Compose file through scripts/prod.sh}
+      LOGNAME: ${MATH_READER_HOST_USERNAME:?Run this Compose file through scripts/prod.sh}
       NUMBA_CACHE_DIR: /tmp/math-reader/numba-cache
+      TORCHINDUCTOR_CACHE_DIR: /tmp/math-reader/torchinductor-cache
       OCR_ENABLED: "true"
       OCR_MANAGE_CONTAINER: "false"
       # Used by glmocr; unused by mineru.
