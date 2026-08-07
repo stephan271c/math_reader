@@ -13,12 +13,12 @@ empty-number `\newlabel{fig:synthetic-grid}` between otherwise usable evidence,
 proving that an absent display value does not discard the `ATLAS` and `BEACON`
 `\bibcite` mappings.
 
-`bibliography-fallback/synthetic-lualatex-fallback-source.tar.gz` packages only that compact
-synthetic source tree for a current-toolchain parity check. The optional test
-materializes it in a temporary directory and asserts failed pdfLaTeX followed by
-successful LuaLaTeX, a displayed figure number of `1`, and exact synthetic
-bibliography mappings. The final oracle dereferences each critical citation's
-actual `target_index`, requires the matching unique bibliography object and
-`bib_key`, and compares both endpoints without removing index fields.
+`bibliography-fallback/synthetic-lualatex-fallback-source.tar.gz` packages only
+that compact synthetic source tree for the deterministic fallback integration
+test. A synthetic compiler runner asserts failed pdfLaTeX followed by successful
+LuaLaTeX, then compares direct extraction with the application archive adapter
+and the retained legacy payload. The final oracle dereferences each critical
+citation's actual `target_index`, requires the matching unique bibliography
+object and `bib_key`, and compares both endpoints without removing index fields.
 
 The fixture directories are named for the behavior each synthetic scenario covers.
