@@ -30,7 +30,7 @@ export MATH_READER_OCR_BOOT_PREFERENCE='{"provider":"glmocr"}'
 configure_host_config() {
   local config_path config_parent
 
-  if [[ -v MATH_READER_CONFIG_PATH ]]; then
+  if [[ "${MATH_READER_CONFIG_PATH+x}" == "x" ]]; then
     [[ -n "$MATH_READER_CONFIG_PATH" ]] || {
       printf '%s MATH_READER_CONFIG_PATH must be nonblank when present.\n' \
         "$PROD_PREFIX" >&2
@@ -74,7 +74,7 @@ configure_host_config() {
 configure_host_huggingface_cache() {
   local cache_dir
 
-  if [[ -v MATH_READER_HF_CACHE_DIR ]]; then
+  if [[ "${MATH_READER_HF_CACHE_DIR+x}" == "x" ]]; then
     [[ -n "$MATH_READER_HF_CACHE_DIR" ]] || {
       printf '%s MATH_READER_HF_CACHE_DIR must be nonblank when present.\n' \
         "$PROD_PREFIX" >&2
@@ -102,8 +102,9 @@ read_config() {
 }
 
 load_ocr_preference() {
-  local config_raw parsed status
+  local config_raw parsed parsed_line status
   local -a parsed_lines
+  parsed_lines=()
   if config_raw="$(read_config)"; then
     status=0
   else
@@ -125,7 +126,9 @@ load_ocr_preference() {
       printf '%s The saved OCR setting is invalid.\n' "$PROD_PREFIX" >&2
       return 1
     fi
-    mapfile -t parsed_lines <<<"$parsed"
+    while IFS= read -r parsed_line; do
+      parsed_lines+=("$parsed_line")
+    done <<<"$parsed"
     [[ "${#parsed_lines[@]}" -eq 2 ]] || return 1
     provider="${parsed_lines[0]}"
     boot_preference="${parsed_lines[1]}"
