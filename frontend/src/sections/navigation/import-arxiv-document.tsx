@@ -109,7 +109,7 @@ export function ImportArxivDocument({
                 setReference(event.target.value);
                 if (mutation.error) mutation.reset();
               }}
-              placeholder="2012.40013 or https://arxiv.org/abs/2012.40013"
+              placeholder="1234.56789 or https://arxiv.org/abs/1234.56789"
             />
             {errorMessage ? (
               <p id={errorId} role="alert" className="text-sm text-destructive">
