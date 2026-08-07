@@ -229,7 +229,26 @@ def test_algorithm_environment_fixture_recovers_algorithm() -> None:
 
 
 def test_large_environment_catalog_fixture_recovers_environments() -> None:
-    statements = _parse_fixture_statements("large-environment-catalog")
+    source_dir = DATA_ROOT / "large-environment-catalog"
+    assert source_dir.exists(), f"fixture source directory missing: {source_dir}"
+    result = extract_tex_directory(source_dir)
+    statements = legacy_payload_from_result(
+        result,
+        paper_id="synthetic-large-environment-catalog",
+    )["statements"]
+
+    cipher_statements = [
+        statement
+        for statement in result.statements
+        if statement.source_environment == "cipher"
+    ]
+    assert len(cipher_statements) == 2
+    for statement in cipher_statements:
+        assert statement.canonical_type == "other"
+        assert statement.type_mapping == "neutral"
+        assert statement.source_environment == "cipher"
+        assert statement.source_title == "Cipher"
+        assert statement.display_type == "Cipher"
 
     assert _statement_projection(statements) == _expected_projection(
         "synthetic-environment-catalog.tex",
@@ -263,8 +282,8 @@ def test_large_environment_catalog_fixture_recovers_environments() -> None:
             (131, "theorem", "fixture:catalog-25"),
             (136, "corollary", "fixture:catalog-26"),
             (141, "algorithm", "fixture:catalog-27"),
-            (146, "cipher", "fixture:catalog-28"),
-            (151, "cipher", "fixture:catalog-29"),
+            (146, "other", "fixture:catalog-28"),
+            (151, "other", "fixture:catalog-29"),
             (156, "problem", None),
             (160, "problem", None),
             (164, "corollary", None),
