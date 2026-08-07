@@ -113,7 +113,6 @@ function projectDocumentRetryActions(options: {
   return documentProcessingRetryIntentsForDocument(options.document).map(
     (intent) =>
       retryActionForIntent(intent, {
-        documentStatus: options.document.status,
         retrying: options.retrying,
         onRetryProcessing: options.onRetryProcessing,
       }),
@@ -123,20 +122,14 @@ function projectDocumentRetryActions(options: {
 function retryActionForIntent(
   intent: DocumentProcessingRetryIntent,
   options: {
-    documentStatus: ProjectDocumentSummaryRead["status"];
     retrying: boolean;
     onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
   },
 ): DocumentRetryAction {
-  const disabled =
-    options.retrying ||
-    (intent.type === "resume-statements" &&
-      options.documentStatus === "statements_pending");
-
   switch (intent.type) {
     case "resume-statements":
       return {
-        disabled,
+        disabled: options.retrying,
         id: `${intent.documentId}:resume-extraction`,
         label: "Resume extraction",
         loading: options.retrying,
@@ -144,7 +137,7 @@ function retryActionForIntent(
       };
     case "retry-ocr":
       return {
-        disabled,
+        disabled: options.retrying,
         id: `${intent.documentId}:retry-processing`,
         label: "Retry OCR",
         loading: options.retrying,
@@ -152,7 +145,7 @@ function retryActionForIntent(
       };
     case "resume-indexing":
       return {
-        disabled,
+        disabled: options.retrying,
         id: `${intent.documentId}:resume-indexing`,
         label: "Resume indexing",
         loading: options.retrying,

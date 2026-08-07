@@ -500,7 +500,7 @@ test("buildProjectDocumentListItems exposes statement extraction retry actions",
   ]);
 });
 
-test("buildProjectDocumentListItems disables resume while statements are pending", () => {
+test("buildProjectDocumentListItems keeps explicit resume available while statements are pending", () => {
   const document: ProjectDocumentSummaryRead = {
     ...documentFixture("doc-1"),
     status: "statements_pending",
@@ -539,9 +539,14 @@ test("buildProjectDocumentListItems disables resume while statements are pending
       label: action.label,
       loading: action.loading,
     })),
-    [{ disabled: true, label: "Resume extraction", loading: false }],
+    [{ disabled: false, label: "Resume extraction", loading: false }],
   );
-  assert.deepEqual(retryRequests, []);
+  const [retryAction] = item.retryActions;
+  assert.ok(retryAction);
+  retryAction.onClick();
+  assert.deepEqual(retryRequests, [
+    { type: "resume-statements", documentId: "doc-1" },
+  ]);
 });
 
 test("buildProjectDocumentListItems limits pending-statement loading to the retrying document", () => {
@@ -586,7 +591,7 @@ test("buildProjectDocumentListItems limits pending-statement loading to the retr
       disabled,
       loading,
     })),
-    [{ disabled: true, loading: false }],
+    [{ disabled: false, loading: false }],
   );
 
   const [settledItem] = buildItems(new Set());
@@ -595,7 +600,7 @@ test("buildProjectDocumentListItems limits pending-statement loading to the retr
       disabled,
       loading,
     })),
-    [{ disabled: true, loading: false }],
+    [{ disabled: false, loading: false }],
   );
 });
 

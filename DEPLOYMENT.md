@@ -107,6 +107,10 @@ After changing the OCR provider in Settings, apply it with:
 scripts/prod.sh restart
 ```
 
+When selecting MinerU, startup first stops any existing Compose-managed GLM-OCR
+worker and OCR containers. If Compose cannot stop those incompatible services,
+the launcher exits without starting the MinerU host worker or claiming readiness.
+
 ## Startup ordering
 
 Compose owns the container ordering:

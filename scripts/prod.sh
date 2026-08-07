@@ -211,7 +211,7 @@ up() {
   load_ocr_preference
 
   if [[ "$provider" == "mineru" ]]; then
-    compose_all stop worker ocr >/dev/null 2>&1 || true
+    compose_all stop worker ocr >/dev/null
   fi
 
   build_supporting_images

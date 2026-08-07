@@ -58,6 +58,10 @@ if [[ "$1" == "compose" ]]; then
   [[ "$MATH_READER_HOST_UID" == "$(id -u)" ]]
   [[ "$MATH_READER_HOST_GID" == "$(id -g)" ]]
   [[ "$MATH_READER_HOST_USERNAME" == "$(id -un)" ]]
+  if [[ "$*" == *" stop worker ocr" && "${FAKE_COMPOSE_STOP_STATUS:-0}" -ne 0 ]]; then
+    printf 'compose stop failed\n' >&2
+    exit "$FAKE_COMPOSE_STOP_STATUS"
+  fi
   exit 0
 fi
 
@@ -88,6 +92,8 @@ record = {
 }
 with open(os.environ["FAKE_WORKER_RECORDS"], "a", encoding="utf-8") as stream:
     stream.write(json.dumps(record) + "\\n")
+with open(os.environ["FAKE_EVENTS_LOG"], "a", encoding="utf-8") as stream:
+    stream.write("worker-start\\n")
 ' "$@"
 trap 'printf "worker-term\\n" >>"$FAKE_EVENTS_LOG"; exit 0' TERM INT
 while true; do
@@ -224,12 +230,103 @@ def test_mineru_up_starts_plain_host_worker_with_saved_preference(launcher) -> N
         "OCR_MANAGE_CONTAINER": "false",
     }
     recorded = _events(events)
+    stop_index = next(
+        index
+        for index, event in enumerate(recorded)
+        if event.endswith(" stop worker ocr")
+    )
+    up_index = next(
+        index
+        for index, event in enumerate(recorded)
+        if event.endswith(" up --no-build -d")
+    )
+    assert stop_index < up_index
     assert sum(event.endswith(" build backend") for event in recorded) == 1
     assert sum(event.endswith(" build postgres frontend") for event in recorded) == 1
     assert not any(event.endswith(" build postgres frontend ocr") for event in recorded)
     assert any(event.endswith(" up --no-build -d") for event in recorded)
     pid_file = root / ".runtime" / "prod-worker.pid"
     assert pid_file.read_text(encoding="utf-8").strip().isdigit()
+
+
+def test_mineru_up_aborts_when_incompatible_compose_workers_cannot_stop(
+    launcher,
+) -> None:
+    root, config, events, worker_records, environment = launcher
+    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    environment["FAKE_COMPOSE_STOP_STATUS"] = "17"
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode != 0
+    assert "compose stop failed" in result.stderr
+    assert "Ready:" not in result.stdout
+    assert not worker_records.exists()
+    recorded = _events(events)
+    assert sum(event.endswith(" stop worker ocr") for event in recorded) == 1
+    stop_index = next(
+        index
+        for index, event in enumerate(recorded)
+        if event.endswith(" stop worker ocr")
+    )
+    assert not any(" build " in event for event in recorded[stop_index + 1 :])
+    assert not any(event.endswith(" up --no-build -d") for event in recorded)
+
+
+def test_glmocr_to_mineru_up_stops_incompatible_services_before_host_worker(
+    launcher,
+) -> None:
+    root, config, events, worker_records, environment = launcher
+    _write_preference(config, {"provider": "glmocr"})
+    glm_started = _run(root, environment, "up")
+    assert glm_started.returncode == 0, glm_started.stderr
+
+    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    mineru_started = _run(root, environment, "up")
+
+    assert mineru_started.returncode == 0, mineru_started.stderr
+    _wait_for_path(worker_records)
+    recorded = _events(events)
+    stop_index = next(
+        index
+        for index, event in enumerate(recorded)
+        if event.endswith(" stop worker ocr")
+    )
+    up_index = next(
+        index
+        for index, event in enumerate(recorded[stop_index + 1 :], stop_index + 1)
+        if event.endswith(" up --no-build -d")
+    )
+    worker_index = recorded.index("worker-start")
+    assert stop_index < up_index < worker_index
+
+
+def test_restart_stops_the_complete_stack_before_selecting_saved_mineru_mode(
+    launcher,
+) -> None:
+    root, config, events, _worker_records, environment = launcher
+    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+
+    result = _run(root, environment, "restart")
+
+    assert result.returncode == 0, result.stderr
+    recorded = _events(events)
+    down_index = next(
+        index
+        for index, event in enumerate(recorded)
+        if event.startswith("docker profiles=glmocr ") and event.endswith(" down")
+    )
+    stop_index = next(
+        index
+        for index, event in enumerate(recorded)
+        if event.endswith(" stop worker ocr")
+    )
+    up_index = next(
+        index
+        for index, event in enumerate(recorded)
+        if event.endswith(" up --no-build -d")
+    )
+    assert down_index < stop_index < up_index
 
 
 def test_down_sends_normal_term_and_removes_worker_pid(launcher) -> None:

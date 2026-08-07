@@ -1,0 +1,93 @@
+# Document Ingestion
+
+This subsystem coordinates documents from request admission through OCR and statement
+extraction. It creates the initial graph, moves configuration across the task boundary,
+runs OCR and statement services, persists fenced results, and records diagnostics.
+
+Celery lifecycle and phase continuation belong to `app.document_pipeline`;
+extraction algorithms belong to `doc_processing`; RAG execution and leases belong to
+`app.rag`. Project and document routes call this package but remain the HTTP boundary.
+
+## Structure
+
+- `ingest.py`: request-side `DocumentIngestService` for upload graph creation,
+  project linking, and idempotent OCR, statement, and RAG work admission.
+- `composition.py`: constructs extraction-config and admitted-RAG dispatchers backed
+  by the document pipeline publisher.
+- `schemas.py` and `exceptions.py`: extraction setting validation and enqueue errors.
+- `extraction_config_handoff.py`: typed database/environment task references and
+  worker-side `ExtractionConfigResolver`.
+- `extraction_config_dispatcher.py`, `extraction_config_repository.py`, `models.py`,
+  and `maintenance.py`: transient config persistence, enqueue compensation, and pruning.
+- `ocr.py`: `DocumentOcrService`, which runs the selected provider and atomically
+  stores canonical OCR, PDF line geometry, hashes, and alignment pages.
+- `ocr_providers/`: GLM-OCR and MinerU adapters and runtime management. See
+  `ocr_providers/README.md`.
+- `statements.py`: `StatementExtractionService`, which loads OCR/layout input, runs
+  extraction, optionally reconciles TeX evidence, and publishes app-valid statements.
+- `extraction_cache.py`: durable normalized per-chunk LLM results fenced by run,
+  chunk position, and source-text hash.
+- `tex_source.py`, `tex_observability.py`, and `statement_observability.py`: optional
+  arXiv TeX/AUX enrichment, bounded caches, diagnostics, and LLM usage adapters.
+
+## How it works
+
+```text
+HTTP admission
+  -> validate source/config and stage document status
+  -> commit worker-visible state
+  -> persist config reference when needed and publish Celery task
+  -> OCR provider -> canonical OCR + PDF line index + alignment cache
+  -> statement runner -> cached chunks + optional TeX reconciliation
+  -> source-fenced statement publication
+  -> document_pipeline continues to RAG
+```
+
+Request handlers resolve extraction settings and ask `DocumentIngestService` whether
+work should be enqueued. `ExtractionConfigHandoffDispatcher` creates a short-lived
+database or environment reference, then calls the pipeline publisher. Task runners in
+`app.document_pipeline.tasks` resolve it before invoking the services here.
+
+OCR operates on the immutable source-PDF identity captured before parsing. It admits
+provider output as `CanonicalOcrContent`, builds the PDF line index, and stores OCR
+artifacts and alignment from one `AlignmentSourceSnapshot`. Statement extraction
+loads a shared PDF-backed OCR layout, checkpoints normalized LLM chunks, optionally
+adds persisted arXiv TeX/AUX evidence, and stores final statements only if the OCR
+source revision is still current.
+
+## Usage
+
+HTTP routes use `DocumentIngestService` for record creation and work admission, and
+receive `ExtractionConfigHandoffDispatcher` from API dependencies for publication.
+Celery runners use `DocumentOcrService`, `StatementExtractionService`, and
+`ExtractionConfigResolver`. Construct dispatchers through `composition.py`; the empty
+`app.ingestion.__init__` is not a public facade.
+
+Direct service callers must supply the existing `AsyncSession` or session factory as
+required. Transaction completion remains explicit: request code commits admitted
+state before dispatch, while worker services commit source-fenced publication in
+their own sessions.
+
+## Key invariants
+
+- State that a separate worker must observe is committed before task publication.
+  Initial admission and OCR/RAG retries avoid duplicate work, while an explicit
+  statement resume may deliberately republish same-source `statements_pending`
+  work under the best-effort contract in `app.document_pipeline`.
+- Request credentials cross the task boundary only through a short-lived,
+  document-scoped database row. Environment references resolve credentials from the
+  worker's settings rather than serializing them into task arguments.
+- A failed enqueue triggers best-effort deletion of any newly created handoff row;
+  consumed and expired rows remain governed by retention pruning.
+- OCR publication is conditional on the original source PDF still matching the
+  preflight digest. OCR artifacts and alignment hashes must describe the same source
+  snapshot; unsupported alignment may be omitted explicitly, not fabricated.
+- Statement publication is conditional on the OCR markdown, block, and PDF digests
+  still matching the loaded source. Stale work is skipped rather than overwriting a
+  newer revision.
+- Extraction cache hits require matching run key, chunk id, source offsets, and source
+  text hash. Cached normalized parts are not final statement-index records.
+- Optional TeX source/tool failures may fall back to OCR-only extraction; malformed
+  app-owned persisted state and unexpected failures remain hard errors.
+- Diagnostics and task metadata must remain bounded and must not expose document
+  content, provider output, or credentials.
