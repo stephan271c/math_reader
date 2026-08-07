@@ -70,7 +70,9 @@ renders one marker positioned from its frozen first selection's first page and
 first rectangle.
 
 The active-thread highlight runtime drains a separate bounded
-thread/document/page query for that same window. It replaces one branded
+thread/document/page query for that same window and merges those durable rows
+with optimistic geometry from the active submission handoff. As durable rows
+arrive it acknowledges the matching optimistic regions. It replaces one branded
 transient owner, clears it synchronously on thread/project/document/range
 changes, and never depends on complete chat-history hydration.
 

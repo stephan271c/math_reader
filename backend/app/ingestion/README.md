@@ -11,8 +11,8 @@ extraction algorithms belong to `doc_processing`; RAG execution and leases belon
 ## Structure
 
 - `ingest.py`: request-side `DocumentIngestService` for upload graph creation,
-  project linking, duplicate-suppressed initial/OCR/RAG work admission, and
-  deliberate best-effort statement resume publication.
+  project linking, OCR and RAG retry admission, and deliberate best-effort
+  statement resume publication.
 - `composition.py`: constructs extraction-config and admitted-RAG dispatchers backed
   by the document pipeline publisher.
 - `schemas.py` and `exceptions.py`: extraction setting validation and enqueue errors.
@@ -27,7 +27,7 @@ extraction algorithms belong to `doc_processing`; RAG execution and leases belon
 - `statements.py`: `StatementExtractionService`, which loads OCR/layout input, runs
   extraction, optionally reconciles TeX evidence, and publishes app-valid statements.
 - `extraction_cache.py`: durable normalized per-chunk LLM results fenced by run,
-  chunk position, and source-text hash.
+  chunk identity, and source offsets.
 - `tex_source.py`, `tex_observability.py`, and `statement_observability.py`: optional
   arXiv TeX/AUX enrichment, bounded caches, diagnostics, and LLM usage adapters.
 
@@ -49,12 +49,12 @@ work should be enqueued. `ExtractionConfigHandoffDispatcher` creates a short-liv
 database or environment reference, then calls the pipeline publisher. Task runners in
 `app.document_pipeline.tasks` resolve it before invoking the services here.
 
-OCR operates on the immutable source-PDF identity captured before parsing. It admits
-provider output as `CanonicalOcrContent`, builds the PDF line index, and stores OCR
-artifacts and alignment from one `AlignmentSourceSnapshot`. Statement extraction
-loads a shared PDF-backed OCR layout, checkpoints normalized LLM chunks, optionally
-adds persisted arXiv TeX/AUX evidence, and stores final statements only if the OCR
-source revision is still current.
+OCR loads the source PDF after a current-generation preflight. It admits provider
+output as `CanonicalOcrContent`, builds the PDF line index, and stores OCR artifacts
+and alignment from one `AlignmentSourceSnapshot`. Statement extraction loads a
+shared PDF-backed OCR layout, checkpoints normalized LLM chunks, optionally adds
+persisted arXiv TeX/AUX evidence, and stores final statements only while the pending
+phase and loaded OCR revision are still current.
 
 ## Usage
 
@@ -80,14 +80,17 @@ their own sessions.
   worker's settings rather than serializing them into task arguments.
 - A failed enqueue triggers best-effort deletion of any newly created handoff row;
   consumed and expired rows remain governed by retention pruning.
-- OCR publication is conditional on the original source PDF still matching the
-  preflight digest. OCR artifacts and alignment hashes must describe the same source
-  snapshot; unsupported alignment may be omitted explicitly, not fabricated.
-- Statement publication is conditional on the OCR markdown, block, and PDF digests
-  still matching the loaded source. Stale work is skipped rather than overwriting a
-  newer revision.
-- Extraction cache hits require matching run key, chunk id, source offsets, and source
-  text hash. Cached normalized parts are not final statement-index records.
+- OCR publication is conditional on the pipeline generation still being current and
+  the source PDF artifact still being present. OCR artifacts and alignment hashes
+  must describe the same source snapshot; unsupported alignment may be omitted
+  explicitly, not fabricated.
+- Statement publication is conditional on the pipeline generation and pending phase
+  still being current, the loaded OCR revision still matching, and the required OCR
+  and PDF artifacts still being present. Stale work is skipped rather than
+  overwriting a newer revision.
+- Extraction cache hits require a matching run key (which includes the OCR Markdown
+  hash), chunk id, and source offsets. Cached normalized parts are not final
+  statement-index records.
 - Optional TeX source/tool failures may fall back to OCR-only extraction; malformed
   app-owned persisted state and unexpected failures remain hard errors.
 - Diagnostics and task metadata must remain bounded and must not expose document

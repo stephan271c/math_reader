@@ -2,7 +2,7 @@
 
 This package owns admission and process-local coordination for PDF chat runs. It
 turns validated submit, edit, and regenerate requests into immutable
-`PreparedChatRun` snapshots, commits the human-side transaction, and retains one
+`PreparedChatRun` snapshots, commits preparation-side state, and retains one
 bounded assistant producer independently of HTTP reader lifetimes.
 
 The package does not build or execute the LangGraph agent, define the durable chat
@@ -12,8 +12,8 @@ schema, or map model events to the UI stream. Those responsibilities live in
 ## Structure
 
 - `commands.py` and `agent_runtime.py`: immutable service inputs projected from
-  admitted HTTP payloads, including explicit edit-selection intent and per-run
-  model overrides.
+  admitted HTTP payloads, including per-run model overrides. Submit commands own
+  new selections; Edit commands deliberately preserve the stored turn selections.
 - `service.py`: the main preparation boundary for new turns, edits, and
   regeneration. It selects canonical checkpoint ancestry and returns a detached
   `PreparedChatRun`.
@@ -41,9 +41,9 @@ specific service and lifecycle interfaces they need.
 1. `chat.routes` validates an HTTP request and projects it into a typed command.
 2. `RetainedChatRunManager.start()` reserves the thread, then delegates preparation
    to `ChatMutationAuthority.prepare_stream()`.
-3. `ChatRunService` validates the thread and workspace against project documents,
-   resolves selections and turn context, persists the human-side snapshot, and
-   chooses an empty, clean-root, or exact canonical checkpoint base.
+3. `ChatRunService` validates the thread and any workspace state against project
+   documents, resolves turn context, persists command-owned preparation state,
+   and chooses an empty, clean-root, or exact canonical checkpoint base.
 4. The mutation authority commits before the retained manager publishes the
    initial reader and starts iterating the streaming producer.
 5. On successful agent completion, `chat.streaming.persistence` applies any
@@ -56,9 +56,9 @@ specific service and lifecycle interfaces they need.
 Routes should use `ChatRunService.prepare_new_run_for_streaming()`,
 `prepare_edit_for_streaming()`, or
 `prepare_regeneration_for_streaming_target()` only inside the preparation callback
-passed to `RetainedChatRunManager.start()`. The manager, mutation authority, and
-agent runtime are lifespan-owned objects obtained from FastAPI `app.state` through
-their `get_*` helpers.
+passed to `RetainedChatRunManager.start()`. The manager, mutation authority,
+agent, and checkpoint-history adapter are lifespan-owned objects obtained from
+FastAPI `app.state` through their `get_*` helpers.
 
 Consumers resume an active stream through `RetainedChatRunManager.resume()` and
 must close the returned `RetainedChatRunReader`. Thread/project Delete uses the
@@ -79,8 +79,10 @@ queue, subscriber registry, or disconnect cleanup state.
 - Correctness assumes one trusted user and exactly one chat-serving API process.
   The mutation lock and retained-run indexes do not coordinate independent
   processes or database writers.
-- Preparation is the durable admission boundary: workspace state, baseline,
-  human message, anchors, and canonical revision commit before provider execution.
+- Preparation commits any command-owned state before provider execution. For a
+  new submission this includes workspace state, the baseline and ledger, the
+  human message and anchors, and the canonical revision. Edit and regeneration
+  transcript replacements stay deferred until a successful assistant commit.
 - SQL messages plus validated canonical checkpoint references are durable truth.
   Active indexes and buffered UI-stream bytes are bounded, process-local replay
   conveniences and disappear on restart.
@@ -92,10 +94,10 @@ queue, subscriber registry, or disconnect cleanup state.
 - Replay and regeneration use persisted turn-context snapshots as the authority
   for historical facts. Edits recompute only facts affected by the edited text or
   newly admitted workspace, such as statement mentions and current-PDF context.
-- Omitted edit selections preserve stored selections, while an explicit empty
-  collection removes them. This distinction must survive every boundary.
+- Edit commands do not accept selection input; they preserve the target human
+  turn's stored selections and rebuild replay context from those facts.
 - Edit or regeneration replacement is planned during preparation but applied
   atomically with successful assistant persistence, including message deletion,
-  human updates, document-ledger changes, and anchor reconciliation.
+  human updates, and document-ledger changes.
 - Reader disconnect, resume, or cancellation does not own the provider task.
   Cancellation may stop execution only before the durable assistant commit wins.

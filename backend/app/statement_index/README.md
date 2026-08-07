@@ -1,0 +1,91 @@
+# Statement Index
+
+This package is the application-owned, database-backed projection of resolved
+mathematical statements for one document. It turns rich statement-pipeline output
+into a validated catalog of statement/proof text, source locations, normalized names,
+and document-local reference edges, then serves consumer-specific projections to
+document APIs, chat, selection, retrieval, and RAG indexing.
+
+Statement extraction, TeX/OCR reconciliation, reference resolution, and layout
+matching belong to `doc_processing`. Pipeline lifecycle and source-revision fencing
+belong to `app.document_pipeline`; project authorization and HTTP serialization stay
+in their route/tool callers. This package begins at the app publication boundary.
+
+## Structure
+
+- `sanitization.py`, `contracts.py`, and `location_evidence.py`: admit the supported
+  resolved-statement fields, reject malformed identity and location data, and keep
+  estimated highlighting evidence distinct from canonical source spans.
+- `builder.py`: derives persistable row drafts, one-based lines and page coverage,
+  normalized lookup labels, and inverse `used_by` edges from forward references.
+- `models.py` and `repository.py`: define the SQLAlchemy rows and the full-document
+  replacement/read boundary, including focused projections for catalogs, RAG, and
+  retrieval graph enrichment.
+- `schemas.py`, `types.py`, and `context.py`: mechanically hydrate detached records
+  and build full detail, model-facing search, source-highlight, retrieval, and chat
+  metadata payloads.
+- `service.py`: application read service for document-local lookup, catalog listing,
+  overlap queries, and named-statement search.
+- `names.py`, `normalization.py`, `resolution.py`, and `mentions.py`: canonical
+  display names, label/type normalization and identifier projection,
+  deterministic name resolution, and prose mention parsing.
+
+The package `__init__.py` intentionally exposes no facade. Import the narrow service,
+repository, schema, or resolution contract from its defining module.
+
+## How it works
+
+```text
+resolved statement-pipeline payload + canonical OCR Markdown
+  -> AppResolvedStatements validation and field projection
+  -> row drafts: source spans, regions, labels, references
+  -> reference validation + inverse used_by graph
+  -> atomic full-document SQL replacement
+  -> detached records and consumer-specific response projections
+```
+
+Normal publication enters through `DocumentPipelineStateService.store_statement_success`,
+which claims the expected OCR revision before calling
+`StatementIndexRepository.replace_for_document`. Replacing statements also invalidates
+downstream RAG chunks in the same caller-owned transaction.
+
+Reads flow through `StatementIndexService` or a focused repository projection.
+Document routes read individual records for preferred citation targets, the
+statement-search tool resolves a named statement, chat resolves statement mentions
+in current-PDF prose, retrieval adds lean relationship names to selected chunks, and
+RAG planning reads source spans without exposing ORM objects.
+
+## Usage
+
+Pipeline code should construct `AppResolvedStatements` with
+`from_pipeline_payload()` and publish through the document pipeline state service.
+Tests and controlled storage callers may use `StatementIndexRepository` directly,
+but the caller must commit or roll back the session.
+
+Read callers should prefer `StatementIndexService`. Its statement search accepts
+document-local names such as `Theorem 2.3`; it is structured name resolution,
+not semantic search for arbitrary prose. Use `resolve_mentioned_statement_context()`
+when extracting bounded named-statement mentions from chat text.
+
+## Key invariants
+
+- Statement identity is `(document_id, statement_index)`. Indices are strict,
+  non-boolean integers and every persisted relationship pointer must resolve within
+  the same replacement set.
+- `references` is the admitted forward graph; `used_by` is always rebuilt from it.
+  Dangling targets are contract failures rather than silently omitted edges.
+- Markdown offsets are zero-based half-open spans. When present, their one-based line
+  numbers are recomputed from canonical OCR Markdown; statement and proof spans are
+  independent.
+- OCR-origin statement text must equal its complete canonical OCR slice. TeX/LLM
+  provenance remains explicit.
+- Canonical offsets and best-effort `StatementLocationEvidence` are different facts;
+  an estimated span may support highlighting but cannot establish canonical storage.
+- Author labels and system numbers retain bounded canonical display values, while
+  structured normalized label rows support lookup. Name resolution is label-first,
+  records fallback/ambiguity metadata, and uses the lowest statement index as the
+  explicit duplicate tie-breaker.
+- Repository read models detach and validate persisted JSON. Malformed app-written
+  collections, regions, or location payloads are storage invariant failures.
+- Repository methods flush but do not commit. Full replacements and related RAG
+  invalidation must remain inside the caller's source-fenced transaction.

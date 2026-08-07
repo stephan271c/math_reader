@@ -6,7 +6,7 @@ and application services, returns the schemas in `app.documents.schemas`, and
 lets the application's exception handlers translate domain failures into the
 shared API error envelope.
 
-Project-owned operations—including upload, arXiv import, linking, unlinking,
+Project-owned operations—including upload, arXiv import, membership removal,
 and project document listings—belong to `app.projects.routes`. Pipeline state
 transitions, artifact persistence, selection resolution, and statement-index
 queries remain in their respective services and repositories; route functions
@@ -15,9 +15,9 @@ coordinate those components rather than reimplementing them.
 ## Structure
 
 - `__init__.py`: composes the package's routers into the public `router`.
-- `core.py`: global document list/detail reads and OCR/RAG retry endpoints.
-- `statements.py`: statement-extraction resume plus statement catalog and detail
-  reads.
+- `core.py`: OCR and RAG retry endpoints.
+- `statements.py`: statement-extraction resume plus preferred citation-target
+  reads for individual statements.
 - `pdf.py`: immutable source-PDF reads plus revisioned structured annotation
   snapshot reads and writes.
 - `selection.py`: resolves PDF selection geometry against current OCR alignment
@@ -68,15 +68,17 @@ Route handlers receive sessions and pipeline dispatchers through
 `app.api.dependencies`. They delegate persistence to repositories, workflow
 admission to `DocumentIngestService` or RAG ownership services, statement reads
 to `StatementIndexService`, selection mapping to
-`SelectionResolutionService`, and anchor scope checks to
-`DocumentChatAnchorService`.
+`SelectionResolutionService`, and anchor reads and scope checks to the document,
+chat, and project repositories.
 
 ## Key invariants
 
 - A missing document is distinct from a present document whose PDF or OCR
   alignment artifacts are unavailable; shared guards preserve that distinction.
-- Retry and resume admission is idempotent. A caller observing already-pending
-  work returns the current document instead of publishing a duplicate task.
+- OCR retry admission suppresses duplicate publication after work becomes
+  pending. Statement resume deliberately republishes pending work as a
+  best-effort recovery mechanism, while RAG retry replaces recoverable work with
+  a newly fenced run token.
 - Worker-visible state and source artifacts must be committed before pipeline
   dispatch because workers use independent database sessions.
 - `GET /pdf` always serves the immutable source PDF. Annotation updates replace
@@ -84,8 +86,9 @@ to `StatementIndexService`, selection mapping to
 - Persisted PDF bytes are validated again before serving; malformed stored data
   is an invariant error rather than an arbitrary binary response.
 - Selection resolution uses zero-based PDF pages and requires alignment shards
-  whose source hashes match the current OCR artifacts. Missing or stale shards
-  become the document alignment-unavailable API contract.
+  whose pipeline generation, OCR revision, and format version match the current
+  source. Missing or stale shards become the document alignment-unavailable API
+  contract.
 - Chat-anchor overlay reads accept at most nine pages and return at most 100
   compact stable anchors per response. Each thread contributes at most one
   marker, frozen from its first selection's first page and first rectangle.

@@ -17,9 +17,9 @@ pipelines or exposing provider/LangGraph details in the HTTP contract.
 - `models.py`, `repository.py`, `thread_workspace_state.py`, and
   `checkpoints.py` own SQL rows, transactions, canonical workspace metadata,
   transcript revisions, and the SQL-selected checkpoint identity.
-- `assistant_payloads.py`, `public_metadata.py`,
-  `history_metadata_projection.py`, and `statement_mention_annotations.py`
-  separate trusted internal assistant values from the closed history response.
+- `assistant_payloads.py`, `public_metadata.py`, and
+  `statement_mention_annotations.py` separate trusted internal assistant values
+  from the closed history response.
 - `forking.py` coordinates relational and checkpoint-history clones;
   `observability.py` records correlated model usage and stream timing.
 - `context/` owns immutable context facts, versioned metadata codecs, bounded

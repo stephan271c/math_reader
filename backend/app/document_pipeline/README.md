@@ -6,16 +6,17 @@ task entry points, fixed phase continuation, user-visible pipeline state, and
 the invalidation rules that keep derived artifacts aligned with their source.
 
 OCR and statement extraction implementations live in `app.ingestion`; RAG
-admission, leases, checkpoints, and indexing live in `app.rag`. Document routes
-and ingestion composition decide when work is requested and prepare extraction
-configuration handoffs. This package connects those boundaries but does not own
-provider algorithms, embedding behavior, or HTTP admission.
+admission, ownership fencing, checkpoints, and indexing live in `app.rag`.
+Document routes and ingestion composition decide when work is requested and
+prepare extraction configuration handoffs. This package connects those
+boundaries but does not own provider algorithms, embedding behavior, or HTTP
+admission.
 
 ## Structure
 
-- `publication.py` defines queue-safe task identity, correlation headers, UUID
-  parsing, and the low-level broker call. `exceptions.py` exposes the typed
-  dispatch failure.
+- `publication.py` defines queue-safe task identity, correlation and authority
+  headers, UUID validation, and the low-level broker call. `exceptions.py`
+  exposes the typed dispatch failure.
 - `dispatch.py` implements `CeleryDocumentPipelinePublisher`, binds phase
   payloads to one queue, strips extraction configuration to a safe reference,
   and records enqueue diagnostics after successful publication.
@@ -24,7 +25,7 @@ provider algorithms, embedding behavior, or HTTP admission.
   registered by Celery workers.
 - `tasks.py` is the worker entry point. It registers the OCR, statement, and RAG
   tasks, composes worker-local services, establishes lifecycle correlation, and
-  exposes direct statement and RAG helpers for application-managed reruns.
+  exposes the direct statement helper used by controlled application reruns.
 - `flow.py` owns the fixed successful continuation policy: OCR publishes
   statement extraction, statement extraction admits and publishes RAG, and RAG
   is terminal.
@@ -46,8 +47,8 @@ route or service
 OCR delegates to `DocumentOcrService`, then continues only when the phase
 completed. Statement processing marks pending before worker-local config
 resolution, runs `StatementExtractionService`, and admits the prepared RAG
-handoff. RAG work claims the matching durable run token and task identity before
-delegating to `RAGIndexingService`.
+handoff. RAG work claims its matching pipeline generation and durable run token
+before delegating to `RAGIndexingService`.
 
 Task deliveries report one of four outcome classes to the lifecycle wrapper:
 completed work, an ordinary skip, an explicit stale-generation skip, or a
@@ -88,10 +89,10 @@ HTTP and ingestion code obtain publishers through the builders in
 `process_document_*_task` names are the stable Celery entry points.
 
 Use `DocumentPipelineStateService` inside a caller-owned `AsyncSession` for
-pipeline mutations and commit explicitly. `process_document_statements()` and
-`process_document_rag()` are supported direct-call boundaries for controlled
-application reruns; private `_run_*_task` helpers require lifecycle-owned
-correlation and should not be called independently.
+pipeline mutations and commit explicitly. `process_document_statements()` is
+the supported direct-call boundary for controlled application reruns; private
+RAG and `_run_*_task` helpers require already-admitted or lifecycle-owned
+authority and should not be called independently.
 
 ## Key invariants
 
@@ -111,8 +112,10 @@ correlation and should not be called independently.
 - Replacing OCR invalidates statements, alignment-dependent data, chunks, and
   every RAG generation fence. Replacing statements invalidates chunks and the
   current RAG manifest/generation.
-- Statement output must match the current OCR digests. RAG execution must match
-  its admitted run token, owner task, source hashes, plan, and live lease before
-  it may write.
+- Statement output must match the current pipeline generation and OCR revision.
+  RAG writes must match the current pipeline generation, admitted run token,
+  active state, OCR source revision, and deterministic embedding plan.
 - Progress is cleared or preserved according to the visible phase transition;
-  failure statuses retain the last useful progress for diagnosis.
+  statement and indexing failures retain the last useful progress for diagnosis,
+  while other transitions clear it unless compatible embedding progress is being
+  resumed.

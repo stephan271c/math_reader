@@ -18,8 +18,9 @@ UI state, not saved document annotations.
   documents, viewer identity, adapter ports, and the public and internal React
   contexts.
 - `active-thread-selection-highlight-runtime.tsx` and its controller: drain the
-  bounded relational selection query, clear before every scope replacement,
-  and fence late thread/range results.
+  bounded relational selection query, merge it with optimistic geometry from
+  the active submission handoff, acknowledge durable replacements, clear before
+  every scope replacement, and fence late thread/range results.
 - `transient-highlight-controller.ts`: stateful lifecycle coordinator for
   owner-scoped inventories, focus commands, document cleanup, and rollback.
 - `transient-highlights.ts`: annotation construction, owner-key definitions,

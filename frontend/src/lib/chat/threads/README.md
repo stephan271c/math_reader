@@ -22,6 +22,9 @@ and UI presentation remain in `sections/chat`, `sections/navigation`, and
   cached thread projections.
 - `anchor-cache.ts`: Updates or invalidates document chat-anchor queries when
   an anchor changes or a thread disappears.
+- `selection-highlight-cache.ts`: Cancels and invalidates the exact document/page
+  ranges affected by a committed selection handoff, or the full thread scope
+  when the affected range is unknown.
 - `destructive-cache.ts`: Coordinates cache cleanup after confirmed thread or
   project deletion, including details, messages, lists, anchors, and cached
   document-derived data.
@@ -63,13 +66,17 @@ Import the focused module directly; there is no directory-level barrel.
 - The chat runtime creates a `ProjectThreadDirectory` with
   `projectThreadDirectoryForQuery` and passes its `list` result to the remote
   thread adapter.
-- After create, fork, or rename succeeds, use `publishProjectThread` when stale
-  in-flight list reads must be fenced before publishing. Cache-only callers may
-  use `upsertProjectThread` when they already own that sequencing.
+- After create succeeds, use `publishProjectThread` when stale in-flight list
+  reads must be fenced before publishing. Rename flows use
+  `publishProjectThreadRename`; fork flows that already own sequencing can
+  `upsertProjectThread` and invalidate the project thread scope.
 - After confirmed deletion, use the destructive-cache entry points rather than
   independently clearing individual thread representations.
 - Anchor-producing flows can use exact document scopes; use an `unknown` scope
   only when every cached document-anchor query for that API must be invalidated.
+- Selection-handoff flows should invalidate exact document/page ranges when
+  known and use the `unknown` selection-highlight scope only when every cached
+  range for the thread must be refreshed.
 
 All cache access is mediated by `queryKeys` and a caller-provided `QueryClient`.
 These helpers do not make mutation requests themselves.

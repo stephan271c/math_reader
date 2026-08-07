@@ -13,9 +13,8 @@ boundary without reimplementing them.
 
 ## Structure
 
-- `routes.py`: FastAPI entry point for project CRUD, document listing, upload,
-  arXiv import, linking existing documents, membership removal, and coordinated
-  project deletion.
+- `routes.py`: FastAPI entry point for project CRUD, document listing and status
+  reads, upload, arXiv import, membership removal, and coordinated project deletion.
 - `repository.py`: session-scoped persistence interface for project metadata,
   document memberships, thread IDs, document listings, and chat-facing snapshots.
 - `models.py`: `Project` and the many-to-many `ProjectDocument` membership model.
@@ -40,9 +39,9 @@ ProjectDocument membership -> project-scoped retrieval and chat document snapsho
 
 Uploads and arXiv imports create a document, its source artifact, and project
 membership through the ingestion layer. The route commits those rows before
-dispatching OCR because workers use a separate session. Linking existing documents
-validates that every requested document exists and adds missing memberships
-idempotently; removing a membership does not delete the document.
+dispatching OCR because workers use a separate session. Removing a membership
+also deletes the document and its dependent rows when no other project still
+references it.
 
 Project deletion holds the retained manager's global admission gate while it
 quiesces owned chat runs and enters the chat mutation boundary. One SQL
@@ -75,14 +74,15 @@ repository, model, schema, or snapshot contract from its defining module.
   visible, but route and service callers own commit and rollback.
 - Document upload/import records and membership must commit before OCR dispatch;
   queue failure preserves the document and is represented through document state.
-- Removing one membership always leaves the document record intact. Orphan cleanup
-  occurs only in an explicit ownership-aware workflow such as project deletion.
+- Membership removal and project deletion both delete documents that have become
+  unlinked, while preserving documents still referenced by another project.
 - Project deletion must settle owned active runs and serialize chat mutation before
   SQL deletion. Unrelated active producers continue, while new admission waits on
   the global destructive gate. Checkpoint cleanup starts only after a successful
   commit and gate release, and one cleanup failure must not prevent attempts for
   other threads.
-- Snapshot metadata has an exact field set containing identity, title, status, and
-  source/OCR digests. Derived OCR readiness is recalculated rather than persisted.
+- Snapshot metadata has an exact field set containing document identity, title,
+  status, pipeline generation, and OCR revision. Derived OCR readiness is
+  recalculated rather than persisted.
 - Project membership is the scope boundary for project-scoped chat tools, context
   loading, and retrieval queries.

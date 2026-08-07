@@ -44,6 +44,8 @@ the runtime coordinates them rather than redefining them.
 2. A submit is admitted against the initiating local thread. A draft is first
    initialized with a captured workspace snapshot, promoted to its backend ID,
    and then appended with selections, settings, and workspace state.
+   Prepared draft text and selection ownership remain recoverable through
+   pre-dispatch failure; only backend admission consumes the matching handoff.
 3. The per-thread transport sends the normalized action and captures the
    backend's resumable stream ID. The AI SDK parser consumes the cursor-zero
    initial reader, then any suffix-only continuation after the last confirmed

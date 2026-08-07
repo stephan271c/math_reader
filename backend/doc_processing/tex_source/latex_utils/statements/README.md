@@ -25,7 +25,7 @@ ownership. Those responsibilities belong to `latex_parser/`, `extraction.py`, an
 - `context.py`: converts raw offsets to one-based line numbers and extracts adjacent
   line context without crossing statement or proof delimiters.
 
-The main integration points are `discover_statement_environments()` and
+The main integration points are `discover_statement_environment_types()` and
 `normalize_latex_structure_aliases_with_map()` during source preparation, followed
 by the proof and line helpers used by `latex_parser.statement_extraction`. Label and
 equation candidate parsers also reuse the line-context helpers.

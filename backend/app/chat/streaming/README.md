@@ -76,8 +76,8 @@ parallel streaming pipeline from them.
   completed assistant is immutable and contains only finalized, non-empty
   content parts.
 - A tool-call ID is admitted once, and its output must match the registered tool
-  name. Known tool outputs and citation artifacts are validated before they are
-  streamed or persisted; unknown tools do not gain structured source parts.
+  name. Tool inputs, known outputs, and citation artifacts are validated before
+  they are streamed or persisted; unsupported tool inputs are rejected.
 - The assistant message ID is shared by the start chunk, stream metadata,
   correlation context, checkpoint producer identity, and durable SQL row.
 - Canonical persistence requires checkpoint, turn, and producing assistant IDs

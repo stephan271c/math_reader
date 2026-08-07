@@ -4,7 +4,8 @@ This web app is the frontend client for the FastAPI backend in this repository. 
 
 Chat uses one session-level assistant-ui remote thread-list runtime. Each thread
 owns an independent AI SDK `useChat` runtime and posts directly to the backend's
-`/stream` endpoint through `AssistantChatTransport`. Framework primitives own
+`/api/v1/chat/threads/{thread_id}/stream` endpoint through
+`AssistantChatTransport`. Framework primitives own
 submit, edit, regenerate/retry, stop, copy, scrolling, and canonical thread
 switching. After a stream settles, persisted messages are refetched and imported
 with their backend IDs so navigation never depends on an optimistic transcript.
@@ -82,11 +83,11 @@ unexpected console/page errors, unmatched API routes, and external traffic, and
 shuts down its owned server after the run. Set `PLAYWRIGHT_BASE_URL` to use a
 different dedicated origin. Ambient server reuse is disabled; opt into it only
 for local debugging with `PLAYWRIGHT_REUSE_SERVER=1` after starting the matching
-`NEXT_PUBLIC_E2E=1` server yourself. The default `pnpm test` command runs unit
-tests followed by the Chromium mocked-browser suite.
+`NEXT_PUBLIC_E2E=1` server yourself. The default `pnpm test` command runs the
+TypeScript check, unit tests, and then the Chromium mocked-browser suite.
 
-Agents and CI diagnostics run one browser file at a time through the bounded
-runner: `pnpm test:e2e:file:bounded -- tests/example.spec.ts`. It enforces one
+For focused agent or CI diagnostics, run one browser file at a time through the
+bounded runner: `pnpm test:e2e:file:bounded -- tests/example.spec.ts`. It enforces one
 worker, an aggregate timeout, a Node heap cap, and a cgroup memory/swap budget
 when user systemd is available.
 
@@ -116,21 +117,16 @@ formatting instead of formatting those files by hand.
 
 ## Lint Baseline
 
-`pnpm lint` must exit successfully. As of this cleanup, the remaining warnings
-are deliberate residual React migration items rather than ignored noise:
-
-- 7 `react-refresh/only-export-components` warnings in files that currently mix
-  providers/components with exported constants or hooks.
-- 11 `react-hooks/set-state-in-effect` warnings in state synchronization flows
-  that need behavior-preserving React refactors.
-- 3 `react-hooks/refs` warnings around existing render-prop/ref ownership
-  patterns.
-
-Treat new warning categories or count increases as regressions.
+`pnpm lint` must exit successfully. Warnings are visible technical debt, not an
+implicit allowlist; treat new warning categories or count increases as
+regressions. Fix lint errors before treating the local quality gate as green.
 
 ## Usage
 
-The web app expects the FastAPI backend to be running separately from `backend/`. Configure `NEXT_PUBLIC_API_URL` if needed, or use the default of `http://localhost:8000`.
+The web app expects the FastAPI backend to be running separately from `backend/`.
+Configure `NEXT_PUBLIC_API_URL` if needed, or use the default of
+`http://localhost:8000`. `NEXT_PUBLIC_ASSISTANT_ID` sets the initial assistant
+route value and defaults to `pdf_chat`.
 
 The **Settings → OCR service** panel is a projection of backend-owned state. It
 shows the active boot provider separately from the saved provider. Saving
