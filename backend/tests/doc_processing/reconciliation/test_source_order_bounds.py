@@ -361,6 +361,37 @@ def test_tex_contains_llm_promotes_only_the_full_tex_span_as_following_anchor() 
     assert result.statements[1]["statement"] == second_body
 
 
+def test_tex_contains_llm_hint_cannot_attract_a_repeated_neighbor() -> None:
+    neighbor_body = (
+        "Repeated neighboring theorem has enough stable exact tokens to look valid."
+    )
+    interior = "Interior fragment identifies the larger containing theorem."
+    containing_body = f"{neighbor_body} {interior} Closing authored context."
+    interior_start = containing_body.index(interior)
+    neighbor = tex_statement(0, neighbor_body)
+    containing = tex_statement(1, containing_body)
+
+    result = reconcile_statements(
+        [llm_statement(interior, 0)],
+        markdown_text=containing_body,
+        tex_result=tex_result((neighbor, containing)),
+        llm_spans={0: (interior_start, interior_start + len(interior))},
+    )
+
+    neighbor_search = next(
+        row
+        for row in result.source_order_search_decisions
+        if row.bound.subject_id == neighbor.tex_id
+    )
+    assert neighbor_search.bound.following_anchor_id == containing.tex_id
+    assert neighbor_search.bound.upper_markdown_bound == 0
+    assert neighbor_search.accepted is False
+    assert result.statements[0]["statement"] == neighbor_body
+    assert result.fragment_decisions[0].has_markdown is False
+    assert result.fragment_decisions[1].markdown_start_offset == 0
+    assert result.fragment_decisions[1].markdown_end_offset == len(containing_body)
+
+
 def test_llm_contains_tex_promotes_only_the_strict_tex_end_as_preceding_anchor() -> (
     None
 ):
