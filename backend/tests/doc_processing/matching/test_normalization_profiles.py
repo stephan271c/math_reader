@@ -21,7 +21,7 @@ from doc_processing.matching.normalization import (
     RenderedAlignmentTokens,
     StatementOffsetTokens,
 )
-from doc_processing.research_pipeline.s06_analysis.dp_reference import (
+from tests.dp_reference_fixtures import (
     ordered_match_and_edit_counts_python_reference,
 )
 

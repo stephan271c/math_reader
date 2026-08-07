@@ -1,4 +1,10 @@
-"""Python-only dynamic-programming references for research and tests."""
+"""Python-only dynamic-programming reference oracles for tests.
+
+These are deterministic, slow-but-simple reference implementations of the
+production semi-global and LCS/edit-count dynamic programs. They exist so tests
+can check the optimized production kernels (`doc_processing.extraction` and
+`doc_processing.matching`) against an independently derived result.
+"""
 
 from __future__ import annotations
 

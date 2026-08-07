@@ -11,7 +11,7 @@ from doc_processing.extraction.statement_offsets import (
     enumerate_proof_recovery_candidates,
     enumerate_statement_recovery_candidates,
 )
-from doc_processing.research_pipeline.s06_analysis.dp_reference import (
+from tests.dp_reference_fixtures import (
     align_token_sequences_semi_global_python_reference,
 )
 
