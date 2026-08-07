@@ -20,25 +20,21 @@ or replay those implementations while keeping evaluation artifacts separate.
 - `evaluate_*.py` and `exact_target_scoring.py`: neutral scoring and comparison
   tools for saved checkpoints, named policies, statement boundaries, reference
   pipelines, and reconciliation corpora.
-- `sweep_*.py`, `build_*_review_queue.py`, and
-  `build_statement_balanced_eval_set.py`: parameter studies and deterministic
-  human-review corpus builders. `review_sweep_contracts.py` and
-  `confusion_metrics.py` hold small shared contracts for these workflows.
-- `evaluate_statement_checkpoint_comparison.py`,
-  `evaluate_statement_profile_comparison.py`,
-  `analyze_statement_fallback_counterfactual.py`, and
-  `statement_alignment_replay.py`: checkpoint comparison, in-memory policy
-  comparison, analysis-only fallback scoring, and deterministic replay of the
-  selected statement assignment algorithm.
+- `build_reference_gold_review_queue.py`: a deterministic human-review corpus
+  builder. `review_sweep_contracts.py` and `confusion_metrics.py` hold small
+  shared contracts for these workflows.
+- `evaluate_statement_checkpoint_comparison.py` and
+  `analyze_statement_fallback_counterfactual.py`: checkpoint comparison and
+  analysis-only fallback scoring.
 - `analyze_*.py`, `audit_numeric_reference_targets.py`,
   `equation_resolution_audit.py`, `statement_location_audit.py`, and
   `absolute_reference_audit.py`: targeted diagnostics and caller-supplied audit
   contracts for statements, locations, equations, and references.
-- `research_report_manifest.py` and `refactor_benchmark_inventory.py`: provenance
-  and inventory tooling for reproducible report families.
-- `sweep_scripts.md`, `STATEMENT_ALIGNMENT_BENCHMARK.md`, and
-  `statement_alignment_dp_experiment.md`: sweep maintenance, benchmark
-  interpretation, and the retained dynamic-programming experiment record.
+- `research_report_manifest.py`: provenance tooling for reproducible report
+  families.
+- `STATEMENT_ALIGNMENT_BENCHMARK.md` and `statement_alignment_dp_experiment.md`:
+  benchmark interpretation and the retained dynamic-programming experiment
+  record.
 
 ## How it works
 
