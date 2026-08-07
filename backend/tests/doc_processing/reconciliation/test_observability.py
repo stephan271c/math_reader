@@ -83,3 +83,23 @@ def test_observability_reports_proof_admission_origin_and_bounded_failure() -> N
         "order_conflicts": 0,
         "by_kind": {"global": 1, "preceding_only": 1},
     }
+
+
+def test_observability_reports_residual_geometry_abstention_count() -> None:
+    body = "Repeated LLM geometry has enough stable exact content for admission."
+    reconciliation = reconcile_statements(
+        [llm_statement(body, index) for index in range(3)],
+        markdown_text=body,
+        llm_spans={index: (0, len(body)) for index in range(3)},
+    )
+
+    summary = ReconciliationObservabilitySummary.from_results(
+        reconciliation,
+        projection=None,
+    )
+
+    assert summary.to_payload()["residual_geometry_abstention_count"] == 3
+    assert (
+        summary.reconciliation_diagnostic_fields()["residual_geometry_abstention_count"]
+        == 3
+    )

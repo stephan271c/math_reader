@@ -44,6 +44,7 @@ from .intervals import partition_overlapping_locations
 from .location import OcrLocationIndex, build_ocr_location_index, locate_ocr_content
 from .proof_reconciliation import admit_tex_proofs, publish_canonical_proofs
 from .source_order import (
+    PairedLlmLocationHint,
     SourceOrderAnchor,
     SourceOrderSearchDecision,
     plan_source_order_search_bound,
@@ -330,37 +331,37 @@ def _prepare_rows(
     return llm_rows, admitted_tex
 
 
-def _paired_location_anchors(
+def _paired_location_hints(
     tex_rows: Sequence[_AdmittedTexRow],
     llm_rows: Sequence[_LlmRow],
     pairing: StatementPairRun,
-) -> tuple[SourceOrderAnchor, ...]:
+) -> dict[str, PairedLlmLocationHint]:
     tex_by_index = {row.tex_index: row for row in tex_rows}
     llm_by_index = {row.index: row for row in llm_rows}
-    anchors: list[SourceOrderAnchor] = []
+    hints: dict[str, PairedLlmLocationHint] = {}
     for decision in pairing.decisions:
         if decision.outcome != "paired" or decision.llm_index is None:
             continue
+        if decision.relationship == "none":
+            raise ValueError("paired statement cannot have an empty relationship")
         tex = tex_by_index[decision.tex_index]
         llm = llm_by_index[decision.llm_index]
-        if llm.location is None or tex.statement.document_position is None:
+        if llm.location is None:
             continue
-        anchors.append(
-            SourceOrderAnchor(
-                occurrence_id=tex.statement.tex_id,
-                document_position=tex.statement.document_position,
-                markdown_start=llm.location.span.start,
-                markdown_end=llm.location.span.end,
-            )
+        hints[tex.statement.tex_id] = PairedLlmLocationHint(
+            subject_id=tex.statement.tex_id,
+            markdown_start=llm.location.span.start,
+            markdown_end=llm.location.span.end,
+            relationship=decision.relationship,
         )
-    return tuple(anchors)
+    return hints
 
 
 def _locate_admitted_tex(
     tex_rows: Sequence[_AdmittedTexRow],
     *,
     markdown_text: str,
-    anchors: tuple[SourceOrderAnchor, ...],
+    hints: Mapping[str, PairedLlmLocationHint],
     policy: ReconciliationPolicy,
     location_index: OcrLocationIndex,
 ) -> tuple[list[_AdmittedTexRow], tuple[SourceOrderSearchDecision, ...]]:
@@ -370,10 +371,55 @@ def _locate_admitted_tex(
             raise ValueError("admitted TeX row requires an executed document position")
         return position
 
-    located: list[_AdmittedTexRow] = []
-    anchors_by_id = {anchor.occurrence_id: anchor for anchor in anchors}
+    rows_by_id = {row.statement.tex_id: row for row in tex_rows}
+    bootstrap_anchor_ids: set[str] = set()
+    bootstrap_spans: dict[str, TextSpan] = {}
+    anchors_by_id: dict[str, SourceOrderAnchor] = {}
+    # Admit strict TeX spans independently against paired LLM evidence first.
+    # Only those locator successes may seed the source-order searches below.
+    for row in tex_rows:
+        hint = hints.get(row.statement.tex_id)
+        position = row.statement.document_position
+        if hint is None or position is None:
+            continue
+        bootstrap_bound = plan_source_order_search_bound(
+            subject_kind="statement",
+            subject_id=row.statement.tex_id,
+            document_position=position,
+            anchors=(),
+            markdown_length=len(markdown_text),
+        )
+        bootstrap = locate_ocr_content(
+            markdown_text,
+            row.display_text,
+            kind="statement",
+            canonical_type=None,
+            display_number=None,
+            policy=policy,
+            location_index=location_index,
+            search_bound=bootstrap_bound,
+            location_hint=hint,
+        )
+        if bootstrap.accepted is None:
+            continue
+        candidate = bootstrap.accepted.candidate
+        location = CanonicalStatementLocation.from_exact_document_span(
+            markdown_text,
+            TextSpan(candidate.start, candidate.end),
+        )
+        rows_by_id[row.statement.tex_id] = replace(row, location=location)
+        bootstrap_anchor_ids.add(row.statement.tex_id)
+        bootstrap_spans[row.statement.tex_id] = location.span
+        anchors_by_id[row.statement.tex_id] = SourceOrderAnchor(
+            occurrence_id=row.statement.tex_id,
+            document_position=position,
+            markdown_start=location.span.start,
+            markdown_end=location.span.end,
+        )
+
     decisions_by_id: dict[str, SourceOrderSearchDecision] = {}
     for row in sorted(tex_rows, key=document_position):
+        row = rows_by_id[row.statement.tex_id]
         position = row.statement.document_position
         assert position is not None
         bound = plan_source_order_search_bound(
@@ -392,8 +438,10 @@ def _locate_admitted_tex(
             policy=policy,
             location_index=location_index,
             search_bound=bound,
+            location_hint=hints.get(row.statement.tex_id),
         )
         accepted = location_decision.accepted
+        failure_reason = None if accepted is not None else location_decision.reason
         location = (
             CanonicalStatementLocation.from_exact_document_span(
                 markdown_text,
@@ -402,7 +450,16 @@ def _locate_admitted_tex(
             if accepted is not None
             else None
         )
-        located.append(replace(row, location=location))
+        bootstrap_span = bootstrap_spans.get(row.statement.tex_id)
+        if (
+            location is not None
+            and bootstrap_span is not None
+            and location.span != bootstrap_span
+        ):
+            accepted = None
+            location = None
+            failure_reason = "bootstrap_anchor_changed"
+        rows_by_id[row.statement.tex_id] = replace(row, location=location)
         if location is not None:
             anchors_by_id[row.statement.tex_id] = SourceOrderAnchor(
                 occurrence_id=row.statement.tex_id,
@@ -410,12 +467,15 @@ def _locate_admitted_tex(
                 markdown_start=location.span.start,
                 markdown_end=location.span.end,
             )
+        else:
+            anchors_by_id.pop(row.statement.tex_id, None)
         decisions_by_id[row.statement.tex_id] = SourceOrderSearchDecision(
             bound=bound,
             accepted=accepted is not None,
-            failure_reason=(None if accepted is not None else location_decision.reason),
+            failure_reason=failure_reason,
         )
     duplicate_claims: defaultdict[tuple[int, int], list[str]] = defaultdict(list)
+    located = list(rows_by_id.values())
     for row in located:
         if row.location is not None:
             duplicate_claims[(row.location.span.start, row.location.span.end)].append(
@@ -438,32 +498,49 @@ def _locate_admitted_tex(
         if len(identities) > 1
         for identity in identities
     }
+    invalid_ids = {
+        row.statement.tex_id
+        for row in located
+        if row.location is None and row.statement.tex_id in bootstrap_anchor_ids
+    } | ambiguous_ids
     while True:
         dependent_ids = {
             identity
             for identity, decision in decisions_by_id.items()
             if decision.accepted
             and (
-                decision.bound.preceding_anchor_id in ambiguous_ids
-                or decision.bound.following_anchor_id in ambiguous_ids
+                decision.bound.preceding_anchor_id in invalid_ids
+                or decision.bound.following_anchor_id in invalid_ids
             )
         }
-        if dependent_ids <= ambiguous_ids:
+        if dependent_ids <= invalid_ids:
             break
-        ambiguous_ids.update(dependent_ids)
-    if ambiguous_ids:
+        invalid_ids.update(dependent_ids)
+    if invalid_ids:
         located = [
-            replace(row, location=None)
-            if row.statement.tex_id in ambiguous_ids
-            else row
+            replace(row, location=None) if row.statement.tex_id in invalid_ids else row
             for row in located
         ]
-        for identity in ambiguous_ids:
+        for identity in invalid_ids:
             decision = decisions_by_id[identity]
+            row = rows_by_id[identity]
+            position = row.statement.document_position
+            assert position is not None
+            unbounded = plan_source_order_search_bound(
+                subject_kind="statement",
+                subject_id=identity,
+                document_position=position,
+                anchors=(),
+                markdown_length=len(markdown_text),
+            )
             decisions_by_id[identity] = SourceOrderSearchDecision(
-                bound=decision.bound,
+                bound=unbounded,
                 accepted=False,
-                failure_reason="ambiguous_duplicate_claim",
+                failure_reason=(
+                    "ambiguous_duplicate_claim"
+                    if identity in ambiguous_ids
+                    else decision.failure_reason or "invalidated_anchor_dependency"
+                ),
             )
     by_index = {row.tex_index: row for row in located}
     return [by_index[row.tex_index] for row in tex_rows], tuple(
@@ -831,11 +908,11 @@ def _reconcile_statements(
         llm_rows,
         collect_diagnostics=collect_matcher_diagnostics,
     )
-    pair_anchors = _paired_location_anchors(tex_rows, llm_rows, pairing)
+    pair_hints = _paired_location_hints(tex_rows, llm_rows, pairing)
     tex_rows, statement_searches = _locate_admitted_tex(
         tex_rows,
         markdown_text=markdown_text,
-        anchors=pair_anchors,
+        hints=pair_hints,
         policy=selected_policy,
         location_index=location_index,
     )
@@ -859,10 +936,9 @@ def _reconcile_statements(
         for index, row in enumerate(final_rows)
         if row.location is not None
     }
-    locations, partition_count = partition_overlapping_locations(
-        markdown_text, locations
-    )
-    anchor_by_id = {anchor.occurrence_id: anchor for anchor in pair_anchors}
+    geometry = partition_overlapping_locations(markdown_text, locations)
+    locations = geometry.locations
+    anchor_by_id: dict[str, SourceOrderAnchor] = {}
     for row in tex_rows:
         if row.location is None or row.statement.document_position is None:
             continue
@@ -905,8 +981,15 @@ def _reconcile_statements(
         for index, row in enumerate(final_rows)
     )
     diagnostics = (
-        (f"Partitioned {partition_count} residual statement overlaps.",)
-        if partition_count
+        (f"Partitioned {geometry.partition_count} residual statement overlaps.",)
+        if geometry.partition_count
+        else ()
+    ) + (
+        (
+            "Abstained from residual statement geometry for "
+            f"{geometry.abstained_count} statements.",
+        )
+        if geometry.abstained_count
         else ()
     )
     return ReconciliationResult(
@@ -922,6 +1005,7 @@ def _reconcile_statements(
         tex_to_final_index=mapping,
         statement_locations=tuple(sorted(locations.items())),
         statement_alignment_observation=pairing.observation,
+        residual_geometry_abstention_count=geometry.abstained_count,
         diagnostics=diagnostics,
     )
 
@@ -964,6 +1048,7 @@ def reconcile_statements(
         tex_to_final_index=result.tex_to_final_index,
         statement_locations=result.statement_locations,
         statement_alignment_observation=result.statement_alignment_observation,
+        residual_geometry_abstention_count=(result.residual_geometry_abstention_count),
         diagnostics=(*diagnostics, *result.diagnostics),
     )
 

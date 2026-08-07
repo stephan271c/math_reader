@@ -130,6 +130,9 @@ def test_pipeline_result_serializes_one_typed_reconciliation_authority() -> None
         "proof_admission": summary_payload["proof_admission_counts"],
         "canonical_proofs": summary_payload["canonical_proof_counts"],
         "search_bounds": summary_payload["search_bound_counts"],
+        "residual_geometry_abstentions": summary_payload[
+            "residual_geometry_abstention_count"
+        ],
     }
     assert (
         payload["enrichment"]["reference_projection_totals"]

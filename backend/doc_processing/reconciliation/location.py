@@ -25,7 +25,7 @@ from doc_processing.text_spans import trim_text_span
 from doc_processing.statement_location_contracts import StatementLocationMethod
 
 from .contracts import ReconciliationPolicy
-from .source_order import SourceOrderSearchBound
+from .source_order import PairedLlmLocationHint, SourceOrderSearchBound
 
 
 _TYPE_PATTERN = "|".join(
@@ -684,6 +684,7 @@ def locate_ocr_content(
     policy: ReconciliationPolicy | None = None,
     location_index: OcrLocationIndex | None = None,
     search_bound: SourceOrderSearchBound | None = None,
+    location_hint: PairedLlmLocationHint | None = None,
 ) -> OcrLocationDecision:
     """Locate and grade the best OCR slice inside a bounded raw interval."""
 
@@ -700,6 +701,20 @@ def locate_ocr_content(
             raise ValueError("typed search bounds cannot be mixed with raw offsets")
         start = search_bound.lower_markdown_bound
         end = search_bound.upper_markdown_bound
+    if location_hint is not None:
+        if kind != "statement":
+            raise ValueError("paired LLM hints apply only to statement searches")
+        if (
+            search_bound is not None
+            and location_hint.subject_id != search_bound.subject_id
+        ):
+            raise ValueError("paired LLM hint and search bound name different subjects")
+        if location_hint.relationship == "llm_contains_tex":
+            start = max(start, location_hint.markdown_start)
+            end = min(
+                len(markdown_text) if end is None else end,
+                location_hint.markdown_end,
+            )
     end = len(markdown_text) if end is None else min(len(markdown_text), max(0, end))
     start = min(end, max(0, start))
     source = PreparedStatementContent.from_text(source_text)
@@ -763,9 +778,27 @@ def locate_ocr_content(
         )
         for candidate in unique.values()
     ]
+
+    def hint_rank(item: ScoredOcrLocation) -> int:
+        if location_hint is None:
+            return 0
+        candidate = item.candidate
+        if (
+            location_hint.markdown_start <= candidate.start
+            and candidate.end <= location_hint.markdown_end
+        ):
+            return 0
+        if (
+            candidate.start < location_hint.markdown_end
+            and location_hint.markdown_start < candidate.end
+        ):
+            return 1
+        return 2
+
     scored.sort(
         key=lambda item: (
             -item.scores.ordered_similarity,
+            hint_rank(item),
             0 if item.candidate.method == "heading" else 1,
             item.candidate.start,
             item.candidate.end,
@@ -780,8 +813,11 @@ def locate_ocr_content(
         (
             item
             for item in scored[1:]
-            if item.candidate.end <= best.candidate.start
-            or item.candidate.start >= best.candidate.end
+            if hint_rank(item) == hint_rank(best)
+            and (
+                item.candidate.end <= best.candidate.start
+                or item.candidate.start >= best.candidate.end
+            )
         ),
         None,
     )

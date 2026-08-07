@@ -154,23 +154,35 @@ def publish_canonical_proofs(
         for row in proof_admissions
         if row.status == "usable" and row.owner_final_index is not None
     }
-    canonical: list[CanonicalProofDecision] = []
+
+    def has_llm_proof(statement: ReconciledStatementPayload) -> bool:
+        proof = statement.get("proof")
+        return isinstance(proof, str) and bool(proof.strip())
+
+    canonical = [
+        CanonicalProofDecision(
+            final_index=final_index,
+            origin="retained_llm" if has_llm_proof(statement) else "none",
+            tex_proof_id=None,
+            llm_proof_present=has_llm_proof(statement),
+        )
+        for final_index, statement in enumerate(statements)
+    ]
     searches: list[SourceOrderSearchDecision] = []
-    for final_index, statement in enumerate(statements):
+    anchors = list(statement_anchors)
+    ordered_admissions = sorted(
+        usable_by_owner.values(),
+        key=lambda row: (
+            proof_by_id[row.proof_id].document_position,
+            row.proof_id,
+        ),
+    )
+    for admission in ordered_admissions:
+        final_index = admission.owner_final_index
+        assert final_index is not None
+        statement = statements[final_index]
         llm_proof = statement.get("proof")
         llm_proof_present = isinstance(llm_proof, str) and bool(llm_proof.strip())
-        admission = usable_by_owner.get(final_index)
-        if admission is None:
-            canonical.append(
-                CanonicalProofDecision(
-                    final_index=final_index,
-                    origin="retained_llm" if llm_proof_present else "none",
-                    tex_proof_id=None,
-                    llm_proof_present=llm_proof_present,
-                )
-            )
-            continue
-
         if tex_result is None:
             raise ValueError("usable proof admission requires its TeX extraction")
         proof = proof_by_id[admission.proof_id]
@@ -180,7 +192,7 @@ def publish_canonical_proofs(
             subject_kind="proof",
             subject_id=proof.proof_id,
             document_position=proof.document_position,
-            anchors=statement_anchors,
+            anchors=tuple(anchors),
             markdown_length=len(markdown_text),
         )
         location = locate_ocr_content(
@@ -215,26 +227,30 @@ def publish_canonical_proofs(
         )
         if accepted is not None and proof_span is not None:
             statement["proof"] = markdown_text[proof_span.start : proof_span.end]
-            canonical.append(
-                CanonicalProofDecision(
-                    final_index=final_index,
-                    origin="ocr_from_tex",
-                    tex_proof_id=proof.proof_id,
-                    llm_proof_present=llm_proof_present,
-                    location_method=accepted.candidate.method,
-                    markdown_start_offset=proof_span.start,
-                    markdown_end_offset=proof_span.end,
+            canonical[final_index] = CanonicalProofDecision(
+                final_index=final_index,
+                origin="ocr_from_tex",
+                tex_proof_id=proof.proof_id,
+                llm_proof_present=llm_proof_present,
+                location_method=accepted.candidate.method,
+                markdown_start_offset=proof_span.start,
+                markdown_end_offset=proof_span.end,
+            )
+            anchors.append(
+                SourceOrderAnchor(
+                    occurrence_id=proof.proof_id,
+                    document_position=proof.document_position,
+                    markdown_start=proof_span.start,
+                    markdown_end=proof_span.end,
                 )
             )
             continue
         statement["proof"] = projection.markdown
-        canonical.append(
-            CanonicalProofDecision(
-                final_index=final_index,
-                origin="projected_tex",
-                tex_proof_id=proof.proof_id,
-                llm_proof_present=llm_proof_present,
-            )
+        canonical[final_index] = CanonicalProofDecision(
+            final_index=final_index,
+            origin="projected_tex",
+            tex_proof_id=proof.proof_id,
+            llm_proof_present=llm_proof_present,
         )
     return tuple(canonical), tuple(searches), statements
 

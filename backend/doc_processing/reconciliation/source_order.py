@@ -9,6 +9,12 @@ from doc_processing.tex_source.contracts import TexDocumentPosition
 
 
 SearchSubjectKind = Literal["statement", "proof"]
+PairedLlmHintRelationship = Literal[
+    "tex_contains_llm",
+    "llm_contains_tex",
+    "partial_overlap",
+    "content_aligned",
+]
 SearchBoundKind = Literal[
     "two_sided",
     "preceding_only",
@@ -37,6 +43,22 @@ class SourceOrderAnchor:
             raise ValueError("source-order anchor requires an occurrence identity")
         if self.markdown_start < 0 or self.markdown_end <= self.markdown_start:
             raise ValueError("source-order anchor requires a nonempty Markdown span")
+
+
+@dataclass(frozen=True, slots=True)
+class PairedLlmLocationHint:
+    """Paired LLM geometry that may guide, but never anchor, strict TeX search."""
+
+    subject_id: str
+    markdown_start: int
+    markdown_end: int
+    relationship: PairedLlmHintRelationship
+
+    def __post_init__(self) -> None:
+        if not self.subject_id:
+            raise ValueError("paired LLM hint requires a TeX subject identity")
+        if self.markdown_start < 0 or self.markdown_end <= self.markdown_start:
+            raise ValueError("paired LLM hint requires a nonempty Markdown span")
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,6 +263,8 @@ def plan_source_order_search_bound(
 
 
 __all__ = [
+    "PairedLlmHintRelationship",
+    "PairedLlmLocationHint",
     "SearchBoundKind",
     "SearchBoundReason",
     "SearchSubjectKind",

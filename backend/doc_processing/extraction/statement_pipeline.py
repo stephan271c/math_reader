@@ -91,6 +91,9 @@ class StatementPipelineResult:
                         "canonical_proof_counts"
                     ],
                     "search_bounds": reconciliation_payload["search_bound_counts"],
+                    "residual_geometry_abstentions": reconciliation_payload[
+                        "residual_geometry_abstention_count"
+                    ],
                 }
             )
             enrichment_payload["reference_projection_totals"] = deepcopy(

@@ -1,9 +1,18 @@
 from __future__ import annotations
 
-from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.extraction.contracts import (
+    EnrichmentConfig,
+    ExtractionStageResult,
+    StatementPipelineConfig,
+)
+from doc_processing.extraction.region_enrichment import (
+    StructuralReconciliationStageResult,
+    run_geometry_enrichment_stage,
+)
 from doc_processing.extraction.statement_pipeline import (
     run_post_extraction_pipeline_async,
 )
+from doc_processing.reconciliation import reconcile_statements
 from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     _normalized_payload,
     _ocr_block,
@@ -12,6 +21,7 @@ from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     build_test_extraction_stage_result,
 )
 from tests.doc_processing.reconciliation.scenarios import (
+    llm_statement,
     tex_result,
     tex_statement,
 )
@@ -135,3 +145,49 @@ async def test_containment_projects_complete_tex_aligned_fragment_once() -> None
     assert statement["statement"] == markdown
     assert statement["markdown_start_offset"] == 0
     assert statement["markdown_end_offset"] == len(markdown)
+
+
+def test_multiway_abstention_reaches_region_projection_without_offsets() -> None:
+    body = "Repeated extraction geometry cannot safely assign three-way ownership."
+    reconciliation = reconcile_statements(
+        [llm_statement(body, index) for index in range(3)],
+        markdown_text=body,
+        llm_spans={index: (0, len(body)) for index in range(3)},
+    )
+    structural = StructuralReconciliationStageResult(
+        extraction=ExtractionStageResult(
+            summary={
+                "provider": "test-fixture",
+                "model": "fixture-model",
+                "prompt_file": "fixture",
+                "processed": 0,
+                "skipped": 0,
+                "errors": 0,
+            },
+            parts=(),
+        ),
+        reconciliation=reconciliation,
+        statements=reconciliation.statements,
+        statement_source_scopes={},
+        parts_processed=0,
+        parts_skipped=0,
+    )
+    geometry = run_geometry_enrichment_stage(
+        structural,
+        markdown_text=body,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=body,
+            ocr_blocks=[[_ocr_block(1, body)]],
+        ),
+        config=EnrichmentConfig(),
+    )
+
+    statements = geometry.statements
+    assert len(statements) == 3
+    assert [statement["statement"] for statement in statements] == [body] * 3
+    assert all(statement["markdown_start_offset"] is None for statement in statements)
+    assert all(statement["markdown_end_offset"] is None for statement in statements)
+    assert all(statement["pdf_regions"] == [] for statement in statements)
+    assert all(statement["line_regions"] == [] for statement in statements)
+    assert reconciliation.residual_geometry_abstention_count == 3

@@ -480,3 +480,185 @@ def test_concluding_prose_without_tex_proof_candidate_cannot_override_llm_proof(
     assert result.proof_admission_decisions == ()
     assert result.statements[0]["proof"] == llm_proof
     assert result.canonical_proof_decisions[0].origin == "retained_llm"
+
+
+def test_accepted_proof_anchors_the_next_proof_without_changing_ownership() -> None:
+    first_body = "First source theorem owns the first exact structural proof."
+    second_body = "Second source theorem owns the earlier-positioned second proof."
+    first_proof_text = "First proof has exact unique compactness argument tokens."
+    second_proof_text = "Second proof has exact unique finiteness argument tokens."
+    first = tex_statement(0, first_body, document_position=TexDocumentPosition(1, 0))
+    second = tex_statement(
+        1,
+        second_body,
+        document_position=TexDocumentPosition(4, 0),
+    )
+    first_proof = tex_proof(
+        0,
+        first_proof_text,
+        owner_id=first.tex_id,
+        document_position=TexDocumentPosition(2, 0),
+    )
+    second_proof = tex_proof(
+        1,
+        second_proof_text,
+        owner_id=second.tex_id,
+        document_position=TexDocumentPosition(3, 0),
+    )
+    bodies = (first_body, first_proof_text, second_proof_text, second_body)
+    markdown = "\n\n".join(bodies)
+    starts = [markdown.index(body) for body in bodies]
+
+    result = reconcile_statements(
+        [llm_statement(first_body, 0), llm_statement(second_body, 1)],
+        markdown_text=markdown,
+        tex_result=tex_result((first, second), (second_proof, first_proof)),
+        llm_spans={
+            0: (starts[0], starts[0] + len(first_body)),
+            1: (starts[3], starts[3] + len(second_body)),
+        },
+    )
+
+    proof_searches = [
+        row
+        for row in result.source_order_search_decisions
+        if row.bound.subject_kind == "proof"
+    ]
+    assert [row.bound.subject_id for row in proof_searches] == [
+        first_proof.proof_id,
+        second_proof.proof_id,
+    ]
+    assert proof_searches[1].bound.preceding_anchor_id == first_proof.proof_id
+    assert result.statements[1]["proof"] == second_proof_text
+    assert result.canonical_proof_decisions[1].tex_proof_id == second_proof.proof_id
+
+
+def test_failed_proof_location_is_published_without_becoming_an_anchor() -> None:
+    first_body = "First theorem retains exact statement geometry for proof planning."
+    second_body = "Second theorem owns the later exact proof in source order."
+    missing_proof_text = "Missing proof is available only from strict TeX projection."
+    second_proof_text = "Visible second proof has stable exact source content."
+    first = tex_statement(0, first_body, document_position=TexDocumentPosition(1, 0))
+    second = tex_statement(
+        1,
+        second_body,
+        document_position=TexDocumentPosition(4, 0),
+    )
+    missing_proof = tex_proof(
+        0,
+        missing_proof_text,
+        owner_id=first.tex_id,
+        document_position=TexDocumentPosition(2, 0),
+    )
+    second_proof = tex_proof(
+        1,
+        second_proof_text,
+        owner_id=second.tex_id,
+        document_position=TexDocumentPosition(3, 0),
+    )
+    markdown = f"{first_body}\n\n{second_proof_text}\n\n{second_body}"
+    second_proof_start = markdown.index(second_proof_text)
+    second_start = markdown.index(second_body)
+
+    result = reconcile_statements(
+        [llm_statement(first_body, 0), llm_statement(second_body, 1)],
+        markdown_text=markdown,
+        tex_result=tex_result((first, second), (second_proof, missing_proof)),
+        llm_spans={
+            0: (0, len(first_body)),
+            1: (second_start, second_start + len(second_body)),
+        },
+    )
+
+    proof_searches = {
+        row.bound.subject_id: row
+        for row in result.source_order_search_decisions
+        if row.bound.subject_kind == "proof"
+    }
+    assert result.statements[0]["proof"] == missing_proof_text
+    assert result.canonical_proof_decisions[0].origin == "projected_tex"
+    assert (
+        proof_searches[second_proof.proof_id].bound.preceding_anchor_id == first.tex_id
+    )
+    assert proof_searches[second_proof.proof_id].bound.preceding_anchor_id != (
+        missing_proof.proof_id
+    )
+    assert result.canonical_proof_decisions[1].markdown_start_offset == (
+        second_proof_start
+    )
+
+
+def test_failed_strict_tex_statement_location_does_not_seed_proof_search() -> None:
+    tex_body = (
+        "alphaone betatwo gammathree deltafour epsilonfive zetasix "
+        "etaseven thetaeight iotanine kappaten"
+    )
+    llm_fragment = "deltafour epsilonfive zetasix etaseven"
+    proof_text = "Visible proof has distinct exact compactness and finiteness tokens."
+    statement = tex_statement(0, tex_body)
+    proof = tex_proof(0, proof_text, owner_id=statement.tex_id)
+    markdown = f"{llm_fragment}\n\n{proof_text}"
+
+    result = reconcile_statements(
+        [llm_statement(llm_fragment, 0)],
+        markdown_text=markdown,
+        tex_result=tex_result((statement,), (proof,)),
+        llm_spans={0: (0, len(llm_fragment))},
+    )
+
+    statement_search = next(
+        row
+        for row in result.source_order_search_decisions
+        if row.bound.subject_kind == "statement"
+    )
+    proof_search = next(
+        row
+        for row in result.source_order_search_decisions
+        if row.bound.subject_kind == "proof"
+    )
+    assert statement_search.accepted is False
+    assert result.statements[0]["statement"] == tex_body
+    assert result.statement_locations == ()
+    assert proof_search.bound.kind == "global"
+    assert proof_search.bound.reason == "no_anchors"
+    assert result.statements[0]["proof"] == proof_text
+
+
+def test_proof_exclusion_ignores_abstained_statement_geometry() -> None:
+    shared = (
+        "Shared proof interval has enough distinct stable exact tokens for admission."
+    )
+    owner_body = "Later TeX owner has separate stable exact content for admission."
+    markdown = f"{shared}\n\n{owner_body}"
+    owner = tex_statement(
+        0,
+        owner_body,
+        document_position=TexDocumentPosition(4, 0),
+    )
+    proof = tex_proof(
+        0,
+        shared,
+        owner_id=owner.tex_id,
+        document_position=TexDocumentPosition(1, 0),
+    )
+
+    result = reconcile_statements(
+        [llm_statement(shared, index) for index in range(3)],
+        markdown_text=markdown,
+        tex_result=tex_result((owner,), (proof,)),
+        llm_spans={index: (0, len(shared)) for index in range(3)},
+    )
+
+    assert result.residual_geometry_abstention_count == 3
+    assert all(not result.fragment_decisions[index].has_markdown for index in range(3))
+    proof_decision = result.canonical_proof_decisions[3]
+    assert proof_decision.origin == "ocr_from_tex"
+    assert proof_decision.markdown_start_offset == 0
+    assert proof_decision.markdown_end_offset == len(shared)
+    proof_search = next(
+        row
+        for row in result.source_order_search_decisions
+        if row.bound.subject_kind == "proof"
+    )
+    assert proof_search.accepted is True
+    assert proof_search.failure_reason is None

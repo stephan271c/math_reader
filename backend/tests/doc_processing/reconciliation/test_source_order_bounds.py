@@ -332,3 +332,160 @@ def test_file_included_twice_keeps_distinct_occurrences_and_search_brackets(
     assert searches[first.tex_id].following_anchor_id == second.tex_id
     assert searches[second.tex_id].kind == "preceding_only"
     assert searches[second.tex_id].preceding_anchor_id == first.tex_id
+
+
+def test_tex_contains_llm_promotes_only_the_full_tex_span_as_following_anchor() -> None:
+    first_body = "First theorem has stable exact content before the containing theorem."
+    interior = "interior fragment with distinctive stable tokens"
+    second_body = f"Opening authored context {interior} and closing authored context."
+    markdown = f"{first_body}\n\n{second_body}"
+    second_start = markdown.index(second_body)
+    interior_start = markdown.index(interior)
+    first = tex_statement(0, first_body)
+    second = tex_statement(1, second_body)
+
+    result = reconcile_statements(
+        [llm_statement(interior, 0)],
+        markdown_text=markdown,
+        tex_result=tex_result((first, second)),
+        llm_spans={0: (interior_start, interior_start + len(interior))},
+    )
+
+    searches = {
+        row.bound.subject_id: row.bound
+        for row in result.source_order_search_decisions
+        if row.bound.subject_kind == "statement"
+    }
+    assert searches[first.tex_id].following_anchor_id == second.tex_id
+    assert searches[first.tex_id].upper_markdown_bound == second_start
+    assert result.statements[1]["statement"] == second_body
+
+
+def test_llm_contains_tex_promotes_only_the_strict_tex_end_as_preceding_anchor() -> (
+    None
+):
+    first_body = "Strict theorem content has enough distinctive exact tokens."
+    surrounding = f"Lead-in prose {first_body} trailing prose"
+    second_body = "Following theorem has separate stable exact visible content."
+    markdown = f"{surrounding}\n\n{second_body}"
+    first_start = markdown.index(first_body)
+    second_start = markdown.index(second_body)
+    first = tex_statement(0, first_body)
+    second = tex_statement(1, second_body)
+
+    result = reconcile_statements(
+        [llm_statement(surrounding, 0)],
+        markdown_text=markdown,
+        tex_result=tex_result((first, second)),
+        llm_spans={0: (0, len(surrounding))},
+    )
+
+    searches = {
+        row.bound.subject_id: row.bound
+        for row in result.source_order_search_decisions
+        if row.bound.subject_kind == "statement"
+    }
+    assert searches[second.tex_id].preceding_anchor_id == first.tex_id
+    assert searches[second.tex_id].lower_markdown_bound == first_start + len(first_body)
+    assert searches[second.tex_id].lower_markdown_bound < second_start
+    assert result.statements[0]["statement"] == first_body
+
+
+def test_partial_overlap_uses_strict_tex_span_for_anchors_and_union_for_body() -> None:
+    words = [
+        "alphaone",
+        "betatwo",
+        "gammathree",
+        "deltafour",
+        "epsilonfive",
+        "zetasix",
+        "etaseven",
+        "thetaeight",
+        "iotanine",
+        "kappaten",
+        "lambdaeleven",
+        "mutwelve",
+    ]
+    first_body = "prior theorem with unique stable source order content"
+    tex_body = " ".join(words[:10])
+    llm_body = " ".join(words[2:])
+    shared_body = " ".join(words)
+    markdown = f"{first_body}\n\n{shared_body}"
+    shared_start = markdown.index(shared_body)
+    llm_start = markdown.index(words[2], shared_start)
+    first = tex_statement(0, first_body)
+    second = tex_statement(1, tex_body)
+
+    result = reconcile_statements(
+        [llm_statement(llm_body, 0)],
+        markdown_text=markdown,
+        tex_result=tex_result((first, second)),
+        llm_spans={0: (llm_start, len(markdown))},
+    )
+
+    first_search = next(
+        row.bound
+        for row in result.source_order_search_decisions
+        if row.bound.subject_id == first.tex_id
+    )
+    assert first_search.following_anchor_id == second.tex_id
+    assert first_search.upper_markdown_bound == shared_start
+    assert result.fragment_decisions[1].kind == "paired_overlap"
+    assert result.statements[1]["statement"] == shared_body
+
+
+def test_duplicate_tex_claims_remove_hard_bound_provenance() -> None:
+    body = "Repeated strict TeX statement has enough stable exact content tokens."
+
+    result = reconcile_statements(
+        [],
+        markdown_text=body,
+        tex_result=tex_result((tex_statement(0, body), tex_statement(1, body))),
+    )
+
+    statement_searches = [
+        row
+        for row in result.source_order_search_decisions
+        if row.bound.subject_kind == "statement"
+    ]
+    assert result.statement_locations == ()
+    assert all(not row.accepted for row in statement_searches)
+    assert all(
+        row.failure_reason == "ambiguous_duplicate_claim" for row in statement_searches
+    )
+    assert all(row.bound.kind == "global" for row in statement_searches)
+    assert all(not row.bound.hard_bounded for row in statement_searches)
+
+
+def test_duplicate_claim_invalidation_removes_transitive_dependent_anchor() -> None:
+    repeated = "Repeated authored theorem has enough distinct stable exact tokens."
+    dependent = "Later theorem has separate stable exact content for location."
+    markdown = f"{repeated}\n\n{dependent}"
+    statements = (
+        tex_statement(0, repeated),
+        tex_statement(1, repeated),
+        tex_statement(2, dependent),
+    )
+
+    result = reconcile_statements(
+        [],
+        markdown_text=markdown,
+        tex_result=tex_result(statements),
+    )
+
+    searches = {
+        row.bound.subject_id: row
+        for row in result.source_order_search_decisions
+        if row.bound.subject_kind == "statement"
+    }
+    assert result.statement_locations == ()
+    assert searches[statements[0].tex_id].failure_reason == (
+        "ambiguous_duplicate_claim"
+    )
+    assert searches[statements[1].tex_id].failure_reason == (
+        "ambiguous_duplicate_claim"
+    )
+    assert searches[statements[2].tex_id].failure_reason == (
+        "invalidated_anchor_dependency"
+    )
+    assert all(row.bound.kind == "global" for row in searches.values())

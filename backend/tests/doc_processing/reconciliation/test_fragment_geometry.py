@@ -4,7 +4,11 @@ from doc_processing.extraction.statement_location import CanonicalStatementLocat
 from doc_processing.reconciliation.intervals import partition_overlapping_locations
 from doc_processing.reconciliation import reconcile_statements
 from doc_processing.text_spans import TextSpan
-from tests.doc_processing.reconciliation.scenarios import tex_result, tex_statement
+from tests.doc_processing.reconciliation.scenarios import (
+    llm_statement,
+    tex_result,
+    tex_statement,
+)
 
 
 def _location(markdown: str, start: int, end: int) -> CanonicalStatementLocation:
@@ -20,11 +24,12 @@ def test_even_100_character_overlap_is_divided_fifty_fifty() -> None:
         1: _location(markdown, 100, 300),
     }
 
-    partitioned, count = partition_overlapping_locations(markdown, locations)
+    result = partition_overlapping_locations(markdown, locations)
 
-    assert count == 1
-    assert partitioned[0].span == TextSpan(0, 150)
-    assert partitioned[1].span == TextSpan(150, 300)
+    assert result.partition_count == 1
+    assert result.abstained_count == 0
+    assert result.locations[0].span == TextSpan(0, 150)
+    assert result.locations[1].span == TextSpan(150, 300)
 
 
 def test_odd_overlap_gives_extra_character_to_right_statement() -> None:
@@ -34,33 +39,58 @@ def test_odd_overlap_gives_extra_character_to_right_statement() -> None:
         1: _location(markdown, 100, 301),
     }
 
-    partitioned, _ = partition_overlapping_locations(markdown, locations)
+    result = partition_overlapping_locations(markdown, locations)
 
-    assert partitioned[0].span == TextSpan(0, 150)
-    assert partitioned[1].span == TextSpan(150, 301)
+    assert result.locations[0].span == TextSpan(0, 150)
+    assert result.locations[1].span == TextSpan(150, 301)
     assert 201 - 150 == 51
 
 
-def test_multi_statement_component_is_deterministic_and_nonoverlapping() -> None:
+def test_nested_pair_uses_midpoint_of_actual_intersection() -> None:
+    markdown = "x" * 100
+    locations = {
+        0: _location(markdown, 0, 100),
+        1: _location(markdown, 10, 20),
+    }
+
+    result = partition_overlapping_locations(markdown, locations)
+
+    assert result.locations[0].span == TextSpan(0, 15)
+    assert result.locations[1].span == TextSpan(15, 20)
+    assert all(
+        locations[index].span.start
+        <= location.span.start
+        < location.span.end
+        <= locations[index].span.end
+        for index, location in result.locations.items()
+    )
+
+
+def test_depth_two_chain_is_deterministic_and_subset_preserving() -> None:
     markdown = "x" * 400
     forward = {
-        2: _location(markdown, 180, 360),
-        0: _location(markdown, 0, 220),
-        1: _location(markdown, 100, 300),
+        2: _location(markdown, 200, 360),
+        0: _location(markdown, 0, 150),
+        1: _location(markdown, 100, 250),
     }
     reverse = dict(reversed(tuple(forward.items())))
 
-    first, first_count = partition_overlapping_locations(markdown, forward)
-    second, second_count = partition_overlapping_locations(markdown, reverse)
+    first = partition_overlapping_locations(markdown, forward)
+    second = partition_overlapping_locations(markdown, reverse)
 
     assert first == second
-    assert first_count == second_count == 2
-    spans = [first[index].span for index in range(3)]
+    assert first.partition_count == second.partition_count == 2
+    spans = [first.locations[index].span for index in range(3)]
+    assert spans == [TextSpan(0, 125), TextSpan(125, 225), TextSpan(225, 360)]
     assert all(span.start < span.end for span in spans)
     assert all(left.end <= right.start for left, right in zip(spans, spans[1:]))
+    assert all(
+        forward[index].span.start <= span.start < span.end <= forward[index].span.end
+        for index, span in enumerate(spans)
+    )
 
 
-def test_identical_three_way_overlap_is_partitioned_proportionally() -> None:
+def test_true_three_way_overlap_abstains() -> None:
     markdown = "x" * 300
     locations = {
         2: _location(markdown, 0, 300),
@@ -68,14 +98,72 @@ def test_identical_three_way_overlap_is_partitioned_proportionally() -> None:
         1: _location(markdown, 0, 300),
     }
 
-    partitioned, count = partition_overlapping_locations(markdown, locations)
+    result = partition_overlapping_locations(markdown, locations)
 
-    assert count == 2
-    assert [partitioned[index].span for index in range(3)] == [
-        TextSpan(0, 100),
-        TextSpan(100, 200),
-        TextSpan(200, 300),
-    ]
+    assert result.locations == {}
+    assert result.partition_count == 0
+    assert result.abstained_count == 3
+
+
+def test_multiway_regression_never_assigns_outside_an_admitted_span() -> None:
+    markdown = "x" * 100
+    locations = {
+        0: _location(markdown, 0, 100),
+        1: _location(markdown, 10, 20),
+        2: _location(markdown, 15, 90),
+    }
+
+    result = partition_overlapping_locations(markdown, locations)
+
+    assert result.locations == {}
+    assert result.abstained_count == 3
+
+
+def test_infeasible_pair_abstains_instead_of_fabricating_nonempty_spans() -> None:
+    markdown = "x"
+    locations = {
+        0: _location(markdown, 0, 1),
+        1: _location(markdown, 0, 1),
+    }
+
+    result = partition_overlapping_locations(markdown, locations)
+
+    assert result.locations == {}
+    assert result.partition_count == 0
+    assert result.abstained_count == 2
+
+
+def test_abstention_rechecks_rows_that_become_adjacent() -> None:
+    markdown = "x" * 3
+    locations = {
+        0: _location(markdown, 0, 2),
+        1: _location(markdown, 2, 3),
+        2: _location(markdown, 0, 1),
+        3: _location(markdown, 1, 2),
+    }
+
+    result = partition_overlapping_locations(markdown, locations)
+
+    assert result.abstained_count == 2
+    assert result.locations[0].span == TextSpan(0, 1)
+    assert result.locations[3].span == TextSpan(1, 2)
+
+
+def test_geometry_abstention_preserves_llm_statement_identity_and_text() -> None:
+    body = "Repeated LLM geometry still preserves every extracted statement identity."
+    statements = [llm_statement(body, index) for index in range(3)]
+
+    result = reconcile_statements(
+        statements,
+        markdown_text=body,
+        llm_spans={index: (0, len(body)) for index in range(3)},
+    )
+
+    assert [row["statement"] for row in result.statements] == [body, body, body]
+    assert [row["index"] for row in result.statements] == [0, 1, 2]
+    assert result.statement_locations == ()
+    assert all(not fragment.has_markdown for fragment in result.fragment_decisions)
+    assert result.residual_geometry_abstention_count == 3
 
 
 def test_identical_tex_bodies_competing_for_one_occurrence_have_null_geometry() -> None:

@@ -11,12 +11,14 @@ result later.
 LLM rows + OCR Markdown [+ TexExtractionResult]
   -> one render-admission and author-number decision per TeX row
   -> content/order pairing of usable TeX with LLM rows
-  -> include-order OCR bounds from trustworthy paired/located anchors
+  -> paired LLM location hints and strict TeX OCR admission
+  -> include-order bounds from accepted TeX statement spans only
   -> containment, union, standalone TeX, and LLM reservation subtraction
   -> final document order and contiguous system numbers
-  -> residual midpoint partition of final Markdown spans
+  -> residual pairwise partition or ambiguous-geometry abstention
   -> one proof admission per candidate through the TeX-to-final mapping
-  -> canonical TeX proof publication or deterministic LLM fallback
+  -> TeX-position-ordered proof search with incremental accepted proof anchors
+  -> canonical TeX proof publication by resolved owner or deterministic LLM fallback
   -> ReconciliationResult
 ```
 
@@ -41,16 +43,23 @@ derives bounded counts from the completed result.
   coordinate. Filenames and cross-file raw offsets never order OCR searches.
 - Two trustworthy monotonic anchors are a hard bracket; failed content matching
   inside it retains strict TeX text with null geometry and does not widen.
+- Paired LLM spans are hints, never anchors. Only a strict accepted TeX statement
+  or proof span may constrain a later occurrence; failed and invalidated spans
+  leave no provisional authority behind.
 - Every chosen row owns at most one nonempty Markdown fragment. Unlocated usable
   TeX remains a statement with null geometry.
 - TeX source spans are provenance, not Markdown/PDF geometry.
-- Final canonical spans are ordered and nonoverlapping. Midpoint partitioning
-  cannot create, merge, relabel, or delete identities.
+- Final canonical spans are ordered, nonoverlapping subsets of their admitted
+  fragments. Pairwise overlap uses an intersection midpoint. True three-way
+  overlap or an infeasible monotonic partition drops only geometry; it cannot
+  create, merge, relabel, or delete identities.
 - `tex_to_final_index` uses original extraction indices, so proof/reference
   consumers cannot confuse a filtered TeX position with its source identity.
 - A usable TeX proof always wins for a TeX-represented final row. Missing,
   ignored, or conflicting TeX proofs retain the LLM proof; LLM-only rows never
   acquire proofs through ignored TeX.
+- Proofs are searched in their own include-expanded order, and each accepted
+  proof anchors later proof searches without changing its resolved final owner.
 - `system_number` is assigned only after final document ordering and is separate
   from the author-visible number.
 

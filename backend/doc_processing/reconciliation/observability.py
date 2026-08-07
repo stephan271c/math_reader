@@ -203,6 +203,7 @@ def _projection_conflict_payload(
 @dataclass(frozen=True, slots=True)
 class ReconciliationObservabilitySummary:
     policy_version: str
+    residual_geometry_abstention_count: int = 0
     admission_counts: TexRenderAdmissionCounts = field(
         default_factory=TexRenderAdmissionCounts
     )
@@ -229,6 +230,8 @@ class ReconciliationObservabilitySummary:
     def __post_init__(self) -> None:
         if self.policy_version != RECONCILIATION_POLICY_VERSION:
             raise ValueError("unsupported reconciliation policy version")
+        if self.residual_geometry_abstention_count < 0:
+            raise ValueError("residual geometry abstention count must be nonnegative")
         if len(self.reference_projection_conflict_examples) > 5:
             raise ValueError("reference conflict examples must be bounded")
 
@@ -256,6 +259,9 @@ class ReconciliationObservabilitySummary:
         totals = projection.totals if projection is not None else None
         return cls(
             policy_version=reconciliation.policy_version,
+            residual_geometry_abstention_count=(
+                reconciliation.residual_geometry_abstention_count
+            ),
             admission_counts=TexRenderAdmissionCounts(
                 total=len(admissions),
                 usable=sum(row.status == "usable" for row in admissions),
@@ -326,6 +332,9 @@ class ReconciliationObservabilitySummary:
             "proof_admission_counts": self.proof_admission_counts.to_payload(),
             "canonical_proof_counts": self.canonical_proof_counts.to_payload(),
             "search_bound_counts": self.search_bound_counts.to_payload(),
+            "residual_geometry_abstention_count": (
+                self.residual_geometry_abstention_count
+            ),
             "reference_projection_outcome": self.reference_projection_outcome,
         }
         if self.reference_projection_totals is not None:
@@ -364,6 +373,9 @@ class ReconciliationObservabilitySummary:
             "search_bound_kind_counts": dict(self.search_bound_counts.by_kind),
             "bounded_search_failure_count": self.search_bound_counts.bounded_failures,
             "order_conflicting_anchor_count": self.search_bound_counts.order_conflicts,
+            "residual_geometry_abstention_count": (
+                self.residual_geometry_abstention_count
+            ),
         }
         return snapshot_diagnostic_fields(payload)
 

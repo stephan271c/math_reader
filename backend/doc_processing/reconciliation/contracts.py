@@ -20,8 +20,8 @@ if TYPE_CHECKING:
     from .statement_identity import StatementIdentityDecision
 
 
-RECONCILIATION_SCHEMA_VERSION = 9
-RECONCILIATION_POLICY_VERSION = "tex-llm-fragments-v2"
+RECONCILIATION_SCHEMA_VERSION = 10
+RECONCILIATION_POLICY_VERSION = "tex-llm-fragments-v3"
 
 StatementTextOrigin = Literal["llm", "ocr", "tex"]
 TexRenderAdmissionStatus = Literal["usable", "ignored"]
@@ -357,6 +357,7 @@ class ReconciliationResult:
         repr=False,
         compare=False,
     )
+    residual_geometry_abstention_count: int = 0
     diagnostics: tuple[str, ...] = ()
     schema_version: int = RECONCILIATION_SCHEMA_VERSION
     policy_version: str = RECONCILIATION_POLICY_VERSION
@@ -367,6 +368,8 @@ class ReconciliationResult:
         if self.schema_version != RECONCILIATION_SCHEMA_VERSION:
             raise ValueError("unsupported reconciliation schema version")
         count = len(self.statements)
+        if not 0 <= self.residual_geometry_abstention_count <= count:
+            raise ValueError("residual geometry abstention count is out of range")
         if not (
             len(self.statement_text_origins)
             == len(self.fragment_decisions)
