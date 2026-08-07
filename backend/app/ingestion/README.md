@@ -11,7 +11,8 @@ extraction algorithms belong to `doc_processing`; RAG execution and leases belon
 ## Structure
 
 - `ingest.py`: request-side `DocumentIngestService` for upload graph creation,
-  project linking, and idempotent OCR, statement, and RAG work admission.
+  project linking, duplicate-suppressed initial/OCR/RAG work admission, and
+  deliberate best-effort statement resume publication.
 - `composition.py`: constructs extraction-config and admitted-RAG dispatchers backed
   by the document pipeline publisher.
 - `schemas.py` and `exceptions.py`: extraction setting validation and enqueue errors.
