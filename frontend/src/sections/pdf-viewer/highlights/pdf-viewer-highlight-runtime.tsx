@@ -6,6 +6,7 @@ import {
   createContext,
   use,
   useCallback,
+  useLayoutEffect,
   useMemo,
   type ReactNode,
 } from "react";
@@ -42,7 +43,7 @@ export function PdfViewerHighlightRuntime({
 }: {
   children: ReactNode;
 }) {
-  const { apiUrl, activeProjectId: projectId } = useWorkspaceScope();
+  const { apiUrl, activeProjectId: projectId, threadId } = useWorkspaceScope();
   const pdfAdapter = usePdfAdapterHighlight();
   const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
@@ -58,6 +59,10 @@ export function PdfViewerHighlightRuntime({
     viewerIdentity,
     viewerState: documentFacade.viewerState,
   });
+  const { clearCitationFocusHighlights } = transientHighlights;
+  useLayoutEffect(() => {
+    clearCitationFocusHighlights();
+  }, [apiUrl, clearCitationFocusHighlights, projectId, threadId]);
   const ensureBackendDocumentOpen = useCallback(
     (backendDocumentId: string) =>
       ensureBackendDocumentOpenById({

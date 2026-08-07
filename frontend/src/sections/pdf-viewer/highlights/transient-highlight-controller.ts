@@ -229,6 +229,15 @@ export class TransientHighlightController {
     return !result.hadError && !result.hadRejection;
   };
 
+  readonly clearCitationFocusHighlights = (): boolean => {
+    if (this.disposed) return false;
+    this.invalidateFocusCommands();
+    return this.clearTransientHighlightOwner(
+      { type: "all" },
+      CITATION_FOCUS_HIGHLIGHT_OWNER,
+    );
+  };
+
   readonly replaceTransientHighlightOwner: ReplaceTransientHighlightOwner = (
     viewerDocumentId,
     ownerKey,

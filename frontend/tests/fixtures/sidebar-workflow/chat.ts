@@ -88,6 +88,7 @@ type HistoryMessage =
   ChatHumanHistoryMessageRead | ChatAssistantHistoryMessageRead;
 
 function initialThreadMessages(_threadId: string): HistoryMessage[] {
+  const assistantText = `Existing answer cites [source:${DOC_INDEXED_ID}:statement:0] with sources.`;
   return [
     {
       id: MESSAGE_HUMAN_ID,
@@ -100,12 +101,23 @@ function initialThreadMessages(_threadId: string): HistoryMessage[] {
       parts: [
         {
           type: "text",
-          text: `Existing answer cites [source:${DOC_INDEXED_ID}:statement:0] with sources.`,
+          text: assistantText,
           state: "done",
         },
         {
           type: "data-statement-mention-annotations",
-          data: { occurrences: [] },
+          data: {
+            occurrences: [
+              {
+                text_part_index: 0,
+                start_utf16: 0,
+                end_utf16: "Existing answer".length,
+                overlap_group: null,
+                statement_index: 0,
+                statement_name: "Lemma 1",
+              },
+            ],
+          },
         },
       ],
       role: "ai",

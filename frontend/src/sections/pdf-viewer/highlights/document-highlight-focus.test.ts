@@ -373,6 +373,103 @@ test("a deferred citation cannot mutate the viewer after a newer command", async
   ]);
 });
 
+test("clearing citation focus removes only citation geometry and stales deferred focus", async () => {
+  const documentId = "citation-a";
+  const viewerState = openViewerState(documentId);
+  const viewerIdentity = createViewerIdentityTestResolver({
+    getViewerState: () => viewerState,
+  });
+  const releaseOpen = createDeferred<void>();
+  const purgedIds: string[] = [];
+  const controller = new TransientHighlightController({
+    annotationPort: {
+      createAnnotation: () => true,
+      purgeAnnotation: (_viewerDocumentId, _pageIndex, annotationId) => {
+        purgedIds.push(annotationId);
+        return true;
+      },
+    },
+    initialOpenDocumentIds: viewerState.openDocumentIds,
+    viewerIdentity,
+  });
+  const pendingOwner = pendingSelectionHighlightOwnerKey("pending-card-1");
+  assert.deepEqual(
+    controller.replaceTransientHighlightOwner(
+      documentId,
+      pendingOwner,
+      [{ page_index: 1, bbox_2d: [5, 6, 7, 8] }],
+      { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
+    ),
+    { status: "applied" },
+  );
+  const pendingRefs = controller.getTransientHighlightRefs(
+    documentId,
+    pendingOwner,
+  );
+  assert.deepEqual(
+    await controller.highlightBackendDocumentRegions({
+      backendDocumentId: documentId,
+      focusPorts: {
+        adapter: {
+          activateViewerDocument: () => true,
+          isViewerDocumentAvailable: () => true,
+          scrollToPage: () => undefined,
+        },
+        ensureBackendDocumentOpen: async () => undefined,
+        reportFailure: (failure) => assert.fail(String(failure)),
+      },
+      regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+    }),
+    { status: "applied" },
+  );
+  const citationRefs = controller.getTransientHighlightRefs(
+    documentId,
+    CITATION_FOCUS_HIGHLIGHT_OWNER,
+  );
+  assert.equal(citationRefs.length, 1);
+
+  const deferredFocus = controller.highlightBackendDocumentRegions({
+    backendDocumentId: documentId,
+    focusPorts: {
+      adapter: {
+        activateViewerDocument: () => true,
+        isViewerDocumentAvailable: () => true,
+        scrollToPage: () => undefined,
+      },
+      ensureBackendDocumentOpen: async () => await releaseOpen.promise,
+      reportFailure: (failure) => assert.fail(String(failure)),
+    },
+    regions: [{ page_index: 2, bbox_2d: [9, 10, 11, 12] }],
+  });
+
+  assert.equal(controller.clearCitationFocusHighlights(), true);
+  assert.deepEqual(
+    controller.getTransientHighlightRefs(
+      documentId,
+      CITATION_FOCUS_HIGHLIGHT_OWNER,
+    ),
+    [],
+  );
+  assert.deepEqual(
+    controller.getTransientHighlightRefs(documentId, pendingOwner),
+    pendingRefs,
+  );
+  assert.deepEqual(
+    purgedIds,
+    citationRefs.map((ref) => ref.id),
+  );
+
+  releaseOpen.resolve();
+  assert.deepEqual(await deferredFocus, { status: "stale" });
+  assert.deepEqual(
+    controller.getTransientHighlightRefs(
+      documentId,
+      CITATION_FOCUS_HIGHLIGHT_OWNER,
+    ),
+    [],
+  );
+});
+
 test("a focus reservation is stale when a newer citation finishes before invocation", async () => {
   const viewerState = openViewerState("citation-a", "citation-b");
   const events: string[] = [];

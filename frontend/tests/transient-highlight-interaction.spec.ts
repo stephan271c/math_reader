@@ -27,6 +27,7 @@ import {
   PROJECT_ALPHA_ID,
   setupSidebarWorkflowMocks,
   THREAD_FIRST_ID,
+  THREAD_SECOND_ID,
 } from "./fixtures/sidebar-workflow";
 
 const SELECTABLE_TEXT = "Sample PDF text for pending selection";
@@ -358,6 +359,14 @@ async function installViewerInteractionProbe(
     }, PdfAnnotationSubtype.HIGHLIGHT);
 }
 
+async function transientHighlightPresence(page: Page): Promise<boolean | null> {
+  try {
+    return (await installViewerInteractionProbe(page)).transient !== null;
+  } catch {
+    return null;
+  }
+}
+
 async function readAnnotationLifecycleSnapshot(
   page: Page,
 ): Promise<AnnotationLifecycleSnapshot> {
@@ -540,6 +549,42 @@ test.afterEach(async ({ page }) => {
   });
 });
 
+test("citation highlights clear when starting a new chat or switching threads", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await setupInteractionMocks(page);
+  await page.goto(
+    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
+  );
+
+  await page
+    .getByRole("button", { name: "Alpha Project", exact: true })
+    .click();
+  await page.getByText("First thread", { exact: true }).click();
+  await page.getByRole("button", { name: "Documents" }).click();
+  await openOrActivateProjectDocument(page, DOC_INDEXED_ID, "Indexed Paper");
+
+  const citationButton = page
+    .getByRole("button", { name: "D1: Lemma 1" })
+    .last();
+  await citationButton.click();
+  await expect.poll(() => transientHighlightPresence(page)).toBe(true);
+
+  await page.getByRole("button", { name: "New chat" }).click();
+  await expect(page).not.toHaveURL(/threadId=/);
+  await expect.poll(() => transientHighlightPresence(page)).toBe(false);
+
+  await page.getByText("First thread", { exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
+  await page.getByRole("button", { name: "D1: Lemma 1" }).last().click();
+  await expect.poll(() => transientHighlightPresence(page)).toBe(true);
+
+  await page.getByText("Second thread", { exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_SECOND_ID}`));
+  await expect.poll(() => transientHighlightPresence(page)).toBe(false);
+});
+
 test("Math Reader transient highlights defer pointer interaction to the PDF text layer", async ({
   page,
 }) => {
@@ -571,7 +616,7 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
     )
     .toBe(true);
   const citationButton = page
-    .getByRole("button", { name: "Indexed Paper: Lemma 1" })
+    .getByRole("button", { name: "D1: Lemma 1" })
     .last();
   await citationButton.click();
   await expect
