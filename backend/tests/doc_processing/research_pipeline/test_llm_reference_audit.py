@@ -555,7 +555,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                 self.assertIsNone(normalized)
                 self.assertEqual(
                     error,
-                    "Could not extract valid JSON from completion message content",
+                    "Could not extract completion message content",
                 )
 
     def test_process_files_async_batches_multiple_statements_by_character_limit(

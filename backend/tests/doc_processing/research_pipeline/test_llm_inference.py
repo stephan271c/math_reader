@@ -119,10 +119,10 @@ class OpenRouterInferenceTests(unittest.TestCase):
             "equations": [],
             "references": [],
         }
-        cases = {
-            "equation_ids_alias": [
-                {**valid, "equation_ids": ["(1.1)"], "equations": None}
-            ],
+        # These responses still violate the statement-list contract: an
+        # unknown statement type, a legacy object wrapper, and an Equation row
+        # that reuses the statement shape. Each must be rejected wholesale.
+        rejected_cases = {
             "statement_type_alias": [{**valid, "type": "prop"}],
             "legacy_wrapper": {"statements": [valid]},
             "equation_entry": [
@@ -134,12 +134,9 @@ class OpenRouterInferenceTests(unittest.TestCase):
                 },
                 valid,
             ],
-            "missing_references": [
-                {key: value for key, value in valid.items() if key != "references"}
-            ],
         }
 
-        for case_name, response in cases.items():
+        for case_name, response in rejected_cases.items():
             with self.subTest(case=case_name), tempfile.TemporaryDirectory() as tmpdir:
                 root = Path(tmpdir)
                 split_file, prompt_file = self._setup_split_tree(root)
@@ -170,6 +167,65 @@ class OpenRouterInferenceTests(unittest.TestCase):
                     split_file, "openrouter/owl-alpha"
                 )
                 self.assertFalse(output_path.exists())
+
+    def test_process_files_async_admits_optional_field_defaults(self) -> None:
+        valid = {
+            "type": "Lemma",
+            "author_label": "1.1",
+            "system_number": "1.1",
+            "inferred": False,
+            "statement": "A lemma.",
+            "proof": None,
+            "equations": [],
+            "references": [],
+        }
+        # The tolerant admission path normalizes optional fields: an unknown
+        # alias key (`equation_ids`) is ignored, a null `equations` list and a
+        # missing `references` list both default to []. Such rows are admitted
+        # rather than rejected.
+        admitted_cases = {
+            "equation_ids_alias": [
+                {**valid, "equation_ids": ["(1.1)"], "equations": None}
+            ],
+            "missing_references": [
+                {key: value for key, value in valid.items() if key != "references"}
+            ],
+        }
+
+        for case_name, response in admitted_cases.items():
+            with self.subTest(case=case_name), tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                split_file, prompt_file = self._setup_split_tree(root)
+                completion = {
+                    "model": "openrouter/owl-alpha",
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 20,
+                        "total_tokens": 30,
+                    },
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"content": json.dumps(response)},
+                        }
+                    ],
+                }
+
+                processed, skipped, errors = self._process_one_completion(
+                    root,
+                    prompt_file,
+                    completion,
+                    model="openrouter/owl-alpha",
+                )
+
+                self.assertEqual((processed, skipped, errors), (1, 0, 0))
+                output_path = llm_output_path_for_split(
+                    split_file, "openrouter/owl-alpha"
+                )
+                normalized = json.loads(output_path.read_text(encoding="utf-8"))
+                statement = normalized["response"][0]
+                self.assertEqual(statement["equations"], [])
+                self.assertEqual(statement["references"], [])
 
 
 if __name__ == "__main__":
