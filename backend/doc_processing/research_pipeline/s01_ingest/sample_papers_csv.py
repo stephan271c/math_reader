@@ -11,7 +11,7 @@ order of the sampled manifest that this script writes.
 import pandas as pd
 
 INPUT_FILE = "math_papers_open_license.csv"
-OUTPUT_FILE = "math_papers_sample_1000.csv"
+OUTPUT_FILE = "assets/math_papers_sample_1000.csv"
 SAMPLE_SIZE = 1000
 RANDOM_SEED = 42
 
