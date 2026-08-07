@@ -511,6 +511,29 @@ def test_malformed_theorem_declaration_rejects_real_extraction_row(
     assert result.render_admission_decisions[0].reason == "unsupported_type_mapping"
 
 
+def test_dynamic_theorem_title_cannot_authorize_real_extraction_row(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "paper.tex").write_text(
+        r"\documentclass{article}"
+        r"\newcommand{\heading}{Theorem}"
+        r"\newtheorem{theorem}{\heading}"
+        r"\begin{document}"
+        r"\begin{theorem}Dynamic declarations cannot grant TeX authority.\end{theorem}"
+        r"\end{document}",
+        encoding="utf-8",
+    )
+
+    extraction = extract_tex_directory(tmp_path)
+    [statement] = extraction.statements
+    result = reconcile_statements([], markdown_text="", tex_result=extraction)
+
+    assert extraction.unsupported_statement_declaration_count == 1
+    assert statement.type_declaration_origin == "registry"
+    assert result.render_admission_decisions[0].status == "ignored"
+    assert result.render_admission_decisions[0].reason == "unsupported_type_mapping"
+
+
 def test_unsupported_declaration_does_not_poison_unrelated_exact_statement(
     tmp_path: Path,
 ) -> None:

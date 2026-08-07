@@ -522,18 +522,8 @@ def _locate_admitted_tex(
         ]
         for identity in invalid_ids:
             decision = decisions_by_id[identity]
-            row = rows_by_id[identity]
-            position = row.statement.document_position
-            assert position is not None
-            unbounded = plan_source_order_search_bound(
-                subject_kind="statement",
-                subject_id=identity,
-                document_position=position,
-                anchors=(),
-                markdown_length=len(markdown_text),
-            )
             decisions_by_id[identity] = SourceOrderSearchDecision(
-                bound=unbounded,
+                bound=decision.bound,
                 accepted=False,
                 failure_reason=(
                     "ambiguous_duplicate_claim"

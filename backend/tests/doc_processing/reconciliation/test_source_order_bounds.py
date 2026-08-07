@@ -434,7 +434,7 @@ def test_partial_overlap_uses_strict_tex_span_for_anchors_and_union_for_body() -
     assert result.statements[1]["statement"] == shared_body
 
 
-def test_duplicate_tex_claims_remove_hard_bound_provenance() -> None:
+def test_duplicate_tex_claims_preserve_search_bound_provenance() -> None:
     body = "Repeated strict TeX statement has enough stable exact content tokens."
 
     result = reconcile_statements(
@@ -453,8 +453,13 @@ def test_duplicate_tex_claims_remove_hard_bound_provenance() -> None:
     assert all(
         row.failure_reason == "ambiguous_duplicate_claim" for row in statement_searches
     )
-    assert all(row.bound.kind == "global" for row in statement_searches)
-    assert all(not row.bound.hard_bounded for row in statement_searches)
+    assert [row.bound.kind for row in statement_searches] == [
+        "global",
+        "preceding_only",
+    ]
+    assert statement_searches[1].bound.preceding_anchor_id == (
+        statement_searches[0].bound.subject_id
+    )
 
 
 def test_duplicate_claim_invalidation_removes_transitive_dependent_anchor() -> None:
@@ -488,4 +493,12 @@ def test_duplicate_claim_invalidation_removes_transitive_dependent_anchor() -> N
     assert searches[statements[2].tex_id].failure_reason == (
         "invalidated_anchor_dependency"
     )
-    assert all(row.bound.kind == "global" for row in searches.values())
+    assert searches[statements[0].tex_id].bound.kind == "global"
+    assert searches[statements[1].tex_id].bound.kind == "preceding_only"
+    assert searches[statements[2].tex_id].bound.kind == "preceding_only"
+    assert (
+        searches[statements[1].tex_id].bound.preceding_anchor_id == statements[0].tex_id
+    )
+    assert (
+        searches[statements[2].tex_id].bound.preceding_anchor_id == statements[0].tex_id
+    )

@@ -234,7 +234,11 @@ def _parse_declaration(
             return None
         pos, title = title_group
 
-    if not environment.strip() or "\\" in environment:
+    if (
+        not environment.strip()
+        or "\\" in environment
+        or (title is not None and "\\" in title)
+    ):
         return None
     return pos, resolve_source_statement_type(
         environment,
