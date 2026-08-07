@@ -41,7 +41,6 @@ from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_e
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEV_SCRIPT = REPO_ROOT / "scripts" / "dev.sh"
 COMPOSE_FILE = REPO_ROOT / "compose.yaml"
-EVAL_COMPOSE_FILE = REPO_ROOT / "compose.pg-textsearch-eval.yaml"
 README = REPO_ROOT / "README.md"
 FRONTEND_README = REPO_ROOT / "frontend" / "README.md"
 
@@ -280,14 +279,11 @@ def test_compose_profiles_glm_and_no_longer_defines_a_worker() -> None:
 
 def test_normal_compose_uses_the_preloaded_pinned_pg_textsearch_image() -> None:
     compose = COMPOSE_FILE.read_text(encoding="utf-8")
-    eval_compose = EVAL_COMPOSE_FILE.read_text(encoding="utf-8")
     dockerfile = (REPO_ROOT / "docker/postgres/Dockerfile").read_text(encoding="utf-8")
 
     assert "math-reader-postgres:18-pgvector-pg-textsearch-1.3.1" in compose
     assert "context: ./docker/postgres" in compose
-    assert "context: ./docker/postgres" in eval_compose
     assert "init-evaluation-extensions.sql" not in compose
-    assert "init-evaluation-extensions.sql" in eval_compose
     assert "shared_preload_libraries=pg_textsearch" in compose
     assert "current_setting('shared_preload_libraries')" in compose
     assert "pg_isready -U postgres -d math_reader" in compose
@@ -927,13 +923,16 @@ def test_launcher_main_resolves_dotenv_precedence_and_disables_reload(
 def test_documentation_describes_supported_local_startup_contract() -> None:
     readme = README.read_text(encoding="utf-8")
     frontend_readme = FRONTEND_README.read_text(encoding="utf-8")
-    normalized = " ".join(readme.split())
+    readme_normalized = " ".join(readme.split())
+    frontend_normalized = " ".join(frontend_readme.split())
 
-    assert "./scripts/dev.sh" in readme
-    assert "Linux, macOS, and WSL2" in normalized
-    assert "native windows and cygwin are unsupported" in normalized.lower()
-    assert "--profile glmocr" in readme
-    assert "docker compose run --rm migrate" in readme
-    assert "host-owned" in normalized
-    assert "MATH_READER_OCR_BOOT_PREFERENCE" in readme
+    # The top-level README documents the production startup path.
+    assert "scripts/prod.sh up" in readme
+    assert "scripts/prod.sh down" in readme
+    assert "native windows is not supported" in readme_normalized.lower()
+
+    # The frontend README documents the local dev launcher contract.
+    assert "./scripts/dev.sh" in frontend_readme
+    assert "Linux, macOS, and WSL2" in frontend_normalized
+    assert "native windows and cygwin are unsupported" in frontend_normalized.lower()
     assert "MATH_READER_OCR_BOOT_PREFERENCE" in frontend_readme

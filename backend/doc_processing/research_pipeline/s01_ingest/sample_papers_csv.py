@@ -1,6 +1,9 @@
 """Create the fixed open-license paper sample consumed by downstream research runs.
 
-The input CSV is the open-license math manifest emitted by the selection stage.
+The input CSV is the open-license math manifest emitted by the selection stage
+(`select_open_license_math_papers.py`). That manifest is not checked into the
+repository; regenerate it by running the selection stage against the local arXiv
+metadata snapshot before running this script.
 Sampling is deterministic, and downstream bucket paths are derived from the row
 order of the sampled manifest that this script writes.
 """

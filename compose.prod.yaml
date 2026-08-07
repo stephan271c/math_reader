@@ -6,7 +6,7 @@
 # migration flow.
 #
 # scripts/prod.sh selects the OCR provider from config.json, sets the Compose
-# profile, and injects MATH_READER_OCR_BOOT_PREFERENCE. See DEPLOYMENT.md.
+# profile, and injects MATH_READER_OCR_BOOT_PREFERENCE.
 #
 # glmocr runs the full stack in containers, including the GPU OCR service and
 # worker. mineru runs the worker on the host with the installed `mineru` binary;
