@@ -47,11 +47,12 @@ test("selection card shows compact provenance and its own clear action", async (
       title: "Paper A.pdf",
     }),
   );
-  assert.ok(
-    view.getByRole("group", {
-      name: "Selection: Raw selected text",
-    }),
-  );
+  const card = view.getByRole("group", {
+    name: "Selection: Raw selected text",
+  });
+  assert.ok(card);
+  assert.match(card.className, /(?:^|\s)bg-card(?:\s|$)/);
+  assert.doesNotMatch(card.className, /(?:^|\s)bg-brand\/5(?:\s|$)/);
   assert.match(view.container.textContent ?? "", /Selection/);
   assert.match(view.container.textContent ?? "", /Raw selected text/);
   assert.match(view.container.textContent ?? "", /Paper A\.pdf, page 2/);
