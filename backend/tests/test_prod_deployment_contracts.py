@@ -20,6 +20,19 @@ _DOCKER_EXECUTION_ENVIRONMENT = (
     "TMPDIR",
     "XDG_RUNTIME_DIR",
 )
+_DOCKER_BUILD_TIMEOUT_SECONDS = 480
+
+
+def _external_network_docker_environment() -> dict[str, str]:
+    if os.environ.get("ALLOW_EXTERNAL_NETWORK_TESTS") != "1":
+        raise RuntimeError(
+            "external-network Docker builds require ALLOW_EXTERNAL_NETWORK_TESTS=1"
+        )
+    return {
+        name: os.environ[name]
+        for name in _DOCKER_EXECUTION_ENVIRONMENT
+        if name in os.environ
+    }
 
 
 def _render_compose(**environment: str) -> dict[str, object]:
@@ -63,6 +76,42 @@ def _render_compose(**environment: str) -> dict[str, object]:
 def _published_port(service: dict[str, object]) -> tuple[str, str]:
     [port] = service["ports"]
     return port["host_ip"], port["published"]
+
+
+def test_external_network_docker_environment_requires_explicit_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ALLOW_EXTERNAL_NETWORK_TESTS", raising=False)
+
+    with pytest.raises(RuntimeError, match="ALLOW_EXTERNAL_NETWORK_TESTS=1"):
+        _external_network_docker_environment()
+
+
+def test_external_network_docker_environment_is_strictly_allowlisted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ALLOW_EXTERNAL_NETWORK_TESTS", "1")
+    expected = {
+        name: f"allowed-{name.lower()}" for name in _DOCKER_EXECUTION_ENVIRONMENT
+    }
+    for name, value in expected.items():
+        monkeypatch.setenv(name, value)
+    excluded = {
+        "ALL_PROXY": "http://127.0.0.1:1",
+        "AWS_SECRET_ACCESS_KEY": "credential-sentinel",
+        "GITHUB_TOKEN": "credential-sentinel",
+        "HTTP_PROXY": "http://127.0.0.1:1",
+        "HTTPS_PROXY": "http://127.0.0.1:1",
+        "LLM_API_KEY": "credential-sentinel",
+        "OPENAI_API_KEY": "credential-sentinel",
+    }
+    for name, value in excluded.items():
+        monkeypatch.setenv(name, value)
+
+    environment = _external_network_docker_environment()
+
+    assert environment == expected
+    assert set(environment).isdisjoint(excluded)
 
 
 @pytest.mark.toolchain
@@ -259,7 +308,8 @@ def test_effective_docker_contexts_exclude_local_state_and_keep_runtime_inputs(
     assert (frontend_export / ".openapi").is_dir()
 
 
-@pytest.mark.toolchain
+@pytest.mark.network
+@pytest.mark.timeout(600)
 def test_frontend_runtime_image_uses_standalone_artifact_and_embeds_api_url() -> None:
     sentinel_url = "https://api.contract.invalid:9443/frontend-image-boundary"
     image = f"math-reader-frontend-contract:{os.getpid()}"
@@ -278,6 +328,8 @@ def test_frontend_runtime_image_uses_standalone_artifact_and_embeds_api_url() ->
                 str(REPOSITORY_ROOT / "frontend"),
             ],
             check=True,
+            env=_external_network_docker_environment(),
+            timeout=_DOCKER_BUILD_TIMEOUT_SECONDS,
         )
         subprocess.run(
             [
