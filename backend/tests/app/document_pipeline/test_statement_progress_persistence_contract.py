@@ -31,9 +31,7 @@ from doc_processing.layout.artifacts.pdf_line_index import (
 )
 from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSION
 from doc_processing.reconciliation.observability import (
-    ProofDecisionCounts,
     ReconciliationObservabilitySummary,
-    StatementLinkCounts,
 )
 from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -73,8 +71,6 @@ def _empty_pipeline_result() -> StatementPipelineResult:
         resolved_statements={"statements": [], "summary": {}},
         reconciliation_summary=ReconciliationObservabilitySummary(
             policy_version=RECONCILIATION_POLICY_VERSION,
-            link_counts=StatementLinkCounts(),
-            proof_counts=ProofDecisionCounts(0, 0, 0, 0, 0, 0, 0, 0),
         ),
     )
 

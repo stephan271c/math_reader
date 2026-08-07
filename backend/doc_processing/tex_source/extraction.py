@@ -341,6 +341,7 @@ def _statement_number_authority(
     source_line_starts: Mapping[str, tuple[int, ...]],
     source_file: str,
     selected_root: str,
+    source_numbering: Literal["numbered", "unnumbered", "unknown"],
     definition_counts: Mapping[SourceLabelKey, int],
     aux: AuxCompilationResult,
 ) -> TexStatementNumberAuthority:
@@ -363,7 +364,7 @@ def _statement_number_authority(
     evidence = aux.label_mapping_evidence.get(label) if label is not None else None
     reason: StatementNumberAuthorityReason
     if prepared_label.role == "none":
-        reason = "unlabeled"
+        reason = "unnumbered" if source_numbering == "unnumbered" else "unlabeled"
     elif prepared_label.role == "non_primary":
         reason = "non_primary_label"
     elif prepared_label.role == "ambiguous_leading":
@@ -405,6 +406,7 @@ def _canonical_statements(
     source_texts: Mapping[str, str],
     source_line_starts: Mapping[str, tuple[int, ...]],
     aux: AuxCompilationResult,
+    coordinates: SourceCoordinateIndex,
     number_labels: tuple[_PreparedStatementNumberLabel, ...] | None = None,
     active_label_definition_counts: Mapping[SourceLabelKey, int] | None = None,
     selected_root: str | None = None,
@@ -427,6 +429,33 @@ def _canonical_statements(
         document_position = fact.document_position
         if document_position is None:
             raise ValueError("parsed TeX statement is missing document order")
+        declaration_span: TexSourceSpan | None = None
+        declaration_position: TexDocumentPosition | None = None
+        if (
+            fact.declaration_source_file is not None
+            and fact.declaration_char_start is not None
+            and fact.declaration_char_end is not None
+        ):
+            declaration_source = fact.declaration_source_file
+            declaration_span = _source_span(
+                declaration_source,
+                source_texts[declaration_source],
+                source_line_starts[declaration_source],
+                fact.declaration_char_start,
+                fact.declaration_char_end,
+            )
+            declaration_positions = coordinates.positions_for_raw_offset(
+                declaration_source, fact.declaration_char_start
+            )
+            preceding_positions = [
+                position
+                for position in declaration_positions
+                if position < document_position
+            ]
+            if len(preceding_positions) == 1:
+                declaration_position = preceding_positions[0]
+            elif len(declaration_positions) == 1:
+                declaration_position = declaration_positions[0]
         statements.append(
             TexStatement(
                 tex_id=tex_id,
@@ -456,8 +485,15 @@ def _canonical_statements(
                 ),
                 source_environment=fact.source_environment,
                 source_title=fact.source_title,
+                occurrence_title=fact.occurrence_title,
+                type_declaration_span=declaration_span,
+                type_declaration_position=declaration_position,
+                type_declaration_origin=(
+                    "explicit" if declaration_span is not None else "registry"
+                ),
                 display_type=fact.display_type,
                 type_mapping=fact.type_mapping,
+                source_numbering=fact.source_numbering,
                 number_authority=(
                     _statement_number_authority(
                         prepared_label=number_labels[index],
@@ -465,6 +501,7 @@ def _canonical_statements(
                         source_line_starts=source_line_starts,
                         source_file=source_file,
                         selected_root=selected_root,
+                        source_numbering=fact.source_numbering,
                         definition_counts=active_label_definition_counts or {},
                         aux=aux,
                     )
@@ -1305,6 +1342,7 @@ def prepare_tex_directory(
         source_texts,
         source_line_starts,
         structural_aux,
+        coordinates,
     )
     proof_candidates = _proof_contracts(
         facts=statement_facts,
@@ -1558,6 +1596,7 @@ def finalize_tex_analysis(
         prepared.source_texts,
         prepared.source_line_starts,
         aux,
+        coordinates,
         number_labels=prepared.statement_number_labels,
         active_label_definition_counts=prepared.active_label_definition_counts,
         selected_root=graph.selected_root,

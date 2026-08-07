@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-import hashlib
 from typing import Any, cast
 
 from app.db.sanitization import strip_nul_chars
@@ -32,10 +31,6 @@ from app.statement_index.names import (
     statement_display_name_from_parts,
 )
 from doc_processing.reconciliation.contracts import StatementTextOrigin
-from doc_processing.reconciliation.statement_body_repair import (
-    STATEMENT_BODY_REPAIR_VERSION,
-)
-from doc_processing.reconciliation.statement_linker import STATEMENT_LINKER_VERSION
 
 APP_STATEMENT_FIELDS = frozenset(
     {
@@ -45,7 +40,6 @@ APP_STATEMENT_FIELDS = frozenset(
         "system_number",
         "statement",
         "statement_text_origin",
-        "body_repair",
         "proof",
         "markdown_start_offset",
         "markdown_end_offset",
@@ -67,51 +61,6 @@ APP_STATEMENT_FIELDS = frozenset(
 )
 
 _STATEMENT_TEXT_ORIGINS = frozenset({"llm", "ocr", "tex"})
-_BODY_REPAIR_FIELDS = frozenset(
-    {
-        "schema_version",
-        "action",
-        "tex_row_id",
-        "llm_row_id",
-        "linker_version",
-        "repair_version",
-        "original_body",
-        "final_ocr_body",
-        "accepted_ocr_span",
-    }
-)
-
-
-@dataclass(frozen=True, slots=True)
-class StatementBodyRepairProvenance:
-    """Exact audit data for one whole-body OCR replacement."""
-
-    tex_row_id: str
-    llm_row_id: str
-    linker_version: str
-    repair_version: str
-    original_body: str
-    final_ocr_body: str
-    accepted_ocr_span: tuple[str, int, int]
-    schema_version: int = 1
-
-    def to_payload(self) -> dict[str, object]:
-        span_id, start, end = self.accepted_ocr_span
-        return {
-            "schema_version": self.schema_version,
-            "action": "replace_from_ocr",
-            "tex_row_id": self.tex_row_id,
-            "llm_row_id": self.llm_row_id,
-            "linker_version": self.linker_version,
-            "repair_version": self.repair_version,
-            "original_body": self.original_body,
-            "final_ocr_body": self.final_ocr_body,
-            "accepted_ocr_span": {
-                "span_id": span_id,
-                "start_offset": start,
-                "end_offset": end,
-            },
-        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +73,6 @@ class AppStatementRow:
     system_number: str
     statement_text: str
     statement_text_origin: StatementTextOrigin
-    body_repair: StatementBodyRepairProvenance | None
     proof_text: str | None
     markdown_start_offset: int | None
     markdown_end_offset: int | None
@@ -286,171 +234,6 @@ def _statement_text_origin(
             f"statement_index={statement_index}; got {value!r}."
         )
     return cast(StatementTextOrigin, value)
-
-
-def _body_repair_error(
-    message: str, *, statement_index: int
-) -> StatementIndexContractError:
-    return StatementIndexContractError(
-        f"Statement body repair {message} for statement_index={statement_index}."
-    )
-
-
-def _decode_statement_body_repair_payload(
-    value: object,
-    *,
-    statement_index: int,
-) -> StatementBodyRepairProvenance:
-    if not isinstance(value, dict) or frozenset(value) != _BODY_REPAIR_FIELDS:
-        raise _body_repair_error(
-            "must use the exact version-1 field vocabulary",
-            statement_index=statement_index,
-        )
-    schema_version = value.get("schema_version")
-    if schema_version != 1 or isinstance(schema_version, bool):
-        raise _body_repair_error(
-            "schema_version must be the strict integer 1",
-            statement_index=statement_index,
-        )
-    if value.get("action") != "replace_from_ocr":
-        raise _body_repair_error(
-            "action must be replace_from_ocr", statement_index=statement_index
-        )
-    strings: dict[str, str] = {}
-    for name in (
-        "tex_row_id",
-        "llm_row_id",
-        "linker_version",
-        "repair_version",
-        "original_body",
-        "final_ocr_body",
-    ):
-        raw = value.get(name)
-        if not isinstance(raw, str) or (
-            name not in {"original_body", "final_ocr_body"} and not raw.strip()
-        ):
-            raise _body_repair_error(
-                f"{name} must be valid text", statement_index=statement_index
-            )
-        strings[name] = raw
-    if strings["original_body"] == strings["final_ocr_body"]:
-        raise _body_repair_error(
-            "must describe a changed whole body", statement_index=statement_index
-        )
-    span = value.get("accepted_ocr_span")
-    if not isinstance(span, dict) or frozenset(span) != {
-        "span_id",
-        "start_offset",
-        "end_offset",
-    }:
-        raise _body_repair_error(
-            "must carry one exact accepted OCR span", statement_index=statement_index
-        )
-    span_id = span.get("span_id")
-    start_offset = strict_int_or_none(span.get("start_offset"))
-    end_offset = strict_int_or_none(span.get("end_offset"))
-    if (
-        not isinstance(span_id, str)
-        or not span_id
-        or start_offset is None
-        or end_offset is None
-        or start_offset < 0
-        or start_offset >= end_offset
-    ):
-        raise _body_repair_error(
-            "accepted OCR span is invalid", statement_index=statement_index
-        )
-    assert start_offset is not None
-    assert end_offset is not None
-    expected = hashlib.sha256(
-        f"{start_offset}:{end_offset}:{strings['final_ocr_body']}".encode()
-    ).hexdigest()
-    if span_id != expected:
-        raise _body_repair_error(
-            "accepted OCR span identity is inconsistent",
-            statement_index=statement_index,
-        )
-    return StatementBodyRepairProvenance(
-        tex_row_id=strings["tex_row_id"],
-        llm_row_id=strings["llm_row_id"],
-        linker_version=strings["linker_version"],
-        repair_version=strings["repair_version"],
-        original_body=strings["original_body"],
-        final_ocr_body=strings["final_ocr_body"],
-        accepted_ocr_span=(span_id, start_offset, end_offset),
-    )
-
-
-def admit_statement_body_repair_payload(
-    value: Any,
-    *,
-    final_statement_text: str,
-    statement_text_origin: StatementTextOrigin,
-    canonical_start_offset: int | None,
-    canonical_end_offset: int | None,
-    statement_index: int,
-) -> StatementBodyRepairProvenance | None:
-    """Admit the only durable production body-repair payload."""
-
-    if value is None:
-        return None
-    if statement_text_origin != "ocr":
-        raise _body_repair_error(
-            "is only valid for OCR-origin text", statement_index=statement_index
-        )
-    provenance = _decode_statement_body_repair_payload(
-        value, statement_index=statement_index
-    )
-    if provenance.linker_version != STATEMENT_LINKER_VERSION:
-        raise _body_repair_error(
-            "linker_version is not current", statement_index=statement_index
-        )
-    if provenance.repair_version != STATEMENT_BODY_REPAIR_VERSION:
-        raise _body_repair_error(
-            "repair_version is not current", statement_index=statement_index
-        )
-    if provenance.final_ocr_body != final_statement_text:
-        raise _body_repair_error(
-            "final body does not match statement text", statement_index=statement_index
-        )
-    if canonical_start_offset is None or canonical_end_offset is None:
-        raise _body_repair_error(
-            "requires canonical OCR offsets", statement_index=statement_index
-        )
-    _, provenance_start, provenance_end = provenance.accepted_ocr_span
-    if (
-        provenance_start != canonical_start_offset
-        or provenance_end != canonical_end_offset
-    ):
-        raise _body_repair_error(
-            "accepted OCR span must equal canonical statement offsets",
-            statement_index=statement_index,
-        )
-    return provenance
-
-
-def body_repair_from_payload(
-    value: object,
-) -> StatementBodyRepairProvenance | None:
-    """Mechanically hydrate application-written version-1 repair JSON."""
-
-    if value is None:
-        return None
-    payload = cast(dict[str, object], value)
-    span = cast(dict[str, object], payload["accepted_ocr_span"])
-    return StatementBodyRepairProvenance(
-        tex_row_id=cast(str, payload["tex_row_id"]),
-        llm_row_id=cast(str, payload["llm_row_id"]),
-        linker_version=cast(str, payload["linker_version"]),
-        repair_version=cast(str, payload["repair_version"]),
-        original_body=cast(str, payload["original_body"]),
-        final_ocr_body=cast(str, payload["final_ocr_body"]),
-        accepted_ocr_span=(
-            cast(str, span["span_id"]),
-            cast(int, span["start_offset"]),
-            cast(int, span["end_offset"]),
-        ),
-    )
 
 
 def validate_statement_location_payload(
@@ -710,18 +493,6 @@ def _sanitize_statement(
         sanitized_statement,
         statement_index=statement_index,
     )
-    body_repair = admit_statement_body_repair_payload(
-        sanitized_statement.get("body_repair"),
-        final_statement_text=cast(str, sanitized_statement["statement"]),
-        statement_text_origin=statement_text_origin,
-        canonical_start_offset=cast(
-            int | None, sanitized_statement.get("markdown_start_offset")
-        ),
-        canonical_end_offset=cast(
-            int | None, sanitized_statement.get("markdown_end_offset")
-        ),
-        statement_index=statement_index,
-    )
     statement_location = validate_statement_location_payload(
         sanitized_statement.get("statement_location"),
         statement_index=statement_index,
@@ -757,7 +528,6 @@ def _sanitize_statement(
         system_number=system_number,
         statement_text=cast(str, sanitized_statement["statement"]),
         statement_text_origin=statement_text_origin,
-        body_repair=body_repair,
         proof_text=cast(str | None, sanitized_statement.get("proof")),
         markdown_start_offset=cast(
             int | None, sanitized_statement.get("markdown_start_offset")
@@ -897,10 +667,6 @@ def _statement_row_to_projection(row: AppStatementRow) -> dict[str, Any]:
     statement["statement"] = row.statement_text
     if "statement_text_origin" in fields or row.statement_text_origin != "llm":
         statement["statement_text_origin"] = row.statement_text_origin
-    if "body_repair" in fields:
-        statement["body_repair"] = (
-            row.body_repair.to_payload() if row.body_repair is not None else None
-        )
     if "proof" in fields:
         statement["proof"] = row.proof_text
     if "markdown_start_offset" in fields:

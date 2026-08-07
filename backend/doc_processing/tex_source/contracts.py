@@ -39,6 +39,7 @@ AuxMappingOrigin = Literal["fresh_success", "degraded_attempt", "retained_source
 StatementLabelRole = Literal["none", "primary", "ambiguous_leading", "non_primary"]
 StatementNumberAuthorityReason = Literal[
     "authoritative",
+    "unnumbered",
     "unlabeled",
     "non_primary_label",
     "ambiguous_primary_labels",
@@ -565,6 +566,7 @@ class TexStatementNumberAuthority:
     def __post_init__(self) -> None:
         if self.reason not in {
             "authoritative",
+            "unnumbered",
             "unlabeled",
             "non_primary_label",
             "ambiguous_primary_labels",
@@ -638,6 +640,7 @@ class TexStatementNumberAuthority:
                 )
 
         expected_role = {
+            "unnumbered": "none",
             "unlabeled": "none",
             "non_primary_label": "non_primary",
             "ambiguous_primary_labels": "ambiguous_leading",
@@ -701,10 +704,15 @@ class TexStatement:
     source_labels: tuple[SourceLabelKey, ...] = ()
     source_environment: str | None = None
     source_title: str | None = None
+    occurrence_title: str | None = None
+    type_declaration_span: TexSourceSpan | None = None
+    type_declaration_position: TexDocumentPosition | None = None
+    type_declaration_origin: Literal["explicit", "registry"] = "registry"
     display_type: str | None = None
     type_mapping: Literal["exact", "alias", "neutral", "legacy_unknown"] = (
         "legacy_unknown"
     )
+    source_numbering: Literal["numbered", "unnumbered", "unknown"] = "unknown"
     number_authority: TexStatementNumberAuthority = field(
         default_factory=lambda: TexStatementNumberAuthority(
             authoritative=False,
@@ -727,6 +735,8 @@ class TexStatement:
             "legacy_unknown",
         }:
             raise ValueError("unknown TeX statement source-type mapping")
+        if self.source_numbering not in {"numbered", "unnumbered", "unknown"}:
+            raise ValueError("unknown TeX statement numbering declaration")
         if self.type_mapping == "neutral" and self.canonical_type != "other":
             raise ValueError("neutral TeX statement types must map to other")
         if self.type_mapping != "legacy_unknown":
@@ -744,6 +754,17 @@ class TexStatement:
                 )
         object.__setattr__(self, "source_environment", source_environment)
         object.__setattr__(self, "display_type", display_type)
+        if self.occurrence_title is not None and not self.occurrence_title.strip():
+            raise ValueError("TeX statement occurrence title must be nonblank")
+        if self.type_declaration_origin not in {"explicit", "registry"}:
+            raise ValueError("unknown TeX statement declaration origin")
+        if self.type_declaration_origin == "registry" and (
+            self.type_declaration_span is not None
+            or self.type_declaration_position is not None
+        ):
+            raise ValueError(
+                "registry statement type cannot carry declaration evidence"
+            )
         if len(self.source_labels) != len(set(self.source_labels)):
             raise ValueError("TeX statement source labels must be unique")
         if any(

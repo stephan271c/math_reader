@@ -1,13 +1,13 @@
-"""One deterministic TeX/LLM/OCR reconciliation operation."""
+"""One deterministic TeX-admission and Markdown-fragment reconciliation."""
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import replace
-from typing import Any, Literal, cast
+from typing import Any, cast
 
-from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.extraction.statement_location import (
     CanonicalStatementLocation,
@@ -15,76 +15,198 @@ from doc_processing.extraction.statement_location import (
     StatementRowLocationResult,
 )
 from doc_processing.latex_utils.references.normalization import (
+    SourceLabelKey,
     normalize_label_canonical,
-    normalize_type,
 )
-from doc_processing.matching.content import (
-    PreparedStatementContent,
-)
-from doc_processing.matching.statement_alignment import InputOrderContract
+from doc_processing.matching.content import PreparedStatementContent, score_content
 from doc_processing.references.identity import StructuredTargetIdentity
 from doc_processing.statement_span_validation import classify_statement_span_offsets
-from doc_processing.text_spans import TextSpan
+from doc_processing.text_spans import TextSpan, trim_text_span
 from doc_processing.tex_source.contracts import (
     TexDocumentPosition,
     TexExtractionResult,
     TexStatement,
 )
-from doc_processing.tex_source.rendered_text import (
-    build_rendered_tex_matching_projection,
-)
 
+from ._state import _AdmittedTexRow, _FinalRow, _LlmRow
 from .contracts import (
+    ReconciledStatementPayload,
     ReconciliationPolicy,
     ReconciliationResult,
-    ReconciledStatementPayload,
-    StatementTextOrigin,
-    derive_tex_to_final_index,
+    StatementFragmentDecision,
+    StatementFragmentKind,
+    StatementPairRelationship,
+    TexAuthorNumberDecision,
+    TexRenderAdmissionDecision,
+    TexRenderAdmissionReason,
 )
-from .intervals import SpanIndex, conflicting_span_indices
-from .location import (
-    OcrLocationIndex,
-    build_ocr_location_index,
-    locate_ocr_content,
+from .intervals import partition_overlapping_locations
+from .location import OcrLocationIndex, build_ocr_location_index, locate_ocr_content
+from .proof_reconciliation import admit_tex_proofs, publish_canonical_proofs
+from .source_order import (
+    SourceOrderAnchor,
+    SourceOrderSearchDecision,
+    plan_source_order_search_bound,
 )
-from .merged_row_recovery import recover_merged_llm_rows
-from ._recovery_support import _monotone_statement_bounds, _template_source
-from ._state import (
-    _LlmRow,
-    _RecoveryEvidence,
-    _StatementState,
-    _TexRow,
-    _require_link_decision,
+from .statement_identity import llm_identity, tex_identity
+from .statement_linker import StatementPairRun, pair_statements
+
+
+_UNTRUSTED_SOURCE_CODES = frozenset(
+    {
+        "root_fallback",
+        "ambiguous_document_root",
+        "include_cycle",
+        "dependency_command_unsupported",
+        "dependency_syntax_unsupported",
+        "dependency_dynamic_path",
+        "dependency_unsafe_path",
+        "dependency_missing",
+        "diagnostics_truncated",
+        "unsupported_statement_declaration_syntax",
+    }
 )
-from .proof_reconciliation import (
-    locate_proof_evidence,
-    reconcile_proofs,
-    repair_proof_hazards,
-)
-from .reference_recovery import (
-    finalize_reference_recoveries,
-    plan_reference_recoveries,
-)
-from .statement_body_repair import (
-    StatementBodyRepairDecision,
-    StatementBodyRepairLlmRow,
-    apply_statement_body_repair,
-    prepare_statement_repair_projection,
-    repair_linked_statement,
-)
-from .statement_linker import (
-    StatementLinkDecision,
-    StatementLinkDiagnostics,
-    StatementLinkIdentityConflict,
-    StatementLinkLlmRow,
-    StatementLinkTexRow,
-    link_statements,
-)
-from .statement_identity import (
-    StatementIdentityDecision,
-    resolve_statement_identity,
-)
-from .statement_heading import localized_statement_heading
+
+
+def _author_number(
+    statement: TexStatement,
+    *,
+    selected_root: str | None,
+) -> TexAuthorNumberDecision:
+    authority = statement.number_authority
+    exact_attempt = (
+        authority.authoritative
+        and authority.canonical_display_number is not None
+        and authority.mapping_origin == "fresh_success"
+        and authority.active_definition_count == 1
+        and authority.selected_root == selected_root
+        and authority.compile_target == selected_root
+    )
+    if exact_attempt:
+        return TexAuthorNumberDecision(
+            "known",
+            authority.canonical_display_number,
+            "fresh_occurrence_compile",
+        )
+    if authority.reason == "unnumbered" and statement.source_numbering == "unnumbered":
+        return TexAuthorNumberDecision("unnumbered", None, "source_declaration")
+    return TexAuthorNumberDecision("unknown", None, authority.reason)
+
+
+def _environment_is_exact(statement: TexStatement) -> bool:
+    environment = statement.environment_span
+    body = statement.span
+    return bool(
+        environment is not None
+        and environment.source_file == body.source_file
+        and environment.char_start <= body.char_start
+        and body.char_end <= environment.char_end
+        and environment.line_start <= body.line_start
+        and body.line_end <= environment.line_end
+    )
+
+
+def _visible_references_are_fresh(
+    tex_result: TexExtractionResult,
+    statement: TexStatement,
+) -> bool:
+    mentions = tuple(
+        mention
+        for mention in tex_result.reference_mentions
+        if mention.owner_kind == "statement" and mention.owner_id == statement.tex_id
+    )
+    for mention in mentions:
+        if mention.resolution_status != "linked" or not mention.target_ids:
+            return False
+        if mention.citation_items:
+            if tex_result.aux.engine is None or tex_result.aux.had_errors:
+                return False
+            continue
+        for label in mention.labels:
+            evidence = tex_result.aux.label_mapping_evidence.get(SourceLabelKey(label))
+            if (
+                evidence is None
+                or evidence.origin != "fresh_success"
+                or not evidence.internally_consistent
+                or evidence.definition_count != 1
+                or evidence.compile_target != tex_result.selected_root
+            ):
+                return False
+    return True
+
+
+def _admission_reason(
+    tex_result: TexExtractionResult,
+    statement: TexStatement,
+) -> TexRenderAdmissionReason:
+    if tex_result.status not in {"available", "partial"}:
+        return "unavailable_extraction"
+    if tex_result.selected_root is None or any(
+        diagnostic.code in _UNTRUSTED_SOURCE_CODES
+        for diagnostic in tex_result.diagnostics
+    ):
+        return "untrusted_root"
+    if statement.document_position is None:
+        return "unexecuted_occurrence"
+    if not _environment_is_exact(statement):
+        return "ambiguous_environment"
+    if statement.type_mapping not in {"exact", "alias", "neutral"}:
+        return "unsupported_type_mapping"
+    if (
+        statement.type_declaration_origin != "explicit"
+        or statement.type_declaration_span is None
+        or statement.type_declaration_position is None
+        or statement.type_declaration_position >= statement.document_position
+    ):
+        return "unsupported_type_mapping"
+    if not _visible_references_are_fresh(tex_result, statement):
+        return "projection_not_exact"
+    projection = tex_result.statement_display_projections.get(statement.tex_id)
+    if projection is None:
+        return "projection_missing"
+    if (
+        projection.status != "rendered"
+        or projection.markdown is None
+        or not projection.markdown.strip()
+        or projection.diagnostics
+    ):
+        return "projection_not_exact"
+    return "usable"
+
+
+def _admit_tex(
+    tex_result: TexExtractionResult | None,
+) -> tuple[tuple[TexRenderAdmissionDecision, ...], list[_AdmittedTexRow]]:
+    if tex_result is None:
+        return (), []
+    decisions: list[TexRenderAdmissionDecision] = []
+    admitted: list[_AdmittedTexRow] = []
+    for tex_index, statement in enumerate(tex_result.statements):
+        reason = _admission_reason(tex_result, statement)
+        number = _author_number(statement, selected_root=tex_result.selected_root)
+        decision = TexRenderAdmissionDecision(
+            tex_index=tex_index,
+            tex_id=statement.tex_id,
+            status="usable" if reason == "usable" else "ignored",
+            reason=reason,
+            author_number=number,
+        )
+        decisions.append(decision)
+        if decision.status == "ignored":
+            continue
+        projection = tex_result.statement_display_projections[statement.tex_id]
+        assert projection.markdown is not None
+        admitted.append(
+            _AdmittedTexRow(
+                tex_index=tex_index,
+                statement=statement,
+                display_text=projection.markdown,
+                normalized=PreparedStatementContent.from_text(projection.markdown),
+                admission=decision,
+                location=None,
+            )
+        )
+    return tuple(decisions), admitted
 
 
 def _canonical_llm_location(
@@ -92,8 +214,6 @@ def _canonical_llm_location(
     statement_text: str,
     proposed: TextSpan | None,
 ) -> CanonicalStatementLocation | None:
-    """Accept only complete spans; prefix-only locations are order hints, not facts."""
-
     if proposed is None:
         return None
     validation = classify_statement_span_offsets(
@@ -103,14 +223,14 @@ def _canonical_llm_location(
         end=proposed.end,
     )
     return CanonicalStatementLocation.admit(
-        location=LocatedSpan(
+        LocatedSpan(
             source_span=None,
             document_span=(proposed.start, proposed.end),
             location_method="exact_raw",
             start_evidence="raw_exact",
             end_evidence="raw_exact",
         ),
-        validation=validation,
+        validation,
     )
 
 
@@ -120,926 +240,568 @@ def _admit_raw_llm_locations(
     markdown_text: str,
     llm_spans: Mapping[int, tuple[int, int] | None],
 ) -> tuple[dict[int, CanonicalStatementLocation | None], list[str]]:
+    expected = set(range(len(statements)))
+    if set(llm_spans) - expected:
+        raise ValueError(
+            f"LLM spans name unknown indices: {sorted(set(llm_spans) - expected)}"
+        )
     locations: dict[int, CanonicalStatementLocation | None] = {}
     diagnostics: list[str] = []
-    expected_indices = set(range(len(statements)))
-    unknown_span_indices = set(llm_spans) - expected_indices
-    if unknown_span_indices:
-        raise ValueError(
-            f"LLM spans name unknown indices: {sorted(unknown_span_indices)}"
-        )
-    for position, source in enumerate(statements):
-        source_index = source.index
-        if source_index != position:
+    for position, statement in enumerate(statements):
+        if statement.index != position:
             raise ValueError("LLM statement indices must be contiguous and zero-based")
-        proposed_span = llm_spans.get(source_index)
-        accepted_span: TextSpan | None = None
-        if proposed_span is not None:
-            if not isinstance(proposed_span, tuple) or len(proposed_span) != 2:
-                raise ValueError(f"invalid LLM statement span at index {source_index}")
-            accepted_span = TextSpan.try_from_offsets(
-                proposed_span[0], proposed_span[1], text_length=len(markdown_text)
+        raw_span = llm_spans.get(position)
+        span = None
+        if raw_span is not None:
+            if not isinstance(raw_span, tuple) or len(raw_span) != 2:
+                raise ValueError(f"invalid LLM statement span at index {position}")
+            span = TextSpan.try_from_offsets(
+                raw_span[0], raw_span[1], text_length=len(markdown_text)
             )
-            if accepted_span is None:
-                raise ValueError(f"invalid LLM statement span at index {source_index}")
-        location = _canonical_llm_location(
-            markdown_text, source.statement, accepted_span
-        )
-        if accepted_span is not None and location is None:
-            diagnostics.append(
-                f"LLM statement {source_index} span was not complete enough for safety"
-            )
-        locations[source_index] = location
+            if span is None:
+                raise ValueError(f"invalid LLM statement span at index {position}")
+        location = _canonical_llm_location(markdown_text, statement.statement, span)
+        if span is not None and location is None:
+            diagnostics.append(f"LLM statement {position} span failed body validation")
+        locations[position] = location
     return locations, diagnostics
 
 
-def _llm_rows(
-    statements: Sequence[FlattenedStatement],
+def _located_fragment(
+    markdown_text: str,
+    source_text: str,
     *,
-    locations: Mapping[int, CanonicalStatementLocation | None],
-    location_results: Mapping[int, StatementRowLocationResult] | None = None,
-) -> list[_LlmRow]:
-    rows: list[_LlmRow] = []
-    for position, source in enumerate(statements):
-        source_index = source.index
-        text = source.statement
-        if not text.strip():
-            raise ValueError(f"invalid LLM statement text at position {position}")
-        location = locations[source_index]
-        rows.append(
-            _LlmRow(
-                position=len(rows),
-                payload=source,
-                normalized=PreparedStatementContent.from_text(text),
-                canonical_type=normalize_type(source.type),
-                location=location,
-                location_result=(
-                    location_results.get(source_index)
-                    if location_results is not None
-                    else None
-                ),
-            )
-        )
-    return rows
-
-
-def _base_statement_decision(
-    index: int,
-    statement: TexStatement,
-    normalized: PreparedStatementContent,
-) -> _StatementState:
-    return _StatementState(
-        tex_index=index,
-        tex_id=statement.tex_id,
-        decision="unmatched" if normalized.text else "invalid",
-        final_index=None,
-        llm_index=None,
-        method=None,
-        canonical_type=statement.canonical_type,
-        reason=None if normalized.text else "TeX statement has no normalized content",
-    )
-
-
-_ORDER_BREAKING_TEX_DIAGNOSTICS = {
-    "include_cycle",
-    "include_missing_or_unsafe",
-    "root_fallback",
-}
-
-
-def _statement_link_order_contract(
-    tex_rows: Sequence[_TexRow],
-    tex_result: TexExtractionResult,
-) -> InputOrderContract:
-    positions = [row.statement.document_position for row in tex_rows]
-    if any(position is None for position in positions):
-        return "untrusted"
-    positioned = cast(list[TexDocumentPosition], positions)
-    if any(
-        right <= left for left, right in zip(positioned, positioned[1:], strict=False)
-    ):
-        return "untrusted"
-    if any(
-        diagnostic.code in _ORDER_BREAKING_TEX_DIAGNOSTICS
-        for diagnostic in tex_result.diagnostics
-    ):
-        return "untrusted"
-    return "trusted"
-
-
-def _statement_link_llm_row(
-    row: _LlmRow,
-    location_index: OcrLocationIndex,
     policy: ReconciliationPolicy,
-) -> StatementLinkLlmRow:
-    scope = (
-        row.location_result.prepared_scope if row.location_result is not None else None
-    )
-    heading_type, heading_label = localized_statement_heading(
-        span=row.span,
-        prepared_scope=scope,
+    location_index: OcrLocationIndex,
+    start: int = 0,
+    end: int | None = None,
+) -> CanonicalStatementLocation | None:
+    decision = locate_ocr_content(
+        markdown_text,
+        source_text,
+        start=start,
+        end=end,
+        kind="statement",
+        canonical_type=None,
+        display_number=None,
+        policy=policy,
         location_index=location_index,
     )
-    if row.location is None and scope is not None:
-        recovery = locate_ocr_content(
-            location_index.markdown_text,
-            row.payload.statement,
-            start=scope.document_start,
-            end=scope.document_end,
-            kind="statement",
-            canonical_type=None,
-            display_number=None,
-            policy=policy,
-            location_index=location_index,
-        )
-        accepted = recovery.accepted
-        if accepted is not None:
-            candidate = accepted.candidate
-            heading_type, heading_label = localized_statement_heading(
-                span=TextSpan(candidate.start, candidate.end),
-                prepared_scope=scope,
+    accepted = decision.accepted
+    if accepted is None:
+        return None
+    candidate = accepted.candidate
+    return CanonicalStatementLocation.from_exact_document_span(
+        markdown_text,
+        TextSpan(candidate.start, candidate.end),
+    )
+
+
+def _prepare_rows(
+    statements: Sequence[FlattenedStatement],
+    *,
+    markdown_text: str,
+    llm_locations: Mapping[int, CanonicalStatementLocation | None],
+    admitted_tex: list[_AdmittedTexRow],
+    policy: ReconciliationPolicy,
+    locate_missing_llm: bool,
+    location_index: OcrLocationIndex,
+) -> tuple[list[_LlmRow], list[_AdmittedTexRow]]:
+    llm_rows: list[_LlmRow] = []
+    for index, statement in enumerate(statements):
+        if not statement.statement.strip():
+            raise ValueError(f"invalid LLM statement text at position {index}")
+        location = llm_locations.get(index)
+        if location is None and locate_missing_llm:
+            location = _located_fragment(
+                markdown_text,
+                statement.statement,
+                policy=policy,
                 location_index=location_index,
             )
-    return StatementLinkLlmRow(
-        llm_stable_id=row.stable_id,
-        content=row.normalized,
-        sequence_index=row.position,
-        author_label=row.payload.author_label,
-        canonical_type=row.canonical_type,
-        start_offset=row.span.start if row.span is not None else None,
-        end_offset=row.span.end if row.span is not None else None,
-        ocr_heading_type=heading_type,
-        ocr_heading_label=heading_label,
-    )
-
-
-def _claim_links(
-    tex_rows: list[_TexRow],
-    llm_rows: list[_LlmRow],
-    tex_result: TexExtractionResult,
-    location_index: OcrLocationIndex,
-    policy: ReconciliationPolicy,
-    *,
-    diagnostics_enabled: bool,
-) -> tuple[tuple[StatementLinkDecision, ...], StatementLinkDiagnostics | None]:
-    """Run the one production linker and apply only its stable row identities."""
-
-    run = link_statements(
-        tuple(
-            StatementLinkTexRow(
-                tex_id=row.statement.tex_id,
-                content=row.normalized,
-                command_content=(
-                    PreparedStatementContent.from_text(cast(str, projection.markdown))
-                    if (
-                        projection := tex_result.statement_display_projections.get(
-                            row.statement.tex_id
-                        )
-                    )
-                    is not None
-                    and projection.status in {"rendered", "best_effort"}
-                    else row.normalized
-                ),
-                raw_command_content=PreparedStatementContent.from_text(
-                    row.statement.raw_tex
-                ),
-                sequence_index=row.position,
-                author_label=row.statement.display_number,
-                canonical_type=row.statement.canonical_type,
-                number_authority=row.statement.number_authority,
+        llm_rows.append(
+            _LlmRow(
+                index=index,
+                payload=statement,
+                normalized=PreparedStatementContent.from_text(statement.statement),
+                location=location,
             )
-            for row in tex_rows
-        ),
-        tuple(_statement_link_llm_row(row, location_index, policy) for row in llm_rows),
-        order_contract=_statement_link_order_contract(tex_rows, tex_result),
-        diagnostics_enabled=diagnostics_enabled,
-    )
-    decisions = run.decisions
-    decision_by_tex = {row.tex_id: row for row in decisions}
-    conflicts_by_tex: dict[str, list[StatementLinkIdentityConflict]] = defaultdict(list)
-    for conflict in run.identity_conflicts:
-        conflicts_by_tex[conflict.tex_id].append(conflict)
-    llm_by_id = {row.stable_id: row for row in llm_rows}
-    for tex in tex_rows:
-        link = decision_by_tex[tex.statement.tex_id]
-        tex.link_decision = link
-        tex.rejected_identity_conflicts = tuple(conflicts_by_tex[tex.statement.tex_id])
-        if link.outcome != "linked":
-            tex.decision = replace(tex.decision, reason=link.reason)
-            continue
-        assert link.llm_stable_id is not None
-        assert link.scores is not None
-        llm = llm_by_id[link.llm_stable_id]
-        llm.tex_index = tex.position
-        tex.canonical_location = llm.location
-        tex.decision = replace(
-            tex.decision,
-            decision="matched",
-            llm_index=llm.position,
-            method="statement_linker",
-            scores=link.scores,
-            score=link.scores.ordered_similarity,
-            markdown_start_offset=llm.span.start if llm.span else None,
-            markdown_end_offset=llm.span.end if llm.span else None,
-            reason=None,
         )
-    for tex in tex_rows:
-        _require_link_decision(tex, phase="statement linking")
-    return (
-        tuple(decision_by_tex[row.statement.tex_id] for row in tex_rows),
-        run.diagnostics,
-    )
+    return llm_rows, admitted_tex
 
 
-def _incompatible_recovery_heading(
+def _paired_location_anchors(
+    tex_rows: Sequence[_AdmittedTexRow],
+    llm_rows: Sequence[_LlmRow],
+    pairing: StatementPairRun,
+) -> tuple[SourceOrderAnchor, ...]:
+    tex_by_index = {row.tex_index: row for row in tex_rows}
+    llm_by_index = {row.index: row for row in llm_rows}
+    anchors: list[SourceOrderAnchor] = []
+    for decision in pairing.decisions:
+        if decision.outcome != "paired" or decision.llm_index is None:
+            continue
+        tex = tex_by_index[decision.tex_index]
+        llm = llm_by_index[decision.llm_index]
+        if llm.location is None or tex.statement.document_position is None:
+            continue
+        anchors.append(
+            SourceOrderAnchor(
+                occurrence_id=tex.statement.tex_id,
+                document_position=tex.statement.document_position,
+                markdown_start=llm.location.span.start,
+                markdown_end=llm.location.span.end,
+            )
+        )
+    return tuple(anchors)
+
+
+def _locate_admitted_tex(
+    tex_rows: Sequence[_AdmittedTexRow],
     *,
-    span: TextSpan,
-    canonical_type: str,
-    location_index: OcrLocationIndex,
-) -> bool:
-    heading = location_index.preceding_heading(span.start)
-    if heading is None:
-        return False
-    return (
-        heading.kind == "statement"
-        and heading.statement_type is not None
-        and normalize_type(heading.statement_type) != normalize_type(canonical_type)
-    )
-
-
-def _locate_statement_ocr_evidence(
-    tex_rows: list[_TexRow],
     markdown_text: str,
+    anchors: tuple[SourceOrderAnchor, ...],
     policy: ReconciliationPolicy,
     location_index: OcrLocationIndex,
-) -> None:
-    unlinked_normalized_counts = Counter(
-        row.normalized.text
-        for row in tex_rows
-        if _require_link_decision(row, phase="OCR evidence location").outcome
-        == "unlinked"
-        and row.normalized.text
-    )
-    for row in tex_rows:
-        if not row.normalized.text:
-            continue
-        linked = (
-            _require_link_decision(row, phase="OCR evidence location").outcome
-            == "linked"
+) -> tuple[list[_AdmittedTexRow], tuple[SourceOrderSearchDecision, ...]]:
+    def document_position(row: _AdmittedTexRow) -> TexDocumentPosition:
+        position = row.statement.document_position
+        if position is None:
+            raise ValueError("admitted TeX row requires an executed document position")
+        return position
+
+    located: list[_AdmittedTexRow] = []
+    anchors_by_id = {anchor.occurrence_id: anchor for anchor in anchors}
+    decisions_by_id: dict[str, SourceOrderSearchDecision] = {}
+    for row in sorted(tex_rows, key=document_position):
+        position = row.statement.document_position
+        assert position is not None
+        bound = plan_source_order_search_bound(
+            subject_kind="statement",
+            subject_id=row.statement.tex_id,
+            document_position=position,
+            anchors=tuple(anchors_by_id.values()),
+            markdown_length=len(markdown_text),
         )
-        if not linked and unlinked_normalized_counts[row.normalized.text] > 1:
-            row.recovery_location_reason = (
-                "repeated unanchored TeX content is unsafe to recover"
-            )
-            row.decision = replace(
-                row.decision,
-                decision="ambiguous",
-                method="recovery",
-                reason="repeated unanchored TeX content is unsafe to recover",
-            )
-            continue
-        if _template_source(row.statement):
-            row.recovery_location_reason = (
-                "template-like source is not eligible for recovery"
-            )
-            if not linked:
-                row.decision = replace(
-                    row.decision,
-                    method="recovery",
-                    reason="template-like source is not eligible for recovery",
-                )
-            continue
-        search_start, search_end, monotone_anchor = _monotone_statement_bounds(
-            tex_rows, row.position, len(markdown_text)
-        )
-        decision = locate_ocr_content(
+        location_decision = locate_ocr_content(
             markdown_text,
-            row.matching_text,
-            start=search_start,
-            end=search_end,
+            row.display_text,
             kind="statement",
             canonical_type=None,
             display_number=None,
             policy=policy,
             location_index=location_index,
+            search_bound=bound,
         )
-        row.location_decision = decision
-        if decision.accepted is None:
-            row.recovery_location_reason = f"OCR recovery abstained: {decision.reason}"
-            if not linked:
-                row.decision = replace(
-                    row.decision,
-                    decision="ambiguous"
-                    if decision.reason == "ambiguous_tie"
-                    else "unmatched",
-                    method="recovery",
-                    scores=decision.best.scores if decision.best else None,
-                    score=(
-                        decision.best.scores.ordered_similarity
-                        if decision.best
-                        else None
-                    ),
-                    runner_up_score=(
-                        decision.runner_up.scores.ordered_similarity
-                        if decision.runner_up
-                        else None
-                    ),
-                    reason=f"OCR recovery abstained: {decision.reason}",
-                )
-            best = decision.best
-            if best is not None:
-                candidate = best.candidate
-                span = TextSpan(candidate.start, candidate.end)
-                preceding_heading = location_index.preceding_heading(span.start)
-                structurally_bounded = (
-                    linked or candidate.method == "heading" or monotone_anchor
-                )
-                if (
-                    policy.approximate_tex_recovery_enabled
-                    and decision.evidence_grade == "partial"
-                    and structurally_bounded
-                    and not _incompatible_recovery_heading(
-                        span=span,
-                        canonical_type=row.statement.canonical_type,
-                        location_index=location_index,
-                    )
-                ):
-                    row.approximate_recovery_evidence = _RecoveryEvidence(
-                        span=span,
-                        method=candidate.method,
-                        scores=best.scores,
-                        runner_up_score=(
-                            decision.runner_up.scores.ordered_similarity
-                            if decision.runner_up is not None
-                            else None
-                        ),
-                        heading_label=candidate.heading_label,
-                        heading_kind=(
-                            preceding_heading.kind
-                            if preceding_heading is not None
-                            else None
-                        ),
-                        approximate=True,
-                    )
-            continue
-        candidate = decision.accepted.candidate
-        span = TextSpan(candidate.start, candidate.end)
-        preceding_heading = location_index.preceding_heading(span.start)
-        complete_evidence = _RecoveryEvidence(
-            span,
-            candidate.method,
-            decision.accepted.scores,
-            (
-                decision.runner_up.scores.ordered_similarity
-                if decision.runner_up
-                else None
-            ),
-            candidate.heading_label
-            or (
-                preceding_heading.label
-                if preceding_heading is not None
-                and preceding_heading.kind == "statement"
-                else None
-            ),
-            preceding_heading.kind if preceding_heading is not None else None,
-        )
-        row.complete_ocr_evidence = complete_evidence
-        if _incompatible_recovery_heading(
-            span=span,
-            canonical_type=row.statement.canonical_type,
-            location_index=location_index,
-        ):
-            row.recovery_location_reason = (
-                "OCR recovery is under an incompatible statement heading"
+        accepted = location_decision.accepted
+        location = (
+            CanonicalStatementLocation.from_exact_document_span(
+                markdown_text,
+                TextSpan(accepted.candidate.start, accepted.candidate.end),
             )
-            if not linked:
-                row.decision = replace(
-                    row.decision,
-                    method="recovery",
-                    scores=decision.accepted.scores,
-                    score=decision.accepted.scores.ordered_similarity,
-                    reason="OCR recovery is under an incompatible statement heading",
-                )
-            continue
-        row.accepted_recovery_evidence = complete_evidence
-
-
-def _localized_statement_heading(
-    row: _TexRow,
-    location_index: OcrLocationIndex | None = None,
-    linked_llm: _LlmRow | None = None,
-) -> tuple[str | None, str | None]:
-    if linked_llm is not None:
-        scope = (
-            linked_llm.location_result.prepared_scope
-            if linked_llm.location_result is not None
+            if accepted is not None
             else None
         )
-        return localized_statement_heading(
-            span=linked_llm.span,
-            prepared_scope=scope,
-            location_index=location_index,
+        located.append(replace(row, location=location))
+        if location is not None:
+            anchors_by_id[row.statement.tex_id] = SourceOrderAnchor(
+                occurrence_id=row.statement.tex_id,
+                document_position=position,
+                markdown_start=location.span.start,
+                markdown_end=location.span.end,
+            )
+        decisions_by_id[row.statement.tex_id] = SourceOrderSearchDecision(
+            bound=bound,
+            accepted=accepted is not None,
+            failure_reason=(None if accepted is not None else location_decision.reason),
         )
-    if location_index is None:
-        return row.ocr_heading_type, row.ocr_heading_label
-    decision = row.location_decision
-    accepted = decision.accepted if decision is not None else None
-    if accepted is None:
-        return None, None
-    candidate = accepted.candidate
-    heading = location_index.enclosing_statement_heading(candidate.start, candidate.end)
-    if heading is None:
-        return None, None
-    return heading.statement_type, heading.label
+    duplicate_claims: defaultdict[tuple[int, int], list[str]] = defaultdict(list)
+    for row in located:
+        if row.location is not None:
+            duplicate_claims[(row.location.span.start, row.location.span.end)].append(
+                row.statement.tex_id
+            )
+    for row in located:
+        if row.location is not None:
+            continue
+        for span, identities in tuple(duplicate_claims.items()):
+            candidate = PreparedStatementContent.from_text(
+                markdown_text[span[0] : span[1]]
+            )
+            if policy.statement_location_gate.accepts(
+                score_content(row.normalized, candidate)
+            ):
+                identities.append(row.statement.tex_id)
+    ambiguous_ids = {
+        identity
+        for identities in duplicate_claims.values()
+        if len(identities) > 1
+        for identity in identities
+    }
+    while True:
+        dependent_ids = {
+            identity
+            for identity, decision in decisions_by_id.items()
+            if decision.accepted
+            and (
+                decision.bound.preceding_anchor_id in ambiguous_ids
+                or decision.bound.following_anchor_id in ambiguous_ids
+            )
+        }
+        if dependent_ids <= ambiguous_ids:
+            break
+        ambiguous_ids.update(dependent_ids)
+    if ambiguous_ids:
+        located = [
+            replace(row, location=None)
+            if row.statement.tex_id in ambiguous_ids
+            else row
+            for row in located
+        ]
+        for identity in ambiguous_ids:
+            decision = decisions_by_id[identity]
+            decisions_by_id[identity] = SourceOrderSearchDecision(
+                bound=decision.bound,
+                accepted=False,
+                failure_reason="ambiguous_duplicate_claim",
+            )
+    by_index = {row.tex_index: row for row in located}
+    return [by_index[row.tex_index] for row in tex_rows], tuple(
+        decisions_by_id[row.statement.tex_id] for row in tex_rows
+    )
 
 
-def _resolve_linked_identities(
-    tex_rows: Sequence[_TexRow],
+def _classify_paired_geometry(
+    pairing: StatementPairRun,
+    tex_rows: Sequence[_AdmittedTexRow],
     llm_rows: Sequence[_LlmRow],
-    location_index: OcrLocationIndex,
-) -> None:
-    llm_by_position = {row.position: row for row in llm_rows}
-    for row in tex_rows:
-        link = _require_link_decision(row, phase="statement identity resolution")
-        if link.outcome != "linked":
-            heading_type, heading_label = _localized_statement_heading(
-                row, location_index
-            )
-            row.ocr_heading_type = heading_type
-            row.ocr_heading_label = heading_label
-            row.identity_decision = resolve_statement_identity(
-                statement=row.statement,
-                correction_eligibility=None,
-                llm_stable_id=None,
-                original_llm_type=None,
-                original_llm_author_label=None,
-                ocr_heading_type=heading_type,
-                ocr_heading_label=heading_label,
-            )
+) -> StatementPairRun:
+    tex_by_index = {row.tex_index: row for row in tex_rows}
+    llm_by_index = {row.index: row for row in llm_rows}
+    decisions = []
+    for decision in pairing.decisions:
+        if decision.outcome != "paired" or decision.llm_index is None:
+            decisions.append(decision)
             continue
-        llm_index = row.decision.llm_index
-        if llm_index is None:
-            raise RuntimeError("linked statement identity has no LLM owner")
-        llm = llm_by_position[llm_index]
-        eligibility = link.correction_eligibility
-        assert eligibility is not None
-        heading_type = eligibility.ocr_heading_type
-        heading_label = eligibility.ocr_heading_label
-        row.ocr_heading_type = heading_type
-        row.ocr_heading_label = heading_label
-        row.identity_decision = resolve_statement_identity(
-            statement=row.statement,
-            correction_eligibility=eligibility,
+        tex_span = tex_by_index[decision.tex_index].span
+        llm_span = llm_by_index[decision.llm_index].span
+        relationship = decision.relationship
+        if tex_span is not None and llm_span is not None:
+            if tex_span.start <= llm_span.start and llm_span.end <= tex_span.end:
+                relationship = "tex_contains_llm"
+            elif llm_span.start <= tex_span.start and tex_span.end <= llm_span.end:
+                relationship = "llm_contains_tex"
+            elif tex_span.start < llm_span.end and llm_span.start < tex_span.end:
+                relationship = "partial_overlap"
+        decisions.append(replace(decision, relationship=relationship))
+    return StatementPairRun(tuple(decisions), pairing.observation)
+
+
+def _union_location(
+    markdown_text: str,
+    left: CanonicalStatementLocation,
+    right: CanonicalStatementLocation,
+) -> CanonicalStatementLocation:
+    return CanonicalStatementLocation.from_exact_document_span(
+        markdown_text,
+        TextSpan(
+            min(left.span.start, right.span.start), max(left.span.end, right.span.end)
+        ),
+    )
+
+
+def _paired_row(
+    markdown_text: str,
+    tex: _AdmittedTexRow,
+    llm: _LlmRow,
+    relationship: StatementPairRelationship,
+) -> _FinalRow:
+    if relationship in {"tex_contains_llm", "llm_contains_tex"}:
+        location = tex.location
+        kind: StatementFragmentKind = "paired_containment"
+        reason = relationship
+    elif relationship == "partial_overlap" and tex.location and llm.location:
+        location = _union_location(markdown_text, tex.location, llm.location)
+        kind = "paired_overlap"
+        reason = "smallest_covering_union"
+    else:
+        location = tex.location
+        kind = "paired_content"
+        reason = "content_order_pair"
+    text = (
+        markdown_text[location.span.start : location.span.end]
+        if location
+        else tex.display_text
+    )
+    return _FinalRow(
+        kind=kind,
+        identity=tex_identity(
+            tex.statement,
+            tex_index=tex.tex_index,
+            author_number=tex.admission.author_number,
+            llm_index=llm.index,
             llm_stable_id=llm.stable_id,
-            original_llm_type=llm.payload.type,
-            original_llm_author_label=llm.payload.author_label,
-        )
+            llm_type=llm.payload.type,
+            llm_author_label=llm.payload.author_label,
+        ),
+        statement_text=text,
+        origin="ocr" if location else "tex",
+        location=location,
+        llm=llm,
+        tex=tex,
+        reason=reason,
+    )
 
 
-def _plan_recoveries(
-    tex_rows: list[_TexRow],
-    llm_rows: list[_LlmRow],
+def _standalone_tex(markdown_text: str, tex: _AdmittedTexRow) -> _FinalRow:
+    location = tex.location
+    return _FinalRow(
+        kind="tex_standalone",
+        identity=tex_identity(
+            tex.statement,
+            tex_index=tex.tex_index,
+            author_number=tex.admission.author_number,
+        ),
+        statement_text=(
+            markdown_text[location.span.start : location.span.end]
+            if location is not None
+            else tex.display_text
+        ),
+        origin="ocr" if location is not None else "tex",
+        location=location,
+        llm=None,
+        tex=tex,
+        reason="standalone_usable_tex",
+    )
+
+
+def _subtract_reservations(
     markdown_text: str,
-    policy: ReconciliationPolicy,
-) -> None:
-    for row in tex_rows:
-        _require_link_decision(row, phase="statement recovery planning")
-    llm_span_index = SpanIndex.build(
-        [(row.span, row.position) for row in llm_rows if row.span is not None]
-        + [
-            (row.canonical_location.span, row.decision.llm_index)
-            for row in tex_rows
-            if row.decision.decision == "matched"
-            and row.decision.llm_index is not None
-            and row.canonical_location is not None
-            and (llm_rows[row.decision.llm_index].span != row.canonical_location.span)
-        ]
-    )
-    proposed: dict[int, _RecoveryEvidence] = {}
-    for row in tex_rows:
-        if row.decision.decision != "unmatched" or row.decision.method == "exact":
+    span: TextSpan,
+    reservations: Sequence[TextSpan],
+) -> TextSpan | None:
+    pieces: list[TextSpan] = []
+    cursor = span.start
+    for reserved in sorted(reservations, key=lambda item: (item.start, item.end)):
+        if reserved.end <= cursor or reserved.start >= span.end:
             continue
-        evidence = row.accepted_recovery_evidence
-        if (
-            evidence is None
-            and policy.approximate_tex_recovery_enabled
-            and row.display_text is not None
-        ):
-            evidence = row.approximate_recovery_evidence
-        if evidence is None:
+        if cursor < reserved.start:
+            pieces.append(TextSpan(cursor, min(reserved.start, span.end)))
+        cursor = max(cursor, reserved.end)
+        if cursor >= span.end:
+            break
+    if cursor < span.end:
+        pieces.append(TextSpan(cursor, span.end))
+    meaningful: list[tuple[int, int, int, TextSpan]] = []
+    for piece in pieces:
+        trimmed = trim_text_span(markdown_text, piece.start, piece.end)
+        if trimmed is None:
             continue
-        span = evidence.span
-        if llm_span_index.overlaps(span):
-            row.decision = replace(
-                row.decision,
-                decision="ambiguous",
-                method="recovery",
-                scores=evidence.scores,
-                score=evidence.scores.ordered_similarity,
-                reason="recovery span overlaps finalized statement content",
+        trimmed_span, text = trimmed
+        token_count = len(PreparedStatementContent.from_text(text).tokens)
+        if token_count:
+            meaningful.append(
+                (token_count, len(text), -trimmed_span.start, trimmed_span)
             )
-            continue
-        proposed[row.position] = evidence
-
-    conflicting = conflicting_span_indices(
-        {tex_index: evidence.span for tex_index, evidence in proposed.items()}
-    )
-    for tex_index, evidence in proposed.items():
-        row = tex_rows[tex_index]
-        if tex_index in conflicting:
-            row.decision = replace(
-                row.decision,
-                decision="ambiguous",
-                method="recovery",
-                scores=evidence.scores,
-                score=evidence.scores.ordered_similarity,
-                reason="recovery claims overlap; every claimant abstained",
-            )
-            continue
-        slot, reason = llm_span_index.insertion_slot(
-            evidence.span,
-            row_count=len(llm_rows),
-        )
-        if slot is None:
-            row.decision = replace(
-                row.decision,
-                method="recovery",
-                scores=evidence.scores,
-                score=evidence.scores.ordered_similarity,
-                reason=reason,
-            )
-            continue
-        row.recovery_span = evidence.span
-        row.recovery_uses_tex = evidence.approximate
-        row.canonical_location = CanonicalStatementLocation.from_exact_document_span(
-            markdown_text,
-            evidence.span,
-            anomalies=("approximate_tex_ocr_geometry",) if evidence.approximate else (),
-        )
-        row.insertion_slot = slot
-        row.decision = replace(
-            row.decision,
-            decision="recovered",
-            method=(
-                f"merged_row_recovery:{evidence.method}"
-                if row.merged_recovery_llm_id is not None
-                else f"recovery:approximate:{evidence.method}"
-                if evidence.approximate
-                else f"recovery:{evidence.method}"
-            ),
-            scores=evidence.scores,
-            score=evidence.scores.ordered_similarity,
-            runner_up_score=evidence.runner_up_score,
-            markdown_start_offset=evidence.span.start,
-            markdown_end_offset=evidence.span.end,
-            reason=None,
-        )
+    if not meaningful:
+        return None
+    return max(meaningful)[3]
 
 
-def _plan_body_repairs(
-    *,
-    tex_rows: list[_TexRow],
-    llm_rows: list[_LlmRow],
-    tex_result: TexExtractionResult,
+def _llm_row(
     markdown_text: str,
-    proof_spans: Sequence[TextSpan],
-    policy: ReconciliationPolicy,
-) -> tuple[StatementBodyRepairDecision, ...]:
-    repair_llm_rows = tuple(
-        StatementBodyRepairLlmRow(row.stable_id, row.payload, row.span)
-        for row in llm_rows
+    llm: _LlmRow,
+    reservations: Sequence[TextSpan],
+) -> _FinalRow | None:
+    location = llm.location
+    retained = (
+        _subtract_reservations(markdown_text, location.span, reservations)
+        if location is not None
+        else None
     )
-    llm_by_id = {row.stable_id: row for row in repair_llm_rows}
-    decisions: list[StatementBodyRepairDecision] = []
-    for tex in tex_rows:
-        link = _require_link_decision(tex, phase="statement body repair")
-        if link.outcome != "linked":
+    if location is not None and retained is None:
+        return None
+    truncated = location is not None and retained != location.span
+    final_location = (
+        CanonicalStatementLocation.from_exact_document_span(markdown_text, retained)
+        if retained is not None
+        else location
+    )
+    text = (
+        markdown_text[final_location.span.start : final_location.span.end]
+        if truncated and final_location is not None
+        else llm.payload.statement
+    )
+    return _FinalRow(
+        kind="llm_truncated" if truncated else "llm",
+        identity=llm_identity(
+            llm_index=llm.index,
+            llm_stable_id=llm.stable_id,
+            llm_type=llm.payload.type,
+            llm_author_label=llm.payload.author_label,
+        ),
+        statement_text=text,
+        origin="ocr" if truncated else "llm",
+        location=final_location,
+        llm=llm,
+        tex=None,
+        reason=("largest_token_remainder" if truncated else "ordinary_llm"),
+    )
+
+
+def _order_rows(rows: list[_FinalRow]) -> list[_FinalRow]:
+    edges: dict[int, set[int]] = {index: set() for index in range(len(rows))}
+    indegree = [0] * len(rows)
+    for attribute in ("llm", "tex"):
+        ordered = sorted(
+            (
+                (
+                    getattr(row, attribute).index
+                    if attribute == "llm"
+                    else getattr(row, attribute).statement.document_position,
+                    index,
+                )
+                for index, row in enumerate(rows)
+                if getattr(row, attribute) is not None
+            ),
+            key=lambda item: item[0],
+        )
+        for (_, left), (_, right) in zip(ordered, ordered[1:], strict=False):
+            if right not in edges[left]:
+                edges[left].add(right)
+                indegree[right] += 1
+
+    def key(index: int) -> tuple[int, int, int, int]:
+        row = rows[index]
+        return (
+            row.span.start if row.span is not None else 2**63 - 1,
+            row.llm.index if row.llm is not None else 2**31 - 1,
+            row.tex.tex_index if row.tex is not None else 2**31 - 1,
+            index,
+        )
+
+    ready = sorted(
+        (index for index, degree in enumerate(indegree) if degree == 0), key=key
+    )
+    ordered_rows: list[_FinalRow] = []
+    while ready:
+        current = ready.pop(0)
+        ordered_rows.append(rows[current])
+        for target in sorted(edges[current], key=key):
+            indegree[target] -= 1
+            if indegree[target] == 0:
+                ready.append(target)
+                ready.sort(key=key)
+    if len(ordered_rows) != len(rows):
+        raise ValueError("TeX and LLM document order produced a pairing cycle")
+    return ordered_rows
+
+
+def _assemble_rows(
+    markdown_text: str,
+    tex_rows: list[_AdmittedTexRow],
+    llm_rows: list[_LlmRow],
+    pairing: StatementPairRun,
+) -> list[_FinalRow]:
+    tex_by_index = {row.tex_index: row for row in tex_rows}
+    llm_by_index = {row.index: row for row in llm_rows}
+    paired_llm: set[int] = set()
+    rows: list[_FinalRow] = []
+    for decision in pairing.decisions:
+        tex = tex_by_index[decision.tex_index]
+        if decision.outcome == "paired":
+            assert decision.llm_index is not None
+            llm = llm_by_index[decision.llm_index]
+            paired_llm.add(llm.index)
+            rows.append(_paired_row(markdown_text, tex, llm, decision.relationship))
+        else:
+            rows.append(_standalone_tex(markdown_text, tex))
+    reservations = [row.span for row in tex_rows if row.span is not None]
+    for llm in llm_rows:
+        if llm.index in paired_llm:
             continue
-        assert link.llm_stable_id is not None
-        target = llm_by_id[link.llm_stable_id]
-        projection = tex_result.statement_display_projections.get(tex.statement.tex_id)
-        rendered = (
-            PreparedStatementContent.from_text(
-                prepare_statement_repair_projection(cast(str, projection.markdown))
-            )
-            if projection is not None
-            and projection.status in {"rendered", "best_effort"}
-            else tex.normalized
-        )
-        accepted_span = (
-            tex.accepted_recovery_evidence.span
-            if tex.accepted_recovery_evidence is not None
-            else None
-        )
-        claimed_spans = [
-            row.span
-            for row in repair_llm_rows
-            if row.stable_id != target.stable_id and row.span is not None
-        ] + [
-            other.accepted_recovery_evidence.span
-            for other in tex_rows
-            if other.position != tex.position
-            and other.accepted_recovery_evidence is not None
-        ]
-        decision = repair_linked_statement(
-            link=link,
-            tex_content=tex.normalized,
-            rendered_tex_content=rendered,
-            raw_tex_content=PreparedStatementContent.from_text(tex.statement.raw_tex),
-            target=target,
-            llm_rows=repair_llm_rows,
-            markdown_text=markdown_text,
-            accepted_ocr_span=accepted_span,
-            claimed_statement_spans=claimed_spans,
-            proof_spans=proof_spans,
-            tex_replacement_body=(
-                cast(str, projection.markdown)
-                if projection is not None
-                and projection.status in {"rendered", "best_effort"}
-                else None
-            ),
-            tex_projection_status=(
-                cast("Literal['rendered', 'best_effort']", projection.status)
-                if projection is not None
-                and projection.status in {"rendered", "best_effort"}
-                else None
-            ),
-            allow_tex_fallback=policy.tex_body_fallback_enabled,
-        )
-        if (
-            decision.action == "replace_from_tex"
-            and accepted_span is None
-            and tex.approximate_recovery_evidence is not None
-            and tex.canonical_location is None
-            and target.span is None
-        ):
-            geometry_span = tex.approximate_recovery_evidence.span
-            decision = replace(
-                decision,
-                geometry_start_offset=geometry_span.start,
-                geometry_end_offset=geometry_span.end,
-            )
-        tex.body_repair_decision = decision
-        if decision.action == "replace_from_ocr":
-            assert accepted_span is not None
-            tex.canonical_location = (
-                CanonicalStatementLocation.from_exact_document_span(
-                    markdown_text,
-                    accepted_span,
-                )
-            )
-        elif decision.action == "replace_from_tex":
-            approximate_span = (
-                tex.approximate_recovery_evidence.span
-                if accepted_span is None
-                and tex.approximate_recovery_evidence is not None
-                and tex.canonical_location is None
-                and target.span is None
-                else None
-            )
-            if approximate_span is None and tex.canonical_location is not None:
-                tex.canonical_location = replace(
-                    tex.canonical_location,
-                    location=replace(
-                        tex.canonical_location.location,
-                        anomalies=tuple(
-                            sorted(
-                                {
-                                    *tex.canonical_location.location.anomalies,
-                                    "approximate_tex_ocr_geometry",
-                                }
-                            )
-                        ),
-                    ),
-                )
-            else:
-                geometry_span = approximate_span or target.span
-                if geometry_span is None:
-                    decisions.append(decision)
-                    continue
-                tex.canonical_location = (
-                    CanonicalStatementLocation.from_exact_document_span(
-                        markdown_text,
-                        geometry_span,
-                        anomalies=("approximate_tex_ocr_geometry",),
-                    )
-                )
-        decisions.append(decision)
-    return tuple(decisions)
+        final = _llm_row(markdown_text, llm, reservations)
+        if final is not None:
+            rows.append(final)
+    return _order_rows(rows)
 
 
-def _recovery_payload(row: _TexRow, markdown_text: str) -> FlattenedStatementPayload:
-    assert row.recovery_span is not None
-    statement_text = (
-        row.display_text
-        if row.recovery_uses_tex and row.display_text is not None
-        else markdown_text[row.recovery_span.start : row.recovery_span.end]
-    )
-    heading_type, heading_label = _localized_statement_heading(row)
-    identity = row.identity_decision or resolve_statement_identity(
-        statement=row.statement,
-        correction_eligibility=None,
-        llm_stable_id=None,
-        original_llm_type=None,
-        original_llm_author_label=None,
-        ocr_heading_type=heading_type,
-        ocr_heading_label=heading_label,
-    )
-    row.identity_decision = identity
-    return FlattenedStatementPayload(
-        type=identity.canonical_type.title(),
-        author_label=identity.canonical_author_label,
-        system_number=None,
-        inferred=False,
-        statement=statement_text,
-        proof=None,
-        equations=[],
-        references=[],
-        index=-1,
-        part_file="__tex_reconciliation__.json",
-        part_statement_index=row.position,
-    )
+def _payload(row: _FinalRow, final_index: int) -> ReconciledStatementPayload:
+    if row.llm is not None:
+        payload = deepcopy(row.llm.payload.to_payload())
+        if row.kind == "llm_truncated":
+            payload["proof"] = None
+            payload["equations"] = []
+            payload["references"] = []
+    else:
+        assert row.tex is not None
+        payload = {
+            "type": row.identity.canonical_type.title(),
+            "author_label": row.identity.canonical_author_label,
+            "system_number": str(final_index + 1),
+            "inferred": False,
+            "statement": row.statement_text,
+            "proof": None,
+            "equations": [],
+            "references": [],
+            "index": final_index,
+            "part_file": f"tex:{row.tex.statement.span.source_file}",
+            "part_statement_index": row.tex.tex_index,
+        }
+    payload["type"] = row.identity.canonical_type.title()
+    payload["author_label"] = row.identity.canonical_author_label
+    payload["statement"] = row.statement_text
+    payload["index"] = final_index
+    payload["system_number"] = str(final_index + 1)
+    return cast(ReconciledStatementPayload, payload)
 
 
 def _remap_structured_reference_targets(
-    *,
     statements: Sequence[ReconciledStatementPayload],
     llm_rows: Sequence[_LlmRow],
     llm_to_final: Mapping[int, int],
 ) -> None:
-    """Translate chunk-local target numbers into final statement identities."""
-
     source_positions: dict[tuple[str, str], list[int]] = defaultdict(list)
     for row in llm_rows:
-        source_system_number = normalize_label_canonical(row.payload.system_number)
-        if source_system_number is None:
-            continue
-        source_positions[(row.payload.part_file, source_system_number)].append(
-            row.position
-        )
-
+        number = normalize_label_canonical(row.payload.system_number)
+        if number is not None:
+            source_positions[(row.payload.part_file, number)].append(row.index)
     for row in llm_rows:
-        final_source_index = llm_to_final[row.position]
-        references = statements[final_source_index]["references"]
-        for reference in references:
-            reference_payload = cast(dict[str, Any], reference)
-            citation = reference_payload.get("citation")
-            if isinstance(citation, str) and citation.strip():
-                reference_payload.pop("target_identity", None)
+        final_source = llm_to_final.get(row.index)
+        if final_source is None:
+            continue
+        for reference in statements[final_source]["references"]:
+            payload = cast(dict[str, Any], reference)
+            if isinstance(payload.get("citation"), str) and payload["citation"].strip():
+                payload.pop("target_identity", None)
                 continue
-            raw_target = reference_payload.get("target")
-            normalized_target = normalize_label_canonical(raw_target)
-            if normalized_target is None or not isinstance(raw_target, str):
-                reference_payload.pop("target_identity", None)
+            raw_target = payload.get("target")
+            target = normalize_label_canonical(raw_target)
+            if target is None or not isinstance(raw_target, str):
+                payload.pop("target_identity", None)
                 continue
-            candidate_indices = tuple(
+            candidates = tuple(
                 sorted(
-                    {
-                        llm_to_final[position]
-                        for position in source_positions.get(
-                            (row.payload.part_file, normalized_target), []
-                        )
-                    }
+                    llm_to_final[position]
+                    for position in source_positions.get(
+                        (row.payload.part_file, target), ()
+                    )
+                    if position in llm_to_final
                 )
             )
-            if len(candidate_indices) == 1:
-                identity = StructuredTargetIdentity(
-                    source_part=row.payload.part_file,
-                    source_statement_index=row.payload.part_statement_index,
-                    source_system_number=raw_target.strip(),
-                    status="resolved",
-                    statement_index=candidate_indices[0],
-                )
-            elif candidate_indices:
-                identity = StructuredTargetIdentity(
-                    source_part=row.payload.part_file,
-                    source_statement_index=row.payload.part_statement_index,
-                    source_system_number=raw_target.strip(),
-                    status="ambiguous",
-                    candidate_statement_indices=candidate_indices,
-                )
-            else:
-                identity = StructuredTargetIdentity(
-                    source_part=row.payload.part_file,
-                    source_statement_index=row.payload.part_statement_index,
-                    source_system_number=raw_target.strip(),
-                    status="not_found",
-                )
-            reference_payload["target_identity"] = identity.to_dict()
-
-
-def _build_union(
-    tex_rows: list[_TexRow],
-    llm_rows: list[_LlmRow],
-    markdown_text: str,
-    include_recoveries: bool,
-) -> tuple[
-    list[ReconciledStatementPayload],
-    list[StatementTextOrigin],
-    list[StatementIdentityDecision],
-    dict[int, CanonicalStatementLocation],
-    dict[int, int],
-]:
-    by_slot: dict[int, list[_TexRow]] = defaultdict(list)
-    if include_recoveries:
-        for row in tex_rows:
-            if row.recovery_span is not None and row.insertion_slot is not None:
-                by_slot[row.insertion_slot].append(row)
-    statements: list[FlattenedStatementPayload] = []
-    origins: list[StatementTextOrigin] = []
-    identities: list[StatementIdentityDecision] = []
-    llm_to_final: dict[int, int] = {}
-    locations: dict[int, CanonicalStatementLocation] = {}
-    for slot in range(len(llm_rows) + 1):
-        for row in sorted(
-            by_slot[slot],
-            key=lambda item: (
-                item.recovery_span.start if item.recovery_span else 0,
-                item.recovery_span.end if item.recovery_span else 0,
-                item.position,
-            ),
-        ):
-            payload = _recovery_payload(row, markdown_text)
-            payload["index"] = len(statements)
-            if row.canonical_location is not None:
-                locations[len(statements)] = row.canonical_location
-            statements.append(payload)
-            origins.append("tex" if row.recovery_uses_tex else "ocr")
-            if row.identity_decision is None:
-                raise RuntimeError("recovered statement has no reconciled identity")
-            identities.append(row.identity_decision)
-        if slot < len(llm_rows):
-            llm = llm_rows[slot]
-            payload = llm.payload.to_payload()
-            payload["index"] = len(statements)
-            llm_to_final[llm.position] = len(statements)
-            if llm.tex_index is not None:
-                tex_row = tex_rows[llm.tex_index]
-                repair = tex_row.body_repair_decision
-                if repair is None:
-                    raise ValueError("linked statement has no body repair decision")
-                payload = apply_statement_body_repair(llm.payload, repair)
-                payload["index"] = len(statements)
-                identity = tex_row.identity_decision
-                if identity is None:
-                    link = _require_link_decision(
-                        tex_row, phase="statement union identity"
-                    )
-                    eligibility = link.correction_eligibility
-                    assert eligibility is not None
-                    identity = resolve_statement_identity(
-                        statement=tex_row.statement,
-                        correction_eligibility=eligibility,
-                        llm_stable_id=llm.stable_id,
-                        original_llm_type=llm.payload.type,
-                        original_llm_author_label=llm.payload.author_label,
-                    )
-                    tex_row.identity_decision = identity
-                payload["type"] = identity.canonical_type.title()
-                payload["author_label"] = identity.canonical_author_label
-                if tex_row.canonical_location is not None:
-                    locations[len(statements)] = tex_row.canonical_location
-                elif llm.location is not None:
-                    locations[len(statements)] = llm.location
-                origin = (
-                    "ocr"
-                    if repair.action == "replace_from_ocr"
-                    else "tex"
-                    if repair.action == "replace_from_tex"
-                    else "llm"
-                )
-            elif llm.location is not None:
-                locations[len(statements)] = llm.location
-                origin = "llm"
-                identity = resolve_statement_identity(
-                    statement=None,
-                    correction_eligibility=None,
-                    llm_stable_id=llm.stable_id,
-                    original_llm_type=llm.payload.type,
-                    original_llm_author_label=llm.payload.author_label,
-                )
-            else:
-                origin = "llm"
-                identity = resolve_statement_identity(
-                    statement=None,
-                    correction_eligibility=None,
-                    llm_stable_id=llm.stable_id,
-                    original_llm_type=llm.payload.type,
-                    original_llm_author_label=llm.payload.author_label,
-                )
-            statements.append(payload)
-            origins.append(origin)
-            identities.append(identity)
-    for final_index, payload in enumerate(statements):
-        payload["index"] = final_index
-        payload["system_number"] = str(final_index + 1)
-    finalized = cast(list[ReconciledStatementPayload], statements)
-    _remap_structured_reference_targets(
-        statements=finalized,
-        llm_rows=llm_rows,
-        llm_to_final=llm_to_final,
-    )
-    return finalized, origins, identities, locations, llm_to_final
+            identity = StructuredTargetIdentity(
+                source_part=row.payload.part_file,
+                source_statement_index=row.payload.part_statement_index,
+                source_system_number=raw_target.strip(),
+                status="resolved"
+                if len(candidates) == 1
+                else "ambiguous"
+                if candidates
+                else "not_found",
+                statement_index=candidates[0] if len(candidates) == 1 else None,
+                candidate_statement_indices=candidates if len(candidates) > 1 else (),
+            )
+            payload["target_identity"] = identity.to_dict()
 
 
 def _reconcile_statements(
@@ -1048,162 +810,119 @@ def _reconcile_statements(
     markdown_text: str,
     tex_result: TexExtractionResult | None,
     llm_locations: Mapping[int, CanonicalStatementLocation | None],
-    diagnostics: Sequence[str],
-    llm_location_results: Mapping[int, StatementRowLocationResult] | None = None,
-    policy: ReconciliationPolicy | None = None,
-    collect_matcher_diagnostics: bool = False,
+    policy: ReconciliationPolicy | None,
+    collect_matcher_diagnostics: bool,
+    locate_missing_llm: bool,
 ) -> ReconciliationResult:
-    """Match admitted LLM locations, recover TeX, and attach proofs."""
-
     selected_policy = policy or ReconciliationPolicy()
-    llm_rows = _llm_rows(
-        statements,
-        locations=llm_locations,
-        location_results=llm_location_results,
-    )
-    if tex_result is None or tex_result.status not in {"available", "partial"}:
-        union, origins, identities, statement_locations, _ = _build_union(
-            [], llm_rows, markdown_text, False
-        )
-        return ReconciliationResult(
-            statements=tuple(union),
-            statement_text_origins=tuple(origins),
-            statement_identity_decisions=tuple(identities),
-            link_decisions=(),
-            body_repair_decisions=(),
-            proof_decisions=(),
-            diagnostics=tuple(diagnostics),
-            statement_locations=tuple(sorted(statement_locations.items())),
-        )
-
+    admission_decisions, admitted_tex = _admit_tex(tex_result)
     location_index = build_ocr_location_index(markdown_text)
-    matching_projection = (
-        tex_result.rendered_matching_projection
-        or build_rendered_tex_matching_projection(tex_result)
+    llm_rows, tex_rows = _prepare_rows(
+        statements,
+        markdown_text=markdown_text,
+        llm_locations=llm_locations,
+        admitted_tex=admitted_tex,
+        policy=selected_policy,
+        locate_missing_llm=locate_missing_llm,
+        location_index=location_index,
     )
-    tex_rows: list[_TexRow] = []
-    for index, statement in enumerate(tex_result.statements):
-        matching_text = matching_projection.statement_text(statement)
-        normalized = PreparedStatementContent.from_text(matching_text)
-        projection = tex_result.statement_display_projections.get(statement.tex_id)
-        tex_rows.append(
-            _TexRow(
-                position=index,
-                statement=statement,
-                matching_text=matching_text,
-                display_text=(
-                    cast(str, projection.markdown)
-                    if projection is not None
-                    and projection.status in {"rendered", "best_effort"}
-                    else None
-                ),
-                display_status=projection.status if projection is not None else None,
-                normalized=normalized,
-                decision=_base_statement_decision(index, statement, normalized),
-            )
+    pairing = pair_statements(
+        tex_rows,
+        llm_rows,
+        collect_diagnostics=collect_matcher_diagnostics,
+    )
+    pair_anchors = _paired_location_anchors(tex_rows, llm_rows, pairing)
+    tex_rows, statement_searches = _locate_admitted_tex(
+        tex_rows,
+        markdown_text=markdown_text,
+        anchors=pair_anchors,
+        policy=selected_policy,
+        location_index=location_index,
+    )
+    pairing = _classify_paired_geometry(pairing, tex_rows, llm_rows)
+    final_rows = _assemble_rows(markdown_text, tex_rows, llm_rows, pairing)
+    payloads = [_payload(row, index) for index, row in enumerate(final_rows)]
+    mapping = tuple(
+        sorted(
+            (row.tex.tex_index, final_index)
+            for final_index, row in enumerate(final_rows)
+            if row.tex is not None
         )
-    link_decisions, statement_link_diagnostics = _claim_links(
-        tex_rows,
-        llm_rows,
-        tex_result,
-        location_index,
-        selected_policy,
-        diagnostics_enabled=collect_matcher_diagnostics,
     )
-    _locate_statement_ocr_evidence(
-        tex_rows,
-        markdown_text,
-        selected_policy,
-        location_index,
-    )
-    _resolve_linked_identities(tex_rows, llm_rows, location_index)
-    proof_locations = locate_proof_evidence(
+    proof_admissions = admit_tex_proofs(
         tex_result=tex_result,
-        tex_rows=tex_rows,
-        llm_rows=llm_rows,
-        markdown_text=markdown_text,
-        policy=selected_policy,
-        location_index=location_index,
-        matching_projection=matching_projection,
+        statement_admissions=admission_decisions,
+        tex_to_final_index=dict(mapping),
     )
-    proof_spans = repair_proof_hazards(
-        tex_proof_locations=proof_locations,
-        llm_rows=llm_rows,
-        markdown_text=markdown_text,
-        policy=selected_policy,
-        location_index=location_index,
+    locations = {
+        index: row.location
+        for index, row in enumerate(final_rows)
+        if row.location is not None
+    }
+    locations, partition_count = partition_overlapping_locations(
+        markdown_text, locations
     )
-    merged_row_recovery_decisions = recover_merged_llm_rows(
-        tex_rows=tex_rows,
-        llm_rows=llm_rows,
+    anchor_by_id = {anchor.occurrence_id: anchor for anchor in pair_anchors}
+    for row in tex_rows:
+        if row.location is None or row.statement.document_position is None:
+            continue
+        anchor_by_id[row.statement.tex_id] = SourceOrderAnchor(
+            occurrence_id=row.statement.tex_id,
+            document_position=row.statement.document_position,
+            markdown_start=row.location.span.start,
+            markdown_end=row.location.span.end,
+        )
+    canonical_proofs, proof_searches, payloads = publish_canonical_proofs(
+        payloads,
         markdown_text=markdown_text,
-        location_index=location_index,
-        proof_spans=proof_spans,
-        automatic_recovery_enabled=selected_policy.automatic_recovery_enabled,
-    )
-    _plan_recoveries(tex_rows, llm_rows, markdown_text, selected_policy)
-    pending_reference_recoveries = plan_reference_recoveries(
         tex_result=tex_result,
-        tex_rows=tex_rows,
-        llm_rows=llm_rows,
-        markdown_text=markdown_text,
-        proof_spans=proof_spans,
-        proof_locations=proof_locations,
+        proof_admissions=proof_admissions,
+        statement_anchors=tuple(anchor_by_id.values()),
+        statement_spans={index: location.span for index, location in locations.items()},
         policy=selected_policy,
         location_index=location_index,
     )
-    link_decisions = tuple(
-        _require_link_decision(row, phase="reconciliation result assembly")
-        for row in tex_rows
+    llm_to_final = {
+        row.llm.index: index
+        for index, row in enumerate(final_rows)
+        if row.llm is not None
+    }
+    _remap_structured_reference_targets(payloads, llm_rows, llm_to_final)
+    fragments = tuple(
+        StatementFragmentDecision(
+            final_index=index,
+            kind=row.kind,
+            tex_index=row.tex.tex_index if row.tex is not None else None,
+            llm_index=row.llm.index if row.llm is not None else None,
+            markdown_start_offset=(
+                locations[index].span.start if index in locations else None
+            ),
+            markdown_end_offset=(
+                locations[index].span.end if index in locations else None
+            ),
+            reason=row.reason,
+        )
+        for index, row in enumerate(final_rows)
     )
-    statement_link_identity_conflicts = tuple(
-        conflict for row in tex_rows for conflict in row.rejected_identity_conflicts
-    )
-    body_repair_decisions = _plan_body_repairs(
-        tex_rows=tex_rows,
-        llm_rows=llm_rows,
-        tex_result=tex_result,
-        markdown_text=markdown_text,
-        proof_spans=proof_spans,
-        policy=selected_policy,
-    )
-    union, origins, identities, statement_locations, _ = _build_union(
-        tex_rows,
-        llm_rows,
-        markdown_text,
-        selected_policy.automatic_recovery_enabled,
-    )
-    tex_to_final_index = derive_tex_to_final_index(link_decisions, identities)
-    mapping = dict(tex_to_final_index)
-    proof_decisions, union = reconcile_proofs(
-        tex_result=tex_result,
-        tex_rows=tex_rows,
-        statements=union,
-        mapping=mapping,
-        statement_locations=statement_locations,
-        markdown_text=markdown_text,
-        policy=selected_policy,
-        matching_projection=matching_projection,
-        proof_locations=proof_locations,
-    )
-    reference_recovery_decisions = finalize_reference_recoveries(
-        tex_rows=tex_rows,
-        mapping=mapping,
-        plan=pending_reference_recoveries,
+    diagnostics = (
+        (f"Partitioned {partition_count} residual statement overlaps.",)
+        if partition_count
+        else ()
     )
     return ReconciliationResult(
-        statements=tuple(union),
-        statement_text_origins=tuple(origins),
-        statement_identity_decisions=tuple(identities),
-        link_decisions=link_decisions,
-        statement_link_identity_conflicts=statement_link_identity_conflicts,
-        body_repair_decisions=body_repair_decisions,
-        proof_decisions=tuple(proof_decisions),
-        merged_row_recovery_decisions=merged_row_recovery_decisions,
-        statement_link_diagnostics=statement_link_diagnostics,
-        reference_recovery_decisions=reference_recovery_decisions,
-        diagnostics=tuple(diagnostics),
-        statement_locations=tuple(sorted(statement_locations.items())),
+        statements=tuple(payloads),
+        statement_text_origins=tuple(row.origin for row in final_rows),
+        render_admission_decisions=admission_decisions,
+        pair_decisions=pairing.decisions,
+        fragment_decisions=fragments,
+        proof_admission_decisions=proof_admissions,
+        canonical_proof_decisions=canonical_proofs,
+        source_order_search_decisions=(*statement_searches, *proof_searches),
+        statement_identity_decisions=tuple(row.identity for row in final_rows),
+        tex_to_final_index=mapping,
+        statement_locations=tuple(sorted(locations.items())),
+        statement_alignment_observation=pairing.observation,
+        diagnostics=diagnostics,
     )
 
 
@@ -1211,26 +930,41 @@ def reconcile_statements(
     statements: Sequence[FlattenedStatement],
     *,
     markdown_text: str,
-    tex_result: TexExtractionResult | None,
+    tex_result: TexExtractionResult | None = None,
     llm_spans: Mapping[int, tuple[int, int] | None] | None = None,
     policy: ReconciliationPolicy | None = None,
     collect_matcher_diagnostics: bool = False,
 ) -> ReconciliationResult:
-    """Validate raw caller offsets, then reconcile in one deterministic pass."""
-
     locations, diagnostics = _admit_raw_llm_locations(
         statements,
         markdown_text=markdown_text,
         llm_spans=llm_spans or {},
     )
-    return _reconcile_statements(
+    result = _reconcile_statements(
         statements,
         markdown_text=markdown_text,
         tex_result=tex_result,
         llm_locations=locations,
-        diagnostics=diagnostics,
         policy=policy,
         collect_matcher_diagnostics=collect_matcher_diagnostics,
+        locate_missing_llm=True,
+    )
+    if not diagnostics:
+        return result
+    return ReconciliationResult(
+        statements=result.statements,
+        statement_text_origins=result.statement_text_origins,
+        render_admission_decisions=result.render_admission_decisions,
+        pair_decisions=result.pair_decisions,
+        fragment_decisions=result.fragment_decisions,
+        proof_admission_decisions=result.proof_admission_decisions,
+        canonical_proof_decisions=result.canonical_proof_decisions,
+        source_order_search_decisions=result.source_order_search_decisions,
+        statement_identity_decisions=result.statement_identity_decisions,
+        tex_to_final_index=result.tex_to_final_index,
+        statement_locations=result.statement_locations,
+        statement_alignment_observation=result.statement_alignment_observation,
+        diagnostics=(*diagnostics, *result.diagnostics),
     )
 
 
@@ -1244,17 +978,15 @@ def _reconcile_admitted_statements(
     policy: ReconciliationPolicy | None = None,
     collect_matcher_diagnostics: bool = False,
 ) -> ReconciliationResult:
-    """Reconcile locations already admitted by the live extraction boundary."""
-
+    del llm_location_results
     return _reconcile_statements(
         statements,
         markdown_text=markdown_text,
         tex_result=tex_result,
         llm_locations=llm_locations,
-        llm_location_results=llm_location_results,
-        diagnostics=(),
         policy=policy,
         collect_matcher_diagnostics=collect_matcher_diagnostics,
+        locate_missing_llm=False,
     )
 
 

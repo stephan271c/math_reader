@@ -227,11 +227,7 @@ class StatementExtractionService:
             observer=pipeline_observer,
             usage_observer=usage_recorder,
             tex_result=tex_result,
-            reconciliation_policy=ReconciliationPolicy(
-                automatic_recovery_enabled=(
-                    self.settings.tex_automatic_recovery_enabled
-                ),
-            ),
+            reconciliation_policy=ReconciliationPolicy(),
             collect_matcher_diagnostics=verbose,
             include_diagnostic_details=verbose,
             build_diagnostic_summary=diagnostics_enabled,

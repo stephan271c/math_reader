@@ -54,8 +54,8 @@ def test_unusable_tex_preserves_the_complete_admitted_llm_payload(
 
     assert result.statements == (payload,)
     assert result.statement_text_origins == ("llm",)
-    assert result.link_decisions == ()
-    assert result.body_repair_decisions == ()
+    assert result.render_admission_decisions == ()
+    assert result.pair_decisions == ()
 
 
 def test_linked_incomplete_statement_uses_complete_tex_guided_ocr_body() -> None:
@@ -74,7 +74,7 @@ def test_linked_incomplete_statement_uses_complete_tex_guided_ocr_body() -> None
         llm_spans={0: (0, len(admitted))},
     )
 
-    assert result.link_decisions[0].outcome == "linked"
-    assert result.body_repair_decisions[0].action == "replace_from_ocr"
+    assert result.pair_decisions[0].outcome == "paired"
+    assert result.fragment_decisions[0].kind == "paired_containment"
     assert result.statement_text_origins == ("ocr",)
     assert result.statements[0]["statement"] == source_claim

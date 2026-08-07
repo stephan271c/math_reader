@@ -6,21 +6,21 @@ from dataclasses import replace
 import pytest
 
 from app.statement_index.sanitization import AppResolvedStatements
-from doc_processing.matching.content import PreparedStatementContent
+from doc_processing.latex_utils.references.normalization import normalize_type
 from doc_processing.references import tex_overlay
 from doc_processing.references import resolved_graph
 from doc_processing.reconciliation.contracts import (
-    ProofDecision,
+    CanonicalProofDecision,
     ReconciliationResult,
+    StatementFragmentDecision,
+    StatementPairDecision,
+    TexAuthorNumberDecision,
+    TexProofAdmissionDecision,
+    TexRenderAdmissionDecision,
 )
-from doc_processing.reconciliation.statement_body_repair import (
-    StatementBodyRepairDecision,
-)
-from doc_processing.reconciliation.statement_identity import resolve_statement_identity
-from doc_processing.reconciliation.statement_linker import (
-    StatementLinkLlmRow,
-    StatementLinkTexRow,
-    link_statements,
+from doc_processing.reconciliation.statement_identity import (
+    StatementIdentityDecision,
+    llm_identity,
 )
 from doc_processing.references.identity import AbsoluteReferenceIdentity
 from doc_processing.references.resolver import resolve_reference_graph
@@ -148,86 +148,138 @@ def _reconciliation(
     tex_result: TexExtractionResult,
     *,
     mapping: dict[int, int] | None = None,
-    proof_decisions: tuple[ProofDecision, ...] = (),
+    proof_admissions: tuple[TexProofAdmissionDecision, ...] = (),
     final_statements: tuple[dict[str, object], ...] | None = None,
 ) -> ReconciliationResult:
     selected_mapping = mapping if mapping is not None else {0: 0, 1: 1, 2: 2}
-    final = final_statements or tuple(_final_statement(i) for i in range(3))
-    links_by_tex_id = {
-        decision.tex_id: decision
-        for decision in link_statements(
-            tuple(
-                StatementLinkTexRow(
-                    tex_id=statement.tex_id,
-                    content=PreparedStatementContent.from_text(statement.raw_tex),
-                    canonical_type=statement.canonical_type,
-                    number_authority=statement.number_authority,
-                )
-                for statement in tex_result.statements
-            ),
-            tuple(
-                StatementLinkLlmRow(
-                    llm_stable_id=f"part.json#{final_index}",
-                    content=PreparedStatementContent.from_text(
-                        tex_result.statements[tex_index].raw_tex
-                    ),
-                    author_label=final[final_index]["author_label"],
-                    canonical_type=final[final_index]["type"],
-                    ocr_heading_type=final[final_index]["type"],
-                    ocr_heading_label=final[final_index]["author_label"],
-                )
-                for tex_index, final_index in sorted(selected_mapping.items())
-            ),
-        ).decisions
-    }
-    link_decisions = tuple(
-        links_by_tex_id[statement.tex_id] for statement in tex_result.statements
-    )
-    body_repair_decisions = tuple(
-        StatementBodyRepairDecision(
-            tex_id=decision.tex_id,
-            llm_stable_id=decision.llm_stable_id,
-            action="keep",
-            reason="reference projection fixture retains linked LLM body",
+    final = tuple(
+        deepcopy(statement)
+        for statement in (
+            final_statements or tuple(_final_statement(i) for i in range(3))
         )
-        for decision in link_decisions
-        if decision.outcome == "linked" and decision.llm_stable_id is not None
     )
+    proof_text_by_id = {
+        proof.proof_id: proof.raw_tex for proof in tex_result.proof_candidates
+    }
+    for proof in proof_admissions:
+        if proof.status == "usable" and proof.owner_final_index is not None:
+            final[proof.owner_final_index]["proof"] = proof_text_by_id[proof.proof_id]
     tex_index_by_final = {
         final_index: tex_index for tex_index, final_index in selected_mapping.items()
     }
-    identities = []
+    number_by_tex: dict[int, TexAuthorNumberDecision] = {}
+    for tex_index, statement in enumerate(tex_result.statements):
+        final_index = selected_mapping.get(tex_index)
+        label = final[final_index]["author_label"] if final_index is not None else None
+        number_by_tex[tex_index] = (
+            TexAuthorNumberDecision("known", label, "fixture")
+            if isinstance(label, str) and label
+            else TexAuthorNumberDecision("unknown", None, "fixture")
+        )
+    admissions = tuple(
+        TexRenderAdmissionDecision(
+            tex_index=index,
+            tex_id=statement.tex_id,
+            status="usable" if index in selected_mapping else "ignored",
+            reason="usable" if index in selected_mapping else "projection_not_exact",
+            author_number=number_by_tex[index],
+        )
+        for index, statement in enumerate(tex_result.statements)
+    )
+    pairs = tuple(
+        StatementPairDecision(
+            tex_index=index,
+            tex_id=statement.tex_id,
+            outcome="paired" if index in selected_mapping else "unpaired",
+            relationship="content_aligned" if index in selected_mapping else "none",
+            llm_index=selected_mapping.get(index),
+            llm_stable_id=(
+                f"part.json#{selected_mapping[index]}"
+                if index in selected_mapping
+                else None
+            ),
+            reason="reference projection fixture",
+        )
+        for index, statement in enumerate(tex_result.statements)
+        if index in selected_mapping
+    )
+    identities: list[StatementIdentityDecision] = []
     for final_index, final_statement in enumerate(final):
         tex_index = tex_index_by_final.get(final_index)
         if tex_index is None:
             identities.append(
-                resolve_statement_identity(
-                    statement=None,
-                    correction_eligibility=None,
+                llm_identity(
+                    llm_index=final_index,
                     llm_stable_id=f"part.json#{final_index}",
-                    original_llm_type=final_statement["type"],
-                    original_llm_author_label=final_statement["author_label"],
+                    llm_type=str(final_statement["type"]),
+                    llm_author_label=final_statement["author_label"],  # type: ignore[arg-type]
                 )
             )
             continue
-        link = link_decisions[tex_index]
-        assert link.correction_eligibility is not None
+        statement = tex_result.statements[tex_index]
         identities.append(
-            resolve_statement_identity(
-                statement=tex_result.statements[tex_index],
-                correction_eligibility=link.correction_eligibility,
+            StatementIdentityDecision(
+                canonical_type=normalize_type(str(final_statement["type"])),
+                canonical_author_label=final_statement["author_label"],  # type: ignore[arg-type]
+                source="tex_paired",
+                tex_id=statement.tex_id,
+                tex_index=tex_index,
                 llm_stable_id=f"part.json#{final_index}",
-                original_llm_type=final_statement["type"],
-                original_llm_author_label=final_statement["author_label"],
+                llm_index=final_index,
+                original_llm_type=str(final_statement["type"]),
+                original_llm_author_label=final_statement["author_label"],  # type: ignore[arg-type]
+                tex_source_environment=statement.source_environment,
+                tex_source_title=statement.source_title,
+                tex_display_type=statement.display_type,
+                tex_type_mapping=statement.type_mapping,
+                tex_author_number=number_by_tex[tex_index],
             )
         )
+    fragments = tuple(
+        StatementFragmentDecision(
+            final_index=index,
+            kind="paired_content" if index in tex_index_by_final else "llm",
+            tex_index=tex_index_by_final.get(index),
+            llm_index=index,
+            markdown_start_offset=None,
+            markdown_end_offset=None,
+            reason="reference projection fixture",
+        )
+        for index in range(len(final))
+    )
     return ReconciliationResult(
         statements=final,  # type: ignore[arg-type]
         statement_text_origins=("llm",) * len(final),
-        link_decisions=link_decisions,
-        body_repair_decisions=body_repair_decisions,
-        proof_decisions=proof_decisions,
+        render_admission_decisions=admissions,
+        pair_decisions=pairs,
+        fragment_decisions=fragments,
+        proof_admission_decisions=proof_admissions,
+        canonical_proof_decisions=tuple(
+            CanonicalProofDecision(
+                final_index=index,
+                origin=(
+                    "projected_tex"
+                    if any(
+                        proof.status == "usable" and proof.owner_final_index == index
+                        for proof in proof_admissions
+                    )
+                    else "none"
+                ),
+                tex_proof_id=next(
+                    (
+                        proof.proof_id
+                        for proof in proof_admissions
+                        if proof.status == "usable" and proof.owner_final_index == index
+                    ),
+                    None,
+                ),
+                llm_proof_present=False,
+            )
+            for index in range(len(final))
+        ),
+        source_order_search_decisions=(),
         statement_identity_decisions=tuple(identities),
+        tex_to_final_index=tuple(sorted(selected_mapping.items())),
     )
 
 

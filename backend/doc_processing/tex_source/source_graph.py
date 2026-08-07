@@ -18,6 +18,7 @@ from .contracts import (
     TexSourceDiagnostic,
 )
 from .latex_utils.syntax.groups import balanced_group_span, skip_whitespace
+from .latex_utils.syntax.conditionals import unsafe_conditional_spans
 from .latex_utils.syntax.comments import CommentIndex
 from .latex_utils.syntax.definitions import collect_latex_definition_spans
 from .latex_utils.syntax.math_spans import collect_latex_protected_spans
@@ -616,8 +617,18 @@ def _traverse(
             ordered.append(relative)
         active.append(relative)
         source = files[relative]
+        unsafe_dependencies = unsafe_conditional_spans(source.text)
         cursor = 0
         for dependency in _dependency_occurrences(source, diagnostics):
+            if is_position_in_spans(unsafe_dependencies, dependency.start):
+                diagnostics.append(
+                    TexSourceDiagnostic(
+                        code="dependency_conditional_path",
+                        message="dependency command occurs in an inactive or unevaluated conditional branch",
+                        source_file=relative,
+                    )
+                )
+                continue
             resolved_paths: list[str] = []
             for raw_path in dependency.raw_paths:
                 resolved, status = _resolve_dependency(
@@ -637,6 +648,8 @@ def _traverse(
                                 if status == "dynamic"
                                 else "dependency_unsafe_path"
                                 if status == "unsafe"
+                                else "package_dependency_external"
+                                if dependency.kind == "package"
                                 else "dependency_missing"
                             ),
                             message=(
@@ -644,6 +657,8 @@ def _traverse(
                                 if status == "dynamic"
                                 else f"dependency command {dependency.command} used an unsafe path"
                                 if status == "unsafe"
+                                else f"package dependency {raw_path} was not bundled in the archive"
+                                if dependency.kind == "package"
                                 else f"dependency command {dependency.command} did not resolve inside the archive"
                             ),
                             source_file=relative,
@@ -725,6 +740,22 @@ def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
     ]
     selected = ranked[0].relative_path
     selected_source = files[selected]
+    explicit_document_roots = tuple(
+        source.relative_path
+        for source in ranked
+        if _DOCUMENTCLASS_RE.search(source.graph_comment_mask)
+    )
+    hinted_explicit_roots = tuple(
+        path for path in explicit_document_roots if path in hints
+    )
+    if len(explicit_document_roots) > 1 and len(hinted_explicit_roots) != 1:
+        diagnostics.append(
+            TexSourceDiagnostic(
+                code="ambiguous_document_root",
+                message="multiple complete TeX document roots were found without one decisive README hint",
+                source_file=selected,
+            )
+        )
     has_identifiable_root = bool(
         _DOCUMENTCLASS_RE.search(selected_source.graph_comment_mask)
         or Path(selected).name.casefold() in _CONVENTIONAL_ROOTS

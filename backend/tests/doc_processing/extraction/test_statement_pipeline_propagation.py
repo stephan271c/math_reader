@@ -13,7 +13,10 @@ from doc_processing.extraction.statement_pipeline import (
     run_post_extraction_pipeline_async,
 )
 from doc_processing.reconciliation import ReconciliationPolicy
-from doc_processing.tex_source.contracts import AuxCompilationResult
+from doc_processing.tex_source.contracts import (
+    AuxCompilationResult,
+    AuxLabelMappingEvidence,
+)
 from doc_processing.tex_source.extraction import extract_tex_directory
 from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     _normalized_payload,
@@ -484,9 +487,13 @@ async def test_statement_pipeline_accepts_at_most_one_tex_proof_per_owner(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "paper.tex").write_text(
+        r"\documentclass{article}"
+        r"\newtheorem{theorem}{Theorem}"
+        r"\begin{document}"
         r"\begin{theorem}\label{main}Every compact group is bounded.\end{theorem}"
         r"\begin{proof}[Proof of Theorem~\ref{main}]First complete proof.\end{proof}"
-        r"\begin{proof}[Proof of Theorem~\ref{main}]Second complete proof.\end{proof}",
+        r"\begin{proof}[Proof of Theorem~\ref{main}]Second complete proof.\end{proof}"
+        r"\end{document}",
         encoding="utf-8",
     )
     tex_result = extract_tex_directory(tmp_path)
@@ -518,17 +525,16 @@ async def test_statement_pipeline_accepts_at_most_one_tex_proof_per_owner(
     payload = result.to_payload()
     statement = payload["resolved_statements"]["statements"][0]
     proof_counts = payload["resolved_statements"]["summary"]["reconciliation"][
-        "proof_counts"
+        "proof_admission_counts"
     ]
     assert isinstance(result, StatementPipelineResult)
     assert (
         result.reconciliation_summary.to_payload()
         == payload["resolved_statements"]["summary"]["reconciliation"]
     )
-    assert statement["proof"] == first_proof.raw_tex
-    assert statement["proof"] != second_proof.raw_tex
-    assert proof_counts["attached"] == 1
-    assert proof_counts["abstained"] == 1
+    assert statement["proof"] is None
+    assert proof_counts["usable"] == 0
+    assert proof_counts["by_reason"]["projection_not_exact"] == 2
 
 
 async def test_statement_pipeline_matches_aux_rendered_reference_body(
@@ -548,11 +554,24 @@ async def test_statement_pipeline_matches_aux_rendered_reference_body(
     )
 
     def compile_aux(_source_root: Path) -> AuxCompilationResult:
+        evidence = {
+            label: AuxLabelMappingEvidence(
+                source_label=label,
+                display_number=number,
+                origin="fresh_success",
+                aux_file="paper.aux",
+                compile_target="paper.tex",
+                engine="fixture",
+                attempt_ordinal=1,
+            )
+            for label, number in {"[lemma]": "4.2", "owner": "4.3"}.items()
+        }
         return AuxCompilationResult(
             status="available",
             attempt_count=1,
             engine="fixture",
             label_to_display_number={"[lemma]": "4.2", "owner": "4.3"},
+            label_mapping_evidence=evidence,
         )
 
     tex_result = extract_tex_directory(tmp_path, aux_compiler=compile_aux)
@@ -586,8 +605,11 @@ async def test_statement_pipeline_matches_aux_rendered_reference_body(
 
     payload = result.to_payload()
     summary = payload["resolved_statements"]["summary"]["reconciliation"]
-    assert summary["link_counts"]["linked"] == 1
-    assert payload["resolved_statements"]["statements"][0]["statement"] == rendered
+    assert summary["statement_pair_counts"]["paired"] == 1
+    assert any(
+        statement["statement"] == rendered
+        for statement in payload["resolved_statements"]["statements"]
+    )
     assert (
         tuple(statement.raw_tex for statement in tex_result.statements)
         == raw_statements
@@ -641,26 +663,24 @@ async def test_visible_proof_heading_alone_does_not_attach_or_publish_geometry(
             ],
         ),
         tex_result=tex_result,
-        reconciliation_policy=ReconciliationPolicy(automatic_recovery_enabled=False),
+        reconciliation_policy=ReconciliationPolicy(),
     )
 
     payload = result.to_payload()
     statements = payload["resolved_statements"]["statements"]
-    proof_counts = payload["resolved_statements"]["summary"]["reconciliation"][
-        "proof_counts"
-    ]
-    assert len(statements) == 1
-    assert proof_counts["attached"] == 0
-    assert proof_counts["already_complete"] == 0
-    assert proof_counts["unowned"] == 1
-    assert statements[0]["proof"] is None
-    assert statements[0]["proof_markdown_start_offset"] is None
-    assert statements[0]["proof_markdown_end_offset"] is None
-    assert statements[0]["proof_pdf_regions"] == []
+    target = next(
+        statement
+        for statement in statements
+        if statement["statement"] == fixture["extraction_statement"]["statement"]
+    )
+    assert target["proof"] is None
+    assert target["proof_markdown_start_offset"] is None
+    assert target["proof_markdown_end_offset"] is None
+    assert target["proof_pdf_regions"] == []
     assert location_batch_calls == 1
 
 
-async def test_exact_tex_reference_owns_proof_with_wrong_ocr_heading(
+async def test_unresolved_visible_proof_reference_abstains_with_wrong_ocr_heading(
     tmp_path: Path,
 ) -> None:
     owner_body = "Every violet token has one compact mirror property."
@@ -669,20 +689,20 @@ async def test_exact_tex_reference_owns_proof_with_wrong_ocr_heading(
         "exact owner proof."
     )
     (tmp_path / "paper.tex").write_text(
+        r"\documentclass{article}"
+        r"\newtheorem{theorem}{Theorem}"
+        r"\begin{document}"
         rf"\begin{{theorem}}\label{{owner}}{owner_body}\end{{theorem}}"
         rf"Detached source prose."
         rf"\begin{{proof}}[Proof of Theorem~\ref{{owner}}]"
-        rf"{proof_body}\end{{proof}}",
+        rf"{proof_body}\end{{proof}}"
+        r"\end{document}",
         encoding="utf-8",
     )
     tex_result = extract_tex_directory(tmp_path)
     owner = tex_result.statements[0]
     proof = tex_result.proof_candidates[0]
-    ocr_proof = proof.raw_tex.replace(
-        r"Proof of Theorem~\ref{owner}",
-        "Proof of Theorem 999",
-    )
-    assert ocr_proof != proof.raw_tex
+    ocr_proof = f"Proof of Theorem 999. {proof_body}"
     markdown = f"{owner.raw_tex}\n{ocr_proof}"
 
     result = await run_post_extraction_pipeline_async(
@@ -702,7 +722,7 @@ async def test_exact_tex_reference_owns_proof_with_wrong_ocr_heading(
                     response=[
                         _statement_payload(
                             statement=owner.raw_tex,
-                            proof=ocr_proof,
+                            proof=proof_body,
                         )
                     ],
                 )
@@ -713,15 +733,10 @@ async def test_exact_tex_reference_owns_proof_with_wrong_ocr_heading(
 
     payload = result.to_payload()
     statement = payload["resolved_statements"]["statements"][0]
-    proof_counts = payload["resolved_statements"]["summary"]["reconciliation"][
-        "proof_counts"
-    ]
+    reconciliation = payload["resolved_statements"]["summary"]["reconciliation"]
+    proof_counts = reconciliation["proof_admission_counts"]
     assert proof.ownership.method == "exact_source_label"
-    assert proof_counts["exact_label_owned"] == 1
-    assert proof_counts["attached"] == 0
-    assert proof_counts["already_complete"] == 1
-    assert proof_counts["llm_text"] == 1
-    assert statement["proof"] == ocr_proof
-    assert statement["proof_markdown_start_offset"] == markdown.index(ocr_proof)
-    assert statement["proof_markdown_end_offset"] == len(markdown)
-    assert statement["proof_pdf_regions"]
+    assert proof_counts["usable"] == 0
+    assert proof_counts["by_reason"]["projection_not_exact"] == 1
+    assert reconciliation["canonical_proof_counts"]["by_origin"] == {"retained_llm": 1}
+    assert statement["proof"] == proof_body

@@ -25,6 +25,7 @@ from doc_processing.text_spans import trim_text_span
 from doc_processing.statement_location_contracts import StatementLocationMethod
 
 from .contracts import ReconciliationPolicy
+from .source_order import SourceOrderSearchBound
 
 
 _TYPE_PATTERN = "|".join(
@@ -682,6 +683,7 @@ def locate_ocr_content(
     display_number: str | None = None,
     policy: ReconciliationPolicy | None = None,
     location_index: OcrLocationIndex | None = None,
+    search_bound: SourceOrderSearchBound | None = None,
 ) -> OcrLocationDecision:
     """Locate and grade the best OCR slice inside a bounded raw interval."""
 
@@ -693,6 +695,11 @@ def locate_ocr_content(
         and location_index.markdown_text != markdown_text
     ):
         raise ValueError("OCR location index belongs to a different Markdown document")
+    if search_bound is not None:
+        if start != 0 or end is not None:
+            raise ValueError("typed search bounds cannot be mixed with raw offsets")
+        start = search_bound.lower_markdown_bound
+        end = search_bound.upper_markdown_bound
     end = len(markdown_text) if end is None else min(len(markdown_text), max(0, end))
     start = min(end, max(0, start))
     source = PreparedStatementContent.from_text(source_text)
@@ -729,6 +736,15 @@ def locate_ocr_content(
             location_index=location_index,
         )
     )
+    if search_bound is not None:
+        candidates = [
+            candidate
+            for candidate in candidates
+            if search_bound.preserves_trustworthy_order(
+                candidate.start,
+                candidate.end,
+            )
+        ]
     unique: dict[tuple[int, int], OcrLocationCandidate] = {}
     for candidate in candidates:
         existing = unique.get((candidate.start, candidate.end))

@@ -31,6 +31,7 @@ from .contracts import (
     TexStatementDisplayProjection,
 )
 from .latex_utils.syntax.comments import CommentIndex
+from .latex_utils.syntax.conditionals import unsafe_conditional_spans
 from .latex_utils.syntax.definitions import (
     LatexDefinition,
     collect_latex_definitions,
@@ -78,12 +79,10 @@ class _PreparedTexDisplayScope:
 
     segments_by_order: Mapping[int, _PreparedSourceSegment]
     definitions_by_name: Mapping[str, _DefinitionHistory]
+    unsafe_conditional_spans: tuple[tuple[int, int], ...]
     invalid_from_order: int | None
 
-    def active_definitions(
-        self,
-        owner: TexStatement | TexProofCandidate,
-    ) -> Mapping[str, LatexDefinition]:
+    def _owner_offset(self, owner: TexStatement | TexProofCandidate) -> int:
         position = owner.document_position
         if position is None:
             _raise(
@@ -103,9 +102,26 @@ class _PreparedTexDisplayScope:
             or not segment.char_start <= owner.span.char_start <= segment.char_end
         ):
             _raise("source_context_mismatch", "owner/graph position disagrees")
-        owner_offset = (
-            segment.expanded_start + owner.span.char_start - segment.char_start
-        )
+        return segment.expanded_start + owner.span.char_start - segment.char_start
+
+    def verify_executed_occurrence(
+        self,
+        owner: TexStatement | TexProofCandidate,
+    ) -> None:
+        owner_offset = self._owner_offset(owner)
+        if any(
+            start <= owner_offset < end for start, end in self.unsafe_conditional_spans
+        ):
+            _raise(
+                "uncertain_conditional_occurrence",
+                "source occurrence is inside an unevaluated TeX conditional",
+            )
+
+    def active_definitions(
+        self,
+        owner: TexStatement | TexProofCandidate,
+    ) -> Mapping[str, LatexDefinition]:
+        owner_offset = self._owner_offset(owner)
         active: dict[str, LatexDefinition] = {}
         for name, history in self.definitions_by_name.items():
             prior_count = bisect_left(history.offsets, owner_offset)
@@ -442,20 +458,10 @@ class _Projector:
                         "unresolved_reference_range",
                         "reference range endpoints are not safely renderable",
                     )
-                label = ", ".join(
-                    item
-                    for item in (
-                        part.strip() for part in reference.arguments[0].split(",")
-                    )
-                    if item
+                _raise(
+                    "unresolved_visible_reference",
+                    "visible reference has no exact rendered target",
                 )
-                parts.append(
-                    f"[unresolved equation reference: {label}]"
-                    if reference.command == "eqref"
-                    else f"[unresolved reference: {label}]"
-                )
-                pos = reference.end
-                continue
             match = _COMMAND_RE.match(text, pos)
             if match is None:
                 parts.append("\\")
@@ -514,11 +520,11 @@ class _Projector:
             if optional is None:
                 break
             _, pos, _ = optional
-        end, body = cls._group(text, pos, name)
-        label = ", ".join(
-            item for item in (part.strip() for part in body.split(",")) if item
+        cls._group(text, pos, name)
+        _raise(
+            "unresolved_visible_citation",
+            "visible citation has no exact rendered marker",
         )
-        return end, f"[unresolved citation: {label}]"
 
     def _delimited_math(self, raw: str) -> str:
         if raw.startswith(r"\(") and raw.endswith(r"\)"):
@@ -619,22 +625,10 @@ class _Projector:
                         "unresolved_reference_range",
                         "reference range endpoints are not safely renderable",
                     )
-                label = ", ".join(
-                    item
-                    for item in (
-                        part.strip() for part in reference_span.arguments[0].split(",")
-                    )
-                    if item
+                _raise(
+                    "unresolved_visible_reference",
+                    "visible math reference has no exact rendered target",
                 )
-                unresolved = (
-                    f"[unresolved equation reference: {label}]"
-                    if reference_span.command == "eqref"
-                    else f"[unresolved reference: {label}]"
-                )
-                escaped = unresolved.replace("_", r"\_")
-                parts.append(rf"\text{{{escaped}}}")
-                cursor = reference_span.end
-                continue
             parts.append(body[cursor : match.start()])
             if name in {"label", "tag"}:
                 end, _ = self._group(body, match.end(), name)
@@ -854,6 +848,7 @@ def _prepare_display_scope(
     return _PreparedTexDisplayScope(
         segments_by_order=MappingProxyType(segments_by_order),
         definitions_by_name=MappingProxyType(histories),
+        unsafe_conditional_spans=unsafe_conditional_spans(expanded_text),
         invalid_from_order=invalid_from_order,
     )
 
@@ -871,6 +866,12 @@ def _project(
             _raise("source_context_mismatch", "owner source is unavailable")
         if source[owner.span.char_start : owner.span.char_end] != owner.raw_tex:
             _raise("source_span_mismatch", "owner source span disagrees")
+        display_scope.verify_executed_occurrence(owner)
+        if isinstance(owner, TexStatement) and owner.occurrence_title is not None:
+            _raise(
+                "unsupported_statement_title",
+                "statement occurrence titles require package-specific presentation rendering",
+            )
         projector = _Projector(display_scope.active_definitions(owner))
         expanded = projector.expand_macros(_strip_comments(rendered_references))
         markdown = re.sub(

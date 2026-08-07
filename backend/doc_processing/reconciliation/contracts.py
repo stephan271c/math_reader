@@ -1,55 +1,77 @@
-"""Typed output of the deterministic TeX/LLM/OCR reconciliation pass."""
+"""Typed output of the TeX/LLM Markdown-fragment reconciliation pass."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 import math
 from typing import TYPE_CHECKING, Literal, TypedDict
 
-from doc_processing.matching.content import ContentGateThresholds
-from doc_processing.latex_utils.references.normalization import normalize_type
+from doc_processing.matching.content import ContentGateThresholds, ContentMatchScores
 from doc_processing.tex_source.contracts import ProofOwnershipResolution
 
-from .statement_body_repair import StatementBodyRepairDecision
-from .statement_linker import (
-    StatementLinkDecision,
-    StatementLinkDiagnostics,
-    StatementLinkIdentityConflict,
-)
-from .statement_identity import StatementIdentityDecision
+from .source_order import SourceOrderSearchDecision
 
 if TYPE_CHECKING:
     from doc_processing.extraction.contracts import ExtractedReferencePayload
     from doc_processing.extraction.statement_location import CanonicalStatementLocation
+    from doc_processing.matching.statement_alignment import (
+        StatementAlignmentObservation,
+    )
+    from .statement_identity import StatementIdentityDecision
 
 
-RECONCILIATION_SCHEMA_VERSION = 7
-RECONCILIATION_POLICY_VERSION = "statement-identity-v2"
+RECONCILIATION_SCHEMA_VERSION = 9
+RECONCILIATION_POLICY_VERSION = "tex-llm-fragments-v2"
 
-ProofDecisionKind = Literal[
-    "attached",
-    "already_complete",
-    "ambiguous",
-    "unmatched",
-    "before_owner",
-    "statement_overlap",
-    "attachment_conflict",
-    "owner_not_represented",
-]
 StatementTextOrigin = Literal["llm", "ocr", "tex"]
-ReferenceRecoveryAction = Literal[
-    "aliased",
-    "admitted",
-    "abstained",
+TexRenderAdmissionStatus = Literal["usable", "ignored"]
+TexRenderAdmissionReason = Literal[
+    "usable",
+    "unavailable_extraction",
+    "untrusted_root",
+    "unexecuted_occurrence",
+    "ambiguous_environment",
+    "unsupported_type_mapping",
+    "projection_missing",
+    "projection_not_exact",
 ]
-MergedRowRecoveryAction = Literal["split_recovered", "abstained"]
-MergedRowSegmentRole = Literal["owner", "recovered", "candidate"]
+TexAuthorNumberState = Literal["known", "unnumbered", "unknown"]
+StatementPairOutcome = Literal["paired", "unpaired"]
+StatementPairRelationship = Literal[
+    "tex_contains_llm",
+    "llm_contains_tex",
+    "partial_overlap",
+    "content_aligned",
+    "none",
+]
+StatementFragmentKind = Literal[
+    "llm",
+    "paired_containment",
+    "paired_overlap",
+    "paired_content",
+    "tex_standalone",
+    "llm_truncated",
+]
+TexProofAdmissionStatus = Literal["usable", "ignored"]
+TexProofAdmissionReason = Literal[
+    "usable",
+    "unresolved_owner",
+    "owner_not_admitted",
+    "unexecuted_occurrence",
+    "malformed_boundaries",
+    "projection_missing",
+    "projection_not_exact",
+    "owner_conflict",
+]
+CanonicalProofOrigin = Literal[
+    "ocr_from_tex",
+    "projected_tex",
+    "retained_llm",
+    "none",
+]
 
 
 class ReconciledStatementPayload(TypedDict):
-    """Published statement after reconciliation assigns canonical numbering."""
-
     type: str
     author_label: str | None
     system_number: str
@@ -64,145 +86,9 @@ class ReconciledStatementPayload(TypedDict):
 
 
 @dataclass(frozen=True, slots=True)
-class MergedRowSegmentEvidence:
-    """Body-free identity and geometry for one potential merged-row segment."""
-
-    tex_id: str
-    tex_label: str | None
-    tex_type: str | None
-    start_offset: int
-    end_offset: int
-    role: MergedRowSegmentRole
-
-    def __post_init__(self) -> None:
-        if not self.tex_id or self.tex_id.strip() != self.tex_id:
-            raise ValueError("merged-row segment requires a stable TeX identity")
-        if (
-            isinstance(self.start_offset, bool)
-            or isinstance(self.end_offset, bool)
-            or not isinstance(self.start_offset, int)
-            or not isinstance(self.end_offset, int)
-            or self.start_offset < 0
-            or self.start_offset >= self.end_offset
-        ):
-            raise ValueError("merged-row segment offsets are invalid")
-        if self.role not in {"owner", "recovered", "candidate"}:
-            raise ValueError("merged-row segment role is invalid")
-
-    def to_payload(self) -> dict[str, object]:
-        return {
-            "tex_id": self.tex_id,
-            "tex_label": self.tex_label,
-            "tex_type": self.tex_type,
-            "start_offset": self.start_offset,
-            "end_offset": self.end_offset,
-            "role": self.role,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class MergedRowRecoveryDecision:
-    """One deterministic split or bounded abstention for a merged LLM row."""
-
-    llm_stable_id: str
-    llm_label: str | None
-    llm_type: str | None
-    llm_start_offset: int
-    llm_end_offset: int
-    action: MergedRowRecoveryAction
-    evidence: str
-    reason: str
-    segments: tuple[MergedRowSegmentEvidence, ...]
-    owner_start_offset: int | None = None
-    owner_end_offset: int | None = None
-
-    def __post_init__(self) -> None:
-        if not self.llm_stable_id or self.llm_stable_id.strip() != self.llm_stable_id:
-            raise ValueError("merged-row decision requires a stable LLM identity")
-        if (
-            isinstance(self.llm_start_offset, bool)
-            or isinstance(self.llm_end_offset, bool)
-            or not isinstance(self.llm_start_offset, int)
-            or not isinstance(self.llm_end_offset, int)
-            or self.llm_start_offset < 0
-            or self.llm_start_offset >= self.llm_end_offset
-        ):
-            raise ValueError("merged-row decision offsets are invalid")
-        if self.action not in {"split_recovered", "abstained"}:
-            raise ValueError("merged-row decision action is invalid")
-        if (self.owner_start_offset is None) != (self.owner_end_offset is None):
-            raise ValueError("merged-row owner offsets must occur together")
-        if self.owner_start_offset is not None and (
-            isinstance(self.owner_start_offset, bool)
-            or isinstance(self.owner_end_offset, bool)
-            or not isinstance(self.owner_start_offset, int)
-            or not isinstance(self.owner_end_offset, int)
-            or self.owner_start_offset < self.llm_start_offset
-            or self.owner_end_offset is None
-            or self.owner_start_offset >= self.owner_end_offset
-            or self.owner_end_offset > self.llm_end_offset
-        ):
-            raise ValueError("merged-row owner offsets are invalid")
-        if not self.evidence or not self.reason or not self.segments:
-            raise ValueError("merged-row decision requires bounded evidence")
-        if len({row.tex_id for row in self.segments}) != len(self.segments):
-            raise ValueError("merged-row segment identities must be unique")
-        if any(
-            row.start_offset < self.llm_start_offset
-            or row.end_offset > self.llm_end_offset
-            for row in self.segments
-        ):
-            raise ValueError("merged-row segments must stay inside the LLM row")
-        owner_count = sum(row.role == "owner" for row in self.segments)
-        recovered_count = sum(row.role == "recovered" for row in self.segments)
-        if self.action == "abstained":
-            if recovered_count or owner_count > 1:
-                raise ValueError("abstained merged-row evidence has invalid roles")
-            return
-        ordered = tuple(
-            sorted(self.segments, key=lambda row: (row.start_offset, row.end_offset))
-        )
-        if ordered != self.segments or any(
-            left.end_offset > right.start_offset
-            for left, right in zip(ordered, ordered[1:], strict=False)
-        ):
-            raise ValueError(
-                "recovered merged-row segments must be ordered and disjoint"
-            )
-        if len(self.segments) == 1:
-            if recovered_count != 1 or owner_count or self.owner_start_offset is None:
-                raise ValueError("single-subspan recovery requires an external owner")
-        elif (
-            owner_count != 1
-            or recovered_count != len(self.segments) - 1
-            or self.owner_start_offset is not None
-        ):
-            raise ValueError("multi-segment recovery requires exactly one typed owner")
-
-    def to_payload(self) -> dict[str, object]:
-        return {
-            "llm_stable_id": self.llm_stable_id,
-            "llm_label": self.llm_label,
-            "llm_type": self.llm_type,
-            "llm_start_offset": self.llm_start_offset,
-            "llm_end_offset": self.llm_end_offset,
-            "owner_start_offset": self.owner_start_offset,
-            "owner_end_offset": self.owner_end_offset,
-            "action": self.action,
-            "evidence": self.evidence,
-            "reason": self.reason,
-            "segments": [row.to_payload() for row in self.segments],
-        }
-
-
-@dataclass(frozen=True, slots=True)
 class ReconciliationPolicy:
-    """Location and proof policies outside statement identity/body repair."""
+    """Fixed fragment-location and proof-location thresholds."""
 
-    automatic_recovery_enabled: bool = True
-    approximate_tex_recovery_enabled: bool = True
-    tex_body_fallback_enabled: bool = True
-    reference_backed_recovery_enabled: bool = True
     statement_location_gate: ContentGateThresholds = ContentGateThresholds(
         1, 0.94, 0.90, 0.84
     )
@@ -216,11 +102,6 @@ class ReconciliationPolicy:
         6, 0.35, 0.72, 0.58
     )
     approximate_location_min_margin: float = 0.05
-    fuzzy_proof_owner_gate: ContentGateThresholds = ContentGateThresholds(
-        8, 0.65, 0.65, 0.72
-    )
-    fuzzy_proof_owner_min_tokens: int = 12
-    fuzzy_proof_owner_min_margin: float = 0.08
 
     def __post_init__(self) -> None:
         ratio_bounds = (
@@ -243,114 +124,158 @@ class ReconciliationPolicy:
             for size in self.edge_ngram_sizes
         ):
             raise ValueError("edge n-gram sizes must contain values of at least three")
+        margin = self.approximate_location_min_margin
         if (
-            isinstance(self.fuzzy_proof_owner_min_tokens, bool)
-            or not isinstance(self.fuzzy_proof_owner_min_tokens, int)
-            or self.fuzzy_proof_owner_min_tokens < 1
+            isinstance(margin, bool)
+            or not isinstance(margin, (int, float))
+            or not math.isfinite(margin)
+            or not 0 <= margin <= 1
         ):
-            raise ValueError("fuzzy proof ownership requires a positive token minimum")
-        for value in (
-            self.approximate_location_min_margin,
-            self.fuzzy_proof_owner_min_margin,
-        ):
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or not 0 <= value <= 1
-            ):
-                raise ValueError("matching margins must be within [0, 1]")
+            raise ValueError("matching margin must be within [0, 1]")
 
 
 @dataclass(frozen=True, slots=True)
-class ReferenceRecoveryDecision:
-    """One conservative second-pass decision backed by resolved TeX references."""
-
-    target_tex_index: int
-    target_tex_id: str
-    action: ReferenceRecoveryAction
-    supporting_mention_ids: tuple[str, ...]
-    source_tex_indices: tuple[int, ...]
+class TexAuthorNumberDecision:
+    state: TexAuthorNumberState
+    value: str | None
     reason: str
-    final_index: int | None = None
-    llm_index: int | None = None
 
     def __post_init__(self) -> None:
-        if (
-            isinstance(self.target_tex_index, bool)
-            or not isinstance(self.target_tex_index, int)
-            or self.target_tex_index < 0
-            or not self.target_tex_id
-            or not self.reason
-        ):
-            raise ValueError("reference recovery decision has invalid identity")
-        if (
-            not self.supporting_mention_ids
-            or tuple(sorted(set(self.supporting_mention_ids)))
-            != self.supporting_mention_ids
-            or any(
-                not isinstance(mention_id, str) or not mention_id.strip()
-                for mention_id in self.supporting_mention_ids
-            )
-        ):
-            raise ValueError("reference recovery mentions must be sorted and unique")
-        if (
-            not self.source_tex_indices
-            or tuple(sorted(set(self.source_tex_indices))) != self.source_tex_indices
-            or any(
-                isinstance(index, bool) or not isinstance(index, int) or index < 0
-                for index in self.source_tex_indices
-            )
-        ):
-            raise ValueError("reference recovery sources must be sorted and unique")
-        if self.final_index is not None and (
-            isinstance(self.final_index, bool)
-            or not isinstance(self.final_index, int)
-            or self.final_index < 0
-        ):
-            raise ValueError("reference recovery final index must be non-negative")
-        if self.llm_index is not None and (
-            isinstance(self.llm_index, bool)
-            or not isinstance(self.llm_index, int)
-            or self.llm_index < 0
-        ):
-            raise ValueError("reference recovery LLM index must be non-negative")
-        if self.action in {"aliased", "admitted"}:
-            if self.final_index is None:
-                raise ValueError("recovered reference target has invalid provenance")
-            if (self.action == "aliased") != (self.llm_index is not None):
-                raise ValueError("only an aliased target names an LLM row")
-            return
-        if self.action != "abstained" or any(
-            value is not None for value in (self.final_index, self.llm_index)
-        ):
-            raise ValueError("abstained reference recovery cannot claim mutation")
+        if self.state not in {"known", "unnumbered", "unknown"}:
+            raise ValueError("unknown TeX author-number state")
+        if not self.reason:
+            raise ValueError("TeX author-number decision requires a reason")
+        if self.state == "known":
+            if self.value is None or not self.value.strip():
+                raise ValueError("known TeX author number requires a value")
+        elif self.value is not None:
+            raise ValueError("only known TeX author number can carry a value")
+
+    def to_payload(self) -> dict[str, object]:
+        return {"state": self.state, "value": self.value, "reason": self.reason}
 
 
 @dataclass(frozen=True, slots=True)
-class ProofDecision:
+class TexRenderAdmissionDecision:
+    tex_index: int
+    tex_id: str
+    status: TexRenderAdmissionStatus
+    reason: TexRenderAdmissionReason
+    author_number: TexAuthorNumberDecision
+
+    def __post_init__(self) -> None:
+        if self.tex_index < 0 or not self.tex_id:
+            raise ValueError("TeX admission requires a stable source identity")
+        if self.status not in {"usable", "ignored"}:
+            raise ValueError("unknown TeX render-admission status")
+        if (self.status == "usable") != (self.reason == "usable"):
+            raise ValueError("TeX render-admission status and reason disagree")
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "tex_index": self.tex_index,
+            "tex_id": self.tex_id,
+            "status": self.status,
+            "reason": self.reason,
+            "author_number": self.author_number.to_payload(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class StatementPairDecision:
+    tex_index: int
+    tex_id: str
+    outcome: StatementPairOutcome
+    relationship: StatementPairRelationship
+    llm_index: int | None = None
+    llm_stable_id: str | None = None
+    scores: ContentMatchScores | None = None
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if self.tex_index < 0 or not self.tex_id or not self.reason:
+            raise ValueError(
+                "statement pair decision requires bounded identity evidence"
+            )
+        paired = self.outcome == "paired"
+        if self.outcome not in {"paired", "unpaired"}:
+            raise ValueError("unknown statement pair outcome")
+        if paired != (self.llm_index is not None and self.llm_stable_id is not None):
+            raise ValueError("paired statement decision requires one LLM identity")
+        if paired != (self.relationship != "none"):
+            raise ValueError("statement pair relationship disagrees with outcome")
+        if self.llm_index is not None and self.llm_index < 0:
+            raise ValueError("statement pair LLM index must be non-negative")
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "tex_index": self.tex_index,
+            "tex_id": self.tex_id,
+            "outcome": self.outcome,
+            "relationship": self.relationship,
+            "llm_index": self.llm_index,
+            "llm_stable_id": self.llm_stable_id,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class StatementFragmentDecision:
+    final_index: int
+    kind: StatementFragmentKind
+    tex_index: int | None
+    llm_index: int | None
+    markdown_start_offset: int | None
+    markdown_end_offset: int | None
+    reason: str
+
+    def __post_init__(self) -> None:
+        if self.final_index < 0 or not self.reason:
+            raise ValueError("statement fragment decision requires bounded identity")
+        if self.tex_index is None and self.llm_index is None:
+            raise ValueError("statement fragment requires a TeX or LLM owner")
+        if (self.markdown_start_offset is None) != (self.markdown_end_offset is None):
+            raise ValueError("statement fragment offsets must occur together")
+        if self.markdown_start_offset is not None and (
+            self.markdown_start_offset < 0
+            or self.markdown_end_offset is None
+            or self.markdown_start_offset >= self.markdown_end_offset
+        ):
+            raise ValueError("statement fragment offsets must be ordered")
+
+    @property
+    def has_markdown(self) -> bool:
+        return self.markdown_start_offset is not None
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "final_index": self.final_index,
+            "kind": self.kind,
+            "tex_index": self.tex_index,
+            "llm_index": self.llm_index,
+            "markdown_start_offset": self.markdown_start_offset,
+            "markdown_end_offset": self.markdown_end_offset,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class TexProofAdmissionDecision:
     proof_id: str
     ownership: ProofOwnershipResolution
     owner_tex_index: int | None
-    decision: ProofDecisionKind
     owner_final_index: int | None
-    location_method: str | None
-    proof_text_origin: StatementTextOrigin | None = None
-    markdown_start_offset: int | None = None
-    markdown_end_offset: int | None = None
-    score: float | None = None
-    runner_up_score: float | None = None
-    reason: str | None = None
-
-    @property
-    def accepted(self) -> bool:
-        return self.decision in {"attached", "already_complete"}
+    status: TexProofAdmissionStatus
+    reason: TexProofAdmissionReason
 
     @property
     def semantic_owner_resolved(self) -> bool:
-        """Return whether proof ownership can source semantic references."""
-
-        return self.ownership.status == "resolved" and self.owner_tex_index is not None
+        return (
+            self.status == "usable"
+            and self.ownership.status == "resolved"
+            and self.owner_tex_index is not None
+            and self.owner_final_index is not None
+        )
 
     @property
     def owner_tex_id(self) -> str | None:
@@ -361,338 +286,226 @@ class ProofDecision:
         return self.ownership.method
 
     def __post_init__(self) -> None:
-        for field_name, value in (
-            ("owner TeX", self.owner_tex_index),
-            ("owner final", self.owner_final_index),
-        ):
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, int) or value < 0
-            ):
-                raise ValueError(f"proof {field_name} index must be non-negative")
+        if not self.proof_id:
+            raise ValueError("proof admission requires a stable identity")
+        if self.status not in {"usable", "ignored"}:
+            raise ValueError("unknown proof-admission status")
+        if (self.status == "usable") != (self.reason == "usable"):
+            raise ValueError("proof-admission status and reason disagree")
+        if self.status == "usable" and not self.semantic_owner_resolved:
+            raise ValueError("usable proof requires one represented owner")
+
+
+@dataclass(frozen=True, slots=True)
+class CanonicalProofDecision:
+    final_index: int
+    origin: CanonicalProofOrigin
+    tex_proof_id: str | None
+    llm_proof_present: bool
+    location_method: str | None = None
+    markdown_start_offset: int | None = None
+    markdown_end_offset: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.final_index < 0:
+            raise ValueError("canonical proof decision requires a final owner")
+        tex_origin = self.origin in {"ocr_from_tex", "projected_tex"}
+        if tex_origin != (self.tex_proof_id is not None):
+            raise ValueError("canonical proof origin disagrees with TeX provenance")
         if (self.markdown_start_offset is None) != (self.markdown_end_offset is None):
-            raise ValueError("proof span offsets must be present together")
-        start = self.markdown_start_offset
-        end = self.markdown_end_offset
-        if start is not None and end is not None:
-            if any(
-                isinstance(value, bool) or not isinstance(value, int)
-                for value in (start, end)
-            ):
-                raise ValueError("proof span offsets must be integers")
-            if start < 0 or start >= end:
-                raise ValueError("proof span must be ordered")
-        if self.decision == "attached":
-            if (
-                self.owner_tex_id is None
-                or self.owner_tex_index is None
-                or self.owner_final_index is None
-                or self.proof_text_origin not in {"ocr", "tex"}
-            ):
-                raise ValueError("attached proof requires an admitted owner and origin")
-            if self.proof_text_origin == "ocr" and self.markdown_start_offset is None:
-                raise ValueError("OCR proof attachment requires a Markdown span")
-            if self.proof_text_origin == "tex" and (
-                self.markdown_start_offset is not None
-                or self.location_method is not None
-            ):
-                raise ValueError("TeX proof attachment cannot claim OCR location")
-        if self.decision == "already_complete" and self.proof_text_origin != "llm":
-            raise ValueError("existing complete proof must retain its LLM origin")
-        if (self.ownership.status == "resolved") != (self.owner_tex_index is not None):
-            raise ValueError("resolved proof ownership requires its TeX owner index")
-
-
-def derive_tex_to_final_index(
-    link_decisions: Sequence[StatementLinkDecision],
-    statement_identity_decisions: Sequence[StatementIdentityDecision],
-) -> tuple[tuple[int, int], ...]:
-    """Project TeX source indices to final indices from canonical identities."""
-
-    tex_index_by_id = {
-        decision.tex_id: index for index, decision in enumerate(link_decisions)
-    }
-    if len(tex_index_by_id) != len(link_decisions):
-        raise ValueError("statement link TeX identities must be unique")
-
-    identity_tex_ids = tuple(
-        identity.tex_id
-        for identity in statement_identity_decisions
-        if identity.tex_id is not None
-    )
-    if len(set(identity_tex_ids)) != len(identity_tex_ids):
-        raise ValueError("reconciled TeX identities must be unique")
-
-    mapping: list[tuple[int, int]] = []
-    for final_index, identity in enumerate(statement_identity_decisions):
-        if identity.tex_id is None:
-            continue
-        tex_index = tex_index_by_id.get(identity.tex_id)
-        if tex_index is None:
+            raise ValueError("proof offsets must occur together")
+        if self.markdown_start_offset is not None and (
+            self.markdown_start_offset < 0
+            or self.markdown_end_offset is None
+            or self.markdown_start_offset >= self.markdown_end_offset
+        ):
+            raise ValueError("proof offsets must be ordered")
+        has_geometry = self.markdown_start_offset is not None
+        if has_geometry != (self.origin == "ocr_from_tex"):
+            raise ValueError("only OCR-from-TeX proof publication carries geometry")
+        if has_geometry != (self.location_method is not None):
+            raise ValueError("proof geometry requires its location method")
+        if self.origin == "retained_llm" and not self.llm_proof_present:
+            raise ValueError("retained LLM proof origin requires LLM provenance")
+        if self.origin == "none" and self.llm_proof_present:
             raise ValueError(
-                "reconciled TeX identity is absent from statement decisions"
+                "missing canonical proof cannot carry LLM proof provenance"
             )
-        if identity.llm_stable_id is not None:
-            link = link_decisions[tex_index]
-            if link.outcome != "linked" or link.llm_stable_id != identity.llm_stable_id:
-                raise ValueError(
-                    "reconciled linked identity disagrees with statement decision"
-                )
-        mapping.append((tex_index, final_index))
-    return tuple(sorted(mapping))
 
 
 @dataclass(frozen=True, slots=True)
 class ReconciliationResult:
-    """The final union and the production decisions that produced it."""
+    """One validated final union and the decisions that produced it."""
 
     statements: tuple[ReconciledStatementPayload, ...]
     statement_text_origins: tuple[StatementTextOrigin, ...]
-    link_decisions: tuple[StatementLinkDecision, ...]
-    body_repair_decisions: tuple[StatementBodyRepairDecision, ...]
-    proof_decisions: tuple[ProofDecision, ...]
+    render_admission_decisions: tuple[TexRenderAdmissionDecision, ...]
+    pair_decisions: tuple[StatementPairDecision, ...]
+    fragment_decisions: tuple[StatementFragmentDecision, ...]
+    proof_admission_decisions: tuple[TexProofAdmissionDecision, ...]
+    canonical_proof_decisions: tuple[CanonicalProofDecision, ...]
+    source_order_search_decisions: tuple[SourceOrderSearchDecision, ...]
     statement_identity_decisions: tuple[StatementIdentityDecision, ...]
-    statement_link_identity_conflicts: tuple[StatementLinkIdentityConflict, ...] = (
-        field(default_factory=tuple)
-    )
-    merged_row_recovery_decisions: tuple[MergedRowRecoveryDecision, ...] = field(
-        default_factory=tuple
-    )
-    statement_link_diagnostics: StatementLinkDiagnostics | None = field(
-        default=None,
-        repr=False,
-        compare=False,
-    )
-    reference_recovery_decisions: tuple[ReferenceRecoveryDecision, ...] = field(
-        default_factory=tuple
-    )
-    diagnostics: tuple[str, ...] = field(default_factory=tuple)
+    tex_to_final_index: tuple[tuple[int, int], ...]
     statement_locations: tuple[tuple[int, CanonicalStatementLocation], ...] = field(
         default_factory=tuple,
         repr=False,
         compare=False,
     )
+    statement_alignment_observation: StatementAlignmentObservation | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    diagnostics: tuple[str, ...] = ()
     schema_version: int = RECONCILIATION_SCHEMA_VERSION
     policy_version: str = RECONCILIATION_POLICY_VERSION
 
     def __post_init__(self) -> None:
+        from .statement_identity import StatementIdentityDecision
+
         if self.schema_version != RECONCILIATION_SCHEMA_VERSION:
             raise ValueError("unsupported reconciliation schema version")
-        for index, statement in enumerate(self.statements):
-            if statement.get("index") != index:
-                raise ValueError("final statement union has non-contiguous indices")
-            text = statement.get("statement")
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("final statement union contains invalid text")
-            if statement.get("system_number") != str(index + 1):
-                raise ValueError(
-                    "final statement union has inconsistent system numbers"
-                )
-        if len(self.statement_text_origins) != len(self.statements) or any(
-            origin not in {"llm", "ocr", "tex"}
-            for origin in self.statement_text_origins
+        count = len(self.statements)
+        if not (
+            len(self.statement_text_origins)
+            == len(self.fragment_decisions)
+            == len(self.statement_identity_decisions)
+            == count
         ):
-            raise ValueError(
-                "final statement text origins must cover the union exactly once"
-            )
-        if len(self.statement_identity_decisions) != len(self.statements) or any(
-            not isinstance(row, StatementIdentityDecision)
-            for row in self.statement_identity_decisions
-        ):
-            raise ValueError(
-                "reconciled statement identities must cover the union exactly once"
-            )
-        identity_llm_ids = tuple(
-            identity.llm_stable_id
-            for identity in self.statement_identity_decisions
-            if identity.llm_stable_id is not None
-        )
-        if len(set(identity_llm_ids)) != len(identity_llm_ids):
-            raise ValueError("reconciled LLM identities must be unique")
-        for statement, identity in zip(
-            self.statements, self.statement_identity_decisions, strict=True
-        ):
-            if (
-                normalize_type(statement.get("type")) != identity.canonical_type
-                or statement.get("author_label") != identity.canonical_author_label
-            ):
-                raise ValueError(
-                    "published statement identity disagrees with its decision"
-                )
-            if identity.llm_stable_id is not None and identity.llm_stable_id != (
-                f"{statement.get('part_file')}#{statement.get('part_statement_index')}"
-            ):
-                raise ValueError(
-                    "reconciled LLM identity is out of final statement order"
-                )
-        mapping = dict(
-            derive_tex_to_final_index(
-                self.link_decisions,
+            raise ValueError("final reconciliation evidence must cover every row")
+        for index, (statement, fragment, identity) in enumerate(
+            zip(
+                self.statements,
+                self.fragment_decisions,
                 self.statement_identity_decisions,
+                strict=True,
             )
-        )
-        conflict_pairs = tuple(
-            (row.tex_id, row.llm_stable_id)
-            for row in self.statement_link_identity_conflicts
-        )
-        if len(set(conflict_pairs)) != len(conflict_pairs):
-            raise ValueError("statement identity conflicts must name unique pairs")
-        decision_by_tex = {row.tex_id: row for row in self.link_decisions}
-        if any(
-            row.tex_id not in decision_by_tex
-            for row in self.statement_link_identity_conflicts
         ):
-            raise ValueError("statement identity conflicts must name a TeX decision")
-        if any(
-            row.identity_conflict is not None
-            and (row.tex_id, row.identity_conflict.llm_stable_id) not in conflict_pairs
-            for row in self.link_decisions
+            if statement.get("index") != index or statement.get("system_number") != str(
+                index + 1
+            ):
+                raise ValueError("final statement numbering must be contiguous")
+            if (
+                not isinstance(statement.get("statement"), str)
+                or not statement["statement"].strip()
+            ):
+                raise ValueError("final statement body must be nonblank")
+            if fragment.final_index != index:
+                raise ValueError("fragment decision is out of final order")
+            if not isinstance(identity, StatementIdentityDecision):
+                raise TypeError("statement identities must use the typed contract")
+            if statement["type"].casefold() != identity.canonical_type.casefold() or (
+                statement["author_label"] != identity.canonical_author_label
+            ):
+                raise ValueError("published identity disagrees with its decision")
+        admission_indices = tuple(
+            row.tex_index for row in self.render_admission_decisions
+        )
+        if admission_indices != tuple(range(len(admission_indices))):
+            raise ValueError("TeX admission decisions must cover source order")
+        usable_indices = {
+            row.tex_index
+            for row in self.render_admission_decisions
+            if row.status == "usable"
+        }
+        if {row.tex_index for row in self.pair_decisions} != usable_indices:
+            raise ValueError("pair decisions must cover every usable TeX row")
+        mapping = dict(self.tex_to_final_index)
+        if tuple(sorted(mapping.items())) != self.tex_to_final_index:
+            raise ValueError("TeX-to-final mapping must be unique and ordered")
+        if set(mapping) != usable_indices or any(
+            final_index < 0 or final_index >= count for final_index in mapping.values()
         ):
             raise ValueError(
-                "unlinked identity conflict is absent from result evidence"
+                "TeX-to-final mapping must cover every usable row and no ignored row"
             )
-        merged_llm_ids = tuple(
-            row.llm_stable_id for row in self.merged_row_recovery_decisions
-        )
-        if len(set(merged_llm_ids)) != len(merged_llm_ids):
-            raise ValueError("merged-row decisions must have unique LLM identities")
-        linked = [row for row in self.link_decisions if row.outcome == "linked"]
-        linked_llm_ids = [row.llm_stable_id for row in linked]
-        if len(linked_llm_ids) != len(set(linked_llm_ids)):
-            raise ValueError("statement links must be one-to-one")
-        repair_by_pair = {
-            (row.tex_id, row.llm_stable_id): row for row in self.body_repair_decisions
-        }
-        if len(repair_by_pair) != len(self.body_repair_decisions):
-            raise ValueError("body repair decisions must have unique linked identities")
-        linked_pairs = {(row.tex_id, row.llm_stable_id) for row in linked}
-        if set(repair_by_pair) != linked_pairs:
-            raise ValueError("body repair decisions must cover every linked pair")
-        recovery_targets = tuple(
-            row.target_tex_index for row in self.reference_recovery_decisions
-        )
-        if recovery_targets != tuple(sorted(set(recovery_targets))):
-            raise ValueError("reference recovery targets must be sorted and unique")
-        for row in self.reference_recovery_decisions:
-            if row.target_tex_index >= len(self.link_decisions):
-                raise ValueError("reference recovery target is outside TeX statements")
-            if row.target_tex_id != self.link_decisions[row.target_tex_index].tex_id:
-                raise ValueError(
-                    "reference recovery target identity disagrees with TeX"
-                )
-            if any(
-                index >= len(self.link_decisions) for index in row.source_tex_indices
-            ):
-                raise ValueError("reference recovery source is outside TeX statements")
-            if row.final_index is not None and not 0 <= row.final_index < len(
-                self.statements
-            ):
-                raise ValueError("reference recovery final index is outside the union")
-            if row.llm_index is not None and row.llm_index >= len(self.statements):
-                raise ValueError("reference recovery LLM index is outside the union")
-            if (
-                row.action in {"aliased", "admitted"}
-                and mapping.get(row.target_tex_index) != row.final_index
-            ):
-                raise ValueError(
-                    "recovered reference target is absent from TeX mapping"
-                )
-            target_link = self.link_decisions[row.target_tex_index]
-            if row.action == "aliased" and target_link.outcome != "linked":
-                raise ValueError("reference alias must become an authoritative link")
-            if row.action == "admitted" and target_link.outcome != "unlinked":
-                raise ValueError(
-                    "reference admission must originate from an unlinked row"
-                )
         if any(
-            index not in mapping
-            for index, link in enumerate(self.link_decisions)
-            if link.outcome == "linked"
+            self.statement_identity_decisions[final_index].tex_index != tex_index
+            for tex_index, final_index in mapping.items()
         ):
-            raise ValueError("TeX mapping disagrees with linked statement decisions")
-        if len({row.proof_id for row in self.proof_decisions}) != len(
-            self.proof_decisions
-        ):
-            raise ValueError("proof decision identities must be unique")
+            raise ValueError(
+                "TeX-to-final mapping disagrees with final identity ownership"
+            )
         location_indices = tuple(index for index, _ in self.statement_locations)
         if location_indices != tuple(sorted(set(location_indices))):
-            raise ValueError("canonical statement locations must have unique indices")
-        if any(
-            index < 0 or index >= len(self.statements) for index in location_indices
-        ):
-            raise ValueError("canonical statement location index is outside the union")
-        ordered_locations = sorted(
-            (location.span for _, location in self.statement_locations),
-            key=lambda span: (span.start, span.end),
-        )
+            raise ValueError("statement locations must have unique ordered indices")
+        ordered_spans = [location.span for _, location in self.statement_locations]
         if any(
             left.end > right.start
-            for left, right in zip(
-                ordered_locations, ordered_locations[1:], strict=False
-            )
+            for left, right in zip(ordered_spans, ordered_spans[1:], strict=False)
         ):
-            raise ValueError("canonical statement locations must not overlap")
-        link_index_by_tex_id = {
-            row.tex_id: index for index, row in enumerate(self.link_decisions)
+            raise ValueError("final statement locations must not overlap")
+        proof_ids = tuple(row.proof_id for row in self.proof_admission_decisions)
+        if len(proof_ids) != len(set(proof_ids)):
+            raise ValueError("proof admission must cover each candidate once")
+        usable_proofs = {
+            row.proof_id: row
+            for row in self.proof_admission_decisions
+            if row.status == "usable"
         }
-        for proof in self.proof_decisions:
-            if (proof.owner_tex_id is None) != (proof.owner_tex_index is None):
+        if any(
+            row.owner_tex_index is None
+            or mapping.get(row.owner_tex_index) != row.owner_final_index
+            for row in usable_proofs.values()
+        ):
+            raise ValueError("usable proof admission disagrees with final TeX mapping")
+        if tuple(row.final_index for row in self.canonical_proof_decisions) != tuple(
+            range(count)
+        ):
+            raise ValueError("canonical proof decisions must cover every final row")
+        for decision in self.canonical_proof_decisions:
+            proof = self.statements[decision.final_index].get("proof")
+            has_published_proof = isinstance(proof, str) and bool(proof.strip())
+            if (decision.origin != "none") != has_published_proof:
                 raise ValueError(
-                    "proof owner identity and index must be present together"
+                    "canonical proof decisions disagree with published payloads"
                 )
-            if proof.owner_tex_index is not None:
-                if (
-                    link_index_by_tex_id.get(proof.owner_tex_id or "")
-                    != proof.owner_tex_index
-                ):
-                    raise ValueError(
-                        "proof owner identity disagrees with statement link"
-                    )
-                if proof.owner_final_index != mapping.get(proof.owner_tex_index):
-                    raise ValueError(
-                        "proof owner final index disagrees with TeX mapping"
-                    )
-            if proof.owner_final_index is not None and not (
-                0 <= proof.owner_final_index < len(self.statements)
-            ):
-                raise ValueError("proof decision contains an invalid owner final index")
-            if proof.accepted and proof.owner_final_index is None:
-                raise ValueError("accepted proof requires a mapped owner")
-        accepted_owner_indices = [
-            proof.owner_final_index
-            for proof in self.proof_decisions
-            if proof.accepted and proof.owner_final_index is not None
-        ]
-        if len(accepted_owner_indices) != len(set(accepted_owner_indices)):
-            raise ValueError("a final statement can accept at most one TeX proof")
-
-    @property
-    def tex_to_final_index(self) -> tuple[tuple[int, int], ...]:
-        """Derive the stable TeX-to-final projection from reconciled identities."""
-
-        return derive_tex_to_final_index(
-            self.link_decisions,
-            self.statement_identity_decisions,
+        if any(
+            decision.tex_proof_id not in usable_proofs
+            or usable_proofs[decision.tex_proof_id].owner_final_index
+            != decision.final_index
+            for decision in self.canonical_proof_decisions
+            if decision.tex_proof_id is not None
+        ):
+            raise ValueError("canonical TeX proof publication lacks usable admission")
+        if {
+            decision.tex_proof_id
+            for decision in self.canonical_proof_decisions
+            if decision.tex_proof_id is not None
+        } != set(usable_proofs):
+            raise ValueError("every usable proof must be published exactly once")
+        search_subjects = tuple(
+            (row.bound.subject_kind, row.bound.subject_id)
+            for row in self.source_order_search_decisions
         )
+        if len(search_subjects) != len(set(search_subjects)):
+            raise ValueError("source-order search decisions must be unique by subject")
 
     def final_index_for_tex(self, tex_index: int) -> int | None:
         return dict(self.tex_to_final_index).get(tex_index)
 
 
 __all__ = [
-    "MergedRowRecoveryAction",
-    "MergedRowRecoveryDecision",
-    "MergedRowSegmentEvidence",
-    "MergedRowSegmentRole",
-    "ProofDecision",
-    "ProofDecisionKind",
+    "CanonicalProofDecision",
+    "CanonicalProofOrigin",
     "RECONCILIATION_POLICY_VERSION",
     "RECONCILIATION_SCHEMA_VERSION",
-    "ReferenceRecoveryAction",
-    "ReferenceRecoveryDecision",
     "ReconciledStatementPayload",
     "ReconciliationPolicy",
     "ReconciliationResult",
+    "StatementFragmentDecision",
+    "StatementFragmentKind",
+    "StatementPairDecision",
+    "StatementPairOutcome",
+    "StatementPairRelationship",
     "StatementTextOrigin",
-    "StatementIdentityDecision",
-    "derive_tex_to_final_index",
+    "TexAuthorNumberDecision",
+    "TexAuthorNumberState",
+    "TexRenderAdmissionDecision",
+    "TexRenderAdmissionReason",
+    "TexRenderAdmissionStatus",
+    "TexProofAdmissionDecision",
+    "TexProofAdmissionReason",
+    "TexProofAdmissionStatus",
 ]

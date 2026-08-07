@@ -11,6 +11,8 @@ from sqlalchemy import select
 import app.ingestion.tex_source as tex_source_module
 from app.arxiv.models import ArxivDocumentSource
 from app.core.config import PipelineDiagnosticDetail, Settings
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document
 from app.ingestion.statement_observability import StatementPipelineTelemetryAdapter
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import load_document_tex_result
@@ -19,10 +21,11 @@ from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.extraction.statement_pipeline import StatementPipelineResult
-from doc_processing.reconciliation import reconcile_statements
+from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statements
 from doc_processing.tex_source import (
     TRUSTED_ARXIV_LOCAL_PROFILE,
     AuxCompilationResult,
+    AuxLabelMappingEvidence,
     TexExtractionResult,
     extract_tex_directory,
 )
@@ -37,6 +40,15 @@ from tests.app.statement_pipeline_fakes import (
     install_statement_litellm_transport,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
+
+
+async def _generation(session_factory, document_id):
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.statements_pending
+        await session.commit()
+        return document.pipeline_generation_id
 
 
 @pytest.mark.parametrize(
@@ -104,6 +116,7 @@ async def test_statement_service_routes_diagnostic_detail_to_pipeline(
         ),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_generation_id=await _generation(session_factory, document_id),
         config=StatementPipelineConfig(),
     )
 
@@ -114,9 +127,6 @@ async def test_statement_service_routes_diagnostic_detail_to_pipeline(
     else:
         observer = kwargs["observer"]
         assert isinstance(observer, StatementPipelineTelemetryAdapter)
-        assert observer.verbose is (
-            pipeline_diagnostic_detail is PipelineDiagnosticDetail.VERBOSE
-        )
     verbose = pipeline_diagnostic_detail is PipelineDiagnosticDetail.VERBOSE
     assert kwargs["collect_matcher_diagnostics"] is verbose
     assert kwargs["include_diagnostic_details"] is verbose
@@ -315,7 +325,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
 
     async def fake_pipeline(**kwargs):
         assert kwargs["tex_result"] == tex_result
-        assert kwargs["reconciliation_policy"].automatic_recovery_enabled
+        assert isinstance(kwargs["reconciliation_policy"], ReconciliationPolicy)
         assert kwargs["collect_matcher_diagnostics"] is True
         result = build_statement_pipeline_result(
             {
@@ -356,6 +366,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         ),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_generation_id=await _generation(session_factory, document_id),
         config=StatementPipelineConfig(),
     )
 
@@ -452,11 +463,24 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
     )
 
     def compile_aux(_source_root: Path) -> AuxCompilationResult:
+        mappings = {"[lemma]": "4.2", "owner": "4.3"}
         return AuxCompilationResult(
             status="available",
             attempt_count=1,
             engine="fixture",
-            label_to_display_number={"[lemma]": "4.2", "owner": "4.3"},
+            label_to_display_number=mappings,
+            label_mapping_evidence={
+                label: AuxLabelMappingEvidence(
+                    source_label=label,
+                    display_number=number,
+                    origin="fresh_success",
+                    aux_file="paper.aux",
+                    compile_target="paper.tex",
+                    engine="fixture",
+                    attempt_ordinal=1,
+                )
+                for label, number in mappings.items()
+            },
         )
 
     fallback = extract_tex_directory(tmp_path)
@@ -487,8 +511,9 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
         for index, row in enumerate(fallback.statements)
         if row.canonical_type == "theorem"
     )
-    fallback_theorem = fallback_reconciliation.link_decisions[theorem_index]
-    assert fallback_theorem.outcome == "unlinked"
+    fallback_theorem = fallback_reconciliation.render_admission_decisions[theorem_index]
+    assert fallback_theorem.status == "ignored"
+    assert fallback_theorem.reason == "projection_not_exact"
 
     tex_result = extract_tex_directory(tmp_path, aux_compiler=compile_aux)
     raw_statements = tuple(statement.raw_tex for statement in tex_result.statements)
@@ -522,10 +547,13 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
         ),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_generation_id=await _generation(session_factory, document_id),
         config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
     )
 
-    assert statement_count == 1
+    # The referenced lemma is independently admitted as a standalone TeX
+    # identity; the AUX-rendered theorem is the single linked identity.
+    assert statement_count == 2
     assert len(transport_calls) == 1
     assert (
         tuple(statement.raw_tex for statement in tex_result.statements)
@@ -541,7 +569,7 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
             )
         )
     assert reconciliation_event is not None
-    assert reconciliation_event.payload_json["linked_statement_count"] == 1
+    assert reconciliation_event.payload_json["statement_pair_count"] == 1
 
 
 @pytest.mark.parametrize("tex_status", ["available", "partial"])
@@ -587,6 +615,7 @@ async def test_missing_projection_summary_records_no_completed_resolution_event(
             settings=Settings(_env_file=None),
         ).run_statement_extraction(
             document_id=document_id,
+            expected_generation_id=await _generation(session_factory, document_id),
             config=StatementPipelineConfig(),
         )
 

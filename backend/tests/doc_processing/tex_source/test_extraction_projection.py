@@ -188,7 +188,8 @@ def test_common_label_commands_publish_exact_spans_and_targets(tmp_path: Path) -
         statement for statement in result.statements if "crefrange" in statement.raw_tex
     )
     projection = result.statement_display_projections[owner.tex_id]
-    assert projection.status == "rendered"
+    assert projection.status == "best_effort"
+    assert projection.diagnostics[0].code == "unresolved_visible_reference"
     assert "1–2" in (projection.markdown or "")
 
 

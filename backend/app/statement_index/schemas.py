@@ -232,7 +232,6 @@ class StatementIndexRecord:
     references: list[int]
     used_by: list[int]
     statement_text_origin: Literal["llm", "ocr", "tex"] = "llm"
-    body_repair: dict[str, object] | None = None
     statement_location: StatementLocationEvidence | None = None
     proof_location: StatementLocationEvidence | None = None
 

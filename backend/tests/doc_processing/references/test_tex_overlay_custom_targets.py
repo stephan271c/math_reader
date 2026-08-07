@@ -3,7 +3,6 @@ from dataclasses import replace
 
 import pytest
 
-from doc_processing.reconciliation import reconcile_statements
 from doc_processing.references import tex_overlay
 from doc_processing.references.prepared_tex_references import prepare_tex_reference_view
 from doc_processing.references.resolver import resolve_reference_graph
@@ -20,7 +19,6 @@ from tests.doc_processing.references.test_tex_overlay import (
     _tex_result,
     _tex_statement,
 )
-from tests.doc_processing.reconciliation.scenarios import llm_statement
 
 
 def test_exact_construction_target_projects_source_identity_and_inverse_edge() -> None:
@@ -143,22 +141,14 @@ def test_neutral_custom_target_cannot_bypass_final_identity_mismatch() -> None:
     tex_result = _tex_result(
         _mention(source=1, target=target), targets=(target,), statements=statements
     )
-    markdown = f"# Algorithm 1\n{target_body}\n\n# Proposition 2\n{source_body}"
-    target_start = markdown.index(target_body)
-    source_start = markdown.index(source_body)
-    reconciliation = reconcile_statements(
-        [
-            llm_statement(target_body, 0, statement_type="Algorithm", author_label="1"),
-            llm_statement(
-                source_body, 1, statement_type="Proposition", author_label="2"
-            ),
-        ],
-        markdown_text=markdown,
-        tex_result=tex_result,
-        llm_spans={
-            0: (target_start, target_start + len(target_body)),
-            1: (source_start, source_start + len(source_body)),
-        },
+    final = (
+        _final_statement(0, statement_type="Algorithm"),
+        _final_statement(1, statement_type="Proposition"),
+    )
+    reconciliation = _reconciliation(
+        tex_result,
+        mapping={0: 0, 1: 1},
+        final_statements=final,
     )
 
     assert reconciliation.statement_identity_decisions[0].canonical_type == "algorithm"

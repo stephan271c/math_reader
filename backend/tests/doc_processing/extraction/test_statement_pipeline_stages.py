@@ -80,6 +80,26 @@ def _base_stage(
     tex_result: object,
     final_statements: tuple[dict[str, object], ...],
 ) -> BaseReferenceGraphStageResult:
+    geometry = _geometry_stage(
+        tex_result=tex_result,
+        final_statements=final_statements,
+    )
+    return BaseReferenceGraphStageResult(
+        geometry=geometry,
+        graph=ResolvedReferenceGraph.from_payloads(final_statements),
+        stats=ResolutionStats(),
+        location_evidence_by_index={
+            statement["index"]: (None, None) for statement in final_statements
+        },
+        bbox_index_loaded=False,
+    )
+
+
+def _geometry_stage(
+    *,
+    tex_result: object,
+    final_statements: tuple[dict[str, object], ...],
+) -> GeometryEnrichmentStageResult:
     reconciliation = _reconciliation(
         tex_result,  # type: ignore[arg-type]
         final_statements=final_statements,
@@ -101,23 +121,13 @@ def _base_stage(
         statement_source_scopes={},
         parts_processed=1,
         parts_skipped=0,
-        provenance_by_final_index={},
     )
-    geometry = GeometryEnrichmentStageResult(
+    return GeometryEnrichmentStageResult(
         structural=structural,
         statements=cast(Any, reconciliation.statements),
         highlighted_statements=0,
         statement_span_counts={},
         proof_span_counts={},
-    )
-    return BaseReferenceGraphStageResult(
-        geometry=geometry,
-        graph=ResolvedReferenceGraph.from_payloads(final_statements),
-        stats=ResolutionStats(),
-        location_evidence_by_index={
-            statement["index"]: (None, None) for statement in final_statements
-        },
-        bbox_index_loaded=False,
     )
 
 
@@ -365,6 +375,90 @@ def test_mixed_valid_and_conflicting_edges_use_one_degraded_projection_copy(
     ] == [2]
 
 
+def test_base_graph_then_tex_overlay_enriches_c_with_a_and_b_without_duplicates() -> (
+    None
+):
+    target_a = _target(0)
+    target_b = _target(1)
+    tex_result = _overlay_tex_result(
+        _mention(source=2, target=target_a, mention_id="c-to-a"),
+        _mention(source=2, target=target_b, mention_id="c-to-b"),
+        targets=(target_a, target_b),
+    )
+    llm_reference_to_b = {
+        "raw": "Proposition 2",
+        "kind": "absolute",
+        "citation": None,
+        "target": "2",
+    }
+    final_statements = (
+        _final_statement(0),
+        _final_statement(1),
+        _final_statement(2, references=[llm_reference_to_b]),
+    )
+    baseline_identity_and_geometry = tuple(
+        (
+            statement["type"],
+            statement["author_label"],
+            statement["statement"],
+            statement.get("statement_location"),
+            statement.get("proof_location"),
+        )
+        for statement in final_statements
+    )
+    geometry = _geometry_stage(
+        tex_result=tex_result,
+        final_statements=final_statements,
+    )
+    layout = _pdf_backed_layout_context(
+        document_id="doc",
+        markdown_text="Statement 0\nStatement 1\nStatement 2",
+        ocr_blocks=[[]],
+    )
+    base = run_base_reference_graph_stage(
+        geometry,
+        layout_context=layout,
+        config=StatementPipelineConfig().enrichment,
+        tex_result=tex_result,
+    )
+    base_references = base.graph.publish()[2]["references"]
+    assert len(base_references) == 1
+    assert base_references[0]["resolved_index"] == 1
+
+    projection = run_tex_reference_projection_stage(base, tex_result=tex_result)
+    publication = run_statement_publication_stage(projection, document_id="doc")
+    published = publication.resolved_statements["statements"]
+
+    assert [decision.decision for decision in projection.decisions] == [
+        "projected",
+        "corroborated",
+    ]
+    assert projection.totals.newly_projected_edges == 1
+    assert projection.totals.corroborated_existing_edges == 1
+    assert [
+        reference["resolved_index"] for reference in published[2]["references"]
+    ] == [
+        1,
+        0,
+    ]
+    assert len(published[2]["references"]) == 2
+    assert [row["statement_index"] for row in published[0]["used_by"]] == [2]
+    assert [row["statement_index"] for row in published[1]["used_by"]] == [2]
+    assert (
+        tuple(
+            (
+                statement["type"],
+                statement["author_label"],
+                statement["statement"],
+                statement.get("statement_location"),
+                statement.get("proof_location"),
+            )
+            for statement in published
+        )
+        == baseline_identity_and_geometry
+    )
+
+
 def test_real_stage_functions_return_declared_types_and_restore_locations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -439,7 +533,9 @@ def test_real_stage_functions_return_declared_types_and_restore_locations(
     assert "proof_location" not in published[1]
 
 
-def test_structural_stage_uses_derived_tex_mapping_for_ocr_repair_provenance() -> None:
+def test_structural_stage_publishes_one_final_fragment_and_explicit_tex_mapping() -> (
+    None
+):
     complete = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu"
     partial = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
     extraction = build_test_extraction_stage_result(
@@ -472,10 +568,10 @@ def test_structural_stage_uses_derived_tex_mapping_for_ocr_repair_provenance() -
         tex_result=tex_result,
     )
 
-    [repair] = structural.reconciliation.body_repair_decisions
-    assert repair.action == "replace_from_ocr"
+    [fragment] = structural.reconciliation.fragment_decisions
+    assert fragment.kind == "paired_containment"
     assert structural.reconciliation.tex_to_final_index == ((0, 0),)
-    assert structural.provenance_by_final_index == {0: repair}
+    assert structural.statements[0]["statement"] == complete
 
 
 def test_publication_fails_when_location_evidence_entry_is_missing() -> None:

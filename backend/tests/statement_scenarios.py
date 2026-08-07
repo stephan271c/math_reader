@@ -63,6 +63,7 @@ def available_tex_result(
     source_claim: str,
     display_number: str = "7",
 ) -> TexExtractionResult:
+    span = TexSourceSpan("paper.tex", 0, len(source_claim), 1, 1)
     statement = TexStatement(
         tex_id="statement-1",
         canonical_type="theorem",
@@ -70,9 +71,17 @@ def available_tex_result(
         latex_label="thm:1",
         display_number=display_number,
         raw_tex=source_claim,
-        span=TexSourceSpan("paper.tex", 0, len(source_claim), 1, 1),
+        span=span,
         source_order=0,
-        document_position=TexDocumentPosition(0, 0),
+        document_position=TexDocumentPosition(1, 0),
+        environment_span=span,
+        type_declaration_span=span,
+        type_declaration_position=TexDocumentPosition(0, 0),
+        type_declaration_origin="explicit",
+        source_environment="theorem",
+        display_type="theorem",
+        type_mapping="exact",
+        source_numbering="numbered",
     )
     return replace(
         TexExtractionResult(

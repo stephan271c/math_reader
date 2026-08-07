@@ -77,7 +77,21 @@ class StatementPipelineResult:
             reconciliation_payload = reconciliation_summary.to_payload()
             resolved_summary["reconciliation"] = deepcopy(reconciliation_payload)
             enrichment_payload["reconciliation_totals"] = deepcopy(
-                reconciliation_payload["link_counts"]
+                {
+                    "render_admission": reconciliation_payload[
+                        "render_admission_counts"
+                    ],
+                    "author_number": reconciliation_payload["author_number_counts"],
+                    "statement_pairs": reconciliation_payload["statement_pair_counts"],
+                    "statement_fragments": reconciliation_payload[
+                        "statement_fragment_counts"
+                    ],
+                    "proof_admission": reconciliation_payload["proof_admission_counts"],
+                    "canonical_proofs": reconciliation_payload[
+                        "canonical_proof_counts"
+                    ],
+                    "search_bounds": reconciliation_payload["search_bound_counts"],
+                }
             )
             enrichment_payload["reference_projection_totals"] = deepcopy(
                 reconciliation_payload.get("reference_projection_totals")

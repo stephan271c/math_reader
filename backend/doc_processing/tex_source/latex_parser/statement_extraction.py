@@ -90,8 +90,13 @@ class ParsedStatementFact:
     document_position: TexDocumentPosition | None = None
     source_environment: str | None = None
     source_title: str | None = None
+    occurrence_title: str | None = None
+    declaration_source_file: str | None = None
+    declaration_char_start: int | None = None
+    declaration_char_end: int | None = None
     display_type: str | None = None
     type_mapping: Literal["exact", "alias", "neutral"] = "exact"
+    source_numbering: Literal["numbered", "unnumbered", "unknown"] = "unknown"
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,8 +527,17 @@ def parse_prepared_statement_facts(
                 source_file_path=str(tex_file),
                 source_environment=decision.source_environment,
                 source_title=decision.declared_title,
+                occurrence_title=(
+                    match.optional_args[0].strip()
+                    if match.optional_args and match.optional_args[0].strip()
+                    else None
+                ),
+                declaration_source_file=decision.declaration_source_file,
+                declaration_char_start=decision.declaration_char_start,
+                declaration_char_end=decision.declaration_char_end,
                 display_type=decision.display_type,
                 type_mapping=decision.mapping,
+                source_numbering=decision.numbering,
             )
         )
 

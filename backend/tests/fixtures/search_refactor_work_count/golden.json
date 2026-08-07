@@ -1,17 +1,91 @@
 {
-  "proof_decisions": [
+  "canonical_proofs": [
     {
-      "decision": "attachment_conflict",
+      "final_index": 0,
+      "llm_proof_present": true,
       "location_method": null,
       "offsets": [
         null,
         null
       ],
+      "origin": "retained_llm",
+      "tex_proof_id": null
+    },
+    {
+      "final_index": 1,
+      "llm_proof_present": false,
+      "location_method": null,
+      "offsets": [
+        null,
+        null
+      ],
+      "origin": "none",
+      "tex_proof_id": null
+    },
+    {
+      "final_index": 2,
+      "llm_proof_present": true,
+      "location_method": null,
+      "offsets": [
+        null,
+        null
+      ],
+      "origin": "retained_llm",
+      "tex_proof_id": null
+    },
+    {
+      "final_index": 3,
+      "llm_proof_present": false,
+      "location_method": null,
+      "offsets": [
+        null,
+        null
+      ],
+      "origin": "none",
+      "tex_proof_id": null
+    },
+    {
+      "final_index": 4,
+      "llm_proof_present": false,
+      "location_method": null,
+      "offsets": [
+        null,
+        null
+      ],
+      "origin": "none",
+      "tex_proof_id": null
+    },
+    {
+      "final_index": 5,
+      "llm_proof_present": false,
+      "location_method": null,
+      "offsets": [
+        null,
+        null
+      ],
+      "origin": "none",
+      "tex_proof_id": null
+    },
+    {
+      "final_index": 6,
+      "llm_proof_present": false,
+      "location_method": null,
+      "offsets": [
+        null,
+        null
+      ],
+      "origin": "none",
+      "tex_proof_id": null
+    }
+  ],
+  "proof_admissions": [
+    {
       "owner_final_index": 2,
       "owner_tex_id": "tex-statement-2",
       "ownership_method": "exact_source_label",
       "proof_id": "tex-proof-0",
-      "reason": "existing LLM proof conflicts with TeX proof"
+      "reason": "projection_not_exact",
+      "status": "ignored"
     }
   ],
   "rag": [
@@ -168,12 +242,70 @@
       "tie_count": 1
     }
   ],
+  "source_order_searches": [
+    {
+      "accepted": true,
+      "bounds": [
+        0,
+        68
+      ],
+      "failure_reason": null,
+      "following_anchor_id": "tex-statement-1",
+      "kind": "following_only",
+      "preceding_anchor_id": null,
+      "reason": "bounded",
+      "subject_id": "tex-statement-0",
+      "subject_kind": "statement"
+    },
+    {
+      "accepted": true,
+      "bounds": [
+        66,
+        274
+      ],
+      "failure_reason": null,
+      "following_anchor_id": "tex-statement-2",
+      "kind": "two_sided",
+      "preceding_anchor_id": "tex-statement-0",
+      "reason": "bounded",
+      "subject_id": "tex-statement-1",
+      "subject_kind": "statement"
+    },
+    {
+      "accepted": true,
+      "bounds": [
+        130,
+        614
+      ],
+      "failure_reason": null,
+      "following_anchor_id": "tex-statement-3",
+      "kind": "two_sided",
+      "preceding_anchor_id": "tex-statement-1",
+      "reason": "bounded",
+      "subject_id": "tex-statement-2",
+      "subject_kind": "statement"
+    },
+    {
+      "accepted": true,
+      "bounds": [
+        341,
+        814
+      ],
+      "failure_reason": null,
+      "following_anchor_id": null,
+      "kind": "preceding_only",
+      "preceding_anchor_id": "tex-statement-2",
+      "reason": "bounded",
+      "subject_id": "tex-statement-3",
+      "subject_kind": "statement"
+    }
+  ],
   "statements": [
     {
       "author_label": "1",
       "equations": [],
       "index": 0,
-      "origin": "llm",
+      "origin": "ocr",
       "proof_identity": {
         "length": 79,
         "sha256": "9da5b0e7a552f26642b706bdad41e647918c48a9de155c11da7ac90c186ce474"
@@ -242,7 +374,7 @@
             "end_offset": 66,
             "start_offset": 12
           },
-          "tie_count": 1
+          "tie_count": 0
         }
       ],
       "statement_offsets": [
@@ -269,7 +401,7 @@
       "author_label": "2",
       "equations": [],
       "index": 1,
-      "origin": "llm",
+      "origin": "ocr",
       "proof_identity": null,
       "proof_location": null,
       "proof_offsets": [
@@ -315,7 +447,7 @@
             "end_offset": 130,
             "start_offset": 68
           },
-          "tie_count": 1
+          "tie_count": 0
         }
       ],
       "statement_offsets": [
@@ -342,7 +474,7 @@
       "author_label": "3",
       "equations": [],
       "index": 2,
-      "origin": "llm",
+      "origin": "ocr",
       "proof_identity": {
         "length": 59,
         "sha256": "960773d0f646fc81c437915ac79f3d8fec08ace7cfd5730611c41f959ef000b1"
@@ -422,7 +554,7 @@
             "end_offset": 341,
             "start_offset": 274
           },
-          "tie_count": 1
+          "tie_count": 0
         }
       ],
       "statement_offsets": [
@@ -520,7 +652,7 @@
       "author_label": "6",
       "equations": [],
       "index": 5,
-      "origin": "llm",
+      "origin": "ocr",
       "proof_identity": null,
       "proof_location": null,
       "proof_offsets": [
@@ -552,7 +684,7 @@
             "end_offset": 676,
             "start_offset": 614
           },
-          "tie_count": 1
+          "tie_count": 0
         }
       ],
       "statement_offsets": [
@@ -603,39 +735,6 @@
           "resolved_index": 2,
           "resolved_type": "Theorem",
           "target": "3"
-        },
-        {
-          "analysis_status": "success",
-          "equation_labels": [],
-          "equation_link": {
-            "geometry": {
-              "exactness": "none",
-              "method": "geometry_not_found",
-              "status": "unresolved"
-            },
-            "semantic": {
-              "method": "tex_aux_equation_target",
-              "status": "resolved_target",
-              "target_identity": {
-                "provenance": "source_registry",
-                "semantic_id": "equation:part-a.tex:454:512",
-                "source_label": "eq:energy",
-                "target_id": "tex-target-equation:part-a.tex:454:512"
-              }
-            },
-            "status": "linked_equation"
-          },
-          "equation_reference": true,
-          "kind": "absolute",
-          "raw_identity": {
-            "length": 17,
-            "sha256": "960934318d8b4090b75dd501b9faca4091b78ff87054589a144bd7494d85026b"
-          },
-          "resolution_method": "not_found",
-          "resolved_index": null,
-          "resolved_type": null,
-          "target": "eq:energy",
-          "tex_mention_id": "tex-mention-3"
         }
       ],
       "statement_identity": {
@@ -675,7 +774,7 @@
             "end_offset": 813,
             "start_offset": 678
           },
-          "tie_count": 1
+          "tie_count": 0
         }
       ],
       "statement_offsets": [
@@ -721,68 +820,90 @@
       "skipped_count": 2
     },
     "reconciliation": {
-      "body_repair_counts": {
-        "kept": 5,
-        "replaced_from_ocr": 0,
-        "replaced_from_tex": 0,
-        "total": 5
-      },
-      "link_counts": {
-        "by_no_link_reason": {},
-        "command_conflicted": 0,
-        "identity_conflicted": 0,
-        "linked": 5,
+      "author_number_counts": {
+        "known": 0,
         "total": 5,
-        "unlinked": 0
+        "unknown": 5,
+        "unnumbered": 0
       },
-      "merged_row_recovery_counts": {
-        "abstained": 0,
-        "detected": 0,
-        "split_recovered": 0
+      "canonical_proof_counts": {
+        "by_origin": {
+          "none": 5,
+          "retained_llm": 2
+        },
+        "total": 7
       },
-      "proof_counts": {
-        "abstained": 1,
-        "already_complete": 0,
-        "ambiguous": 0,
-        "attached": 0,
-        "before_owner": 0,
-        "exact_label_owned": 1,
-        "llm_text": 1,
-        "located": 0,
-        "location_abstained": 1,
-        "ocr_text": 0,
-        "owned": 1,
-        "structural_owned": 0,
-        "tex_text": 0,
-        "unowned": 0
+      "proof_admission_counts": {
+        "by_reason": {
+          "projection_not_exact": 1
+        },
+        "ignored": 1,
+        "total": 1,
+        "usable": 0
       },
       "reference_projection_outcome": "full_tex_projection",
       "reference_projection_totals": {
         "bibliography_targets": 0,
         "conflicts": 0,
         "corrected_existing_edges": 0,
-        "corroborated_existing_edges": 2,
+        "corroborated_existing_edges": 0,
         "custom_references_retained": 0,
         "custom_references_skipped": 0,
-        "eligible_statement_edges": 2,
-        "equation_targets_retained": 1,
+        "eligible_statement_edges": 0,
+        "equation_targets_retained": 0,
         "figure_targets": 0,
         "genuine_non_statement_targets": 0,
         "item_targets": 0,
         "label_targets": 0,
         "mentions_considered": 4,
-        "missing_or_excluded_targets": 0,
+        "missing_or_excluded_targets": 3,
         "neutral_type_projections": 0,
         "newly_projected_edges": 0,
         "non_math_targets": 0,
         "non_statement_targets_dropped": 0,
         "represented_custom_targets": 0,
         "section_targets": 0,
-        "self_targets_dropped": 1,
+        "self_targets_dropped": 0,
         "skipped_conflicts": 0,
         "table_targets": 0,
         "unrepresented_custom_targets": 0,
-        "valid_statement_edges": 2
+        "valid_statement_edges": 0
+      },
+      "render_admission_counts": {
+        "by_reason": {
+          "projection_not_exact": 1,
+          "usable": 4
+        },
+        "ignored": 1,
+        "total": 5,
+        "usable": 4
+      },
+      "search_bound_counts": {
+        "bounded_failures": 0,
+        "by_kind": {
+          "following_only": 1,
+          "preceding_only": 1,
+          "two_sided": 2
+        },
+        "order_conflicts": 0,
+        "total": 4
+      },
+      "statement_fragment_counts": {
+        "by_kind": {
+          "llm": 3,
+          "paired_containment": 4
+        },
+        "located": 5,
+        "total": 7,
+        "unlocated": 2
+      },
+      "statement_pair_counts": {
+        "by_relationship": {
+          "tex_contains_llm": 4
+        },
+        "paired": 4,
+        "total": 4,
+        "unpaired": 0
       }
     },
     "statement_span_counts": {
@@ -899,9 +1020,9 @@
         "label": "prop:references",
         "projection_identity": {
           "length": 196,
-          "sha256": "a2af68bca76faa30a36551c3d59b5503331dd6129853b4f9d6155333d21eacc6"
+          "sha256": "dfada4c433cd2eb728c9c8f3fbab3b2ae9c72c29e9aa4c1f97e24f37dfa9a6ce"
         },
-        "projection_status": "rendered",
+        "projection_status": "best_effort",
         "tex_id": "tex-statement-4",
         "type": "proposition"
       }

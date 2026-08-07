@@ -28,9 +28,7 @@ from doc_processing.reconciliation.contracts import (
     RECONCILIATION_POLICY_VERSION,
 )
 from doc_processing.reconciliation.observability import (
-    ProofDecisionCounts,
     ReconciliationObservabilitySummary,
-    StatementLinkCounts,
 )
 
 
@@ -128,8 +126,6 @@ def build_test_extraction_stage_result(
 def _empty_reconciliation_summary() -> ReconciliationObservabilitySummary:
     return ReconciliationObservabilitySummary(
         policy_version=RECONCILIATION_POLICY_VERSION,
-        link_counts=StatementLinkCounts(),
-        proof_counts=ProofDecisionCounts(0, 0, 0, 0, 0, 0, 0, 0),
     )
 
 

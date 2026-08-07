@@ -15,7 +15,10 @@ from doc_processing.references.equation_locator import (
     canonical_equation_label,
     parse_equation_locator,
 )
-from doc_processing.reconciliation.contracts import ProofDecision, ReconciliationResult
+from doc_processing.reconciliation.contracts import (
+    ReconciliationResult,
+    TexProofAdmissionDecision,
+)
 from doc_processing.reconciliation.statement_identity import StatementIdentityDecision
 from doc_processing.tex_source.contracts import (
     TexExtractionResult,
@@ -102,7 +105,7 @@ class PreparedTexReferenceView:
     mentions: tuple[PreparedTexMentionFacts, ...]
     statement_facts: tuple[PreparedTexStatementFacts, ...]
     statement_index_by_id: Mapping[str, int]
-    proof_decision_by_id: Mapping[str, ProofDecision]
+    proof_admission_by_id: Mapping[str, TexProofAdmissionDecision]
     final_index_by_tex_index: Mapping[int, int]
     identity_by_final_index: Mapping[int, StatementIdentityDecision]
     target_by_id: Mapping[str, PreparedTexTargetFacts]
@@ -319,8 +322,11 @@ def prepare_tex_reference_view(
                 for index, statement in enumerate(tex_result.statements)
             }
         ),
-        proof_decision_by_id=MappingProxyType(
-            {decision.proof_id: decision for decision in reconciliation.proof_decisions}
+        proof_admission_by_id=MappingProxyType(
+            {
+                decision.proof_id: decision
+                for decision in reconciliation.proof_admission_decisions
+            }
         ),
         final_index_by_tex_index=MappingProxyType(
             dict(reconciliation.tex_to_final_index)

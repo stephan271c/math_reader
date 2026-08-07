@@ -6,9 +6,7 @@ import pytest
 
 import doc_processing.extraction.location_evidence as location_evidence_module
 import doc_processing.extraction.region_enrichment as region_enrichment_module
-import doc_processing.extraction.statement_location as statement_location_module
 import doc_processing.extraction.statement_spans as statement_spans_module
-import doc_processing.reconciliation.reconciler as reconciler_module
 from doc_processing.extraction.chunks import build_markdown_chunks
 from doc_processing.extraction.contracts import (
     EnrichmentConfig,
@@ -47,10 +45,6 @@ from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     _ocr_blocks_from_lines,
     _pdf_backed_layout_context,
     _statement_payload,
-)
-from tests.doc_processing.reconciliation.scenarios import (
-    tex_result as _tex,
-    tex_statement as _tex_statement,
 )
 
 
@@ -284,82 +278,6 @@ def test_repeated_long_exact_proof_occurrences_preserve_abstention_policy() -> N
     assert located.anomalies == ("proof_candidate_ambiguous",)
 
 
-async def test_preceding_and_ambiguous_following_proofs_reuse_one_enumeration(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    statement_text = "Theorem 4.5. The conclusion holds."
-    proof_text = "Proof. The shared derivation supplies all required identities."
-    markdown = "\n\n".join([proof_text, statement_text, proof_text, proof_text])
-    proof_starts = tuple(
-        index
-        for index in range(len(markdown))
-        if markdown.startswith(proof_text, index)
-    )
-    expected_hazards = tuple(
-        TextSpan(start, start + len(proof_text)) for start in proof_starts
-    )
-    enumeration_count = 0
-    captured_hazards: tuple[TextSpan, ...] = ()
-    original_enumerator = statement_location_module.enumerate_proof_recovery_candidates
-    original_hazard_repair = reconciler_module.repair_proof_hazards
-
-    def counted_enumerator(scope, query, **kwargs):  # type: ignore[no-untyped-def]
-        nonlocal enumeration_count
-        if query.raw_text == proof_text:
-            enumeration_count += 1
-        return original_enumerator(scope, query, **kwargs)
-
-    def capture_hazards(**kwargs):  # type: ignore[no-untyped-def]
-        nonlocal captured_hazards
-        captured_hazards = original_hazard_repair(**kwargs)
-        return captured_hazards
-
-    monkeypatch.setattr(
-        statement_location_module,
-        "enumerate_proof_recovery_candidates",
-        counted_enumerator,
-    )
-    monkeypatch.setattr(
-        statement_spans_module,
-        "enumerate_proof_recovery_candidates",
-        counted_enumerator,
-    )
-    monkeypatch.setattr(reconciler_module, "repair_proof_hazards", capture_hazards)
-
-    result = await run_post_extraction_pipeline_async(
-        document_id="doc",
-        markdown_text=markdown,
-        layout_context=_pdf_backed_layout_context(
-            document_id="doc",
-            markdown_text=markdown,
-            ocr_blocks=[[_ocr_block(0, markdown)]],
-        ),
-        config=StatementPipelineConfig(),
-        extraction=build_test_extraction_stage_result(
-            markdown,
-            [
-                _normalized_payload(
-                    source_file="chunk_001.md",
-                    response=[
-                        _statement_payload(statement=statement_text, proof=proof_text)
-                    ],
-                )
-            ],
-        ),
-        tex_result=_tex((_tex_statement(0, statement_text),)),
-    )
-
-    statement = result.to_payload()["resolved_statements"]["statements"][0]
-    assert len(proof_starts) == 3
-    assert captured_hazards == expected_hazards
-    assert enumeration_count == 1
-    assert statement["proof_markdown_start_offset"] is None
-    assert statement["proof_markdown_end_offset"] is None
-    assert statement["proof_pdf_regions"] == []
-    assert statement["proof_line_regions"] == []
-    assert statement["proof_location"]["atoms"] == []
-
-
 def test_direct_and_carried_proof_occurrences_select_identically() -> None:
     statement_text = "The conclusion holds."
     proof_text = "The following derivation supplies all required identities."
@@ -486,70 +404,6 @@ def test_final_empty_proof_atom_decision_is_not_recreated_for_publication() -> N
     )
 
 
-def test_geometry_joint_fallback_carries_exact_owner_identity_and_one_decision(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    first_text = "The first conclusion holds."
-    second_text = "The second conclusion holds."
-    proof_text = "The shared derivation supplies all required identities."
-    markdown = "\n\n".join(
-        [
-            f"Theorem 4.5(a). {first_text}",
-            f"Theorem 5. {second_text}",
-            "# Proof of Theorem 4.5(a)",
-            proof_text,
-        ]
-    )
-    statements = [
-        _statement_payload(
-            statement=first_text,
-            proof=proof_text,
-            statement_type="Theorem",
-        ),
-        _statement_payload(
-            statement=second_text,
-            proof=proof_text,
-            statement_type="Theorem",
-        ),
-    ]
-    for index, (statement, label) in enumerate(
-        zip(statements, ("4.5(a)", "5"), strict=True)
-    ):
-        statement["index"] = index
-        statement["author_label"] = label
-
-    captured_owner_fields: list[bool] = []
-    original_locate_rows = region_enrichment_module.locate_statement_rows_joint
-
-    def capture_requests(requests, **kwargs):  # type: ignore[no-untyped-def]
-        captured_owner_fields.extend(
-            hasattr(request, "owner_type") or hasattr(request, "owner_label")
-            for request in requests
-        )
-        return original_locate_rows(requests, **kwargs)
-
-    monkeypatch.setattr(
-        region_enrichment_module,
-        "locate_statement_rows_joint",
-        capture_requests,
-    )
-    _attach_statement_regions(
-        statements,
-        document_markdown=markdown,
-        statement_source_scopes={},
-        layout_context=_pdf_backed_layout_context(
-            document_id="doc",
-            markdown_text=markdown,
-            ocr_blocks=[[_ocr_block(0, markdown)]],
-        ),
-        config=EnrichmentConfig(highlight_max_block_span=1),
-    )
-
-    assert captured_owner_fields == [False, False]
-    assert statements[0]["proof_markdown_start_offset"] is None
-    assert statements[1]["proof_markdown_start_offset"] is None
-
-
 def test_geometry_fallback_cannot_reuse_carried_fixed_proof_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -658,95 +512,6 @@ def test_trusted_proof_reserves_same_part_evidence_during_final_geometry() -> No
     assert statements[0]["proof_markdown_start_offset"] == proof_start
     assert statements[0]["proof_location"]["atoms"][0]["method"] == "exact_raw"
     assert statements[1]["proof_markdown_start_offset"] is None
-
-
-def test_trusted_proof_supersedes_carried_same_part_selection_without_research(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    trusted_text = "The trusted conclusion holds."
-    carried_text = "The carried conclusion holds."
-    fallback_text = "The fallback statement remains independently locatable."
-    proof_text = "The shared derivation establishes the conclusion."
-    markdown = "\n\n".join([trusted_text, carried_text, fallback_text, proof_text])
-    part = _proof_location_part(markdown)
-    [trusted_location] = locate_statement_rows_joint(
-        [StatementLocationRequest(trusted_text, part)],
-        document_markdown=markdown,
-    )
-    [carried_location] = locate_statement_rows_joint(
-        [StatementLocationRequest(carried_text, part, proof_text)],
-        document_markdown=markdown,
-    )
-    assert trusted_location.canonical_location is not None
-    assert carried_location.proof_decision is not None
-    assert carried_location.proof_decision.selected_candidate is not None
-
-    statements = [
-        _statement_payload(statement=trusted_text, proof=proof_text),
-        _statement_payload(statement=carried_text, proof=proof_text),
-        _statement_payload(statement=fallback_text),
-    ]
-    for index, statement in enumerate(statements):
-        statement["index"] = index
-
-    searched_statement_texts: list[str] = []
-    fixed_peer_reasons: list[str] = []
-    original_locate = region_enrichment_module.locate_statement_rows_joint
-
-    def capture_location_authority(requests, **kwargs):  # type: ignore[no-untyped-def]
-        searched_statement_texts.extend(request.statement_text for request in requests)
-        fixed_peer_reasons.extend(
-            peer.fixed_decision.reason
-            for peer in kwargs["proof_owner_peers"]
-            if peer.fixed_decision is not None
-        )
-        return original_locate(requests, **kwargs)
-
-    monkeypatch.setattr(
-        region_enrichment_module,
-        "locate_statement_rows_joint",
-        capture_location_authority,
-    )
-    proof_start = markdown.index(proof_text)
-    _attach_statement_regions(
-        statements,
-        document_markdown=markdown,
-        statement_source_scopes={0: part, 1: part, 2: part},
-        layout_context=_pdf_backed_layout_context(
-            document_id="doc",
-            markdown_text=markdown,
-            ocr_blocks=[[_ocr_block(0, markdown)]],
-        ),
-        config=EnrichmentConfig(highlight_max_block_span=1),
-        trusted_statement_locations={0: trusted_location.canonical_location},
-        trusted_proof_claims={
-            0: region_enrichment_module._TrustedProofClaim(
-                span=TextSpan(proof_start, proof_start + len(proof_text)),
-                geometry_method="exact_normalized",
-                source_location_method="exact_tokens",
-                proof_text_origin="llm",
-                decision="already_complete",
-            )
-        },
-        carried_statement_locations={1: carried_location},
-    )
-
-    assert searched_statement_texts == [fallback_text]
-    assert set(fixed_peer_reasons) == {
-        "fixed_llm_already_complete_exact_tokens",
-        "superseded_by_trusted_proof",
-    }
-    assert statements[0]["proof_markdown_start_offset"] == proof_start
-    assert statements[0]["proof_markdown_end_offset"] == proof_start + len(proof_text)
-    [trusted_atom] = statements[0]["proof_location"]["atoms"]
-    assert trusted_atom["method"] == "exact_normalized"
-    assert trusted_atom["anomalies"] == ["fixed_proof_origin:llm:exact_tokens"]
-    assert statements[1]["proof"] == proof_text
-    assert statements[1]["proof_markdown_start_offset"] is None
-    assert statements[1]["proof_markdown_end_offset"] is None
-    assert statements[1]["proof_pdf_regions"] == []
-    assert statements[1]["proof_line_regions"] == []
-    assert statements[1]["proof_location"]["atoms"] == []
 
 
 def test_partial_trusted_proof_overlap_supersedes_carried_selection() -> None:
@@ -938,41 +703,6 @@ def test_conflicting_trusted_proofs_omit_geometry_with_body_free_diagnostic(
     assert second_statement not in caplog.text
 
 
-def test_trusted_proof_does_not_suppress_fallback_statement_location() -> None:
-    statement_text = "The owner statement remains locatable."
-    proof_text = "The trusted derivation establishes the conclusion."
-    markdown = f"{statement_text}\n\n{proof_text}"
-    part = _proof_location_part(markdown)
-    proof_start = markdown.index(proof_text)
-    statement = _statement_payload(statement=statement_text, proof=proof_text)
-    statement["index"] = 0
-
-    _attach_statement_regions(
-        [statement],
-        document_markdown=markdown,
-        statement_source_scopes={0: part},
-        layout_context=_pdf_backed_layout_context(
-            document_id="doc",
-            markdown_text=markdown,
-            ocr_blocks=[[_ocr_block(0, markdown)]],
-        ),
-        config=EnrichmentConfig(highlight_max_block_span=1),
-        trusted_proof_claims={
-            0: region_enrichment_module._TrustedProofClaim(
-                span=TextSpan(proof_start, proof_start + len(proof_text)),
-                geometry_method="exact_normalized",
-                source_location_method="exact_tokens",
-                proof_text_origin="llm",
-                decision="already_complete",
-            )
-        },
-    )
-
-    assert statement["markdown_start_offset"] == 0
-    assert statement["proof_markdown_start_offset"] == proof_start
-    assert statement["proof_location"]["atoms"][0]["method"] == "exact_normalized"
-
-
 @pytest.mark.parametrize(
     ("source_method", "geometry_method"),
     [
@@ -989,53 +719,6 @@ def test_reconciliation_proof_methods_map_to_geometry_vocabulary(
     assert region_enrichment_module._trusted_geometry_method(source_method) == (
         geometry_method
     )
-
-
-def test_final_geometry_accepts_identical_statement_offsets_from_other_parts() -> None:
-    statement_text = "The common conclusion holds."
-    first_part = _proof_location_part(
-        statement_text,
-        part_name="first.json",
-        source_chunk_id="first",
-    )
-    second_part = _proof_location_part(
-        statement_text,
-        part_name="second.json",
-        source_chunk_id="second",
-    )
-    [first_location] = locate_statement_rows_joint(
-        [StatementLocationRequest(statement_text, first_part)],
-        document_markdown=statement_text,
-    )
-    [second_location] = locate_statement_rows_joint(
-        [StatementLocationRequest(statement_text, second_part)],
-        document_markdown=statement_text,
-    )
-    statements = [
-        _statement_payload(statement=statement_text),
-        _statement_payload(statement=statement_text),
-    ]
-    for index, statement in enumerate(statements):
-        statement["index"] = index
-
-    _attach_statement_regions(
-        statements,
-        document_markdown=statement_text,
-        statement_source_scopes={0: first_part, 1: second_part},
-        layout_context=_pdf_backed_layout_context(
-            document_id="doc",
-            markdown_text=statement_text,
-            ocr_blocks=[[_ocr_block(0, statement_text)]],
-        ),
-        config=EnrichmentConfig(highlight_max_block_span=1),
-        carried_statement_locations={
-            0: first_location,
-            1: second_location,
-        },
-    )
-
-    assert statements[0]["markdown_start_offset"] == 0
-    assert statements[1]["markdown_start_offset"] == 0
 
 
 def test_final_statement_promotion_projects_overlapping_proof_atoms() -> None:
@@ -1292,59 +975,6 @@ async def test_unlocated_owner_publishes_unique_proof_marker_and_geometry() -> N
     assert statement["proof_location"]["atoms"][0]["method"] == "exact_raw"
     assert statement["references"][0]["resolved_index"] == 0
     assert target["used_by"][0]["statement_index"] == 1
-
-
-def test_statement_only_geometry_rejection_does_not_erase_owned_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    statement_text = "Theorem 8. The conclusion holds."
-    proof_text = "Proof. The unique derivation establishes the conclusion."
-    markdown = f"{statement_text}\n\n{proof_text}"
-    statements = [_statement_payload(statement=statement_text, proof=proof_text)]
-    statements[0]["index"] = 0
-    statement_span = (0, len(statement_text))
-
-    def fixed_regions(**kwargs):  # type: ignore[no-untyped-def]
-        del kwargs
-        return (
-            [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
-            [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
-        )
-
-    original_safety = region_enrichment_module._location_with_geometry_anomalies
-
-    def reject_statement_only(location, **kwargs):  # type: ignore[no-untyped-def]
-        if location.document_span == statement_span:
-            return replace(
-                location,
-                anomalies=(*location.anomalies, "structural_page_gap"),
-            ), True
-        return original_safety(location, **kwargs)
-
-    monkeypatch.setattr(region_enrichment_module, "_text_regions", fixed_regions)
-    monkeypatch.setattr(
-        region_enrichment_module,
-        "_location_with_geometry_anomalies",
-        reject_statement_only,
-    )
-
-    _attach_statement_regions(
-        statements,
-        document_markdown=markdown,
-        statement_source_scopes={0: _proof_location_part(markdown)},
-        layout_context=_pdf_backed_layout_context(
-            document_id="doc",
-            markdown_text=markdown,
-            ocr_blocks=[[_ocr_block(0, markdown)]],
-        ),
-        config=EnrichmentConfig(),
-    )
-
-    assert statements[0]["pdf_regions"] == []
-    assert statements[0]["line_regions"] == []
-    assert statements[0]["proof_markdown_start_offset"] == markdown.index(proof_text)
-    assert statements[0]["proof_pdf_regions"]
-    assert statements[0]["proof_line_regions"]
 
 
 @pytest.mark.parametrize(
@@ -1733,52 +1363,6 @@ async def test_statement_pipeline_does_not_fallback_to_ocr_for_part_scoped_proof
     assert "source_chunk" not in statement
     assert "source_offsets" not in statement
     assert "proof_source_offsets" not in statement
-
-
-async def test_statement_pipeline_attaches_proof_regions_from_before_statement() -> (
-    None
-):
-    statement_text = "Proposition 3. Every retract preserves fixed points."
-    proof_text = "Proof. The retraction identity gives the fixed point relation."
-    markdown = "\n\n".join(["# Section", proof_text, statement_text])
-    statements = [
-        _statement_payload(
-            statement=statement_text,
-            proof=proof_text,
-            statement_type="Proposition",
-        )
-    ]
-    statements[0]["index"] = 0
-    layout_context = _pdf_backed_layout_context(
-        document_id="doc",
-        markdown_text=markdown,
-        ocr_blocks=[
-            [
-                _ocr_block(1, proof_text, bbox_2d=[10, 10, 200, 30]),
-                _ocr_block(2, statement_text, bbox_2d=[10, 40, 200, 60]),
-            ]
-        ],
-    )
-
-    _attach_statement_regions(
-        statements,
-        document_markdown=markdown,
-        statement_source_scopes={},
-        layout_context=layout_context,
-        config=EnrichmentConfig(highlight_max_block_span=1),
-    )
-
-    statement = statements[0]
-
-    assert statement["markdown_start_offset"] == markdown.index(statement_text)
-    assert statement["markdown_end_offset"] == markdown.index(statement_text) + len(
-        statement_text
-    )
-    assert statement["pdf_regions"]
-    proof_start = markdown.index(proof_text)
-    assert statement["proof_markdown_start_offset"] == proof_start
-    assert statement["proof_markdown_end_offset"] == proof_start + len(proof_text)
-    assert statement["proof_pdf_regions"]
 
 
 async def test_statement_pipeline_resolves_proof_line_regions_separately() -> None:

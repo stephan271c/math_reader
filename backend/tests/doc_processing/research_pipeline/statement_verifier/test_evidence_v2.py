@@ -11,11 +11,6 @@ from doc_processing.matching.statement_alignment import (
     NoLinkReason,
     OrderedStatementRow,
 )
-from doc_processing.reconciliation.statement_linker import (
-    StatementLinkLlmRow,
-    StatementLinkTexRow,
-    link_statements,
-)
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
     Candidate,
     GoldStatement,
@@ -106,23 +101,10 @@ def test_baseline_calls_canonical_matcher_and_matches_production(
     research = run_production_baseline(
         source_rows, candidate_rows, order_contract="trusted"
     )
-    production = link_statements(
-        (
-            StatementLinkTexRow("tex-alpha", alpha, sequence_index=0),
-            StatementLinkTexRow("tex-beta", beta, sequence_index=1),
-        ),
-        (
-            StatementLinkLlmRow("part#0", alpha, sequence_index=0),
-            StatementLinkLlmRow("part#1", beta, sequence_index=1),
-        ),
-    ).decisions
-
     assert calls == ["trusted"]
     assert {
         (edge.source_id, edge.candidate_id) for edge in research.selected_edges
-    } == {
-        (row.tex_id, row.llm_stable_id) for row in production if row.outcome == "linked"
-    }
+    } == {("tex-alpha", "part#0"), ("tex-beta", "part#1")}
 
 
 def test_historical_discovery_lane_explicitly_uses_untrusted_order(

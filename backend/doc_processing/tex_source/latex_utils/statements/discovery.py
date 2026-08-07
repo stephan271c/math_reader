@@ -8,7 +8,7 @@ arguments, but it never expands macros or computes environment names.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from types import MappingProxyType
 from typing import Literal
@@ -20,6 +20,7 @@ from doc_processing.latex_utils.statements.types import (
     TYPE_ALIASES,
 )
 from ..syntax.comments import CommentIndex
+from ..syntax.conditionals import unsafe_conditional_spans
 from ..syntax.definitions import collect_latex_definition_spans
 from ..syntax.groups import (
     balanced_group_span,
@@ -30,6 +31,7 @@ from ..syntax.math_spans import collect_latex_protected_spans
 from ..syntax.spans import is_position_in_spans, merge_spans
 
 SourceTypeMapping = Literal["exact", "alias", "neutral"]
+SourceNumbering = Literal["numbered", "unnumbered", "unknown"]
 
 _SHARED_COUNTER_GROUP_MAX_CHARS = 1_024
 
@@ -54,6 +56,10 @@ class StatementTypeDecision:
     display_type: str
     canonical_type: str
     mapping: SourceTypeMapping
+    numbering: SourceNumbering = "unknown"
+    declaration_source_file: str | None = None
+    declaration_char_start: int | None = None
+    declaration_char_end: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +83,24 @@ class StatementEnvironmentDiscovery:
                 raise ValueError(
                     "statement environment decision has a mismatched source identity"
                 )
-            if decision != resolve_source_statement_type(name, decision.declared_title):
+            expected = resolve_source_statement_type(
+                name,
+                decision.declared_title,
+                numbering=decision.numbering,
+            )
+            if (
+                decision.canonical_type != expected.canonical_type
+                or decision.display_type != expected.display_type
+                or decision.mapping != expected.mapping
+                or len(
+                    {
+                        decision.declaration_source_file is None,
+                        decision.declaration_char_start is None,
+                        decision.declaration_char_end is None,
+                    }
+                )
+                != 1
+            ):
                 raise ValueError("statement environment decision violates type policy")
         if self.unsupported_syntax_count < 0:
             raise ValueError("unsupported statement syntax count cannot be negative")
@@ -130,7 +153,10 @@ def _declaretheorem_title(options: str) -> str | None:
 
 
 def resolve_source_statement_type(
-    environment: str, title: str | None = None
+    environment: str,
+    title: str | None = None,
+    *,
+    numbering: SourceNumbering = "unknown",
 ) -> StatementTypeDecision:
     """Apply the sole exact/alias/neutral source-type policy."""
 
@@ -164,6 +190,7 @@ def resolve_source_statement_type(
         display_type=declared_title or source_environment,
         canonical_type=canonical_type,
         mapping=mapping,
+        numbering=numbering,
     )
 
 
@@ -178,7 +205,8 @@ def _parse_declaration(
     if name not in {"newtheorem", "declaretheorem", "spnewtheorem", "newmdtheoremenv"}:
         return None
     pos = skip_tex_whitespace_and_comments(text, pos)
-    if pos < len(text) and text[pos] == "*":
+    starred = pos < len(text) and text[pos] == "*"
+    if starred:
         pos = skip_tex_whitespace_and_comments(text, pos + 1)
 
     title: str | None = None
@@ -208,7 +236,11 @@ def _parse_declaration(
 
     if not environment.strip() or "\\" in environment:
         return None
-    return pos, resolve_source_statement_type(environment, title)
+    return pos, resolve_source_statement_type(
+        environment,
+        title,
+        numbering="unnumbered" if starred else "numbered",
+    )
 
 
 def discover_statement_environment_types(
@@ -218,8 +250,9 @@ def discover_statement_environment_types(
     decisions = {name: resolve_source_statement_type(name) for name in ALL_ENV_NAMES}
     seen = set(names)
     unsupported = 0
-    for content in tex_contents.values():
+    for source_file, content in tex_contents.items():
         comment_index = CommentIndex.from_text(content)
+        unsafe_conditionals = unsafe_conditional_spans(content)
         ignored_spans = merge_spans(
             collect_latex_definition_spans(
                 content,
@@ -236,8 +269,10 @@ def discover_statement_environment_types(
             if start < 0:
                 break
             pos = start + 1
-            if comment_index.contains(start) or is_position_in_spans(
-                ignored_spans, start
+            if (
+                comment_index.contains(start)
+                or is_position_in_spans(ignored_spans, start)
+                or is_position_in_spans(unsafe_conditionals, start)
             ):
                 continue
             command = read_command_name(content, start)
@@ -253,6 +288,12 @@ def discover_statement_environment_types(
                 unsupported += 1
                 continue
             pos, decision = parsed
+            decision = replace(
+                decision,
+                declaration_source_file=source_file,
+                declaration_char_start=start,
+                declaration_char_end=pos,
+            )
             key = decision.source_environment
             decisions[key] = decision
             if key not in seen:
@@ -281,6 +322,7 @@ __all__ = [
     "NEWMDTHEOREMENV_RE",
     "SPNEWTHEOREM_RE",
     "SourceTypeMapping",
+    "SourceNumbering",
     "StatementEnvironmentDiscovery",
     "StatementTypeDecision",
     "discover_statement_environment_types",

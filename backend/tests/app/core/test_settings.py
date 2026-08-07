@@ -111,7 +111,6 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
         "APP_RAG_MIN_CHUNK_CHARS",
         "TEX_AUX_COMPILATION_ENABLED",
         "TEX_AUX_TIMEOUT_SECONDS",
-        "TEX_AUTOMATIC_RECOVERY_ENABLED",
     ):
         monkeypatch.delenv(env_name, raising=False)
 
@@ -131,7 +130,6 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.app_rag_min_chunk_chars == 1_000
     assert settings.tex_aux_compilation_enabled is True
     assert settings.tex_aux_timeout_seconds == 45.0
-    assert settings.tex_automatic_recovery_enabled is True
 
 
 def test_diagnostic_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -293,7 +291,6 @@ def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_RAG_MIN_CHUNK_CHARS", "1250")
     monkeypatch.setenv("TEX_AUX_COMPILATION_ENABLED", "false")
     monkeypatch.setenv("TEX_AUX_TIMEOUT_SECONDS", "12.5")
-    monkeypatch.setenv("TEX_AUTOMATIC_RECOVERY_ENABLED", "false")
 
     settings = Settings(_env_file=None)
 
@@ -311,4 +308,3 @@ def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.app_rag_min_chunk_chars == 1_250
     assert settings.tex_aux_compilation_enabled is False
     assert settings.tex_aux_timeout_seconds == 12.5
-    assert settings.tex_automatic_recovery_enabled is False

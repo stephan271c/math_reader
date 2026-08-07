@@ -601,7 +601,7 @@ def project_reconciled_tex_equation_evidence(
     )
     view.require_context(tex_result=tex_result, reconciliation=reconciliation)
     statement_index_by_id = view.statement_index_by_id
-    proof_decisions = view.proof_decision_by_id
+    proof_decisions = view.proof_admission_by_id
     mapping = view.final_index_by_tex_index
     decisions: list[TexEdgeDecision] = []
     projected_mentions: list[
@@ -818,7 +818,7 @@ def build_tex_edges(
     )
     view.require_context(tex_result=tex_result, reconciliation=reconciliation)
     statement_index_by_id = view.statement_index_by_id
-    proof_decisions = view.proof_decision_by_id
+    proof_decisions = view.proof_admission_by_id
     mapping = view.final_index_by_tex_index
     items: list[TexEdgeBuildItem] = []
     for mention_facts in view.mentions:
@@ -840,7 +840,7 @@ def build_tex_edges(
                         decision="proof_not_accepted",
                         source_tex_index=source_tex_index,
                         source_final_index=proof_decision.owner_final_index,
-                        reason="proof ownership was not resolved by reconciliation",
+                        reason="proof did not pass reconciliation admission",
                     )
                 )
                 continue

@@ -9,17 +9,13 @@ from doc_processing.extraction.contracts import ExtractionConfig
 from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSION
 from doc_processing.reconciliation.observability import (
-    ProofDecisionCounts,
     ReconciliationObservabilitySummary,
-    StatementLinkCounts,
 )
 
 
 def _empty_reconciliation_summary() -> ReconciliationObservabilitySummary:
     return ReconciliationObservabilitySummary(
         policy_version=RECONCILIATION_POLICY_VERSION,
-        link_counts=StatementLinkCounts(),
-        proof_counts=ProofDecisionCounts(0, 0, 0, 0, 0, 0, 0, 0),
     )
 
 

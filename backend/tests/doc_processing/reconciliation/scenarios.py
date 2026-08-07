@@ -15,6 +15,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
 )
 from doc_processing.tex_source.contracts import (
+    AuxLabelMappingEvidence,
     AuxCompilationResult,
     ProofOwnershipResolution,
     TexDocumentPosition,
@@ -28,6 +29,9 @@ from doc_processing.tex_source.contracts import (
     TexStatementDisplayProjection,
 )
 from doc_processing.tex_source.extraction import extract_tex_directory
+from doc_processing.tex_source.latex_utils.statements.discovery import (
+    resolve_source_statement_type,
+)
 from doc_processing.reconciliation.contracts import (
     ReconciliationPolicy,
     ReconciliationResult,
@@ -118,8 +122,20 @@ def tex_statement(
     statement_type: str = "theorem",
     display_number: str | None = None,
     source_file: str = "paper.tex",
+    source_environment: str | None = None,
+    source_title: str | None = None,
+    source_numbering: str = "numbered",
+    document_position: TexDocumentPosition | None = None,
 ) -> TexStatement:
     span = source_span(index, source_file=source_file)
+    environment = source_environment or statement_type
+    type_decision = resolve_source_statement_type(
+        environment,
+        source_title,
+        numbering=source_numbering,
+    )
+    if type_decision.canonical_type != statement_type:
+        raise ValueError("fixture canonical type disagrees with source declaration")
     label = SourceLabelKey(f"thm:{index}")
     canonical_display = normalize_label_canonical(display_number)
     canonical_display = (
@@ -132,13 +148,22 @@ def tex_statement(
     return TexStatement(
         tex_id=f"s{index}",
         canonical_type=statement_type,
-        environment_name=statement_type,
+        environment_name=environment,
         latex_label=label,
         display_number=display_number,
         raw_tex=text,
         span=span,
         source_order=index * 2,
-        document_position=TexDocumentPosition(index, 0),
+        document_position=document_position or TexDocumentPosition(index * 2 + 1, 0),
+        environment_span=span,
+        type_declaration_span=span,
+        type_declaration_position=TexDocumentPosition(index * 2, 0),
+        type_declaration_origin="explicit",
+        source_environment=environment,
+        source_title=source_title,
+        display_type=type_decision.display_type,
+        type_mapping=type_decision.mapping,
+        source_numbering=source_numbering,
         number_authority=(
             TexStatementNumberAuthority(
                 authoritative=canonical_display is not None,
@@ -177,6 +202,7 @@ def tex_proof(
     owner_id: str | None,
     title: str | None = None,
     status: str = "associated",
+    document_position: TexDocumentPosition | None = None,
 ) -> TexProofCandidate:
     ownership = (
         ProofOwnershipResolution(
@@ -188,13 +214,21 @@ def tex_proof(
         if status == "associated" and owner_id is not None
         else ProofOwnershipResolution(status="none", claim_kind="none")
     )
+    fixture_span = source_span(index + 20)
+    exact_span = TexSourceSpan(
+        fixture_span.source_file,
+        fixture_span.char_start,
+        fixture_span.char_start + len(text),
+        fixture_span.line_start,
+        fixture_span.line_end,
+    )
     return TexProofCandidate(
         proof_id=f"p{index}",
         raw_tex=text,
-        span=source_span(index + 20),
+        span=exact_span,
         source_order=index * 2 + 1,
         title=title,
-        document_position=TexDocumentPosition(index, 50),
+        document_position=document_position or TexDocumentPosition((index + 1) * 2, 50),
         ownership=ownership,
     )
 
@@ -215,6 +249,20 @@ def tex_result(
         reference_mentions=(),
         reference_targets=(),
         aux=AuxCompilationResult(),
+        statement_display_projections={
+            statement.tex_id: TexStatementDisplayProjection(
+                status="rendered",
+                markdown=statement.raw_tex,
+            )
+            for statement in statements
+        },
+        proof_display_projections={
+            proof.proof_id: TexStatementDisplayProjection(
+                status="rendered",
+                markdown=proof.raw_tex,
+            )
+            for proof in proofs
+        },
     )
 
 
@@ -226,11 +274,12 @@ def tex_result_with_statement_reference(
     if not target_label:
         raise ValueError("statement reference target requires a LaTeX label")
 
+    display_number = target.display_number or "2"
     reference_target = TexReferenceTarget(
         target_id="target-recovery",
         target_kind="statement",
         latex_label=target_label,
-        display_number=target.display_number,
+        display_number=display_number,
         statement_id=target.tex_id,
     )
     mention = TexReferenceMention(
@@ -248,6 +297,23 @@ def tex_result_with_statement_reference(
         tex_result((source, target)),
         reference_mentions=(mention,),
         reference_targets=(reference_target,),
+        aux=AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            engine="fixture",
+            label_to_display_number={target_label: display_number},
+            label_mapping_evidence={
+                target_label: AuxLabelMappingEvidence(
+                    source_label=target_label,
+                    display_number=display_number,
+                    origin="fresh_success",
+                    aux_file="paper.aux",
+                    compile_target="paper.tex",
+                    engine="fixture",
+                    attempt_ordinal=1,
+                )
+            },
+        ),
     )
 
 

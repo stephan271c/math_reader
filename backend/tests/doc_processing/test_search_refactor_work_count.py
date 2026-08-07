@@ -266,10 +266,13 @@ def _reconciliation_snapshot(summary: object) -> object:
     if not isinstance(summary, dict):
         return None
     keys = (
-        "link_counts",
-        "proof_counts",
-        "body_repair_counts",
-        "merged_row_recovery_counts",
+        "render_admission_counts",
+        "author_number_counts",
+        "statement_pair_counts",
+        "statement_fragment_counts",
+        "proof_admission_counts",
+        "canonical_proof_counts",
+        "search_bound_counts",
         "reference_projection_totals",
         "reference_projection_outcome",
     )
@@ -369,21 +372,47 @@ def _semantic_snapshot(run: dict[str, Any]) -> dict[str, object]:
             }
             for statement in statements
         ],
-        "proof_decisions": [
+        "proof_admissions": [
             {
                 "proof_id": decision.proof_id,
                 "owner_tex_id": decision.owner_tex_id,
                 "ownership_method": decision.ownership_method,
-                "decision": decision.decision,
+                "status": decision.status,
                 "owner_final_index": decision.owner_final_index,
+                "reason": decision.reason,
+            }
+            for decision in structural.reconciliation.proof_admission_decisions
+        ],
+        "canonical_proofs": [
+            {
+                "final_index": decision.final_index,
+                "origin": decision.origin,
+                "tex_proof_id": decision.tex_proof_id,
+                "llm_proof_present": decision.llm_proof_present,
                 "location_method": decision.location_method,
                 "offsets": [
                     decision.markdown_start_offset,
                     decision.markdown_end_offset,
                 ],
-                "reason": decision.reason,
             }
-            for decision in structural.reconciliation.proof_decisions
+            for decision in structural.reconciliation.canonical_proof_decisions
+        ],
+        "source_order_searches": [
+            {
+                "subject_kind": decision.bound.subject_kind,
+                "subject_id": decision.bound.subject_id,
+                "kind": decision.bound.kind,
+                "bounds": [
+                    decision.bound.lower_markdown_bound,
+                    decision.bound.upper_markdown_bound,
+                ],
+                "preceding_anchor_id": decision.bound.preceding_anchor_id,
+                "following_anchor_id": decision.bound.following_anchor_id,
+                "reason": decision.bound.reason,
+                "accepted": decision.accepted,
+                "failure_reason": decision.failure_reason,
+            }
+            for decision in structural.reconciliation.source_order_search_decisions
         ],
         "row_location_evidence": [
             {
@@ -577,10 +606,50 @@ async def test_representative_production_pipeline_matches_reviewed_golden_twice(
     row_evidence = first_snapshot["row_location_evidence"]
     assert row_evidence[3]["tie_count"] == 2
     assert row_evidence[4]["tie_count"] == 1
-    totals = first_snapshot["summary"]["reconciliation"]["reference_projection_totals"]
-    assert totals["corroborated_existing_edges"] == 2
-    assert totals["equation_targets_retained"] == 1
-    assert totals["self_targets_dropped"] == 1
+    reconciliation = first_snapshot["summary"]["reconciliation"]
+    assert reconciliation["render_admission_counts"] == {
+        "by_reason": {"projection_not_exact": 1, "usable": 4},
+        "ignored": 1,
+        "total": 5,
+        "usable": 4,
+    }
+    assert reconciliation["statement_pair_counts"] == {
+        "by_relationship": {"tex_contains_llm": 4},
+        "paired": 4,
+        "total": 4,
+        "unpaired": 0,
+    }
+    assert reconciliation["statement_fragment_counts"] == {
+        "by_kind": {"llm": 3, "paired_containment": 4},
+        "located": 5,
+        "total": 7,
+        "unlocated": 2,
+    }
+    assert reconciliation["proof_admission_counts"] == {
+        "by_reason": {"projection_not_exact": 1},
+        "ignored": 1,
+        "total": 1,
+        "usable": 0,
+    }
+    assert reconciliation["canonical_proof_counts"] == {
+        "by_origin": {"none": 5, "retained_llm": 2},
+        "total": 7,
+    }
+    assert reconciliation["search_bound_counts"] == {
+        "bounded_failures": 0,
+        "by_kind": {
+            "following_only": 1,
+            "preceding_only": 1,
+            "two_sided": 2,
+        },
+        "order_conflicts": 0,
+        "total": 4,
+    }
+    totals = reconciliation["reference_projection_totals"]
+    assert totals["corroborated_existing_edges"] == 0
+    assert totals["equation_targets_retained"] == 0
+    assert totals["missing_or_excluded_targets"] == 3
+    assert totals["self_targets_dropped"] == 0
     assert {
         key: totals[key]
         for key in (
@@ -612,25 +681,6 @@ async def test_representative_production_pipeline_matches_reviewed_golden_twice(
         "label_targets": 0,
         "section_targets": 0,
         "table_targets": 0,
-    }
-    proof_counts = first_snapshot["summary"]["reconciliation"]["proof_counts"]
-    assert {
-        key: proof_counts[key]
-        for key in (
-            "structural_owned",
-            "exact_label_owned",
-            "ocr_text",
-            "tex_text",
-            "llm_text",
-            "location_abstained",
-        )
-    } == {
-        "structural_owned": 0,
-        "exact_label_owned": 1,
-        "ocr_text": 0,
-        "tex_text": 0,
-        "llm_text": 1,
-        "location_abstained": 1,
     }
     owned_indices = {
         index for chunk in first_snapshot["rag"] for index in chunk["statement_indices"]

@@ -399,9 +399,7 @@ def test_projects_plain_citations_only_when_all_markers_are_graph_resolved() -> 
     assert projection.markdown == "Use [4, 9]."
 
 
-def test_retains_an_unresolved_reference_without_abstaining_the_whole_projection() -> (
-    None
-):
+def test_unresolved_visible_reference_cannot_claim_exact_rendering() -> None:
     raw = r"Use \eqref{missing}."
     statement, result, source, graph = _fixture(raw)
 
@@ -412,8 +410,9 @@ def test_retains_an_unresolved_reference_without_abstaining_the_whole_projection
         source_graph=graph,
     )
 
-    assert projection.status == "rendered"
+    assert projection.status == "best_effort"
     assert projection.markdown == "Use [unresolved equation reference: missing]."
+    assert projection.diagnostics[0].code == "unresolved_visible_reference"
 
 
 def test_best_effort_uses_canonical_scanner_for_all_single_reference_commands() -> None:
@@ -460,7 +459,7 @@ def test_projects_common_presentation_commands_and_quote_blocks() -> None:
     )
 
 
-def test_retains_unresolved_citation_key_and_preserves_escaped_brackets() -> None:
+def test_unresolved_visible_citation_cannot_claim_exact_rendering() -> None:
     raw = r"Compare \cite[see][p. 2]{source} and \[the bounded case."
     statement, result, source, graph = _fixture(raw)
 
@@ -471,10 +470,8 @@ def test_retains_unresolved_citation_key_and_preserves_escaped_brackets() -> Non
         source_graph=graph,
     )
 
-    assert projection.status == "rendered"
-    assert projection.markdown == (
-        "Compare [unresolved citation: source] and [the bounded case."
-    )
+    assert projection.status == "best_effort"
+    assert projection.diagnostics[0].code == "unresolved_visible_citation"
 
 
 def test_best_effort_preserves_alignment_wrappers_and_drops_list_layout() -> None:

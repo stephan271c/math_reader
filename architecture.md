@@ -645,15 +645,18 @@ Generated data directories, caches, dependency folders, and large experiment out
 - User-visible extraction progress is written directly on the document at the
   initial state and after each committed part. The frontend displays exact
   `X/Y parts` progress, including the completed count retained after interruption.
-- After all paid parts exist, reference enrichment reruns as a fast atomic step.
-  Statement matching is monotonic within each originating extraction part and
-  resets between parts. Proof evidence uses the same typed candidate tiers but
-  one nonmonotonic, part-local joint assignment; outside-part occurrences are
-  diagnostics rather than relocation authority. Canonical statement/proof
-  offsets remain the only OCR slicing authority, while independently admitted
-  best-effort atoms retain tight navigation, geometry, and RAG boundaries. A
-  uniquely owned proof atom may be the fallback marker for an unlocated statement
-  without replacing its text or granting statement offsets.
+- After all paid parts exist, reconciliation and reference enrichment rerun as a
+  fast atomic step. Part-local LLM locations remain bounded to their originating
+  extraction parts. Optional TeX statements pass one render-fidelity gate, then
+  usable TeX and LLM rows pair by content and document order. Direct containment,
+  union, standalone-TeX, and TeX-reservation subtraction rules select one final
+  Markdown fragment per statement; OCR headings never determine type or author
+  number. Author numbering is separately `known`, `unnumbered`, or `unknown`.
+  Proof and reference projection consume the explicit original-TeX-index to
+  final-index mapping and cannot resurrect ignored TeX or add identities.
+  Geometry is projected only from final Markdown fragments; TeX source spans are
+  never PDF geometry, unsafe alignment stays null, and residual overlap is split
+  deterministically at document-order midpoints.
   Resolved statements, offsets/regions, forward references, reverse `used_by`
   links, equations, and labels are published together as
   `DocumentStatement`/`DocumentStatementLabel` rows.
