@@ -29,3 +29,6 @@ backend/.langgraph_api/
 
 # Turborepo cache
 .turbo/
+
+# Playwright CLI session artifacts (console logs, page snapshots)
+.playwright-cli/
