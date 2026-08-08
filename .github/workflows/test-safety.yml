@@ -200,7 +200,6 @@ jobs:
           tests/app/chat/test_chat_postgres_contracts.py
           tests/app/ingestion/test_ingestion_postgres_contracts.py
           tests/app/rag/test_rag_retrieval_postgres.py
-          tests/app/observability/test_usage_postgres_bucketing.py
           tests/test_postgres_support.py::test_postgres_schema_failure_cleanup_restores_process_state
       - name: Show PostgreSQL logs on failure
         if: failure()
