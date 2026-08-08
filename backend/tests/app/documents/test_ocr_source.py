@@ -445,6 +445,7 @@ async def test_cached_layout_snapshot_cannot_bypass_statement_revision_fence(
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
+        document.status = DocumentStatus.statements_pending
         with pytest.raises(StatementPublicationSourceStaleError):
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,

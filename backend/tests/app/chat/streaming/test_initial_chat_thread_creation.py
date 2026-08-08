@@ -524,21 +524,38 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
         assert response.status_code == 200, response.text
         anchors_by_document.append(response.json()["items"])
 
-    assert [len(anchors) for anchors in anchors_by_document] == [1, 1]
-    for document_id, selection, anchors in zip(
+    # The document overlay is the thread's one stable first-selection marker;
+    # exact rectangles for every submitted selection use the selected-thread
+    # highlight endpoint below.
+    assert [len(anchors) for anchors in anchors_by_document] == [1, 0]
+    assert anchors_by_document[0][0] | {"id": None} == {
+        "id": None,
+        "thread_id": str(thread_id),
+        "preview": selection_a["text"][:80],
+        "pages": [
+            {"page_index": page["page_index"], "rect": page["rects"][0]}
+            for page in selection_a["pages"]
+        ],
+    }
+
+    for document_id, selection in zip(
         (document_a_id, document_b_id),
         (selection_a, selection_b),
-        anchors_by_document,
         strict=True,
     ):
-        assert anchors[0] | {"id": None} == {
-            "id": None,
-            "thread_id": str(thread_id),
-            "preview": selection["text"][:80],
-            "pages": [
-                {"page_index": page["page_index"], "rect": page["rects"][0]}
+        page_indices = [page["page_index"] for page in selection["pages"]]
+        response = await client.get(
+            f"/api/v1/documents/{document_id}/chat-threads/{thread_id}/selection-highlights",
+            params={"page_start": min(page_indices), "page_end": max(page_indices)},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "items": [
+                {"page_index": page["page_index"], "rect": rect}
                 for page in selection["pages"]
+                for rect in page["rects"]
             ],
+            "next_cursor": None,
         }
 
     async with session_factory() as session:

@@ -92,6 +92,7 @@ test("statement citation hydration keeps statement identity when geometry comes 
   assert.deepEqual(second.regions, first.regions);
   assert.equal(first.id, "doc-1:statement:3");
   assert.equal(first.label, "Theorem A");
+  assert.equal(first.kind, "statement");
   assert.equal(first.name, "Theorem A");
   assert.equal(first.snippet, null);
   assert.deepEqual(calls, [

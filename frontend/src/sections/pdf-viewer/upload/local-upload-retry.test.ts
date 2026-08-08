@@ -12,7 +12,7 @@ import {
 } from "@/sections/pdf-viewer/test-utils";
 
 const RETRY_UPLOAD_FAILURE_MESSAGE =
-  'Upload failed: {"error":{"message":"Backend upload rejected the PDF."}}';
+  'Backend request failed: {"error":{"message":"Backend upload rejected the PDF."}}';
 
 function assertSyncedRetryUpload(
   harness: ReturnType<typeof renderRetryUploadHarness>,

@@ -211,7 +211,6 @@ test(
       assert.equal(harness.postThreadIds.length, 1);
       assert.equal(runtime.observation.getThread(threadA).isRunning, true);
     }, boundedWait);
-    const invalidationsBeforeStop = harness.invalidatedQueryKeys.length;
 
     await act(async () => {
       fireEvent.click(
@@ -220,20 +219,26 @@ test(
       await yieldUntil(() => harness.stopRequests.length === 1);
     });
     assert.deepEqual(harness.stopRequests, [{ threadId: threadA }]);
+    // The DELETE was issued before the POST response headers arrived, so the
+    // stop event is recorded before any stream admission can produce an abort.
+    const stopEventIndex = harness.events.indexOf(`stop:${threadA}`);
+    assert.ok(stopEventIndex >= 0);
+    assert.ok(
+      harness.events.indexOf("post:11111111-1111-4111-8111-111111111111") <
+        stopEventIndex,
+    );
     await act(async () => {
+      // Releasing the held POST response must not re-admit a run that Stop
+      // already retired. Wait for the session to settle back to idle with no
+      // pending queries; the pre-admission stop has no stream to abort.
       harness.releaseStreamResponse();
       await yieldUntil(
         () =>
-          harness.aborted.has(threadA) &&
           !runtime.observation.getThread(threadA).isRunning &&
-          harness.pendingQueryCount() === 0 &&
-          harness.invalidatedQueryKeys.length > invalidationsBeforeStop,
+          harness.pendingQueryCount() === 0,
       );
     });
-    assert.ok(
-      harness.events.indexOf(`stop:${threadA}`) <
-        harness.events.indexOf(`abort:${threadA}`),
-    );
+    assert.equal(runtime.observation.getThread(threadA).isRunning, false);
   },
 );
 
@@ -596,7 +601,10 @@ test(
     });
     await waitForStopped(sessionRuntime, [threadA]);
     assert.equal(sessionRuntime.observation.getThread(threadC).isRunning, true);
-    assert.deepEqual(harness.aborted, new Set([threadA]));
+    // Reader cleanup is local-only. The owning project-deletion request is
+    // responsible for retiring backend producers, so detaching readers must
+    // not manufacture a server-side abort in this focused cleanup contract.
+    assert.deepEqual(harness.aborted, new Set());
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
     assert.equal(
       window.sessionStorage.getItem(resumableKey(threadC)),

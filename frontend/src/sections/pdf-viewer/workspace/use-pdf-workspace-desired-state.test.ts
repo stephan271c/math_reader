@@ -297,6 +297,35 @@ test("a missing route document is fetched by bounded summary lookup before hydra
   assert.deepEqual(requestBodies, [{ document_ids: [missingDocument.id] }]);
 });
 
+test("summary lookup waits for a resolved project scope", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let desiredState: PdfWorkspaceHydrationDesiredState | undefined;
+  let requestCount = 0;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async () => {
+    requestCount += 1;
+    return Response.json([]);
+  };
+
+  render(
+    createElement(HydrationDesiredStateHarness, {
+      hasDocumentIdsQuery: true,
+      onDesiredState: (state) => {
+        desiredState = state;
+      },
+      projectDocuments: [],
+      scope: { apiUrl: "http://api.test", projectId: "", threadId: null },
+      selectedDocumentIds: ["route-doc"],
+    }),
+  );
+
+  await waitFor(() => assert.equal(desiredState?.kind, "pending"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(requestCount, 0);
+});
+
 test("a failed required-summary lookup exposes an exact retry", async (t) => {
   const originalFetch = globalThis.fetch;
   const missingDocument = documentFixture("retry-route-doc");

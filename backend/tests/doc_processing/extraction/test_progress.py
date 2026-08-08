@@ -4,7 +4,11 @@ from dataclasses import asdict
 
 import pytest
 
-from doc_processing.extraction.observability import StatementPipelineTelemetryRecord
+from doc_processing.extraction.observability import (
+    StatementPipelineTelemetryRecord,
+    StatementTelemetryStage,
+    StatementTelemetryStatus,
+)
 from doc_processing.extraction.progress import (
     is_progress_milestone,
     report_required_progress,
@@ -104,12 +108,14 @@ async def test_report_required_progress_records_failure_and_reraises_original() 
     assert exc_info.value is original_error
     assert observer.events == [
         {
-            "stage": "progress",
-            "status": "failed",
+            "stage": StatementTelemetryStage.PROGRESS,
+            "status": StatementTelemetryStatus.FAILED,
             "level": "error",
             "duration_ms": None,
             "error_type": "RuntimeError",
-            "error_message": "progress backend unavailable",
+            # Framework-neutral callbacks no longer carry exception text; the
+            # plain log record retains it.
+            "error_message": None,
             "fields": {"completed": 4, "total": 9},
         }
     ]

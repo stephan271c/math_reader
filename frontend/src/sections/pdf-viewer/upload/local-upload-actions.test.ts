@@ -594,7 +594,7 @@ test("openLocalDocument leaves a retryable local upload error when backend sync 
   assert.equal(uploadToast.title, "Upload failed");
   assert.equal(
     uploadToast.description,
-    'The PDF is viewable locally, but backend upload failed. Upload failed: {"error":{"message":"Backend upload rejected the PDF."}}',
+    'The PDF is viewable locally, but backend upload failed. Backend request failed: {"error":{"message":"Backend upload rejected the PDF."}}',
   );
 });
 

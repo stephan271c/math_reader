@@ -106,6 +106,16 @@ async def _statement_extraction_cache(
     )
 
 
+async def _admit_statement_extraction(session_factory, document_id):
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.statements_pending
+        generation_id = document.pipeline_generation_id
+        await session.commit()
+        return generation_id
+
+
 def test_statement_extraction_cache_has_no_normalization_parser_dependency() -> None:
     cache_path = (
         Path(__file__).resolve().parents[3]
@@ -443,6 +453,9 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         settings=get_settings(),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_generation_id=await _admit_statement_extraction(
+            session_factory, document_id
+        ),
         config=StatementPipelineConfig(),
     )
 
@@ -513,6 +526,9 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
         settings=get_settings(),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_generation_id=await _admit_statement_extraction(
+            session_factory, document_id
+        ),
         config=StatementPipelineConfig(),
     )
 
@@ -967,6 +983,9 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
         settings=get_settings(),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_generation_id=await _admit_statement_extraction(
+            session_factory, document_id
+        ),
         config=StatementPipelineConfig(),
     )
 

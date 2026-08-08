@@ -652,8 +652,9 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
         "statementIndex": 1,
         "name": "Theorem 4.5",
         "target": {
-            "kind": "lines",
-            "regions": [{"page_index": 2, "bbox_2d": None, "global_line_index": 9}],
+            "kind": "pdf",
+            "pageIndices": [2],
+            "regions": [{"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
         },
     }
     assert document_results is not None

@@ -184,7 +184,7 @@ test("a failed server document prefetch is fetched by the ordinary client hook",
       documentRequests += 1;
       return documentRequests === 1
         ? new Response("server prefetch failed", { status: 500 })
-        : Response.json(clientDocuments);
+        : Response.json({ items: clientDocuments, next_cursor: null });
     }
     if (pathname.endsWith("/chat/threads")) {
       return Response.json([]);

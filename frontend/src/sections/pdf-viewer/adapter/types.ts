@@ -186,6 +186,7 @@ export interface PdfAdapterSelectionSlice {
 }
 
 export interface PdfAdapterHighlightSlice {
+  annotationCapabilityRevision: number;
   citationHighlightPort: CitationHighlightAdapterPort;
   openBackendDocument: PdfAdapterActions["openBackendDocument"];
   transientAnnotationPort: TransientAnnotationAdapterPort;

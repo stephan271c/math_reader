@@ -14,15 +14,11 @@ def admitted_chat_selection(
     document_title: str = "Document",
 ) -> ChatSelection:
     if isinstance(value, ActiveSelectionRequest):
-        request = value
-    else:
-        request_payload = dict(value)
-        historical_title = request_payload.pop("document_title", document_title)
-        if not isinstance(historical_title, str):
-            raise TypeError("Admitted test selection title must be a string.")
-        document_title = historical_title
-        request = ActiveSelectionRequest.model_validate(request_payload)
-    return ChatSelection.from_admitted_request(
-        request,
-        document_title=document_title,
-    )
+        return ChatSelection.from_admitted_request(
+            value,
+            document_title=document_title,
+        )
+
+    admitted_payload = dict(value)
+    admitted_payload.setdefault("document_title", document_title)
+    return ChatSelection.model_validate(admitted_payload)

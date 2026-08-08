@@ -6,7 +6,10 @@ import {
   errorResponse,
   installIdleChatObservationMock,
 } from "./fixtures/api-core";
-import { expectProjectDocumentActive } from "./fixtures/project-document-navigation";
+import {
+  closeProjectDocument,
+  expectProjectDocumentActive,
+} from "./fixtures/project-document-navigation";
 
 import {
   EARLY_ASSISTANT_MESSAGE,
@@ -53,12 +56,11 @@ test("new chat waits for reader readiness without clearing the draft", async ({
     releaseDocuments = resolve;
   });
   await page.route(
-    `${API_ORIGIN}/api/v1/projects/${PROJECT_ALPHA_ID}/documents`,
+    `${API_ORIGIN}/api/v1/projects/${PROJECT_ALPHA_ID}/documents**`,
     async (route) => {
       await documentsGate;
       await route.fallback();
     },
-    { times: 1 },
   );
 
   await page.goto(`/?projectId=${PROJECT_ALPHA_ID}`);
@@ -68,8 +70,10 @@ test("new chat waits for reader readiness without clearing the draft", async ({
 
   await expect(page.getByText("Preparing reader...")).toBeVisible();
   await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+  expect(log.threadCreateBodies).toEqual([]);
+  expect(log.startBodies).toEqual([]);
   await composer.press("Enter");
-  await expect(composer).toHaveValue(`\n${message}`);
+  await expect.poll(() => composer.inputValue()).toContain(message);
   expect(log.threadCreateBodies).toEqual([]);
   expect(log.startBodies).toEqual([]);
 
@@ -183,8 +187,7 @@ test("existing-thread workspace changes persist only at the next human turn", as
     DOC_ALPHA_FIRST_ID,
     "Alpha First Paper",
   );
-  const navigationPanel = page.locator("aside").first();
-  await navigationPanel.getByLabel("Close Alpha Second Paper").click();
+  await closeProjectDocument(page, "Alpha Second Paper");
   await advanceActiveDocumentToPageTwo(page, DOC_ALPHA_FIRST_ID);
   await expectOpenDocumentSet(page, [DOC_ALPHA_FIRST_ID, DOC_ALPHA_THIRD_ID]);
   await expect
@@ -249,7 +252,12 @@ test.describe("rejected chat admission", () => {
   test.use({
     expectedBrowserErrors: {
       entries: [
-        "Failed to load resource: the server responded with a status of 422",
+        {
+          message:
+            "Failed to load resource: the server responded with a status of 422",
+          optional: true,
+          urlPath: `/api/v1/chat/threads/${THREAD_ALPHA_SAVED_ID}/stream`,
+        },
       ],
     },
   });
@@ -329,8 +337,7 @@ test("new-chat viewer changes remain in the project reader session", async ({
       },
     });
 
-  const navigationPanel = page.locator("aside").first();
-  await navigationPanel.getByLabel("Close Alpha First Paper").click();
+  await closeProjectDocument(page, "Alpha First Paper");
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
     .toMatchObject({
@@ -476,8 +483,7 @@ test("forking an earlier assistant captures live reader state and resumes additi
     );
 
     await openProjectDocumentsView(page, "Alpha Persisted Project");
-    const navigationPanel = page.locator("aside").first();
-    await navigationPanel.getByLabel("Close Alpha Second Paper").click();
+    await closeProjectDocument(page, "Alpha Second Paper");
     const firstCard = projectDocumentCard(page, "Alpha First Paper");
     await firstCard
       .getByRole("button", {

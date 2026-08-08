@@ -13,6 +13,9 @@ from app.chat.context.types import (
     ChatContextBaselineInvalidError,
     PdfChatContextBaseline,
 )
+from app.chat.context.message_metadata_types import (
+    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.exceptions import (
@@ -394,7 +397,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
     ]
 
     assert admitted_metadata == {
-        "message_schema_version": 3,
+        "message_schema_version": CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
         "selections": [frozen_selection, second_frozen_selection],
     }
     assert [

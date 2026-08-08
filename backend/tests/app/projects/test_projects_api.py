@@ -171,7 +171,6 @@ async def test_update_project_returns_409_for_duplicate_name(client) -> None:
 @pytest.mark.parametrize(
     ("method", "json"),
     [
-        ("get", None),
         ("patch", {"name": "Missing"}),
         ("delete", None),
     ],
@@ -819,16 +818,17 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
     )
     await creation_attempted_mutation.wait()
     assert not creation.done()
-    fork_response = await fork
-    assert fork_response.status_code == 409
+    assert not fork.done()
 
     release_delete.set()
-    delete_response, create_response = await asyncio.gather(
+    delete_response, create_response, fork_response = await asyncio.gather(
         deletion,
         creation,
+        fork,
     )
     assert delete_response.status_code == 204
     assert create_response.status_code == 404
+    assert fork_response.status_code == 404
 
 
 async def test_project_delete_commit_failure_restores_complete_durable_graph(

@@ -75,7 +75,7 @@ test("prefetches explicit project resources in projects-first order with no-stor
     }
     assert.equal(projectsCompleted, true);
     if (url.pathname.endsWith("/documents")) {
-      return Response.json(documents);
+      return Response.json({ items: documents, next_cursor: null });
     }
     if (url.pathname.endsWith("/chat/threads")) {
       return Response.json(threads);
@@ -90,9 +90,16 @@ test("prefetches explicit project resources in projects-first order with no-stor
   });
   const queryClient = hydratedClient(state);
 
+  console.error("DEBUG PF: calls=", JSON.stringify(calls));
   assert.equal(calls[0], "/api/v1/projects::no-store");
   assert.equal(calls.length, 3);
-  assert.ok(calls.includes("/api/v1/projects/project-2/documents::no-store"));
+  assert.ok(
+    calls.some((call) =>
+      /^\/api\/v1\/projects\/project-2\/documents:\?(?=.*limit=50).*:no-store$/.test(
+        call,
+      ),
+    ),
+  );
   assert.ok(
     calls.some((call) =>
       /^\/api\/v1\/projects\/project-2\/chat\/threads:\?(?=.*offset=0)(?=.*limit=51).*:no-store$/.test(
@@ -305,7 +312,8 @@ test("thread prefetch failure preserves projects and successful documents", asyn
   installFetchMock(t, (request) => {
     const path = new URL(request.url).pathname;
     if (path === "/api/v1/projects") return Response.json(projects);
-    if (path.endsWith("/documents")) return Response.json(documents);
+    if (path.endsWith("/documents"))
+      return Response.json({ items: documents, next_cursor: null });
     return new Response("threads failed", { status: 500 });
   });
 

@@ -77,11 +77,13 @@ export function PdfViewerAdapterProvider({
   );
   const highlightValue = useMemo<PdfAdapterHighlightSlice>(
     () => ({
+      annotationCapabilityRevision: value.annotationCapabilityRevision,
       citationHighlightPort: value.citationHighlightPort,
       openBackendDocument: value.actions.openBackendDocument,
       transientAnnotationPort: value.transientAnnotationPort,
     }),
     [
+      value.annotationCapabilityRevision,
       value.actions.openBackendDocument,
       value.citationHighlightPort,
       value.transientAnnotationPort,

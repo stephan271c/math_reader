@@ -15,7 +15,7 @@ import type {
   ChatStreamRequest,
 } from "../../src/lib/api-client/types.gen";
 import type { ChatAnchorOverlayRead } from "../../src/lib/api/backend";
-import { installMockApi, fulfillNoContent } from "./api-core";
+import { fulfillJson, fulfillNoContent, installMockApi } from "./api-core";
 import { apiRoutes, matchApiRoute } from "./api-routes";
 import {
   canonicalHistoryFixtureRevision,
@@ -25,6 +25,7 @@ import { chatAnchorHandlers } from "./sidebar-workflow/chat-anchors";
 import { chatHandlers } from "./sidebar-workflow/chat";
 import { documentHandlers } from "./sidebar-workflow/documents";
 import { projectHandlers } from "./sidebar-workflow/projects";
+import { settingsHandlers } from "./sidebar-workflow/settings";
 import { statementHandlers } from "./sidebar-workflow/statements";
 import {
   createSidebarWorkflowState,
@@ -57,6 +58,7 @@ type ControlledRun = {
 export type ResumableChatLifecycleLog = {
   consumerDetached: Array<{ streamId: string; threadId: string }>;
   deleteOrder: string[];
+  requestBodies: Array<{ body: ChatStreamRequest; threadId: string }>;
   resumeRequests: Array<{ streamId: string; threadId: string }>;
   staleMessageRequests: Array<{
     before: string | null;
@@ -208,10 +210,12 @@ export async function setupResumableChatLifecycleMocks(
   const runsByThread = new Map<string, ControlledRun>();
   const runsByStream = new Map<string, ControlledRun>();
   const detachActions = new Map<string, "complete" | "lose">();
+  const missingMessageFailureThreads = new Set<string>();
   let nextRun = 1;
   const log: ResumableChatLifecycleLog = {
     consumerDetached: [],
     deleteOrder: [],
+    requestBodies: [],
     resumeRequests: [],
     staleMessageRequests: [],
     startRequests: [],
@@ -260,6 +264,7 @@ export async function setupResumableChatLifecycleMocks(
       if (request.method === "POST" && streamMatch) {
         const threadId = decodeURIComponent(streamMatch[1]!);
         const body = await readBody(request);
+        log.requestBodies.push({ body, threadId });
         const suffix = String(nextRun++).padStart(12, "0");
         const streamId = `88888888-8888-4888-8888-${suffix}`;
         const assistantId = `99999999-9999-4999-8999-${suffix}`;
@@ -548,6 +553,16 @@ export async function setupResumableChatLifecycleMocks(
               reason: "thread-missing",
               threadId,
             });
+            if (missingMessageFailureThreads.has(threadId)) {
+              await fulfillJson(context.route, {
+                canonical_revision: 0,
+                has_more: false,
+                messages: [],
+                next_cursor: null,
+              });
+              return true;
+            }
+            missingMessageFailureThreads.add(threadId);
           } else if (
             before &&
             !messages?.some((message) => message.id === before)
@@ -591,6 +606,7 @@ export async function setupResumableChatLifecycleMocks(
         ...chatHandlers(state),
         ...chatAnchorHandlers(state),
         ...statementHandlers(state),
+        ...settingsHandlers(),
       ],
       undefined,
       apiOrigin,

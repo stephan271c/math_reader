@@ -39,7 +39,6 @@ export async function setupSidebarWorkflowMocks(
       until: Promise<void>;
     }>;
     emptyProjects?: boolean;
-    failFirstSubmitText?: string;
     includeThreadRead?: boolean;
     loseFirstCreateResponse?: boolean;
     olderSecondThreadSelection?: Readonly<{
@@ -64,14 +63,12 @@ export async function setupSidebarWorkflowMocks(
     state.projects = [];
     state.threadsByProject = {};
   }
-  await installIdleChatObservationMock(
-    page,
-    Object.fromEntries(
-      Object.values(state.threadsByProject)
-        .flatMap((threads) => threads ?? [])
-        .map((thread) => [thread.id, 2]),
-    ),
-  );
+  for (const thread of Object.values(state.threadsByProject).flatMap(
+    (threads) => threads ?? [],
+  )) {
+    state.canonicalRevisionsByThread[thread.id] ??= 2;
+  }
+  await installIdleChatObservationMock(page, state.canonicalRevisionsByThread);
 
   await installMockApi(
     page,
@@ -84,7 +81,6 @@ export async function setupSidebarWorkflowMocks(
       }),
       ...chatHandlers(state, {
         delayedSubmit: options.delayedSubmit,
-        failFirstSubmitText: options.failFirstSubmitText,
       }),
       ...chatAnchorHandlers(state),
       ...statementHandlers(state),

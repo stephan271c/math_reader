@@ -39,6 +39,7 @@ interface UseViewerRegistryOptions {
     event: AnnotationEvent,
     fallbackDocumentId?: string | null,
   ) => void;
+  handleAnnotationReady: () => void;
   scrollRef: RefObject<ScrollCapability | null>;
   selectionRef: RefObject<EmbedPdfSelectionCapability | null>;
   seedDocumentCurrentPage: (documentId: string | null | undefined) => void;
@@ -69,6 +70,7 @@ export function useViewerRegistry({
   handleDocumentOpened,
   handleDocumentPageChange,
   handleAnnotationEvent,
+  handleAnnotationReady,
   removeClosedViewerDocument,
   getViewerState,
   scrollRef,
@@ -241,6 +243,7 @@ export function useViewerRegistry({
               event,
               docManagerRef.current?.getActiveDocumentId(),
             );
+            if (event.type === "loaded") handleAnnotationReady();
           },
         );
       const unsubscribePageChange = capabilities.scroll?.onPageChange?.(
@@ -301,6 +304,7 @@ export function useViewerRegistry({
       exportRef,
       handleAdapterClosedDocument,
       handleAnnotationEvent,
+      handleAnnotationReady,
       handleDocumentLayoutReady,
       handleDocumentOpened,
       handleDocumentPageChange,

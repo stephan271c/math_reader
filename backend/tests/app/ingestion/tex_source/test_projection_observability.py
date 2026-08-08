@@ -83,10 +83,10 @@ async def test_degraded_projection_records_completed_warning_with_bounded_exampl
     assert projection["level"] == "warning"
     assert "skipped conflicts" in projection["message"]
     assert projection["fields"]["projection_outcome"] == "degraded_tex_projection"
-    assert projection["fields"]["reference_skipped_conflict_count"] == 1
-    assert projection["fields"]["custom_reference_retained_count"] == 0
-    assert projection["fields"]["custom_reference_skipped_count"] == 0
-    assert projection["fields"]["genuine_non_statement_target_count"] == 0
+    assert projection["fields"]["reference_skipped_conflicts_count"] == 1
+    assert projection["fields"]["reference_custom_references_retained_count"] == 0
+    assert projection["fields"]["reference_custom_references_skipped_count"] == 0
+    assert projection["fields"]["reference_genuine_non_statement_targets_count"] == 0
     assert projection["fields"]["reference_conflict_examples"] == [
         {
             "reason_code": "target_identity_conflict",
@@ -108,7 +108,7 @@ async def test_standard_projection_keeps_counts_without_conflict_examples() -> N
     )
 
     projection = recorder.records[-1]
-    assert projection["fields"]["reference_skipped_conflict_count"] == 1
+    assert projection["fields"]["reference_skipped_conflicts_count"] == 1
     assert "reference_conflict_examples" not in projection["fields"]
 
 

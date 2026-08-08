@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
@@ -18,6 +19,26 @@ from tests.postgres_support import (  # noqa: F401
 # prevents Settings and provider SDKs from observing credentials from the host
 # or the repository .env during test collection.
 install_hermetic_environment(os.environ)
+
+
+_FIRST_PARTY_LOGGER_NAMES = ("app", "doc_processing")
+
+
+@pytest.fixture(autouse=True)
+def _reset_first_party_log_propagation() -> None:
+    """Re-enable propagation on first-party loggers before each test.
+
+    configure_logging() (run by app fixtures such as create_app and the FastAPI
+    lifespan, some of which are session-scoped) owns handlers on the ``app`` and
+    ``doc_processing`` loggers and sets ``propagate = False`` so each emits
+    through its own handler. That state leaks across the session and breaks
+    caplog for later doc_processing.* tests whose records must reach the root
+    handler. Reset propagation here so caplog captures are reliable regardless
+    of what earlier fixtures did. Tests that assert on non-propagating behavior
+    call configure_logging() inside the test body, after this fixture runs.
+    """
+    for name in _FIRST_PARTY_LOGGER_NAMES:
+        logging.getLogger(name).propagate = True
 
 
 @pytest.fixture(scope="session", autouse=True)

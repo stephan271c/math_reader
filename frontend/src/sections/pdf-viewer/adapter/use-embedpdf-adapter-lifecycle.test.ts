@@ -12,10 +12,51 @@ import {
 } from "./use-embedpdf-adapter-page-restore-test-support";
 import {
   createStatefulDocumentManager,
+  fileBackedBy,
   installPdfFetch,
   renderLiveAdapterHarness,
   runAfterViewerReady,
 } from "./use-embedpdf-adapter-test-utils";
+import type {
+  AnnotationCapability,
+  AnnotationEvent,
+} from "./embedpdf-capabilities";
+
+test("annotation loaded events publish highlight readiness without replacing the port", async () => {
+  let publishAnnotationEvent: (event: AnnotationEvent) => void = () => {
+    assert.fail("Annotation listener was not registered.");
+  };
+  const annotation: AnnotationCapability = {
+    forDocument: () => ({ createAnnotation: () => undefined }),
+    onAnnotationEvent: (listener) => {
+      publishAnnotationEvent = listener;
+      return () => undefined;
+    },
+  };
+  const harness = renderLiveAdapterHarness({
+    annotation,
+    docManager: createStatefulDocumentManager(),
+  });
+  const initialPort = harness.adapter.transientAnnotationPort;
+
+  await runAfterViewerReady(harness, () =>
+    harness.adapter.actions.openLocalBuffer({
+      file: fileBackedBy(new Uint8Array([1]).buffer),
+      fileName: "document-a.pdf",
+      tempId: "document-a",
+    }),
+  );
+  assert.equal(harness.adapter.annotationCapabilityRevision, 0);
+  act(() => publishAnnotationEvent({ type: "changed" }));
+  assert.equal(harness.adapter.annotationCapabilityRevision, 0);
+  act(() =>
+    publishAnnotationEvent({ documentId: "document-a", type: "loaded" }),
+  );
+
+  assert.equal(harness.adapter.annotationCapabilityRevision, 1);
+  assert.equal(harness.adapter.transientAnnotationPort, initialPort);
+  harness.unmount();
+});
 
 test("empty-viewer hydration opens and focuses the active PDF without background layout", async (t) => {
   installPdfFetch(t);

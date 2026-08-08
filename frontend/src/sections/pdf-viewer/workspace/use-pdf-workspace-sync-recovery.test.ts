@@ -346,6 +346,7 @@ test("inline hydration recovery follows the current target and captured retry is
 });
 
 test("selected document route sync stays gated until retry reaches hydrated", async (t) => {
+  const originalFetch = globalThis.fetch;
   const queryClient = createQueryClient();
   const selectedDocumentUpdates: Array<{
     documentIds: string[];
@@ -358,6 +359,15 @@ test("selected document route sync stays gated until retry reaches hydrated", as
     releaseRetryOpen = resolve;
   });
   t.mock.method(console, "error", () => undefined);
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  // `missing-doc` is intentionally absent from `projectDocuments` so the route
+  // carries an id the viewer cannot open, producing a route/viewer mismatch that
+  // drives `setSelectedDocumentIds`. After the document-contracts refactor the
+  // hydration flow performs a bounded summary lookup for such missing ids; answer
+  // it with no matches so `missing-doc` stays filtered out of the desired target.
+  globalThis.fetch = async () => Response.json([]);
 
   const view = render(
     createElement(

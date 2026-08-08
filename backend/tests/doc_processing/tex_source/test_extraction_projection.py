@@ -868,6 +868,8 @@ def test_1607_fixture_order_and_public_spans_are_raw_coordinates() -> None:
         / "2012.40012"
         / "2012.40012_source"
     )
+    if not source_root.exists():
+        pytest.skip("arXiv 2012.40012 fixture lives in the gitignored data/ tree")
     result = extract_tex_directory(source_root)
     raw = (source_root / "2012.40012.tex").read_text(encoding="utf-8")
 

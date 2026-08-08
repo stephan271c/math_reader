@@ -63,7 +63,7 @@ test("viewer startup stays dormant and shares one first-readiness handoff", asyn
   assert.equal(harness.hook.result.current.viewerMount.enabled, false);
   assert.equal(
     harness.hook.result.current.viewerMount.mountKey,
-    JSON.stringify(["http://api.test", "project-a"]),
+    JSON.stringify([JSON.stringify(["http://api.test", "project-a"]), null]),
   );
 
   let firstReady!: Promise<DocumentManagerCapability | null>;

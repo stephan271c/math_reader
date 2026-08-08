@@ -68,6 +68,29 @@ export function documentHandlers(
         return true;
       }
 
+      const summariesMatch = matchApiRoute(
+        context,
+        apiRoutes.getProjectDocumentSummaries,
+      );
+      if (summariesMatch) {
+        const documents = state.documentsByProject[summariesMatch.projectId];
+        if (!documents) {
+          await fulfillJson(
+            route,
+            errorResponse("project_not_found", "Project not found."),
+            404,
+          );
+          return true;
+        }
+        const body = request.postDataJSON() as { document_ids: string[] };
+        const requestedIds = new Set(body.document_ids);
+        await fulfillJson(
+          route,
+          documents.filter((document) => requestedIds.has(document.id)),
+        );
+        return true;
+      }
+
       const uploadMatch = matchApiRoute(
         context,
         apiRoutes.uploadProjectDocument,

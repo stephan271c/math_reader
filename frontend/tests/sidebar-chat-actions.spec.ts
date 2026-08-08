@@ -3,6 +3,7 @@ import { expect, test } from "./fixtures/test";
 import { seedExtractionSettings } from "./fixtures/browser-support";
 import { API_ORIGIN } from "./fixtures/api-core";
 import { openOrActivateProjectDocument } from "./fixtures/project-document-navigation";
+import { setupResumableChatLifecycleMocks } from "./fixtures/resumable-chat-lifecycle";
 
 import {
   DOC_INDEXED_ID,
@@ -44,7 +45,7 @@ test("chat composition workflows preserve commands, edit, regeneration, toggles,
   await openOrActivateProjectDocument(page, DOC_INDEXED_ID, "Indexed Paper");
 
   const statementCitationButton = page
-    .getByRole("button", { name: "Indexed Paper: Lemma 1" })
+    .getByRole("button", { name: "D1: Lemma 1" })
     .last();
   await statementCitationButton.click();
   await expect(statementCitationButton).toHaveClass(/bg-amber-500/);
@@ -73,8 +74,10 @@ test("chat composition workflows preserve commands, edit, regeneration, toggles,
   await page.getByRole("button", { name: "Regenerate response" }).click();
   await expect(page.getByText("Regenerated answer")).toBeVisible();
   await expect.poll(() => log.regenerateBodies.length).toBe(1);
-  expect(log.regenerateBodies[0]).toMatchObject({
-    messageId: expect.any(String),
+  expect(log.regenerateBodies[0]).toEqual({
+    agentReasoningEffort: "",
+    command: "regenerate",
+    targetMessageId: expect.any(String),
   });
 
   await page
@@ -116,55 +119,75 @@ test("a failed first response hydrates its canonical human tail and Retry regene
   page,
 }) => {
   const failedQuestion = "Retry this unanswered question";
-  const log = await setupSidebarWorkflowMocks(page, {
-    failFirstSubmitText: failedQuestion,
-  });
+  const fixture = await setupResumableChatLifecycleMocks(page);
   await seedExtractionSettings(page);
 
-  await page.goto(`/?projectId=${PROJECT_ALPHA_ID}`);
-  const composer = page.getByPlaceholder("Ask about the open PDFs...");
-  await composer.fill(failedQuestion);
-  await page.getByRole("button", { name: "Send" }).click();
+  try {
+    await page.goto(
+      `/?projectId=${PROJECT_ALPHA_ID}&apiUrl=${encodeURIComponent(fixture.apiOrigin)}`,
+    );
+    const composer = page.getByPlaceholder("Ask about the open PDFs...");
+    await composer.fill(failedQuestion);
+    await page.getByRole("button", { name: "Send" }).click();
 
-  await expect.poll(() => log.startBodies.length).toBe(1);
-  const createdThreadId = log.threadCreateBodies[0]!.threadId;
-  await expect(page).toHaveURL(new RegExp(`threadId=${createdThreadId}`));
-  const humanTail = page
-    .locator("aside")
-    .last()
-    .getByText(failedQuestion, { exact: true });
-  await expect(humanTail).toBeVisible();
-  await expect(
-    page.getByText(`Streamed answer for ${failedQuestion}`),
-  ).toHaveCount(0);
+    await expect.poll(() => fixture.log.startRequests.length).toBe(1);
+    const createdThreadId = fixture.log.startRequests[0]!.threadId;
+    const failedRun = fixture.run(createdThreadId)!;
+    await expect(page).toHaveURL(new RegExp(`threadId=${createdThreadId}`));
+    await expect(
+      page.getByText("Retained answer for", { exact: true }),
+    ).toBeVisible();
+    fixture.loseDuringNextDetach(createdThreadId);
+    await page.reload({ waitUntil: "domcontentloaded" });
 
-  await expect(
-    page.getByText("Generation failed.", { exact: true }),
-  ).toBeVisible();
-  await page.getByLabel("Back to projects").click();
-  await page.getByTitle("Settings").click();
-  await page.locator("#agentModel").fill("model-selected-before-retry");
-  await page.keyboard.press("Escape");
-  await page
-    .getByRole("button", { name: "Alpha Project", exact: true })
-    .click();
-  await page
-    .locator("aside")
-    .first()
-    .getByText(failedQuestion, { exact: true })
-    .click();
-  await expect(page).toHaveURL(new RegExp(`threadId=${createdThreadId}`));
-  await page.getByRole("button", { name: /^Retry(?: response)?$/ }).click();
+    const humanTail = page.getByText(failedQuestion, { exact: true });
+    await expect(humanTail).toHaveCount(1);
+    await expect(
+      page.getByText(`Retained answer for ${failedQuestion}`),
+    ).toHaveCount(0);
+    await humanTail.hover();
+    await expect(
+      page.getByRole("button", { name: /^Retry(?: response)?$/ }),
+    ).toBeVisible();
 
-  await expect.poll(() => log.regenerateBodies.length).toBe(1);
-  expect(log.regenerateBodies[0]).toEqual({
-    agentModel: "model-selected-before-retry",
-    command: "regenerate",
-    targetMessageId: expect.any(String),
-  });
-  await expect(
-    page.getByText("Regenerated answer", { exact: true }),
-  ).toBeVisible();
+    const backToProjects = page.getByLabel("Back to projects");
+    if (await backToProjects.isVisible()) await backToProjects.click();
+    await page.getByTitle("Settings").click();
+    await page.locator("#agentModel").fill("model-selected-before-retry");
+    await page.keyboard.press("Escape");
+    await page
+      .getByRole("button", { name: "Alpha Project", exact: true })
+      .click();
+    await page
+      .locator("aside")
+      .first()
+      .getByText(failedQuestion, { exact: true })
+      .click();
+    await expect(page).toHaveURL(new RegExp(`threadId=${createdThreadId}`));
+    await page
+      .locator("aside")
+      .last()
+      .getByText(failedQuestion, { exact: true })
+      .hover();
+    await page.getByRole("button", { name: /^Retry(?: response)?$/ }).click();
+
+    await expect.poll(() => fixture.log.requestBodies.length).toBe(2);
+    expect(fixture.log.requestBodies[1]).toEqual({
+      body: {
+        agentModel: "model-selected-before-retry",
+        agentReasoningEffort: "",
+        command: "regenerate",
+        targetMessageId: failedRun.humanId,
+      },
+      threadId: createdThreadId,
+    });
+    fixture.complete(createdThreadId);
+    await expect(
+      page.getByText(`Retained answer for ${failedQuestion}`, { exact: true }),
+    ).toBeVisible();
+  } finally {
+    await fixture.close();
+  }
 });
 
 test("only the canonical latest assistant exposes Reload in a multi-turn transcript", async ({
@@ -195,6 +218,7 @@ test("only the canonical latest assistant exposes Reload in a multi-turn transcr
 
   await expect.poll(() => log.regenerateBodies.length).toBe(1);
   expect(log.regenerateBodies[0]).toEqual({
+    agentReasoningEffort: "",
     command: "regenerate",
     targetMessageId: expect.any(String),
   });
@@ -250,7 +274,8 @@ test.describe("chat creation replay", () => {
     await expect(page).toHaveURL(new RegExp(`threadId=${createdIds[0]}`));
     await expect.poll(() => log.startBodies.length).toBe(1);
     expect(log.startBodies[0]).toMatchObject({
-      message: { parts: [{ text: "Retry initialization" }] },
+      command: "submit",
+      text: "Retry initialization",
     });
 
     const documentA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";

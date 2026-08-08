@@ -115,7 +115,7 @@ class _CheckpointToolMiddleware(AgentMiddleware):
 def _chat_context() -> PdfChatModelCallContext:
     return _pdf_chat_model_call_context(
         project_id=str(uuid4()),
-        observability_request_id="req_checkpoint_history_test",
+        correlation_request_id="req_checkpoint_history_test",
     )
 
 

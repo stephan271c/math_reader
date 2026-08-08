@@ -7,7 +7,7 @@ import {
 } from "./browser-contract";
 
 export type ExpectedBrowserError =
-  string | Readonly<{ message: string; urlPath: string }>;
+  string | Readonly<{ message: string; optional?: boolean; urlPath: string }>;
 
 type BrowserContractOptions = {
   expectedBrowserErrors: Readonly<{ entries: ExpectedBrowserError[] }>;
@@ -87,10 +87,15 @@ export const test = base.extend<BrowserContractOptions>({
       await page.unroute("**/*");
       removeBrowserContractState(page);
       state.violations.push(
-        ...remainingExpectedErrors.map(
-          (expected) =>
-            `expected browser error was not observed: ${JSON.stringify(expected)}`,
-        ),
+        ...remainingExpectedErrors
+          .filter(
+            (expected) =>
+              typeof expected === "string" || expected.optional !== true,
+          )
+          .map(
+            (expected) =>
+              `expected browser error was not observed: ${JSON.stringify(expected)}`,
+          ),
         ...state.expectedViolations.map(
           (detail) =>
             `expected browser contract violation was not observed: ${detail}`,

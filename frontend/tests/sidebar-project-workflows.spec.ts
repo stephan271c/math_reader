@@ -490,6 +490,7 @@ test("selected project detail keeps chat active when project plus starts a new t
   await expect.poll(() => log.threadCreateBodies.length).toBe(1);
   const createdThreadId = log.threadCreateBodies[0].threadId;
   await expect(page).toHaveURL(new RegExp(`threadId=${createdThreadId}`));
+  await expect.poll(() => log.startBodies.length).toBe(1);
   const chatPanel = page.locator("aside").last();
   await expect(
     chatPanel.getByText("Beta detail question", { exact: true }),
@@ -511,7 +512,6 @@ test("selected project detail keeps chat active when project plus starts a new t
       title: "Beta detail question",
     },
   });
-  await expect.poll(() => log.startBodies.length).toBe(1);
   expect(log.startBodies[0]).toMatchObject({
     command: "submit",
     text: "Beta detail question",

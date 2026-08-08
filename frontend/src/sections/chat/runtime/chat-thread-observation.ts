@@ -34,6 +34,11 @@ type ObservationStateOptions = Readonly<{
 const browserScheduler: ObservationScheduler = {
   schedule(callback, delayMs) {
     const timeout = globalThis.setTimeout(callback, delayMs);
+    // Node test runners only exit once the event loop drains. These reconnect
+    // timers are fire-and-forget background work that must not keep a finished
+    // process alive; unref them when running under Node. Browser timers return
+    // a number and are unaffected.
+    (timeout as { unref?: () => void } | undefined)?.unref?.();
     return () => globalThis.clearTimeout(timeout);
   },
 };

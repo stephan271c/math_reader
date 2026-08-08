@@ -33,7 +33,6 @@ export type ChatHandlerOptions = Readonly<{
     text: string;
     until: Promise<void>;
   }>;
-  failFirstSubmitText?: string;
 }>;
 
 function submittedAnchorId(index: number): string {
@@ -166,8 +165,6 @@ export function chatHandlers(
   state: SidebarWorkflowState,
   options: ChatHandlerOptions = {},
 ): MockApiHandler[] {
-  let failedConfiguredSubmit = false;
-
   return [
     async (context) => {
       const stopMatch = matchApiRoute(
@@ -324,31 +321,6 @@ export function chatHandlers(
             ? markdownVerificationResponse()
             : `Streamed answer for ${text}`;
         }
-
-        if (
-          !targetId &&
-          text === options.failFirstSubmitText &&
-          !failedConfiguredSubmit
-        ) {
-          failedConfiguredSubmit = true;
-          state.messagesByThread[streamMatch.threadId] = canonicalBase;
-          await context.route.fulfill({
-            body: `${[
-              { type: "start", messageId: `failed-${human.id}` },
-              { type: "error", errorText: "Generation failed." },
-            ]
-              .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
-              .join("")}data: [DONE]\n\n`,
-            headers: {
-              ...corsHeaders,
-              "content-type": "text/event-stream",
-              "x-resumable-stream-id": `failed-stream-${human.id}`,
-              "x-vercel-ai-ui-message-stream": "v1",
-            },
-            status: 200,
-          });
-          return true;
-        }
       } else {
         const lastHuman = messages.findLast(
           (message) => message.role === "human",
@@ -398,7 +370,6 @@ export function chatHandlers(
         headers: {
           ...corsHeaders,
           "content-type": "text/event-stream",
-          "x-resumable-stream-id": `stream-${assistantMessageId}`,
           "x-vercel-ai-ui-message-stream": "v1",
         },
         status: 200,

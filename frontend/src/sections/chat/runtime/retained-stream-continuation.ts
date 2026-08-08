@@ -38,6 +38,9 @@ const browserScheduler: RetainedStreamScheduler = {
         signal.removeEventListener("abort", abort);
         resolve();
       }, delayMs);
+      // Background reconnect waits must not keep a finished Node test process
+      // alive; unref under Node. Browser timers return a number and are unaffected.
+      (timeout as { unref?: () => void } | undefined)?.unref?.();
       const abort = () => {
         globalThis.clearTimeout(timeout);
         reject(signal.reason);

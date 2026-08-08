@@ -2,6 +2,7 @@ import { expect, test } from "./fixtures/test";
 
 import { seedExtractionSettings } from "./fixtures/browser-support";
 import {
+  closeProjectDocument,
   expectProjectDocumentActive,
   openOrActivateProjectDocument,
   projectDocumentCard,
@@ -91,9 +92,7 @@ test("retry-row whitespace opens the card while Retry and Close stay independent
   expect(failedPdfRequests).toBe(1);
   expect(retryRequests).toBe(1);
 
-  await failedCard
-    .getByRole("button", { exact: true, name: "Close Failed OCR" })
-    .click();
+  await closeProjectDocument(page, "Failed OCR");
   await expect(page.getByTestId("workspace-probe")).toHaveAttribute(
     "data-active-document-id",
     DOC_INDEXED_ID,

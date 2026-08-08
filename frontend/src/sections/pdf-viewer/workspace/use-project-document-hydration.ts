@@ -187,7 +187,7 @@ export function useRequiredProjectDocumentSummaries({
         path: { project_id: scope.projectId },
         signal,
       }),
-    enabled: enabled && missingIds.length > 0,
+    enabled: enabled && Boolean(scope.projectId) && missingIds.length > 0,
     staleTime: Infinity,
   });
   const fetchedSummaries = summariesQuery.data ?? [];

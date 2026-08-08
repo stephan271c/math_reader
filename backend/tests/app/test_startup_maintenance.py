@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
 from datetime import UTC, datetime
 import logging
 from uuid import uuid4
@@ -29,6 +28,7 @@ from app.settings.ocr import (
     serialize_ocr_boot_preference,
 )
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
+from tests.app.observability.logging_helpers import capture_app_logger
 
 
 class _NoOpChatRuntime:
@@ -380,14 +380,3 @@ async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(
         ("observability", session_factory, settings, run_at),
         ("extraction", session_factory, extraction_gate, run_at),
     ]
-
-
-@contextmanager
-def capture_app_logger(caplog, level: int, logger_name: str):
-    app_logger = logging.getLogger("app")
-    app_logger.addHandler(caplog.handler)
-    caplog.set_level(level, logger=logger_name)
-    try:
-        yield
-    finally:
-        app_logger.removeHandler(caplog.handler)

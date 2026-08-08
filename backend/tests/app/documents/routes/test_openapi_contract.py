@@ -44,12 +44,18 @@ def test_openapi_annotation_save_advertises_etag_and_payload_limit_error(
         "$ref": "#/components/schemas/ErrorResponse"
     }
 
-    annotation = openapi_schema["components"]["schemas"]["DocumentAnnotationObject"]
-    for field_name in ("created", "modified"):
-        timestamp_schema = annotation["properties"][field_name]["anyOf"][0]
-        assert timestamp_schema["type"] == "string"
-        assert annotation["properties"][field_name]["format"] == "date-time"
-        assert timestamp_schema["maxLength"] == 64
+    transfer_item = openapi_schema["components"]["schemas"][
+        "DocumentAnnotationTransferItem"
+    ]
+    assert transfer_item["properties"]["annotation"] == {
+        "additionalProperties": True,
+        "title": "Annotation",
+        "type": "object",
+    }
+    assert transfer_item["properties"]["appearance"]["anyOf"] == [
+        {"$ref": "#/components/schemas/DocumentAnnotationAppearance"},
+        {"type": "null"},
+    ]
 
 
 def test_openapi_statement_resume_has_no_force_query(openapi_schema: dict) -> None:

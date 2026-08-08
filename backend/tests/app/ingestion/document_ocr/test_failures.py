@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from uuid import UUID
 
 import pytest
 from sqlalchemy import select
@@ -28,6 +29,13 @@ from tests.app.ingestion.document_ocr.scenarios import (
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
+async def _generation(session_factory, document_id: UUID) -> UUID:
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+    assert document is not None
+    return document.pipeline_generation_id
+
+
 async def test_document_ocr_service_marks_document_failed_on_exception(
     session_factory,
     app_factory,
@@ -46,7 +54,10 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
 
     with capture_app_logger(caplog, logging.INFO, "app.observability.diagnostics"):
         with pytest.raises(RuntimeError, match="ocr failed"):
-            await service.process_document(document_id)
+            await service.process_document(
+                document_id,
+                expected_generation_id=await _generation(session_factory, document_id),
+            )
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -90,7 +101,10 @@ async def test_blockless_provider_result_fails_before_storage_and_marks_document
     )
 
     with pytest.raises(ValueError, match="at least one retained text block"):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_generation_id=await _generation(session_factory, document_id),
+        )
 
     assert provider.ready_calls == 1
     assert provider.parse_calls == 1
@@ -128,7 +142,10 @@ async def test_document_ocr_service_fails_before_runtime_for_missing_source_pdf(
     with pytest.raises(
         OcrSourcePdfMissingError, match="does not have source PDF bytes"
     ):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_generation_id=await _generation(session_factory, document_id),
+        )
 
     assert provider.ready_calls == 0
     assert provider.parse_calls == 0
@@ -176,7 +193,10 @@ async def test_document_ocr_service_skips_when_document_disappears_during_storag
         ),
     )
 
-    outcome = await service.process_document(document_id)
+    outcome = await service.process_document(
+        document_id,
+        expected_generation_id=await _generation(session_factory, document_id),
+    )
 
     assert outcome == PipelineTaskOutcome.SKIPPED
     async with session_factory() as session:
@@ -227,7 +247,10 @@ async def test_document_ocr_service_fails_on_unexpected_alignment_error(
     )
 
     with pytest.raises(expected_exception):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_generation_id=await _generation(session_factory, document_id),
+        )
 
     await _assert_document_status(
         session_factory,
@@ -256,7 +279,10 @@ async def test_document_ocr_service_fails_on_alignment_source_contract_error(
     )
 
     with pytest.raises(AlignmentSourceOcrNotReadyError):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_generation_id=await _generation(session_factory, document_id),
+        )
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -303,7 +329,10 @@ async def test_document_ocr_service_marks_document_failed_on_invalid_ocr_payload
     )
 
     with pytest.raises(ValueError, match=message):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_generation_id=await _generation(session_factory, document_id),
+        )
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)

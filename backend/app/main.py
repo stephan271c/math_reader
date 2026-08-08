@@ -168,7 +168,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # API surface. Intentionally shallow: it confirms the ASGI process is
     # accepting requests, not that dependencies (db/redis) are reachable —
     # those are gated by Compose depends_on healthchecks on the callers.
-    @app.get("/health", tags=["health"])
+    @app.get("/health", operation_id="health", tags=["health"])
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 

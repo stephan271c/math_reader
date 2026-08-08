@@ -96,10 +96,20 @@ async function clickPdfPoint(
   page: Page,
   point: { x: number; y: number },
 ): Promise<void> {
-  const bounds = await firstVisiblePdfPageBounds(page);
+  let bounds: Awaited<ReturnType<typeof firstVisiblePdfPageBounds>> | null =
+    null;
+  await expect(async () => {
+    bounds = await firstVisiblePdfPageBounds(page);
+  }).toPass({ timeout: 10_000 });
+  const settledBounds = bounds as Awaited<
+    ReturnType<typeof firstVisiblePdfPageBounds>
+  > | null;
+  if (!settledBounds) {
+    throw new Error("Visible PDF page bounds did not settle.");
+  }
   await page.mouse.click(
-    bounds.x + (point.x / PDF_WIDTH) * bounds.width,
-    bounds.y + (point.y / PDF_HEIGHT) * bounds.height,
+    settledBounds.x + (point.x / PDF_WIDTH) * settledBounds.width,
+    settledBounds.y + (point.y / PDF_HEIGHT) * settledBounds.height,
   );
 }
 

@@ -316,6 +316,7 @@ async function installViewerInteractionProbe(
               annotation,
             ): annotation is TrackedAnnotation<PdfHighlightAnnoObject> =>
               isHighlight(annotation) &&
+              annotation.commitState !== "deleted" &&
               !(
                 (annotation.object.custom?.source === "math-reader-highlight" &&
                   annotation.object.custom?.transient === true) ||

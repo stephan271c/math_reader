@@ -22,6 +22,7 @@ import {
   corsHeaders,
   errorResponse,
   fulfillJson,
+  installIdleChatObservationMock,
   installMockApi,
   type MockApiHandler,
 } from "./api-core";
@@ -357,7 +358,7 @@ function projectHandlers(): MockApiHandler[] {
 function documentHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
   return [
     async (context) => {
-      const { route } = context;
+      const { request, route } = context;
       const documentsMatch = matchApiRoute(
         context,
         apiRoutes.listProjectDocuments,
@@ -399,6 +400,29 @@ function documentHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
           },
           status: 200,
         });
+        return true;
+      }
+
+      const summariesMatch = matchApiRoute(
+        context,
+        apiRoutes.getProjectDocumentSummaries,
+      );
+      if (summariesMatch) {
+        const documents = state.documents[summariesMatch.projectId];
+        if (!documents) {
+          await fulfillJson(
+            route,
+            errorResponse("project_not_found", "Project not found."),
+            404,
+          );
+          return true;
+        }
+        const body = request.postDataJSON() as { document_ids: string[] };
+        const requestedIds = new Set(body.document_ids);
+        await fulfillJson(
+          route,
+          documents.filter((document) => requestedIds.has(document.id)),
+        );
         return true;
       }
 
@@ -743,6 +767,26 @@ function chatAnchorHandlers(
       await fulfillJson(route, { items: [], next_cursor: null });
       return true;
     },
+    async (context) => {
+      const selectionHighlightsMatch = matchApiRoute(
+        context,
+        apiRoutes.listDocumentChatThreadSelectionHighlights,
+      );
+      if (!selectionHighlightsMatch) return false;
+      if (!state.validDocumentIds.has(selectionHighlightsMatch.documentId)) {
+        await fulfillJson(
+          context.route,
+          errorResponse("document_not_found", "Document not found."),
+          404,
+        );
+        return true;
+      }
+      await fulfillJson(context.route, {
+        items: [],
+        next_cursor: null,
+      });
+      return true;
+    },
   ];
 }
 
@@ -750,6 +794,8 @@ export async function setupWorkspacePersistenceMocks(
   page: Page,
 ): Promise<WorkspacePersistenceRequestLog> {
   const state = createWorkspacePersistenceState();
+
+  await installIdleChatObservationMock(page, state.canonicalRevisionsByThread);
 
   await installMockApi(
     page,

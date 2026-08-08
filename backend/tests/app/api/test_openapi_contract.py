@@ -10,6 +10,7 @@ from tests.app.openapi_contract_support import (
 
 def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     expected = {
+        ("get", "/health"): "health",
         ("post", "/api/v1/projects"): "createProject",
         ("get", "/api/v1/projects"): "listProjects",
         ("patch", "/api/v1/projects/{project_id}"): "updateProject",
@@ -105,7 +106,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 33
+    assert len(actual) == 34
 
 
 def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> None:

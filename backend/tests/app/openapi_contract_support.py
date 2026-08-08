@@ -5,7 +5,15 @@ from collections.abc import Iterator
 HTTP_METHODS = {"delete", "get", "patch", "post", "put"}
 ERROR_RESPONSE_REF = {"$ref": "#/components/schemas/ErrorResponse"}
 SHARED_ERROR_STATUS_CODES = {"400", "404", "409", "415", "422", "500", "503"}
-ERROR_RESPONSE_OMISSION_EXCEPTIONS: dict[tuple[str, str], dict[str, str]] = {}
+ERROR_RESPONSE_OMISSION_EXCEPTIONS: dict[tuple[str, str], dict[str, str]] = {
+    (
+        "get",
+        "/health",
+    ): {
+        status_code: "The shallow infrastructure liveness probe has no API error envelope."
+        for status_code in SHARED_ERROR_STATUS_CODES
+    },
+}
 
 
 def get_operation(schema: dict, path: str, method: str) -> dict:

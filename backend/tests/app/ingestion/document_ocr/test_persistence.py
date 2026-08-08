@@ -53,6 +53,13 @@ from tests.ocr_fixtures import canonical_ocr_payload
 from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_env
 
 
+async def _generation(session_factory, document_id: UUID) -> UUID:
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+    assert document is not None
+    return document.pipeline_generation_id
+
+
 def test_ocr_parse_result_exposes_diagnostic_summary_fields() -> None:
     parse_result = OcrParseResult(
         content=CanonicalOcrContent(
@@ -215,7 +222,10 @@ async def test_document_ocr_service_persists_results(
         settings=get_settings(),
     )
 
-    await service.process_document(document_id)
+    await service.process_document(
+        document_id,
+        expected_generation_id=await _generation(session_factory, document_id),
+    )
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -261,7 +271,10 @@ async def test_ocr_builds_pdf_line_index_once_and_downstream_layout_reuses_it(
         session_factory,
         provider=_FakeProvider(),
         settings=get_settings(),
-    ).process_document(document_id)
+    ).process_document(
+        document_id,
+        expected_generation_id=await _generation(session_factory, document_id),
+    )
     first = await load_pdf_backed_ocr_layout_source(
         session_factory,
         document_id=document_id,
@@ -313,7 +326,10 @@ async def test_successful_ocr_alignment_replaces_pages_once(
         session_factory,
         provider=_FixtureProvider(),
         settings=get_settings(),
-    ).process_document(document_id)
+    ).process_document(
+        document_id,
+        expected_generation_id=await _generation(session_factory, document_id),
+    )
 
     assert delete_calls == [document_id]
     await _assert_document_status(
@@ -368,7 +384,10 @@ async def test_glm_provider_service_preserves_artifacts_and_alignment_fixture(
         ),
     )
 
-    await service.process_document(document_id)
+    await service.process_document(
+        document_id,
+        expected_generation_id=await _generation(session_factory, document_id),
+    )
 
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
@@ -779,7 +798,10 @@ async def test_document_ocr_service_does_not_reselect_source_pdf_during_storage(
             provider=_FakeProvider(),
             settings=get_settings(),
         )
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_generation_id=await _generation(session_factory, document_id),
+        )
     finally:
         event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
 

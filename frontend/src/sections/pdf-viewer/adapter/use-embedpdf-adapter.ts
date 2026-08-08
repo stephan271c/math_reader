@@ -428,6 +428,8 @@ export function useEmbedPdfAdapter({
   );
   const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
   const [viewerStore] = useState(createPdfViewerRuntimeStore);
+  const [annotationCapabilityRevision, setAnnotationCapabilityRevision] =
+    useState(0);
   const viewerSnapshot = useSyncExternalStore(
     viewerStore.subscribe,
     viewerStore.getSnapshot,
@@ -466,6 +468,10 @@ export function useEmbedPdfAdapter({
     (viewerDocumentId: string) =>
       annotationFlushHandlerRef.current?.(viewerDocumentId) ??
       Promise.resolve(),
+    [],
+  );
+  const handleAnnotationReady = useCallback(
+    () => setAnnotationCapabilityRevision((revision) => revision + 1),
     [],
   );
 
@@ -524,6 +530,7 @@ export function useEmbedPdfAdapter({
     exportRef,
     flushAnnotationsBeforeClose,
     handleAnnotationEvent,
+    handleAnnotationReady,
     handleSelectionEvent,
     handleDocumentLayoutReady,
     handleDocumentOpened,
@@ -835,6 +842,7 @@ export function useEmbedPdfAdapter({
   );
 
   return {
+    annotationCapabilityRevision,
     annotationAutosavePort,
     actions: adapterActions,
     citationHighlightPort,

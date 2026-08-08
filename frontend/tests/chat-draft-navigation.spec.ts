@@ -81,6 +81,11 @@ test("queued New Chat releases after acknowledgement while A streams offscreen",
   await page.getByRole("button", { name: "Beta Project", exact: true }).click();
   await page.getByText("Draft A", { exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`threadId=${canonicalA}`));
+  await expect
+    .poll(() =>
+      log.messageRequests.some(({ threadId }) => threadId === canonicalA),
+    )
+    .toBe(true);
   await expect(
     page.getByText("Streamed answer for Draft A", { exact: true }),
   ).toBeVisible();

@@ -742,7 +742,7 @@ test(
       );
       assertExpectedInvalidations(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeEditFinish),
-        expectedSettlementInvalidations(apiUrl, projectA, threadA),
+        expectedSettlementInvalidations(apiUrl, projectA, threadA, []),
       );
     }, boundedWait);
 
@@ -792,7 +792,7 @@ test(
         harness.invalidatedQueryKeys.slice(
           invalidationsBeforeRegenerationFinish,
         ),
-        expectedSettlementInvalidations(apiUrl, projectA, threadA),
+        expectedSettlementInvalidations(apiUrl, projectA, threadA, []),
       );
     }, boundedWait);
   },

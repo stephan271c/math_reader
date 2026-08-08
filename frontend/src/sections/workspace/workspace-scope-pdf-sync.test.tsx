@@ -266,7 +266,10 @@ test("terminal project-document failure exposes scoped Retry and successful reco
       requestCount += 1;
       return requestCount === 1
         ? new Response("Project documents failed", { status: 500 })
-        : Response.json([documentFixture("recovered-doc")]);
+        : Response.json({
+            items: [documentFixture("recovered-doc")],
+            next_cursor: null,
+          });
     }
     return new Response("Unexpected request", { status: 500 });
   });
@@ -340,7 +343,10 @@ test("project-document Retry captured before project navigation is inert in the 
       url.pathname === "/api/v1/projects/project-2/documents"
     ) {
       requestCounts.set("project-2", (requestCounts.get("project-2") ?? 0) + 1);
-      return Response.json([documentFixture("project-2-doc")]);
+      return Response.json({
+        items: [documentFixture("project-2-doc")],
+        next_cursor: null,
+      });
     }
     return new Response("Unexpected request", { status: 500 });
   });

@@ -81,7 +81,20 @@ async function submitControlledQuestion(
   question: string,
 ) {
   await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
+  await expect
+    .poll(() =>
+      fixture.state.log.messageRequests.some(
+        (request) => request.threadId === threadId,
+      ),
+    )
+    .toBe(true);
   const composer = page.getByPlaceholder("Ask about the open PDFs...");
+  const streamResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname ===
+        `/api/v1/chat/threads/${threadId}/stream`,
+  );
   await composer.fill(question);
   await page.getByRole("button", { name: "Send" }).click();
   await expect
@@ -92,11 +105,20 @@ async function submitControlledQuestion(
       streamId: expect.any(String),
       threadId,
     });
-  await expect(
-    page.getByText("Retained answer for", { exact: true }),
-  ).toBeVisible();
   const run = fixture.run(threadId);
   expect(run).toBeDefined();
+  expect(
+    await (await streamResponse).headerValue("x-resumable-stream-id"),
+  ).toBe(run!.streamId);
+  const storageKey = resumableChatStorageKey({
+    apiUrl: fixture.apiOrigin,
+    threadId: canonicalThreadId(threadId),
+  });
+  await expect
+    .poll(() =>
+      page.evaluate((key) => window.sessionStorage.getItem(key), storageKey),
+    )
+    .toBe(run!.streamId);
   return run!;
 }
 
@@ -143,10 +165,7 @@ test("hard refresh resumes the exact active stream and publishes one canonical c
     });
     await expect
       .poll(() =>
-        page.evaluate(
-          (key) => window.sessionStorage.getItem(key),
-          storageKey,
-        ),
+        page.evaluate((key) => window.sessionStorage.getItem(key), storageKey),
       )
       .toBe(run.streamId);
     const streamingAssistantBody = page
@@ -166,10 +185,7 @@ test("hard refresh resumes the exact active stream and publishes one canonical c
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect
       .poll(() =>
-        page.evaluate(
-          (key) => window.sessionStorage.getItem(key),
-          storageKey,
-        ),
+        page.evaluate((key) => window.sessionStorage.getItem(key), storageKey),
       )
       .toBe(run.streamId);
     await expect
@@ -386,11 +402,6 @@ test.describe("stale post-Stop and post-delete settlement", () => {
   test.use({
     expectedBrowserErrors: {
       entries: [
-        {
-          message:
-            "Failed to load resource: the server responded with a status of 404 (Not Found)",
-          urlPath: `/api/v1/chat/threads/${THREAD_SECOND_ID}/messages`,
-        },
         {
           message:
             "Failed to load resource: the server responded with a status of 404 (Not Found)",

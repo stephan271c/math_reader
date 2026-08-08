@@ -21,13 +21,28 @@ export type MockApiContext = {
 
 export type MockApiHandler = (context: MockApiContext) => Promise<boolean>;
 
+const observationRevisionSources = new WeakMap<
+  Page,
+  Array<Readonly<Partial<Record<string, number>>>>
+>();
+const observationMockInstalled = new WeakSet<Page>();
+
 export async function installIdleChatObservationMock(
   page: Page,
-  canonicalRevisions: Readonly<Record<string, number>> = {},
+  canonicalRevisions: Readonly<Partial<Record<string, number>>> = {},
 ) {
-  await page.addInitScript((revisions) => {
+  const sources = observationRevisionSources.get(page) ?? [];
+  sources.push(canonicalRevisions);
+  observationRevisionSources.set(page, sources);
+  if (observationMockInstalled.has(page)) return;
+  observationMockInstalled.add(page);
+  const bindingName = "__mathReaderTestCanonicalRevision";
+  await page.exposeFunction(bindingName, (threadId: string) =>
+    Math.max(0, ...sources.map((revisions) => revisions[threadId] ?? 0)),
+  );
+  await page.addInitScript((readRevisionBindingName) => {
     const originalFetch = window.fetch.bind(window);
-    window.fetch = (input, init) => {
+    window.fetch = async (input, init) => {
       const request =
         input instanceof Request ? input : new Request(input, init);
       const url = new URL(request.url);
@@ -39,19 +54,61 @@ export async function installIdleChatObservationMock(
       }
 
       const threadId = decodeURIComponent(match[1]!);
-      const canonicalRevision = revisions[threadId] ?? 0;
+      const readCanonicalRevision = (
+        window as unknown as Record<
+          string,
+          (threadId: string) => Promise<number>
+        >
+      )[readRevisionBindingName]!;
+      const canonicalRevision = await readCanonicalRevision(threadId);
       const encoder = new TextEncoder();
       let closeStream = () => {};
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
-          const event = encoder.encode(
-            `data: ${JSON.stringify({
-              activity: "idle",
-              canonical_revision: canonicalRevision,
-            })}\n\n`,
-          );
-          controller.enqueue(event);
+          let lastRevision = canonicalRevision;
+          let closed = false;
+          let readingRevision = false;
+          const followups = new Set<number>();
+          const enqueueObservation = (
+            activity: "idle" | "running",
+            revision: number,
+          ) => {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  activity,
+                  canonical_revision: revision,
+                })}\n\n`,
+              ),
+            );
+          };
+          enqueueObservation("idle", lastRevision);
+          const interval = window.setInterval(() => {
+            if (closed || readingRevision) return;
+            readingRevision = true;
+            void readCanonicalRevision(threadId)
+              .then((revision) => {
+                if (closed || revision === lastRevision) return;
+                lastRevision = revision;
+                enqueueObservation("running", revision);
+                const followup = window.setTimeout(() => {
+                  followups.delete(followup);
+                  if (!closed && lastRevision === revision) {
+                    enqueueObservation("idle", revision);
+                  }
+                }, 150);
+                followups.add(followup);
+              })
+              .finally(() => {
+                readingRevision = false;
+              });
+          }, 20);
           closeStream = () => {
+            if (closed) return;
+            closed = true;
+            window.clearInterval(interval);
+            followups.forEach((followup) => window.clearTimeout(followup));
+            followups.clear();
             try {
               controller.close();
             } catch {
@@ -66,17 +123,15 @@ export async function installIdleChatObservationMock(
           closeStream();
         },
       });
-      return Promise.resolve(
-        new Response(body, {
-          headers: {
-            "cache-control": "no-cache",
-            "content-type": "text/event-stream",
-          },
-          status: 200,
-        }),
-      );
+      return new Response(body, {
+        headers: {
+          "cache-control": "no-cache",
+          "content-type": "text/event-stream",
+        },
+        status: 200,
+      });
     };
-  }, canonicalRevisions);
+  }, bindingName);
 }
 
 export async function installMockApi(

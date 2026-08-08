@@ -801,30 +801,12 @@ async def test_agent_statement_search_defaults_to_runtime_project_current_pdf(
         },
     }
     assert statement_message.artifact == {
-        "toolCallId": "call-statement-current",
-        "document_id": str(document_id),
-        "document_title": "Captured statement document",
-        "statement_index": 0,
+        "citationId": f"{document_id}:statement:0",
+        "documentId": str(document_id),
+        "title": "Captured statement document",
+        "statementIndex": 0,
         "name": "Theorem 1.1",
-        "statement_type": "Theorem",
-        "author_label": "1.1",
-        "system_number": "1",
-        "identifiers": [
-            {
-                "kind": "author_label",
-                "normalized_type": "theorem",
-                "normalized_label": "1.1",
-                "display_value": "1.1",
-            },
-            {
-                "kind": "system_number",
-                "normalized_type": "theorem",
-                "normalized_label": "1",
-                "display_value": "1",
-            },
-        ],
-        "aliases": ["Theorem 1.1", "1.1", "1"],
-        "targets": [],
+        "target": None,
     }
     assert str(external_document_id) not in statement_message.content
     assert "External project result" not in statement_message.content

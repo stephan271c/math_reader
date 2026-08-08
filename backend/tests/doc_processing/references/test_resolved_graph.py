@@ -17,6 +17,12 @@ class _StatementTargetEdge:
     target_type: str
     target_label: str | None
     target_display_number: str | None
+    # Optional projection fields read by _statement_target_snapshot; mirror the
+    # production StatementTargetEdge Protocol defaults so snapshot stays opt-in.
+    target_source_environment: str | None = None
+    target_source_title: str | None = None
+    target_display_type: str | None = None
+    target_type_mapping: str | None = None
 
 
 def _edge(

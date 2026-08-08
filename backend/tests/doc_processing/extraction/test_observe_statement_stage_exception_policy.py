@@ -49,7 +49,8 @@ async def test_observe_statement_stage_operation_failure_records_failed_event() 
     assert failed_event["status"] == StatementTelemetryStatus.FAILED
     assert failed_event["level"] == "error"
     assert failed_event["error_type"] == "RuntimeError"
-    assert failed_event["error_message"] == "operation failed"
+    # Framework-neutral callbacks no longer carry exception text.
+    assert failed_event["error_message"] is None
     assert failed_event["fields"] == payload
     assert isinstance(failed_event["duration_ms"], int)
 

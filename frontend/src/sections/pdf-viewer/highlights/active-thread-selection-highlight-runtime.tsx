@@ -36,7 +36,8 @@ const reportHighlightLoadFailure = (error: unknown) =>
 export function ActiveThreadSelectionHighlightRuntime() {
   const { activeProjectId: projectId, apiUrl, threadId } = useWorkspaceScope();
   const documentFacade = usePdfViewerDocument();
-  const { transientAnnotationPort } = usePdfAdapterHighlight();
+  const { annotationCapabilityRevision, transientAnnotationPort } =
+    usePdfAdapterHighlight();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const highlightRuntime = usePdfViewerHighlightRuntime();
   const {
@@ -107,10 +108,15 @@ export function ActiveThreadSelectionHighlightRuntime() {
     highlightsQuery.isSuccess || Boolean(optimisticHandoff?.regions.length);
   const annotationReadiness = useMemo(
     () => ({
+      annotationCapabilityRevision,
       transientAnnotationPort,
       viewerState: documentFacade.viewerState,
     }),
-    [documentFacade.viewerState, transientAnnotationPort],
+    [
+      documentFacade.viewerState,
+      annotationCapabilityRevision,
+      transientAnnotationPort,
+    ],
   );
   const queryFailure = useMemo(
     () => (highlightsQuery.isError ? { error: highlightsQuery.error } : null),

@@ -80,6 +80,9 @@ export type ChatStopScheduler = Readonly<{
 const browserStopScheduler: ChatStopScheduler = {
   schedule(callback, delayMs) {
     const timeout = globalThis.setTimeout(callback, delayMs);
+    // Background stop scheduling must not keep a finished Node test process
+    // alive; unref under Node. Browser timers return a number and are unaffected.
+    (timeout as { unref?: () => void } | undefined)?.unref?.();
     return () => globalThis.clearTimeout(timeout);
   },
 };

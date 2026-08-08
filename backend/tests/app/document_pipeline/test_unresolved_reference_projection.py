@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from app.core.config import get_settings
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document
 from app.ingestion.statements import StatementExtractionService
 from app.statement_index.service import StatementIndexService
 from doc_processing.extraction.contracts import StatementPipelineConfig
@@ -58,11 +60,19 @@ async def test_statement_extraction_projects_unresolved_reference_losses(
         fake_run_statement_pipeline_async,
     )
 
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.statements_pending
+        generation_id = document.pipeline_generation_id
+        await session.commit()
+
     await StatementExtractionService(
         session_factory,
         settings=get_settings(),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_generation_id=generation_id,
         config=StatementPipelineConfig(),
     )
 

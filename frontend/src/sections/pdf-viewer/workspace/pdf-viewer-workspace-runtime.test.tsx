@@ -179,6 +179,7 @@ function FakePdfAdapterRuntime({
   );
   const adapter = useMemo<PdfViewerAdapterRuntimeValue>(
     () => ({
+      annotationCapabilityRevision: 0,
       annotationAutosavePort: {
         getAutosaveHandle: () => null,
         registerFlushHandler: () => () => undefined,
