@@ -26,10 +26,10 @@ from doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit 
 class OpenRouterReferenceAuditTests(unittest.TestCase):
     def _setup_part_tree(self, root: Path) -> tuple[Path, Path, Path]:
         model_dir = (
-            root / "processed_output" / "1-100" / "1234.56789" / "llm_output" / "GLM-5"
+            root / "processed_output" / "1-100" / "2012.34567" / "llm_output" / "GLM-5"
         )
         model_dir.mkdir(parents=True, exist_ok=True)
-        part_file = model_dir / "1234.56789_part_001.json"
+        part_file = model_dir / "2012.34567_part_001.json"
         part_file.write_text("{}", encoding="utf-8")
         prompt_file = root / "prompt.md"
         prompt_file.write_text("system prompt", encoding="utf-8")

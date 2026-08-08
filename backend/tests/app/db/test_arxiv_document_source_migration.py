@@ -94,11 +94,11 @@ def test_arxiv_source_migration_upgrade_cascade_and_downgrade(
                         pdf_url, source_url, source_fetch_status,
                         source_fetch_diagnostic
                     ) VALUES (
-                        :document_id, '2012.40013', NULL,
-                        '2012.40013v2', 2,
-                        'https://arxiv.org/abs/2012.40013v2',
-                        'https://arxiv.org/pdf/2012.40013v2.pdf',
-                        'https://arxiv.org/e-print/2012.40013v2',
+                        :document_id, '2012.34567', NULL,
+                        '2012.34567v2', 2,
+                        'https://arxiv.org/abs/2012.34567v2',
+                        'https://arxiv.org/pdf/2012.34567v2.pdf',
+                        'https://arxiv.org/e-print/2012.34567v2',
                         'unavailable', 'source_http_404'
                     )
                     """
@@ -185,11 +185,11 @@ def test_arxiv_source_invariant_migration_repairs_and_rejects_partial_payloads(
                         source_fetch_diagnostic, source_archive, source_size,
                         source_magic_type, source_sha256
                     ) VALUES (
-                        :document_id, '2012.40013', NULL,
-                        '2012.40013v2', 2,
-                        'https://arxiv.org/abs/2012.40013v2',
-                        'https://arxiv.org/pdf/2012.40013v2.pdf',
-                        'https://arxiv.org/e-print/2012.40013v2',
+                        :document_id, '2012.34567', NULL,
+                        '2012.34567v2', 2,
+                        'https://arxiv.org/abs/2012.34567v2',
+                        'https://arxiv.org/pdf/2012.34567v2.pdf',
+                        'https://arxiv.org/e-print/2012.34567v2',
                         'unavailable', 'source_http_404', :archive, 6,
                         'tex', :source_sha256
                     )
@@ -250,11 +250,11 @@ def test_arxiv_source_invariant_migration_repairs_and_rejects_partial_payloads(
                             pdf_url, source_url, source_fetch_status,
                             source_fetch_diagnostic
                         ) VALUES (
-                            :document_id, '2012.40013', NULL,
-                            '2012.40013v2', 2,
-                            'https://arxiv.org/abs/2012.40013v2',
-                            'https://arxiv.org/pdf/2012.40013v2.pdf',
-                            'https://arxiv.org/e-print/2012.40013v2',
+                            :document_id, '2012.34567', NULL,
+                            '2012.34567v2', 2,
+                            'https://arxiv.org/abs/2012.34567v2',
+                            'https://arxiv.org/pdf/2012.34567v2.pdf',
+                            'https://arxiv.org/e-print/2012.34567v2',
                             'downloaded', 'source_downloaded'
                         )
                         """

@@ -18,8 +18,8 @@ from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
 def test_collect_unique_paths_dedupes_overlapping_roots(tmp_path: Path) -> None:
     split_dir = tmp_path / "paper" / "split"
     split_dir.mkdir(parents=True)
-    part_2 = split_dir / "1234.56789_part_002.md"
-    part_1 = split_dir / "1234.56789_part_001.md"
+    part_2 = split_dir / "2012.34567_part_002.md"
+    part_1 = split_dir / "2012.34567_part_001.md"
     part_2.write_text("two", encoding="utf-8")
     part_1.write_text("one", encoding="utf-8")
 
@@ -67,9 +67,9 @@ def test_collect_unique_paths_discovers_split_files_from_explicit_and_recursive_
 ) -> None:
     split_dir = tmp_path / "paper" / "split"
     split_dir.mkdir(parents=True)
-    split_file = split_dir / "1234.56789_part_001.md"
+    split_file = split_dir / "2012.34567_part_001.md"
     split_file.write_text("split", encoding="utf-8")
-    rejected = split_dir / "1234.56789_full.md"
+    rejected = split_dir / "2012.34567_full.md"
     rejected.write_text("full", encoding="utf-8")
 
     assert collect_unique_paths([tmp_path], find_split_files) == [split_file]
@@ -81,10 +81,10 @@ def test_collect_source_part_files_discovers_supported_inputs(
     tmp_path: Path,
 ) -> None:
     model_dir = (
-        tmp_path / "processed_output" / "1-100" / "1234.56789" / "llm_output" / "GLM-5"
+        tmp_path / "processed_output" / "1-100" / "2012.34567" / "llm_output" / "GLM-5"
     )
     model_dir.mkdir(parents=True)
-    part_file = model_dir / "1234.56789_part_001.json"
+    part_file = model_dir / "2012.34567_part_001.json"
     part_file.write_text("{}", encoding="utf-8")
     llm_output_dir = model_dir.parent
     paper_dir = llm_output_dir.parent
@@ -104,8 +104,8 @@ def test_collect_source_part_files_rejects_audit_and_report_json(
     audit_dir = tmp_path / "paper" / "llm_output" / "reference-audit-GLM-5"
     model_dir.mkdir(parents=True)
     audit_dir.mkdir(parents=True)
-    part_file = model_dir / "1234.56789_part_001.json"
-    audit_file = audit_dir / "1234.56789_part_001.reference_audit.json"
+    part_file = model_dir / "2012.34567_part_001.json"
+    audit_file = audit_dir / "2012.34567_part_001.reference_audit.json"
     report_file = model_dir / "verification_report.json"
     part_file.write_text("{}", encoding="utf-8")
     audit_file.write_text("{}", encoding="utf-8")

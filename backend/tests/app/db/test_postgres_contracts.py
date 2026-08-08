@@ -180,16 +180,17 @@ async def test_arxiv_source_magic_is_native_enum_and_round_trips(
                 status=DocumentStatus.uploaded,
             )
         )
+        await session.flush()
         session.add(
             ArxivDocumentSource(
                 document_id=document_id,
-                base_id="2012.40013",
+                base_id="2012.34567",
                 requested_version=None,
-                resolved_arxiv_id="2012.40013v2",
+                resolved_arxiv_id="2012.34567v2",
                 resolved_version=2,
-                abstract_url="https://arxiv.org/abs/2012.40013v2",
-                pdf_url="https://arxiv.org/pdf/2012.40013v2.pdf",
-                source_url="https://arxiv.org/e-print/2012.40013v2",
+                abstract_url="https://arxiv.org/abs/2012.34567v2",
+                pdf_url="https://arxiv.org/pdf/2012.34567v2.pdf",
+                source_url="https://arxiv.org/e-print/2012.34567v2",
                 metadata_title="Native enum",
                 license_uri=None,
                 source_fetch_status="downloaded",

@@ -462,32 +462,46 @@ async def test_postgres_stale_ocr_publication_preserves_newer_source(
     document_id = await app_factory.create_ocr_pending_document(
         source_pdf=source_pdf,
     )
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        expected_generation_id = document.pipeline_generation_id
     provider = _PausedCanonicalProvider()
     processing = asyncio.create_task(
         DocumentOcrService(
             factory,
             provider=provider,
             settings=get_settings(),
-        ).process_document(document_id)
+        ).process_document(
+            document_id,
+            expected_generation_id=expected_generation_id,
+        )
     )
     await provider.started.wait()
 
     newer_pdf = source_pdf + b"\n% newer revision"
     newer_blocks = canonical_ocr_payload("Newer OCR", index=8)
     async with factory() as session:
-        document = await session.get(Document, document_id)
-        artifact = await session.get(DocumentArtifact, document_id)
-        assert document is not None
-        assert artifact is not None
-        artifact.source_pdf = newer_pdf
-        artifact.ocr_markdown = "# Newer OCR"
-        artifact.ocr_blocks_json = newer_blocks
-        artifact.rag_manifest_json = {"revision": "newer"}
-        artifact.ocr_revision += 1
+        state = DocumentPipelineStateService(session)
+        replacement_generation_id = await state.begin_fresh_pipeline_generation(
+            document_id
+        )
+        await state.update_status(
+            document_id,
+            DocumentStatus.ocr_pending,
+            expected_generation_id=replacement_generation_id,
+        )
         await session.commit()
+    await app_factory.add_artifact(
+        document_id,
+        source_pdf=newer_pdf,
+        ocr_markdown="# Newer OCR",
+        ocr_blocks_json=newer_blocks,
+        rag_manifest_json={"revision": "newer"},
+    )
 
     provider.resume.set()
-    assert await processing is PipelineTaskOutcome.SKIPPED
+    assert await processing is PipelineTaskOutcome.SKIPPED_STALE_GENERATION
 
     async with factory() as session:
         document = await session.get(Document, document_id)
@@ -610,6 +624,7 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
         artifact = await session.get(DocumentArtifact, document_id)
         assert document is not None
         assert artifact is not None
+        expected_generation_id = document.pipeline_generation_id
         document.status = DocumentStatus.ocr_pending
         artifact.rag_manifest_json = {"revision": "old"}
         session.add_all(
@@ -664,7 +679,10 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
             factory,
             provider=_FixtureProvider(),
             settings=get_settings(),
-        ).process_document(document_id)
+        ).process_document(
+            document_id,
+            expected_generation_id=expected_generation_id,
+        )
 
     async with factory() as session:
         document = await session.get(Document, document_id)

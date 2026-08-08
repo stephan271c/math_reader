@@ -36,16 +36,16 @@ def _entry(entry_id: str, *links: str) -> str:
 @pytest.mark.parametrize(
     "url",
     [
-        "https://arxiv.org/pdf/2012.40013v2.pdf",
-        "https://arxiv.org/pdf/2012.40013v2",
-        "https://www.arxiv.org/pdf/2012.40013v2.pdf",
-        "https://www.arxiv.org/pdf/2012.40013v2",
+        "https://arxiv.org/pdf/2012.34567v2.pdf",
+        "https://arxiv.org/pdf/2012.34567v2",
+        "https://www.arxiv.org/pdf/2012.34567v2.pdf",
+        "https://www.arxiv.org/pdf/2012.34567v2",
     ],
 )
 def test_pdf_artifact_url_accepts_same_exact_identity_with_optional_extension(
     url: str,
 ) -> None:
-    exact = normalize_arxiv_reference("2012.40013v2")
+    exact = normalize_arxiv_reference("2012.34567v2")
 
     assert (
         validate_artifact_url(
@@ -60,15 +60,15 @@ def test_pdf_artifact_url_accepts_same_exact_identity_with_optional_extension(
 @pytest.mark.parametrize(
     ("kind", "url"),
     [
-        (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.40013v1.pdf"),
-        (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.40013v1"),
+        (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.34567v1.pdf"),
+        (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.34567v1"),
         (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.40014v2.pdf"),
         (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.40014v2"),
-        (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.40013.pdf"),
-        (ArtifactKind.pdf, "https://arxiv.org/abs/2012.40013v2"),
-        (ArtifactKind.pdf, "https://www.arxiv.org/download/2012.40013v2"),
-        (ArtifactKind.source, "https://arxiv.org/pdf/2012.40013v2.pdf"),
-        (ArtifactKind.metadata, "https://arxiv.org/abs/2012.40013v2"),
+        (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.34567.pdf"),
+        (ArtifactKind.pdf, "https://arxiv.org/abs/2012.34567v2"),
+        (ArtifactKind.pdf, "https://www.arxiv.org/download/2012.34567v2"),
+        (ArtifactKind.source, "https://arxiv.org/pdf/2012.34567v2.pdf"),
+        (ArtifactKind.metadata, "https://arxiv.org/abs/2012.34567v2"),
     ],
 )
 def test_artifact_urls_cannot_change_identity_or_kind(
@@ -78,7 +78,7 @@ def test_artifact_urls_cannot_change_identity_or_kind(
     with pytest.raises(ArxivRedirectError):
         validate_artifact_url(
             url,
-            reference=normalize_arxiv_reference("2012.40013v2"),
+            reference=normalize_arxiv_reference("2012.34567v2"),
             kind=kind,
         )
 
@@ -86,11 +86,11 @@ def test_artifact_urls_cannot_change_identity_or_kind(
 @pytest.mark.parametrize(
     "url",
     [
-        "https://export.arxiv.org/api/query?id_list=arXiv:2012.40013v2",
-        "https://export.arxiv.org/api/query?id_list=https://arxiv.org/abs/2012.40013v2",
+        "https://export.arxiv.org/api/query?id_list=arXiv:2012.34567v2",
+        "https://export.arxiv.org/api/query?id_list=https://arxiv.org/abs/2012.34567v2",
         "https://export.arxiv.org/api/query?"
-        "id_list=https://arxiv.org/pdf/2012.40013v2.pdf",
-        "https://arxiv.org/pdf/https://arxiv.org/abs/2012.40013v2.pdf",
+        "id_list=https://arxiv.org/pdf/2012.34567v2.pdf",
+        "https://arxiv.org/pdf/https://arxiv.org/abs/2012.34567v2.pdf",
     ],
 )
 def test_artifact_identity_token_must_be_canonical_bare_id(url: str) -> None:
@@ -99,7 +99,7 @@ def test_artifact_identity_token_must_be_canonical_bare_id(url: str) -> None:
     with pytest.raises(ArxivRedirectError):
         validate_artifact_url(
             url,
-            reference=normalize_arxiv_reference("2012.40013v2"),
+            reference=normalize_arxiv_reference("2012.34567v2"),
             kind=kind,
         )
 
@@ -108,14 +108,14 @@ def test_metadata_entry_id_is_authoritative_over_matching_link() -> None:
     payload = _feed(
         _entry(
             "https://arxiv.org/abs/2012.40014",
-            "https://arxiv.org/abs/2012.40013v2",
+            "https://arxiv.org/abs/2012.34567v2",
         )
     )
 
     with pytest.raises(ArxivTransportError, match="metadata_identity_mismatch"):
         parse_metadata(
             payload,
-            requested=normalize_arxiv_reference("2012.40013"),
+            requested=normalize_arxiv_reference("2012.34567"),
         )
 
 
@@ -123,8 +123,8 @@ def test_metadata_entry_id_is_authoritative_over_matching_link() -> None:
     "contradictory_link",
     [
         "https://arxiv.org/pdf/2012.40014v2.pdf",
-        "https://arxiv.org/abs/2012.40013v3",
-        "https://arxiv.org/pdf/2012.40014v2.pdf?also=2012.40013v2",
+        "https://arxiv.org/abs/2012.34567v3",
+        "https://arxiv.org/pdf/2012.40014v2.pdf?also=2012.34567v2",
     ],
 )
 def test_metadata_rejects_contradictory_same_entry_identity(
@@ -132,8 +132,8 @@ def test_metadata_rejects_contradictory_same_entry_identity(
 ) -> None:
     payload = _feed(
         _entry(
-            "https://arxiv.org/abs/2012.40013",
-            "https://arxiv.org/abs/2012.40013v2",
+            "https://arxiv.org/abs/2012.34567",
+            "https://arxiv.org/abs/2012.34567v2",
             contradictory_link,
         )
     )
@@ -141,7 +141,7 @@ def test_metadata_rejects_contradictory_same_entry_identity(
     with pytest.raises(ArxivTransportError, match="metadata_identity_mismatch"):
         parse_metadata(
             payload,
-            requested=normalize_arxiv_reference("2012.40013"),
+            requested=normalize_arxiv_reference("2012.34567"),
         )
 
 
@@ -152,17 +152,17 @@ def test_metadata_accepts_exactly_one_matching_entry() -> None:
             "https://arxiv.org/abs/2012.40014v1",
         ),
         _entry(
-            "https://arxiv.org/abs/2012.40013",
-            "https://arxiv.org/pdf/2012.40013v2.pdf",
+            "https://arxiv.org/abs/2012.34567",
+            "https://arxiv.org/pdf/2012.34567v2.pdf",
         ),
     )
 
     metadata = parse_metadata(
         payload,
-        requested=normalize_arxiv_reference("2012.40013"),
+        requested=normalize_arxiv_reference("2012.34567"),
     )
 
-    assert metadata.reference.requested_id == "2012.40013v2"
+    assert metadata.reference.requested_id == "2012.34567v2"
 
 
 def test_abstract_metadata_resolves_exact_identity_title_and_license() -> None:

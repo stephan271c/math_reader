@@ -17,7 +17,7 @@ from doc_processing.research_pipeline.s04_llm_inference.run_llm_inference import
 
 class OpenRouterInferenceTests(unittest.TestCase):
     def _setup_split_tree(self, root: Path) -> tuple[Path, Path]:
-        paper_id = "1234.56789"
+        paper_id = "2012.34567"
         split_dir = root / paper_id / "split"
         split_dir.mkdir(parents=True, exist_ok=True)
         split_file = split_dir / f"{paper_id}_part_001.md"

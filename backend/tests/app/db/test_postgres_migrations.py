@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import create_engine, inspect, select, text
@@ -108,7 +109,7 @@ def test_postgres_alembic_base_to_head_builds_types_and_search_indexes(
                 )
             ).one()
 
-        assert revision == "0062_generation_owned_ocr_alignment"
+        assert revision == ScriptDirectory.from_config(config).get_current_head()
         assert artifact_columns["ocr_blocks_json"] == "JSONB"
         assert chunk_columns["embedding"].startswith("VECTOR")
         assert (
@@ -169,11 +170,11 @@ def test_postgres_arxiv_source_magic_enum_upgrade_and_downgrade_preserve_data(
                         source_fetch_diagnostic, source_archive, source_size,
                         source_magic_type, source_sha256
                     ) VALUES (
-                        :document_id, '2012.40013', NULL,
-                        '2012.40013v2', 2,
-                        'https://arxiv.org/abs/2012.40013v2',
-                        'https://arxiv.org/pdf/2012.40013v2.pdf',
-                        'https://arxiv.org/e-print/2012.40013v2',
+                        :document_id, '2012.34567', NULL,
+                        '2012.34567v2', 2,
+                        'https://arxiv.org/abs/2012.34567v2',
+                        'https://arxiv.org/pdf/2012.34567v2.pdf',
+                        'https://arxiv.org/e-print/2012.34567v2',
                         'downloaded', 'source_downloaded', :payload, :source_size,
                         'tex', :source_sha256
                     )
@@ -308,7 +309,7 @@ def test_postgres_rag_bm25_cutover_and_rollback_preserve_chunk_data(
             )
 
         before = _chunk_storage_snapshot(engine, chunk_id)
-        command.upgrade(config, "head")
+        command.upgrade(config, "0058_rag_keyword_bm25")
 
         assert _chunk_storage_snapshot(engine, chunk_id) == before
         _assert_search_index_contract(
@@ -362,7 +363,7 @@ def test_postgres_rag_bm25_cutover_rolls_back_on_conflicting_owned_index(
             sa.exc.ProgrammingError,
             match="ix_document_chunks_search_text_english_bm25.*already exists",
         ):
-            command.upgrade(config, "head")
+            command.upgrade(config, "0058_rag_keyword_bm25")
 
         with engine.connect() as connection:
             revision = connection.scalar(
@@ -402,7 +403,7 @@ def test_postgres_rag_bm25_cutover_rolls_back_on_conflicting_owned_index(
                 text("DROP INDEX ix_document_chunks_search_text_english_bm25")
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0058_rag_keyword_bm25")
         _assert_search_index_contract(
             engine,
             present="ix_document_chunks_search_text_english_bm25",
@@ -639,7 +640,7 @@ def test_postgres_v2_chat_cutover_rolls_back_then_repairs_missing_resolution(
                     )
                 ).tuples()
             }
-        assert revision == "0062_generation_owned_ocr_alignment"
+        assert revision == ScriptDirectory.from_config(config).get_current_head()
         assert stored[valid_id] == {**valid_metadata, "message_schema_version": 2}
         assert "name_resolution" not in stored[valid_id]["ui_parts"][0]["output"]
         assert stored[invalid_id] == {
@@ -648,7 +649,7 @@ def test_postgres_v2_chat_cutover_rolls_back_then_repairs_missing_resolution(
         }
 
 
-def test_postgres_0024_to_head_preserves_json_and_chat_metadata_exactly(
+def test_postgres_0024_to_head_invalidates_statements_and_preserves_chat_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with _migrated_database(monkeypatch) as (config, engine):
@@ -831,21 +832,25 @@ def test_postgres_0024_to_head_preserves_json_and_chat_metadata_exactly(
             }
             type_row = connection.execute(
                 text(
-                    'SELECT pg_typeof("references")::text, '
-                    "pg_typeof(metadata_json)::text, "
-                    "pg_typeof(turn_context_json)::text "
-                    "FROM document_statements CROSS JOIN chat_messages LIMIT 1"
+                    "SELECT "
+                    "(SELECT format_type(atttypid, atttypmod) "
+                    " FROM pg_attribute "
+                    " WHERE attrelid = 'document_statements'::regclass "
+                    " AND attname = 'references'), "
+                    "(SELECT format_type(atttypid, atttypmod) "
+                    " FROM pg_attribute "
+                    " WHERE attrelid = 'chat_messages'::regclass "
+                    " AND attname = 'metadata_json'), "
+                    "(SELECT format_type(atttypid, atttypmod) "
+                    " FROM pg_attribute "
+                    " WHERE attrelid = 'chat_messages'::regclass "
+                    " AND attname = 'turn_context_json')"
                 )
             ).one()
 
-        assert [
-            (row.equations, row.references, row.used_by) for row in statement_rows
-        ] == [
-            (["x"], [1], [2]),
-            ([], [], []),
-            (None, None, None),
-            (None, None, None),
-        ]
+        # Revision 0051 intentionally clears this derived projection so the
+        # supported ingestion path can rebuild it under the new body contract.
+        assert statement_rows == []
         assert message_rows[human_ids[0]].metadata_json is None
         assert message_rows[human_ids[1]].metadata_json == {}
         assert message_rows[human_ids[2]].metadata_json == {

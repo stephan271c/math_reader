@@ -7,14 +7,11 @@ Revises: 0055_use_english_rag_fts
 from __future__ import annotations
 
 from typing import Any
-from uuid import UUID
-
 from alembic import op
 from pydantic import ValidationError
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-from app.chat.context.assistant_metadata import assistant_metadata_from_storage
 from app.chat.context.selection_types import (
     ChatSelectionDecodeError,
     chat_selections_from_storage_v1,
@@ -225,6 +222,73 @@ def _validate_v1_assistant_semantics(metadata: dict[str, Any]) -> None:
             )
 
 
+_V2_ASSISTANT_PART_TYPES = frozenset(
+    {
+        "step-start",
+        "tool-list_project_documents",
+        "tool-retrieve_project_context",
+        "tool-read_file",
+        "tool-statement_search",
+        "data-statement-search-source",
+        "data-rag-sources",
+    }
+)
+
+
+def _validate_v2_assistant_semantics(metadata: dict[str, Any]) -> None:
+    """Validate the frozen schema-v2 boundary without importing live codecs."""
+
+    if metadata.get(_VERSION_KEY) != 2:
+        raise ValueError("message_schema_version must be the integer 2")
+    for optional_name in ("empty_response", "citation_context", "canonical_checkpoint"):
+        if optional_name in metadata and metadata[optional_name] is None:
+            raise ValueError(f"{optional_name} must be omitted rather than null")
+    if "empty_response" in metadata and metadata["empty_response"] is not True:
+        raise ValueError("empty_response must be the boolean true")
+
+    parts = metadata.get("ui_parts", ())
+    if not isinstance(parts, list) or not parts:
+        if parts != ():
+            raise ValueError("ui_parts must be a non-empty JSON array")
+        return
+    for index, value in enumerate(parts):
+        path = f"ui_parts.{index}"
+        if not isinstance(value, dict):
+            raise ValueError(f"{path}: validation error")
+        part_type = value.get("type")
+        if part_type not in _V2_ASSISTANT_PART_TYPES:
+            raise ValueError(f"{path}: validation error")
+        if part_type == "step-start":
+            continue
+        if part_type.startswith("data-"):
+            if not isinstance(value.get("data"), dict):
+                raise ValueError(f"{path}.data: validation error")
+            if "id" in value and not isinstance(value["id"], str):
+                raise ValueError(f"{path}.id: validation error")
+            continue
+
+        for field in ("toolCallId", "title", "state"):
+            if not isinstance(value.get(field), str):
+                raise ValueError(f"{path}.{field}: validation error")
+        state = value["state"]
+        if state not in {"input-available", "output-available", "output-error"}:
+            raise ValueError(f"{path}.state: validation error")
+        if not isinstance(value.get("input"), dict):
+            raise ValueError(f"{path}.input: validation error")
+        if state == "output-available" and "output" not in value:
+            raise ValueError(f"{path}.output: validation error")
+        if state == "output-error" and not isinstance(value.get("errorText"), str):
+            raise ValueError(f"{path}.errorText: validation error")
+        if part_type == "tool-statement_search" and state == "output-available":
+            output = value["output"]
+            if output is not None and not isinstance(output, dict):
+                raise ValueError(f"{path}.output: validation error")
+            if isinstance(output, dict) and not isinstance(
+                output.get("equations"), list
+            ):
+                raise ValueError(f"{path}.output.equations: validation error")
+
+
 def _safe_failure_detail(exc: BaseException) -> str:
     current: BaseException | None = exc
     while current is not None:
@@ -269,7 +333,7 @@ def upgrade() -> None:
                 lifted = _normalize_human_v2(lifted)
             else:
                 _validate_v1_assistant_semantics(metadata)
-                assistant_metadata_from_storage(lifted, message_id=UUID(str(row.id)))
+                _validate_v2_assistant_semantics(lifted)
         except (TypeError, ValueError) as exc:
             raise RuntimeError(
                 f"chat message {row.id} role {row.role}: schema-version-1 metadata "

@@ -13,7 +13,7 @@ from doc_processing.research_pipeline.llm_artifacts.discovery import (
 class LlmArtifactDiscoveryTests(unittest.TestCase):
     def _setup_tree(self, root: Path) -> tuple[Path, Path, Path, Path]:
         model_a = (
-            root / "processed_output" / "1-100" / "1234.56789" / "llm_output" / "A"
+            root / "processed_output" / "1-100" / "2012.34567" / "llm_output" / "A"
         )
         model_b = (
             root / "processed_output" / "1-100" / "9999.00001" / "llm_output" / "B"
@@ -23,8 +23,8 @@ class LlmArtifactDiscoveryTests(unittest.TestCase):
         model_a.mkdir(parents=True, exist_ok=True)
         model_b.mkdir(parents=True, exist_ok=True)
 
-        part_a1 = model_a / "1234.56789_part_001.json"
-        part_a2 = model_a / "1234.56789_part_002.json"
+        part_a1 = model_a / "2012.34567_part_001.json"
+        part_a2 = model_a / "2012.34567_part_002.json"
         part_b1 = model_b / "9999.00001_part_001.json"
         part_a1.write_text("{}", encoding="utf-8")
         part_a2.write_text("{}", encoding="utf-8")
@@ -43,8 +43,8 @@ class LlmArtifactDiscoveryTests(unittest.TestCase):
             self.assertEqual(
                 {path.relative_to(root).as_posix() for path in files},
                 {
-                    "processed_output/1-100/1234.56789/llm_output/A/1234.56789_part_001.json",
-                    "processed_output/1-100/1234.56789/llm_output/A/1234.56789_part_002.json",
+                    "processed_output/1-100/2012.34567/llm_output/A/2012.34567_part_001.json",
+                    "processed_output/1-100/2012.34567/llm_output/A/2012.34567_part_002.json",
                     "processed_output/1-100/9999.00001/llm_output/B/9999.00001_part_001.json",
                 },
             )
@@ -56,7 +56,7 @@ class LlmArtifactDiscoveryTests(unittest.TestCase):
             files = list(iter_llm_part_json_files(model_a))
             self.assertEqual(
                 [path.name for path in files],
-                ["1234.56789_part_001.json", "1234.56789_part_002.json"],
+                ["2012.34567_part_001.json", "2012.34567_part_002.json"],
             )
 
     def test_iter_llm_part_json_files_from_llm_output_dir(self) -> None:
@@ -66,7 +66,7 @@ class LlmArtifactDiscoveryTests(unittest.TestCase):
             files = list(iter_llm_part_json_files(llm_output))
             self.assertEqual(
                 [path.relative_to(llm_output).as_posix() for path in files],
-                ["A/1234.56789_part_001.json", "A/1234.56789_part_002.json"],
+                ["A/2012.34567_part_001.json", "A/2012.34567_part_002.json"],
             )
 
     def test_iter_llm_part_json_files_from_explicit_file(self) -> None:
@@ -93,8 +93,8 @@ class LlmArtifactDiscoveryTests(unittest.TestCase):
             self.assertEqual(
                 [path.relative_to(llm_output).as_posix() for path in files],
                 [
-                    "A/1234.56789_part_001.json",
-                    "A/1234.56789_part_002.json",
+                    "A/2012.34567_part_001.json",
+                    "A/2012.34567_part_002.json",
                     "A/verification_report.json",
                     "verification_report.json",
                 ],
@@ -105,7 +105,7 @@ class LlmArtifactDiscoveryTests(unittest.TestCase):
             root = Path(tmpdir)
             self._setup_tree(root)
             paper_ids = discover_paper_ids_from_llm_parts(root / "processed_output")
-            self.assertEqual(paper_ids, ["1234.56789", "9999.00001"])
+            self.assertEqual(paper_ids, ["2012.34567", "9999.00001"])
 
 
 if __name__ == "__main__":

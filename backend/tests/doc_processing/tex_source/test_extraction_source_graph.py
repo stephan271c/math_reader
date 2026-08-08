@@ -593,7 +593,7 @@ Apply Lemma~\ref{helper} and conclude.
         for mention in result.reference_mentions
     )
 
-    legacy = legacy_payload_from_result(result, paper_id="1234.56789")
+    legacy = legacy_payload_from_result(result, paper_id="synthetic-paper")
     assert "display_number" not in legacy["statements"][0]
     assert legacy["source_files_rel"] == ["main.tex"]
 

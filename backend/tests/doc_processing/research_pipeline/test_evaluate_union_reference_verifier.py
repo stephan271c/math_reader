@@ -159,7 +159,7 @@ def _write_minimal_union_verifier_fixture(
     data_root = tmp_path / "data"
     processed_root = tmp_path / "processed"
     bucket = "1-100"
-    paper_id = "1234.56789"
+    paper_id = "2012.34567"
     model_dir = (
         processed_root
         / bucket
@@ -423,7 +423,7 @@ def test_evaluate_reports_skips_malformed_gold_json_with_narrow_reason(
         tmp_path
     )
     bucket = "1-100"
-    paper_id = "1234.56789"
+    paper_id = "2012.34567"
     (data_root / bucket / paper_id / "statements.json").write_text(
         "{",
         encoding="utf-8",
@@ -448,7 +448,7 @@ def test_evaluate_reports_skips_invalid_gold_schema_with_narrow_reason(
         tmp_path
     )
     bucket = "1-100"
-    paper_id = "1234.56789"
+    paper_id = "2012.34567"
     (data_root / bucket / paper_id / "statements.json").write_text(
         json.dumps({"statements": [{"type": "Lemma", "references": []}]}),
         encoding="utf-8",

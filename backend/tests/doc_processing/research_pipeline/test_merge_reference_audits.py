@@ -18,7 +18,7 @@ from doc_processing.research_pipeline.s05_postprocess.merge_reference_audits imp
 class MergeReferenceAuditsTests(unittest.TestCase):
     def _setup_tree(self, root: Path) -> Path:
         model_dir = (
-            root / "processed_output" / "1-100" / "1234.56789" / "llm_output" / "GLM-5"
+            root / "processed_output" / "1-100" / "2012.34567" / "llm_output" / "GLM-5"
         )
         model_dir.mkdir(parents=True, exist_ok=True)
         return model_dir
@@ -27,7 +27,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             model_dir = self._setup_tree(root)
-            part_file = model_dir / "1234.56789_part_001.json"
+            part_file = model_dir / "2012.34567_part_001.json"
             part_file.write_text(
                 json.dumps(
                     {

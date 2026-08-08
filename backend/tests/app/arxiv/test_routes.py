@@ -50,7 +50,7 @@ class _FakeArxivClient:
                 stage="arxiv_metadata",
                 status="resolved",
                 message="arXiv metadata resolved to an exact version.",
-                fields={"canonical_arxiv_id": "2012.40013v2"},
+                fields={"canonical_arxiv_id": "2012.34567v2"},
             )
             await observer.record(
                 stage="arxiv_pdf",
@@ -85,7 +85,7 @@ def _acquired(
     source_payload = b"\\documentclass{article}"
     return AcquiredArxivDocument(
         metadata=ResolvedArxivMetadata(
-            reference=reference or ArxivReference("2012.40013", 2),
+            reference=reference or ArxivReference("2012.34567", 2),
             title=title,
             license_uri="https://creativecommons.org/licenses/by/4.0/",
         ),
@@ -147,7 +147,7 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
             f"/api/v1/projects/{project_id}/documents/arxiv",
             headers={"X-Request-ID": "req_arxiv_import"},
             json={
-                "arxiv_reference": "https://www.arxiv.org/pdf/2012.40013?download=1",
+                "arxiv_reference": "https://www.arxiv.org/pdf/2012.34567?download=1",
                 "extraction_config": {
                     "api_key": "test-key",
                     "model": "test-model",
@@ -168,7 +168,7 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     }
     assert body["title"] == "Resolved arXiv title"
     assert body["status"] == DocumentStatus.ocr_pending.value
-    assert fake.requests == [ArxivReference("2012.40013", None)]
+    assert fake.requests == [ArxivReference("2012.34567", None)]
     assert len(captured_document_tasks.ocr_calls) == 1
     task_call = captured_document_tasks.ocr_calls[0]
     assert task_call.document_id == str(document_id)
@@ -184,13 +184,13 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
         assert document.file_size == len(pdf_bytes)
         assert document.checksum_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
         assert artifact.source_pdf == pdf_bytes
-        assert provenance.base_id == "2012.40013"
+        assert provenance.base_id == "2012.34567"
         assert provenance.requested_version is None
-        assert provenance.resolved_arxiv_id == "2012.40013v2"
+        assert provenance.resolved_arxiv_id == "2012.34567v2"
         assert provenance.resolved_version == 2
-        assert provenance.abstract_url == "https://arxiv.org/abs/2012.40013v2"
-        assert provenance.pdf_url == "https://arxiv.org/pdf/2012.40013v2.pdf"
-        assert provenance.source_url == "https://arxiv.org/e-print/2012.40013v2"
+        assert provenance.abstract_url == "https://arxiv.org/abs/2012.34567v2"
+        assert provenance.pdf_url == "https://arxiv.org/pdf/2012.34567v2.pdf"
+        assert provenance.source_url == "https://arxiv.org/e-print/2012.34567v2"
         assert provenance.source_fetch_status == "downloaded"
         assert provenance.source_archive == b"\\documentclass{article}"
         assert provenance.source_magic_type is ArxivSourceMagicType.tex
@@ -199,7 +199,7 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
             == hashlib.sha256(b"\\documentclass{article}").hexdigest()
         )
         assert await _count(session, ProjectDocument) == 1
-        submitted_url = "https://www.arxiv.org/pdf/2012.40013?download=1"
+        submitted_url = "https://www.arxiv.org/pdf/2012.34567?download=1"
         assert submitted_url not in str(
             {
                 "abstract_url": provenance.abstract_url,
@@ -246,7 +246,7 @@ async def test_arxiv_import_rejects_removed_title_override(
 
     response = await client.post(
         f"/api/v1/projects/{project_id}/documents/arxiv",
-        json={"arxiv_reference": "2012.40013", "title": "Retired override"},
+        json={"arxiv_reference": "2012.34567", "title": "Retired override"},
     )
 
     assert response.status_code == 422
@@ -264,11 +264,11 @@ async def test_arxiv_import_uses_reference_fallback_without_acquired_title(
 
     response = await client.post(
         f"/api/v1/projects/{project_id}/documents/arxiv",
-        json={"arxiv_reference": "2012.40013"},
+        json={"arxiv_reference": "2012.34567"},
     )
 
     assert response.status_code == 201
-    assert response.json()["title"] == "arXiv 2012.40013v2"
+    assert response.json()["title"] == "arXiv 2012.34567v2"
 
 
 async def test_arxiv_import_off_skips_observability_wiring(
@@ -291,7 +291,7 @@ async def test_arxiv_import_off_skips_observability_wiring(
     response = await client.post(
         f"/api/v1/projects/{project_id}/documents/arxiv",
         json={
-            "arxiv_reference": "2012.40013",
+            "arxiv_reference": "2012.34567",
             "extraction_config": {
                 "api_key": "test-key",
                 "model": "test-model",
@@ -317,15 +317,15 @@ async def test_arxiv_import_off_skips_observability_wiring(
 
 def test_arxiv_request_keeps_domain_value_and_serializes_as_string() -> None:
     request = ArxivDocumentImportRequest.model_validate(
-        {"arxiv_reference": "https://arxiv.org/abs/2012.40013v2"}
+        {"arxiv_reference": "https://arxiv.org/abs/2012.34567v2"}
     )
 
-    assert request.arxiv_reference == ArxivReference("2012.40013", 2)
+    assert request.arxiv_reference == ArxivReference("2012.34567", 2)
     assert request.model_dump() == {
-        "arxiv_reference": "2012.40013v2",
+        "arxiv_reference": "2012.34567v2",
         "extraction_config": None,
     }
-    assert request.model_dump(mode="json")["arxiv_reference"] == "2012.40013v2"
+    assert request.model_dump(mode="json")["arxiv_reference"] == "2012.34567v2"
     property_schema = ArxivDocumentImportRequest.model_json_schema(mode="validation")[
         "properties"
     ]["arxiv_reference"]
@@ -340,8 +340,8 @@ def test_arxiv_request_keeps_domain_value_and_serializes_as_string() -> None:
 @pytest.mark.parametrize(
     ("requested", "resolved"),
     [
-        (ArxivReference("2012.40013", None), ArxivReference("2012.40014", 1)),
-        (ArxivReference("2012.40013", 2), ArxivReference("2012.40013", 3)),
+        (ArxivReference("2012.34567", None), ArxivReference("2012.40014", 1)),
+        (ArxivReference("2012.34567", 2), ArxivReference("2012.34567", 3)),
     ],
 )
 async def test_repository_rejects_resolved_identity_mismatch(
@@ -376,7 +376,7 @@ async def test_arxiv_provenance_insert_does_not_refresh_unused_record(
         monkeypatch.setattr(session, "refresh", reject_refresh)
         record = await ArxivDocumentSourceRepository(session).create(
             document_id=document_id,
-            requested=ArxivReference("2012.40013", None),
+            requested=ArxivReference("2012.34567", None),
             metadata=acquired.metadata,
             source=acquired.source,
         )
@@ -413,7 +413,7 @@ async def test_failed_arxiv_provenance_write_rolls_back_creation_graph(
             await service.create_record(
                 project_id=project_id,
                 document_id=document_id,
-                requested=ArxivReference("2012.40013", None),
+                requested=ArxivReference("2012.34567", None),
             )
         await session.rollback()
 
@@ -433,8 +433,8 @@ async def test_failed_arxiv_provenance_write_rolls_back_creation_graph(
 @pytest.mark.parametrize(
     ("requested", "resolved"),
     [
-        (ArxivReference("2012.40013", None), ArxivReference("2012.40014", 1)),
-        (ArxivReference("2012.40013", 2), ArxivReference("2012.40013", 3)),
+        (ArxivReference("2012.34567", None), ArxivReference("2012.40014", 1)),
+        (ArxivReference("2012.34567", 2), ArxivReference("2012.34567", 3)),
     ],
 )
 async def test_import_service_rejects_identity_mismatch_before_document_work(
@@ -511,7 +511,7 @@ async def test_pdf_validation_failure_survives_observer_failure(
             await service.create_record(
                 project_id=uuid4(),
                 document_id=uuid4(),
-                requested=ArxivReference("2012.40013", None),
+                requested=ArxivReference("2012.34567", None),
                 observer=observer,
             )
 
@@ -553,7 +553,7 @@ async def test_pdf_validation_without_observer_skips_diagnostic_fields(
             await service.create_record(
                 project_id=uuid4(),
                 document_id=uuid4(),
-                requested=ArxivReference("2012.40013", None),
+                requested=ArxivReference("2012.34567", None),
             )
 
     assert exc_info.value is validation_error
@@ -572,8 +572,8 @@ async def test_arxiv_import_network_retries_persist_and_dispatch_once(
     requests_by_kind = {"metadata": 0, "pdf": 0, "source": 0}
     atom = b"""<feed xmlns="http://www.w3.org/2005/Atom">
       <entry>
-        <id>https://arxiv.org/abs/2012.40013</id>
-        <link href="https://arxiv.org/pdf/2012.40013v2.pdf"/>
+        <id>https://arxiv.org/abs/2012.34567</id>
+        <link href="https://arxiv.org/pdf/2012.34567v2.pdf"/>
       </entry>
     </feed>"""
 
@@ -598,7 +598,7 @@ async def test_arxiv_import_network_retries_persist_and_dispatch_once(
     try:
         response = await client.post(
             f"/api/v1/projects/{project_id}/documents/arxiv",
-            json={"arxiv_reference": "2012.40013"},
+            json={"arxiv_reference": "2012.34567"},
         )
     finally:
         await http_client.aclose()
@@ -626,7 +626,7 @@ async def test_arxiv_import_succeeds_when_source_is_unavailable(
 
     response = await client.post(
         f"/api/v1/projects/{project_id}/documents/arxiv",
-        json={"arxiv_reference": "2012.40013v2"},
+        json={"arxiv_reference": "2012.34567v2"},
     )
 
     assert response.status_code == 201
@@ -653,11 +653,11 @@ async def test_arxiv_import_validates_project_and_body_before_remote_work(
 
     missing_project = await client.post(
         f"/api/v1/projects/{uuid4()}/documents/arxiv",
-        json={"arxiv_reference": "2012.40013"},
+        json={"arxiv_reference": "2012.34567"},
     )
     invalid_reference = await client.post(
         f"/api/v1/projects/{uuid4()}/documents/arxiv",
-        json={"arxiv_reference": "https://arxiv.org.evil.test/abs/2012.40013"},
+        json={"arxiv_reference": "https://arxiv.org.evil.test/abs/2012.34567"},
     )
 
     assert missing_project.status_code == 404
@@ -677,7 +677,7 @@ async def test_arxiv_import_validates_config_before_remote_work(
     response = await client.post(
         f"/api/v1/projects/{project_id}/documents/arxiv",
         json={
-            "arxiv_reference": "2012.40013",
+            "arxiv_reference": "2012.34567",
             "extraction_config": {"api_key": "incomplete"},
         },
     )
@@ -700,7 +700,7 @@ async def test_invalid_arxiv_pdf_persists_nothing(
         response = await client.post(
             f"/api/v1/projects/{project_id}/documents/arxiv",
             json={
-                "arxiv_reference": "2012.40013",
+                "arxiv_reference": "2012.34567",
                 "extraction_config": {
                     "api_key": "test-key",
                     "model": "test-model",
@@ -746,7 +746,7 @@ async def test_arxiv_queue_failure_preserves_document_as_failed(
 
     response = await client.post(
         f"/api/v1/projects/{project_id}/documents/arxiv",
-        json={"arxiv_reference": "2012.40013"},
+        json={"arxiv_reference": "2012.34567"},
     )
 
     assert response.status_code == 201
@@ -769,7 +769,7 @@ async def test_duplicate_arxiv_imports_create_distinct_documents(
     responses = [
         await client.post(
             f"/api/v1/projects/{project_id}/documents/arxiv",
-            json={"arxiv_reference": "2012.40013v2"},
+            json={"arxiv_reference": "2012.34567v2"},
         )
         for _ in range(2)
     ]

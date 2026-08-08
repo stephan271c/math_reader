@@ -14,22 +14,22 @@ from doc_processing.arxiv import (
 @pytest.mark.parametrize(
     ("submitted", "base_id", "version"),
     [
-        ("2012.40013", "2012.40013", None),
-        ("  2012.40013v2  ", "2012.40013", 2),
-        ("arXiv:2012.40013v12", "2012.40013", 12),
+        ("2012.34567", "2012.34567", None),
+        ("  2012.34567v2  ", "2012.34567", 2),
+        ("arXiv:2012.34567v12", "2012.34567", 12),
         ("ARXIV:1412.9999", "1412.9999", None),
         ("2012.40004", "2012.40004", None),
         ("math/0312999", "math/0312999", None),
         ("arXiv:hep-th/9912999v3", "hep-th/9912999", 3),
         ("solv-int/9712999", "solv-int/9712999", None),
-        ("https://arxiv.org/abs/2012.40013", "2012.40013", None),
-        ("https://arxiv.org/pdf/2012.40013", "2012.40013", None),
-        ("http://www.arxiv.org/pdf/2012.40013v2.pdf", "2012.40013", 2),
+        ("https://arxiv.org/abs/2012.34567", "2012.34567", None),
+        ("https://arxiv.org/pdf/2012.34567", "2012.34567", None),
+        ("http://www.arxiv.org/pdf/2012.34567v2.pdf", "2012.34567", 2),
         ("https://export.arxiv.org/src/math/0312999", "math/0312999", None),
         ("https://arxiv.org/e-print/hep-th/9912999v3/", "hep-th/9912999", 3),
         (
-            "https://arxiv.org/abs/2012.40013.pdf/?download=1#page=2",
-            "2012.40013",
+            "https://arxiv.org/abs/2012.34567.pdf/?download=1#page=2",
+            "2012.34567",
             None,
         ),
     ],
@@ -60,14 +60,14 @@ def test_constructs_urls_from_identity_instead_of_submitted_url() -> None:
 
 
 def test_can_pin_an_unversioned_reference() -> None:
-    latest = normalize_arxiv_reference("2012.40013")
+    latest = normalize_arxiv_reference("2012.34567")
 
     exact = latest.with_version(4)
 
     assert latest.requested_version is None
     assert exact.base_id == latest.base_id
     assert exact.requested_version == 4
-    assert exact.requested_id == "2012.40013v4"
+    assert exact.requested_id == "2012.34567v4"
 
 
 @pytest.mark.parametrize(
@@ -75,28 +75,28 @@ def test_can_pin_an_unversioned_reference() -> None:
     [
         "",
         "not-an-id",
-        "2012.40013 2012.40014",
-        "arXiv:2012.40013,arXiv:2012.40014",
-        "https://example.com/abs/2012.40013",
-        "https://arxiv.org.example.com/abs/2012.40013",
-        "https://example-arxiv.org/abs/2012.40013",
-        "https://user@arxiv.org/abs/2012.40013",
-        "https://user:secret@arxiv.org/abs/2012.40013",
-        "https://arxiv.org:443/abs/2012.40013",
-        "ftp://arxiv.org/abs/2012.40013",
-        "file://arxiv.org/abs/2012.40013",
-        "//arxiv.org/abs/2012.40013",
-        "https://arxiv.org/html/2012.40013",
-        "https://arxiv.org/abs/2012.40013/extra",
-        "https://arxiv.org/abs/2012.40013//",
-        "https://arxiv.org/abs/2012.40013.pdf.exe",
-        "https://arxiv.org/abs%2f2012.40013",
+        "2012.34567 2012.40014",
+        "arXiv:2012.34567,arXiv:2012.40014",
+        "https://example.com/abs/2012.34567",
+        "https://arxiv.org.example.com/abs/2012.34567",
+        "https://example-arxiv.org/abs/2012.34567",
+        "https://user@arxiv.org/abs/2012.34567",
+        "https://user:secret@arxiv.org/abs/2012.34567",
+        "https://arxiv.org:443/abs/2012.34567",
+        "ftp://arxiv.org/abs/2012.34567",
+        "file://arxiv.org/abs/2012.34567",
+        "//arxiv.org/abs/2012.34567",
+        "https://arxiv.org/html/2012.34567",
+        "https://arxiv.org/abs/2012.34567/extra",
+        "https://arxiv.org/abs/2012.34567//",
+        "https://arxiv.org/abs/2012.34567.pdf.exe",
+        "https://arxiv.org/abs%2f2012.34567",
         "https://arxiv.org/abs/math%2F0309136",
-        "https://arxiv.org/abs/%2e%2e/2012.40013",
-        "https://arxiv.org/abs/..%252f2012.40013",
-        "https://arxiv.org/abs/2012.40013?other=2012.40014",
-        "https://arxiv.org/abs/2012.40013#arXiv:2012.40014",
-        "https://arxiv.org/abs/2012.40013?next=%31%37%30%31.00001",
+        "https://arxiv.org/abs/%2e%2e/2012.34567",
+        "https://arxiv.org/abs/..%252f2012.34567",
+        "https://arxiv.org/abs/2012.34567?other=2012.40014",
+        "https://arxiv.org/abs/2012.34567#arXiv:2012.40014",
+        "https://arxiv.org/abs/2012.34567?next=%31%37%30%31.00001",
         "1613.09375",
         "1600.09375",
         "0703.0001",
@@ -105,9 +105,9 @@ def test_can_pin_an_unversioned_reference() -> None:
         "1612.00000",
         "1612.123",
         "1612.123456",
-        "2012.40013v0",
-        "2012.40013v01",
-        "2012.40013v",
+        "2012.34567v0",
+        "2012.34567v01",
+        "2012.34567v",
         "math/0313136",
         "math/0300136",
         "math/0309000",
@@ -116,7 +116,7 @@ def test_can_pin_an_unversioned_reference() -> None:
         "math/0312999v0",
         "math/0312999v01",
         "math%2F0309136",
-        "2012.40013.pdf",
+        "2012.34567.pdf",
     ],
 )
 def test_rejects_invalid_or_ambiguous_references(submitted: str) -> None:
@@ -128,7 +128,7 @@ def test_rejects_invalid_or_ambiguous_references(submitted: str) -> None:
 
 @pytest.mark.parametrize("version", [0, -1, True, 1.5, "2"])
 def test_pin_requires_a_positive_integer(version: object) -> None:
-    reference = normalize_arxiv_reference("2012.40013")
+    reference = normalize_arxiv_reference("2012.34567")
 
     with pytest.raises(ValueError, match="positive integer"):
         reference.with_version(version)  # type: ignore[arg-type]
@@ -138,14 +138,14 @@ def test_pin_requires_a_positive_integer(version: object) -> None:
     "base_id",
     [
         "not-an-id",
-        "2012.40013v2",
-        " 2012.40013",
-        "../2012.40013",
-        "https://arxiv.org/abs/2012.40013",
-        "2012.40013?download=1",
-        "2012.40013#page=2",
+        "2012.34567v2",
+        " 2012.34567",
+        "../2012.34567",
+        "https://arxiv.org/abs/2012.34567",
+        "2012.34567?download=1",
+        "2012.34567#page=2",
         "1612%2E09375",
-        "2012.40013,2012.40014",
+        "2012.34567,2012.40014",
         "1613.09375",
         "1412.00001",
         "1501.0001",
@@ -164,27 +164,27 @@ def test_direct_construction_rejects_noncanonical_base_id(base_id: object) -> No
 @pytest.mark.parametrize("version", [0, -1, True, 1.5, "2"])
 def test_direct_construction_rejects_invalid_version(version: object) -> None:
     with pytest.raises(ValueError, match="positive integer"):
-        ArxivReference("2012.40013", version)  # type: ignore[arg-type]
+        ArxivReference("2012.34567", version)  # type: ignore[arg-type]
 
 
 def test_canonical_references_retain_equality_hash_and_round_trip() -> None:
-    latest = ArxivReference("2012.40013", None)
-    exact = ArxivReference("2012.40013", 2)
+    latest = ArxivReference("2012.34567", None)
+    exact = ArxivReference("2012.34567", 2)
 
     assert latest == normalize_arxiv_reference(latest.requested_id)
     assert exact == normalize_arxiv_reference(exact.requested_id)
-    assert {latest, exact, ArxivReference("2012.40013", 2)} == {latest, exact}
+    assert {latest, exact, ArxivReference("2012.34567", 2)} == {latest, exact}
     assert latest.with_version(2) == exact
 
 
 @pytest.mark.parametrize(
     ("requested", "resolved", "expected"),
     [
-        (ArxivReference("2012.40013", None), ArxivReference("2012.40013", 2), True),
-        (ArxivReference("2012.40013", 2), ArxivReference("2012.40013", 2), True),
-        (ArxivReference("2012.40013", None), ArxivReference("2012.40014", 1), False),
-        (ArxivReference("2012.40013", 2), ArxivReference("2012.40013", 3), False),
-        (ArxivReference("2012.40013", None), ArxivReference("2012.40013", None), False),
+        (ArxivReference("2012.34567", None), ArxivReference("2012.34567", 2), True),
+        (ArxivReference("2012.34567", 2), ArxivReference("2012.34567", 2), True),
+        (ArxivReference("2012.34567", None), ArxivReference("2012.40014", 1), False),
+        (ArxivReference("2012.34567", 2), ArxivReference("2012.34567", 3), False),
+        (ArxivReference("2012.34567", None), ArxivReference("2012.34567", None), False),
     ],
 )
 def test_exact_resolution_compatibility(
@@ -197,6 +197,6 @@ def test_exact_resolution_compatibility(
 
 def test_resolved_metadata_requires_canonical_exact_reference() -> None:
     with pytest.raises(ValueError, match="exact-versioned"):
-        ResolvedArxivMetadata(ArxivReference("2012.40013", None), None, None)
+        ResolvedArxivMetadata(ArxivReference("2012.34567", None), None, None)
     with pytest.raises(ValueError, match="canonical reference"):
-        ResolvedArxivMetadata("2012.40013v2", None, None)  # type: ignore[arg-type]
+        ResolvedArxivMetadata("2012.34567v2", None, None)  # type: ignore[arg-type]
