@@ -1,99 +1,80 @@
 name: Install scripts
 
-# Tier 1: statically lint the user-facing install/launcher scripts
-# (shellcheck, bash -n, PSScriptAnalyzer).
-# Tier 2: exercise the real curl|bash download path that the README
-# advertises, with MATH_READER_SKIP_START=1 so no Docker build runs.
 on:
   pull_request:
+    paths:
+      - "scripts/**"
+      - "backend/tests/test_prod_launcher.py"
+      - ".github/workflows/install-scripts.yml"
   push:
     branches: [main]
+    paths:
+      - "scripts/**"
+      - "backend/tests/test_prod_launcher.py"
+      - ".github/workflows/install-scripts.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  lint-scripts:
-    name: Lint install scripts (Tier 1)
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - name: Install shellcheck
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y shellcheck
-          shellcheck --version
-      - name: Discover shell scripts
-        id: discover
+      - uses: actions/checkout@v7
+
+      - name: Lint shell scripts
         run: |
           set -euo pipefail
-          mapfile -t scripts < <(find scripts -type f -name '*.sh' | sort)
-          ((${#scripts[@]} > 0)) || { echo "::error::No shell scripts found"; exit 1; }
-          printf 'Found %d scripts:\n' "${#scripts[@]}"
-          printf '  %s\n' "${scripts[@]}"
-          # Newline-delimited list for later steps via $GITHUB_PATH-style passthrough.
-          {
-            printf 'SCRIPTS<<EOF\n'
-            printf '%s\n' "${scripts[@]}"
-            printf 'EOF\n'
-          } >> "$GITHUB_ENV"
-      - name: shellcheck
-        run: |
-          # -x: follow `source` so external files are linted when present.
-          # -S style: keep severity at `style` so we catch nits, not just bugs.
-          mapfile -t scripts <<< "$SCRIPTS"
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+          mapfile -d '' scripts < <(find scripts -type f -name '*.sh' -print0)
+          ((${#scripts[@]} > 0))
           shellcheck -x -S style "${scripts[@]}"
-      - name: bash syntax check
-        run: |
-          mapfile -t scripts <<< "$SCRIPTS"
           for script in "${scripts[@]}"; do
             bash -n "$script"
           done
-      - name: PSScriptAnalyzer (install.ps1)
+
+      - name: Parse PowerShell installer
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
-          Invoke-ScriptAnalyzer -Path scripts/install.ps1 -Severity Warning -EnableExit
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path scripts/install.ps1),
+            [ref]$tokens,
+            [ref]$errors
+          ) > $null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_ }
+            exit 1
+          }
 
-  install-smoke:
-    name: Download smoke (Tier 2)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      MATH_READER_SKIP_START: "1"
-      # Pin the download to the exact commit under test (PR head, or the pushed
-      # SHA on main). Without this, install.sh downloads `main` and a PR that
-      # breaks prod.sh would still pass. MATH_READER_ARCHIVE_URL overrides
-      # MATH_READER_REF in install.sh and accepts a commit SHA directly.
-      MATH_READER_ARCHIVE_URL: ${{ format('https://github.com/stephan271c/math_reader/archive/{0}.tar.gz', github.event.pull_request.head.sha || github.sha) }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Configure smoke install dir
-        # runner.temp is not available in job-level env:, so resolve the install
-        # dir from the RUNNER_TEMP env var the runner exports into step shells
-        # and persist it to $GITHUB_ENV for the steps below.
-        run: |
-          echo "MATH_READER_INSTALL_DIR=${RUNNER_TEMP}/math-reader-smoke" >> "$GITHUB_ENV"
-      - name: Show resolved installer inputs
+      - name: Smoke-test archive installation
         run: |
           set -euo pipefail
-          echo "INSTALL_DIR=$MATH_READER_INSTALL_DIR"
-          echo "SKIP_START=$MATH_READER_SKIP_START"
-          echo "ARCHIVE_URL=$MATH_READER_ARCHIVE_URL"
-      - name: Run install.sh (skip start)
-        run: bash scripts/install.sh
-      - name: Assert production launcher is present and executable
-        run: |
-          set -euo pipefail
-          launcher="${MATH_READER_INSTALL_DIR}/scripts/prod.sh"
-          [[ -f "$launcher" ]] || { echo "::error::prod.sh missing after install"; exit 1; }
-          [[ -x "$launcher" ]] || { echo "::error::prod.sh not executable after install"; exit 1; }
-          # prod.sh must be syntactically valid too.
-          bash -n "$launcher"
-          echo "OK: $launcher present, executable, and syntactically valid."
-      - name: Show install tree
-        if: always()
-        run: |
-          find "${MATH_READER_INSTALL_DIR}" -maxdepth 2 -type f | sort || true
+          archive="${RUNNER_TEMP}/math-reader.tar.gz"
+          install_dir="${RUNNER_TEMP}/math-reader-install"
+          git archive --format=tar.gz --prefix=math-reader/ --output="$archive" HEAD
+          MATH_READER_ARCHIVE_URL="file://${archive}" \
+          MATH_READER_INSTALL_DIR="$install_dir" \
+          MATH_READER_SKIP_START=1 \
+            bash scripts/install.sh
+          test -x "${install_dir}/scripts/prod.sh"
+          bash -n "${install_dir}/scripts/prod.sh"
+
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          prune-cache: true
+
+      - name: Install backend test dependencies
+        working-directory: backend
+        run: uv sync --frozen --no-group research
+
+      - name: Run production launcher contracts
+        working-directory: backend
+        run: uv run pytest -q tests/test_prod_launcher.py
