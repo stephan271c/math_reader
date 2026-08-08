@@ -2,19 +2,106 @@ name: Bounded test contracts
 
 on:
   pull_request:
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "docker/postgres/**"
+      - ".github/workflows/test-safety.yml"
+      - "!**/*.md"
   push:
     branches: [main]
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "docker/postgres/**"
+      - ".github/workflows/test-safety.yml"
+      - "!**/*.md"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Select test tiers
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      api_contract: ${{ steps.filter.outputs.api_contract }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Classify changed files
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+
+          backend=false
+          frontend=false
+          api_contract=false
+
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]] || \
+             ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            # A missing base is unusual (for example, a rewritten branch). Run
+            # every tier rather than risk overlooking a relevant change.
+            backend=true
+            frontend=true
+            api_contract=true
+            changed_files=""
+          else
+            changed_files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          fi
+
+          while IFS= read -r file; do
+            [[ -n "$file" ]] || continue
+            [[ "$file" == *.md ]] && continue
+
+            case "$file" in
+              .github/workflows/test-safety.yml)
+                backend=true
+                frontend=true
+                api_contract=true
+                ;;
+              backend/*)
+                backend=true
+                api_contract=true
+                ;;
+              docker/postgres/*)
+                backend=true
+                ;;
+              frontend/*)
+                frontend=true
+                case "$file" in
+                  frontend/.openapi/*|frontend/src/lib/api-client/*|frontend/openapi-ts.config.ts|frontend/scripts/export-openapi.sh|frontend/package.json|frontend/pnpm-lock.yaml|frontend/pnpm-workspace.yaml)
+                    api_contract=true
+                    ;;
+                esac
+                ;;
+            esac
+          done <<< "$changed_files"
+
+          echo "backend=$backend" >> "$GITHUB_OUTPUT"
+          echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
+          echo "api_contract=$api_contract" >> "$GITHUB_OUTPUT"
+
   backend-smoke:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          prune-cache: true
       - name: Install backend
         working-directory: backend
         run: uv sync --frozen --no-group research
@@ -27,11 +114,15 @@ jobs:
         run: bash scripts/run-tests-bounded.sh fast tests/test_test_safety.py tests/app/core/test_settings.py
 
   backend-domain:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          prune-cache: true
       - name: Install backend
         working-directory: backend
         run: uv sync --frozen --no-group research
@@ -44,12 +135,14 @@ jobs:
         run: bash scripts/run-tests-bounded.sh domain
 
   backend-postgres:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       POSTGRES_TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/math_reader_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build the production PostgreSQL image
         run: >-
           docker build
@@ -76,7 +169,9 @@ jobs:
           done
           docker logs math-reader-postgres-test
           exit 1
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          prune-cache: true
       - name: Install backend
         working-directory: backend
         run: uv sync --frozen --no-group research
@@ -115,18 +210,20 @@ jobs:
         run: docker rm --force math-reader-postgres-test || true
 
   frontend-unit:
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/setup@4700d737c3d7a2e7199f3d42a920f0bf7f34e411 # v2.0.1
         with:
-          version: 10.6.3
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
+          version: 11.20.0
+          runtime: node@24
+          cache: true
           cache-dependency-path: frontend/pnpm-lock.yaml
+          package-json-file: frontend/package.json
+          install: false
       - name: Install frontend
         working-directory: frontend
         run: pnpm install --frozen-lockfile
@@ -137,3 +234,32 @@ jobs:
           TEST_REQUIRE_AGGREGATE_TIMEOUT: "1"
           TEST_REQUIRE_MEMORY_BOUND: "1"
         run: pnpm test:unit
+
+  api-contract:
+    name: Generated API contract
+    needs: changes
+    if: needs.changes.outputs.api_contract == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          prune-cache: true
+      - name: Install backend
+        working-directory: backend
+        run: uv sync --frozen --no-group research
+      - uses: pnpm/setup@4700d737c3d7a2e7199f3d42a920f0bf7f34e411 # v2.0.1
+        with:
+          version: 11.20.0
+          runtime: node@24
+          cache: true
+          cache-dependency-path: frontend/pnpm-lock.yaml
+          package-json-file: frontend/package.json
+          install: false
+      - name: Install frontend
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Verify generated Hey API client
+        working-directory: frontend
+        run: pnpm api:check

@@ -3841,16 +3841,16 @@ export type UpdateOcrSettingsResponses = {
 
 export type UpdateOcrSettingsResponse = UpdateOcrSettingsResponses[keyof UpdateOcrSettingsResponses];
 
-export type HealthHealthGetData = {
+export type HealthData = {
     body?: never;
     path?: never;
     query?: never;
     url: '/health';
 };
 
-export type HealthHealthGetResponses = {
+export type HealthResponses = {
     /**
-     * Response Health Health Get
+     * Response Health
      *
      * Successful Response
      */
@@ -3859,4 +3859,4 @@ export type HealthHealthGetResponses = {
     };
 };
 
-export type HealthHealthGetResponse = HealthHealthGetResponses[keyof HealthHealthGetResponses];
+export type HealthResponse = HealthResponses[keyof HealthResponses];

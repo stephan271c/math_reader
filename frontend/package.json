@@ -110,14 +110,5 @@
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.65.0"
   },
-  "overrides": {
-    "react-is": "^19.0.0-rc-69d4b800-20241021"
-  },
-  "pnpm": {
-    "overrides": {
-      "@assistant-ui/store": "0.2.20",
-      "zustand": "5.0.14"
-    }
-  },
-  "packageManager": "pnpm@10.6.3"
+  "packageManager": "pnpm@11.20.0"
 }
