@@ -507,12 +507,22 @@ def test_worker_initialization_captures_active_mineru_readiness_once(
 
     monkeypatch.setattr(celery_module, "mineru_process_state", MineruProcessState())
     monkeypatch.setattr(celery_module, "mineru_executable_resolver", _Resolver())
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        celery_module.logger,
+        "warning",
+        lambda message, *args: warnings.append(message % args),
+    )
     try:
         celery_module.celery_app.Worker(pool="solo")
     finally:
         get_process_boot_ocr_preference.cache_clear()
 
     assert calls == [preference]
+    assert warnings == [
+        "MinerU OCR is unavailable for this worker: "
+        "MinerU executable could not be started."
+    ]
 
 
 @pytest.mark.parametrize(

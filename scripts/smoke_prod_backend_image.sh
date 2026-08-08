@@ -8,6 +8,7 @@ volume="math-reader-backend-smoke-${run_id}"
 container="math-reader-backend-smoke-${run_id}"
 boot_preference='{"provider":"glmocr"}'
 
+# shellcheck disable=SC2329 # invoked via the EXIT trap below
 cleanup() {
   docker rm --force "${container}" >/dev/null 2>&1 || true
   docker volume rm --force "${volume}" >/dev/null 2>&1 || true

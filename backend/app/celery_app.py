@@ -7,6 +7,7 @@ registration happens after queue routing and logging hooks are configured.
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from celery import Celery, bootsteps, signals
 
@@ -22,6 +23,7 @@ from app.document_pipeline.task_names import (
 from app.ingestion.ocr_providers.mineru_runtime import (
     MineruExecutableResolver,
     MineruProcessState,
+    UnavailableMineruRuntime,
 )
 from app.observability.logging import configure_logging
 from app.rag.embeddings import EmbeddingModelCache
@@ -29,6 +31,7 @@ from app.settings.ocr import get_process_boot_ocr_preference
 
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 mineru_process_state = MineruProcessState()
 mineru_executable_resolver = MineruExecutableResolver()
 embedding_runtime = EmbeddingModelCache(settings)
@@ -83,6 +86,11 @@ class _CaptureWorkerBootOcrPreference(bootsteps.Step):
             else asyncio.run(mineru_executable_resolver.resolve(preference))
         )
         mineru_process_state.capture(readiness)
+        if isinstance(readiness, UnavailableMineruRuntime):
+            logger.warning(
+                "MinerU OCR is unavailable for this worker: %s",
+                readiness.reason,
+            )
 
 
 assert celery_app.steps is not None

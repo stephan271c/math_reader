@@ -2,9 +2,11 @@
 # Download Math Reader and start its local production stack.
 #
 # Environment overrides:
-#   MATH_READER_INSTALL_DIR  Installation directory
-#   MATH_READER_REF          Git branch to download
-#   MATH_READER_SKIP_START   Set to 1 to download without starting the stack
+#   MATH_READER_INSTALL_DIR    Installation directory
+#   MATH_READER_REF            Git branch to download (default: main)
+#   MATH_READER_ARCHIVE_URL    Full archive URL; overrides MATH_READER_REF.
+#                              Used by CI to pin an exact commit SHA.
+#   MATH_READER_SKIP_START     Set to 1 to download without starting the stack
 
 set -euo pipefail
 
@@ -12,7 +14,7 @@ readonly PROJECT="stephan271c/math_reader"
 readonly DEFAULT_REF="main"
 readonly INSTALL_REF="${MATH_READER_REF:-$DEFAULT_REF}"
 readonly INSTALL_DIR="${MATH_READER_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/math-reader}"
-readonly ARCHIVE_URL="https://github.com/${PROJECT}/archive/refs/heads/${INSTALL_REF}.tar.gz"
+readonly ARCHIVE_URL="${MATH_READER_ARCHIVE_URL:-https://github.com/${PROJECT}/archive/refs/heads/${INSTALL_REF}.tar.gz}"
 readonly PREFIX="[math-reader]"
 INSTALL_TEMP_DIR=""
 
@@ -68,7 +70,11 @@ download_source() {
   INSTALL_TEMP_DIR="$(mktemp -d "${parent}/.math-reader-install.XXXXXX")"
   trap cleanup_download EXIT
 
-  log "Downloading Math Reader ($INSTALL_REF)."
+  if [[ -n "${MATH_READER_ARCHIVE_URL:-}" ]]; then
+    log "Downloading Math Reader from pinned archive URL."
+  else
+    log "Downloading Math Reader ($INSTALL_REF)."
+  fi
   curl --fail --silent --show-error --location "$ARCHIVE_URL" \
     | tar -xz --strip-components=1 -C "$INSTALL_TEMP_DIR"
 

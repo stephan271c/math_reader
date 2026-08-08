@@ -76,6 +76,10 @@ exit 2
     uv.write_text(
         """#!/usr/bin/env bash
 set -euo pipefail
+if [[ "${FAKE_WORKER_EXIT_STATUS:-0}" -ne 0 ]]; then
+  printf 'simulated worker startup failure\n' >&2
+  exit "$FAKE_WORKER_EXIT_STATUS"
+fi
 "$REAL_PYTHON" -c '
 import json, os, sys
 record = {
@@ -104,10 +108,6 @@ done
         encoding="utf-8",
     )
     uv.chmod(0o755)
-
-    mineru = fake_bin / "mineru"
-    mineru.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    mineru.chmod(0o755)
 
     environment = {
         **os.environ,
@@ -193,6 +193,7 @@ def test_mineru_up_starts_plain_host_worker_with_saved_preference(launcher) -> N
         config,
         {"provider": "mineru", "mineru_executable": executable},
     )
+    environment["COMPOSE_PROFILES"] = "glmocr"
 
     result = _run(root, environment, "up")
 
@@ -244,9 +245,85 @@ def test_mineru_up_starts_plain_host_worker_with_saved_preference(launcher) -> N
     assert sum(event.endswith(" build backend") for event in recorded) == 1
     assert sum(event.endswith(" build postgres frontend") for event in recorded) == 1
     assert not any(event.endswith(" build postgres frontend ocr") for event in recorded)
-    assert any(event.endswith(" up --no-build -d") for event in recorded)
+    assert any(
+        event.startswith("docker profiles= compose ")
+        and event.endswith(" build postgres frontend")
+        for event in recorded
+    )
+    assert any(
+        event.startswith("docker profiles= compose ")
+        and event.endswith(" up --no-build -d")
+        for event in recorded
+    )
     pid_file = root / ".runtime" / "prod-worker.pid"
     assert pid_file.read_text(encoding="utf-8").strip().isdigit()
+
+
+def test_mineru_uv_preflight_does_not_stop_running_worker(launcher) -> None:
+    root, config, events, worker_records, environment = launcher
+    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    started = _run(root, environment, "up")
+    assert started.returncode == 0, started.stderr
+    _wait_for_path(worker_records)
+    pid_file = root / ".runtime" / "prod-worker.pid"
+    worker_pid = int(pid_file.read_text(encoding="utf-8"))
+    event_count = len(_events(events))
+
+    (root / "fake-bin" / "uv").unlink()
+    path_without_uv = [
+        directory
+        for directory in environment["PATH"].split(os.pathsep)
+        if shutil.which("uv", path=directory) is None
+    ]
+    environment["PATH"] = os.pathsep.join(path_without_uv)
+
+    failed = _run(root, environment, "up")
+
+    assert failed.returncode != 0
+    assert "requires uv" in failed.stderr
+    assert pid_file.read_text(encoding="utf-8").strip() == str(worker_pid)
+    os.kill(worker_pid, 0)
+    later_events = _events(events)[event_count:]
+    assert "worker-term" not in later_events
+    assert not any(event.endswith(" stop worker ocr") for event in later_events)
+
+
+def test_immediate_host_worker_failure_is_reported(launcher) -> None:
+    root, config, _events, _worker_records, environment = launcher
+    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    environment["FAKE_WORKER_EXIT_STATUS"] = "19"
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode != 0
+    assert "Host Celery worker exited during startup" in result.stderr
+    assert "simulated worker startup failure" in result.stderr
+    assert "Started:" not in result.stdout
+    assert not (root / ".runtime" / "prod-worker.pid").exists()
+
+
+@pytest.mark.parametrize("command", ["down", "ps"])
+def test_non_starting_commands_do_not_create_bind_mount_directories(
+    launcher,
+    command: str,
+) -> None:
+    root, _config, _events, _worker_records, environment = launcher
+    config = root / "home" / "uncreated-config" / "config.json"
+    cache = root / "home" / "uncreated-cache" / "huggingface"
+    environment.update(
+        {
+            "FAKE_CONFIG_FILE": str(config),
+            "FAKE_HF_CACHE_DIR": str(cache),
+            "MATH_READER_CONFIG_PATH": str(config),
+            "MATH_READER_HF_CACHE_DIR": str(cache),
+        }
+    )
+
+    result = _run(root, environment, command)
+
+    assert result.returncode == 0, result.stderr
+    assert not config.parent.exists()
+    assert not cache.exists()
 
 
 def test_mineru_up_aborts_when_incompatible_compose_workers_cannot_stop(

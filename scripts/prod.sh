@@ -27,6 +27,21 @@ export BACKEND_PORT="${BACKEND_PORT:-8000}"
 export FRONTEND_PORT="${FRONTEND_PORT:-3000}"
 export MATH_READER_OCR_BOOT_PREFERENCE='{"provider":"glmocr"}'
 
+resolve_path() {
+  # Print a path canonicalized as far as the existing ancestor allows, without
+  # creating anything. Lets resolve-only callers export a bind-mount path even
+  # before `up` has created the directory.
+  local target="$1" ancestor compiled
+  ancestor="$target"
+  compiled=""
+  while [[ "$ancestor" != "/" && ! -d "$ancestor" ]]; do
+    compiled="/$(basename -- "$ancestor")${compiled}"
+    ancestor="$(dirname -- "$ancestor")"
+  done
+  ancestor="$(cd "$ancestor" 2>/dev/null && pwd -P)" || ancestor="$target"
+  printf '%s%s' "$ancestor" "$compiled"
+}
+
 configure_host_config() {
   local config_path config_parent
 
@@ -57,18 +72,26 @@ configure_host_config() {
     esac
   fi
 
-  config_parent="$(dirname -- "$config_path")"
-  if [[ ! -d "$config_parent" ]]; then
-    (umask 077 && mkdir -p -- "$config_parent")
-  fi
-  config_parent="$(cd "$config_parent" && pwd -P)"
+  config_parent="$(resolve_path "$(dirname -- "$config_path")")"
   CONFIG_PATH="${config_parent}/$(basename -- "$config_path")"
 
+  local config_basename host_uid host_gid host_username
+  config_basename="$(basename -- "$CONFIG_PATH")"
+  host_uid="$(id -u)"
+  host_gid="$(id -g)"
+  host_username="$(id -un)"
   export MATH_READER_CONFIG_DIR="$config_parent"
-  export MATH_READER_CONFIG_BASENAME="$(basename -- "$CONFIG_PATH")"
-  export MATH_READER_HOST_UID="$(id -u)"
-  export MATH_READER_HOST_GID="$(id -g)"
-  export MATH_READER_HOST_USERNAME="$(id -un)"
+  export MATH_READER_CONFIG_BASENAME="$config_basename"
+  export MATH_READER_HOST_UID="$host_uid"
+  export MATH_READER_HOST_GID="$host_gid"
+  export MATH_READER_HOST_USERNAME="$host_username"
+}
+
+ensure_host_config_dir() {
+  # up-only: create the config directory the Compose file binds in. Doing it
+  # here (not in configure_host_config) keeps down/logs/ps side-effect-free.
+  [[ -d "$MATH_READER_CONFIG_DIR" ]] \
+    || (umask 077 && mkdir -p -- "$MATH_READER_CONFIG_DIR")
 }
 
 configure_host_huggingface_cache() {
@@ -90,7 +113,15 @@ configure_host_huggingface_cache() {
       "$PROD_PREFIX" >&2
     return 1
   }
-  mkdir -p -- "$cache_dir"
+  export MATH_READER_HF_CACHE_DIR="$cache_dir"
+}
+
+ensure_host_huggingface_cache() {
+  # up-only: create the HF cache directory the Compose file binds in.
+  local cache_dir
+  cache_dir="$MATH_READER_HF_CACHE_DIR"
+  [[ -d "$cache_dir" ]] || mkdir -p -- "$cache_dir"
+  # Resolve to the real path now that it exists.
   cache_dir="$(cd "$cache_dir" && pwd -P)"
   export MATH_READER_HF_CACHE_DIR="$cache_dir"
 }
@@ -143,7 +174,10 @@ compose() {
     COMPOSE_PROFILES=glmocr docker compose --env-file /dev/null \
       -f "$COMPOSE_FILE" "$@"
   else
-    docker compose --env-file /dev/null -f "$COMPOSE_FILE" "$@"
+    # Explicitly clear the profile: a user-exported COMPOSE_PROFILES=glmocr
+    # would otherwise pull the GPU OCR service into MinerU mode.
+    COMPOSE_PROFILES='' docker compose --env-file /dev/null \
+      -f "$COMPOSE_FILE" "$@"
   fi
 }
 
@@ -172,21 +206,19 @@ stop_host_worker() {
   pid="$(<"$WORKER_PID_FILE")"
   if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then
     printf '%s Stopping host Celery worker (PID %s).\n' "$PROD_PREFIX" "$pid"
-    kill "$pid"
+    # Tolerate a race where the worker exits between kill -0 and kill; without
+    # `|| true`, set -e would abort down() before it reaches compose down.
+    kill "$pid" 2>/dev/null || true
   fi
   rm -f -- "$WORKER_PID_FILE"
 }
 
 start_host_worker() {
-  command -v uv >/dev/null 2>&1 || {
-    printf '%s MinerU mode requires uv on the host.\n' "$PROD_PREFIX" >&2
-    return 1
-  }
-
   mkdir -p -- "$RUNTIME_DIR"
   printf '%s Starting host Celery worker.\n' "$PROD_PREFIX"
   (
     cd "$ROOT/backend"
+    # shellcheck disable=SC1091 # only present on hosts that use MinerU
     [[ ! -f .venv/bin/activate ]] || source .venv/bin/activate
     exec env \
       "DATABASE_URL=postgresql+asyncpg://${DB_USER}:${DB_PASSWORD}@localhost:5433/${DB_NAME}" \
@@ -204,14 +236,43 @@ start_host_worker() {
       uv run celery -A app.celery_app worker \
         --loglevel=info --queues=math_reader.ocr --concurrency=1
   ) >"$WORKER_LOG_FILE" 2>&1 &
-  printf '%s\n' "$!" >"$WORKER_PID_FILE"
+  local worker_pid=$!
+  printf '%s\n' "$worker_pid" >"$WORKER_PID_FILE"
+
+  # Forking proves the process started, not that it stayed up. Give Celery a
+  # brief window to crash on a missing dependency or bad config and surface it
+  # here rather than printing "Started" over a dead worker.
+  sleep 0.5
+  if ! kill -0 "$worker_pid" 2>/dev/null; then
+    printf '%s Host Celery worker exited during startup.\n' "$PROD_PREFIX" >&2
+    [[ -f "$WORKER_LOG_FILE" ]] && tail -n 50 "$WORKER_LOG_FILE" >&2
+    rm -f -- "$WORKER_PID_FILE"
+    return 1
+  fi
   printf '%s Worker log: %s\n' "$PROD_PREFIX" "$WORKER_LOG_FILE"
 }
 
+preflight_mineru() {
+  # uv launches the host worker, so check it before disturbing a running stack.
+  # MinerU executable readiness belongs to the worker: a bad saved path must not
+  # prevent the application from starting so the user can correct the setting.
+  command -v uv >/dev/null 2>&1 || {
+    printf '%s MinerU mode requires uv on the host.\n' "$PROD_PREFIX" >&2
+    return 1
+  }
+}
+
 up() {
-  stop_host_worker
   build_backend_image
   load_ocr_preference
+
+  if [[ "$provider" == "mineru" ]]; then
+    preflight_mineru
+  fi
+
+  ensure_host_config_dir
+  ensure_host_huggingface_cache
+  stop_host_worker
 
   if [[ "$provider" == "mineru" ]]; then
     compose_all stop worker ocr >/dev/null
@@ -224,7 +285,9 @@ up() {
     start_host_worker
   fi
 
-  printf '%s Ready: http://localhost:%s (API: http://localhost:%s/docs)\n' \
+  # Detached startup only proves the containers launched, not that the app is
+  # serving. If you add a readiness check later, switch this back to "Ready".
+  printf '%s Started: http://localhost:%s (API: http://localhost:%s/docs)\n' \
     "$PROD_PREFIX" "$FRONTEND_PORT" "$BACKEND_PORT"
 }
 
