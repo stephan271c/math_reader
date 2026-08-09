@@ -252,7 +252,7 @@ def test_chat_context_snapshot_shape_migration_rewrites_supported_rows(
                 ],
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0041_chat_context_snapshot_shapes")
 
         with engine.connect() as connection:
             thread_metadata = connection.scalar(
@@ -382,7 +382,7 @@ def test_chat_context_snapshot_shape_migration_rolls_back_non_liftable_event(
             )
 
         with pytest.raises(RuntimeError) as exc_info:
-            command.upgrade(config, "head")
+            command.upgrade(config, "0041_chat_context_snapshot_shapes")
 
         message = str(exc_info.value)
         assert str(message_id) in message

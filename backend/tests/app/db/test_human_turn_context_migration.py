@@ -241,7 +241,7 @@ def test_human_turn_context_migration_backfills_exact_bytes_and_sparse_state(
                 ],
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0050_remove_context_sidecars")
         migrated = sa.table(
             "chat_messages",
             sa.column("id", sa.Uuid()),
@@ -290,7 +290,7 @@ def test_human_turn_context_migration_backfills_exact_bytes_and_sparse_state(
             **_empty_snapshot(),
             "last_announced_reading_position": expected_reading_position,
         }
-    assert revision == "0051_statement_body_repair"
+    assert revision == "0050_remove_context_sidecars"
     assert remaining_roles == ["human", "human", "human"]
     assert {
         "is_generated_context",
@@ -350,7 +350,7 @@ def test_human_turn_context_migration_accepts_legacy_singular_selection_sidecar(
                 ],
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0050_remove_context_sidecars")
         migrated = sa.table(
             "chat_messages",
             sa.column("id", sa.Uuid()),
@@ -370,7 +370,7 @@ def test_human_turn_context_migration_accepts_legacy_singular_selection_sidecar(
         **_empty_snapshot(frozen_model_context="legacy selection bytes"),
         "selections": [projected_selection],
     }
-    assert revision == "0051_statement_body_repair"
+    assert revision == "0050_remove_context_sidecars"
     assert remaining_roles == ["human"]
 
 
@@ -561,7 +561,7 @@ def test_human_turn_context_migration_preflight_has_no_partial_mutation(
                 ],
             )
         with pytest.raises(RuntimeError, match="field=context_event"):
-            command.upgrade(config, "head")
+            command.upgrade(config, "0049_human_turn_context")
         with engine.connect() as connection:
             revision = connection.scalar(
                 text("SELECT version_num FROM alembic_version")
@@ -626,7 +626,7 @@ def test_generated_context_contraction_rejects_invalid_snapshot_before_deletion(
             )
 
         with pytest.raises(RuntimeError, match="invalid human snapshots"):
-            command.upgrade(config, "head")
+            command.upgrade(config, "0050_remove_context_sidecars")
 
         with engine.connect() as connection:
             revision = connection.scalar(

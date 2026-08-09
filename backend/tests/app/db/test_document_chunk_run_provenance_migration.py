@@ -34,7 +34,7 @@ def test_document_chunk_run_provenance_migration_preserves_chunk_rows(
         command.upgrade(config, "0039_collapse_current_pdf_context")
         chunk_id = _seed_representative_chunk(engine)
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0040_drop_document_chunk_run_provenance")
 
         _assert_chunk_survived_without_provenance(engine, chunk_id)
 
@@ -57,7 +57,7 @@ def test_document_chunk_run_provenance_migration_on_postgres(
                 command.upgrade(config, "0039_collapse_current_pdf_context")
                 chunk_id = _seed_representative_chunk(engine)
 
-                command.upgrade(config, "head")
+                command.upgrade(config, "0040_drop_document_chunk_run_provenance")
 
                 _assert_chunk_survived_without_provenance(engine, chunk_id)
             finally:

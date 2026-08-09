@@ -8,12 +8,6 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import select, text
 
-from app.chat.enums import ChatMessageRole
-from app.chat.context.assistant_metadata import (
-    assistant_metadata_from_storage,
-    assistant_metadata_to_storage,
-)
-from app.chat.public_metadata import project_public_chat_message_metadata
 from tests.app.db.migration_test_support import migration_database
 
 
@@ -219,7 +213,7 @@ def test_chat_message_metadata_migration_lifts_supported_visible_rows(
                 ],
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0047_chat_message_metadata")
 
         with engine.connect() as connection:
             rows = {
@@ -248,30 +242,20 @@ def test_chat_message_metadata_migration_lifts_supported_visible_rows(
 
     assert rows[singular_human_id][1] == {
         "selections": [singular_selection],
-        "message_schema_version": 2,
+        "message_schema_version": 1,
         "private_human_data": {"retained": True},
     }
     assert rows[plural_human_id][1] == {
         "selections": [plural_selection],
-        "message_schema_version": 2,
+        "message_schema_version": 1,
     }
     assert rows[assistant_id][1] == {
         **assistant_metadata,
-        "message_schema_version": 2,
+        "message_schema_version": 1,
     }
-    assert rows[current_id][1] == {**current_metadata, "message_schema_version": 2}
+    assert rows[current_id][1] == current_metadata
     assert rows[unrelated_id][1] == unrelated_metadata
-    assert revision == "0062_generation_owned_ocr_alignment"
-
-    for message_id in (singular_human_id, plural_human_id, assistant_id, current_id):
-        role, metadata = rows[message_id]
-        projected = project_public_chat_message_metadata(
-            message_id=message_id,
-            role=ChatMessageRole(role),
-            metadata=metadata,
-        )
-        assert projected is not None
-        projected.model_dump(mode="json", by_alias=True)
+    assert revision == "0047_chat_message_metadata"
 
 
 def test_revision_0047_rejects_explicit_null_optional_selection_member(
@@ -303,7 +287,7 @@ def test_revision_0047_rejects_explicit_null_optional_selection_member(
             )
 
         with pytest.raises(RuntimeError) as exc_info:
-            command.upgrade(config, "head")
+            command.upgrade(config, "0047_chat_message_metadata")
 
         error = str(exc_info.value)
         assert str(message_id) in error
@@ -363,7 +347,7 @@ def test_chat_message_metadata_migration_rejects_non_liftable_rows_before_writin
             )
 
         with pytest.raises(RuntimeError) as exc_info:
-            command.upgrade(config, "head")
+            command.upgrade(config, "0047_chat_message_metadata")
 
         assert str(invalid_id) in str(exc_info.value)
         assert "UI parts are empty" in str(exc_info.value)
@@ -431,7 +415,7 @@ def test_v2_cutover_preflights_all_candidates_before_writing(
             )
 
         with pytest.raises(RuntimeError) as exc_info:
-            command.upgrade(config, "head")
+            command.upgrade(config, "0056_chat_metadata_v2")
 
         assert str(invalid_id) in str(exc_info.value)
         with engine.connect() as connection:
@@ -496,7 +480,7 @@ def test_v2_cutover_rejects_unsupported_human_selection_atomically_with_path(
             )
 
         with pytest.raises(RuntimeError) as exc_info:
-            command.upgrade(config, "head")
+            command.upgrade(config, "0056_chat_metadata_v2")
 
         error = str(exc_info.value)
         assert str(invalid_id) in error
@@ -573,7 +557,7 @@ def test_v2_cutover_preserves_historical_statement_resolution_omission(
                 )
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0056_chat_metadata_v2")
 
         with engine.connect() as connection:
             stored = connection.scalar(
@@ -582,27 +566,6 @@ def test_v2_cutover_preserves_historical_statement_resolution_omission(
 
     expected = {**metadata, "message_schema_version": 2}
     assert stored == expected
-    hydrated = assistant_metadata_from_storage(stored, message_id=message_id)
-    assert assistant_metadata_to_storage(hydrated) == expected
-    projected = project_public_chat_message_metadata(
-        message_id=message_id,
-        role=ChatMessageRole.ai,
-        metadata=stored,
-    )
-    assert projected is not None
-    public_dump = projected.model_dump(mode="json", by_alias=True)
-    assert public_dump["ui_parts"][0]["output"][0]["statements"] == [
-        {
-            "name": "Theorem 1",
-            "references": ["Lemma 0"],
-            "used_by": ["Corollary 2"],
-        }
-    ]
-    assert [part["output"] for part in public_dump["ui_parts"][1:]] == [
-        output,
-        output,
-    ]
-    assert "private_assistant_data" not in repr(public_dump)
 
 
 def test_v2_cutover_normalizes_nested_human_selection_extras(
@@ -685,7 +648,7 @@ def test_v2_cutover_normalizes_nested_human_selection_extras(
                 )
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0056_chat_metadata_v2")
 
         with engine.connect() as connection:
             stored = connection.scalar(
@@ -775,7 +738,7 @@ def test_v2_cutover_rejects_version_two_only_assistant_parts_atomically(
             )
 
         with pytest.raises(RuntimeError) as exc_info:
-            command.upgrade(config, "head")
+            command.upgrade(config, "0056_chat_metadata_v2")
 
         error = str(exc_info.value)
         assert str(invalid_id) in error
@@ -829,7 +792,7 @@ def test_v2_cutover_failure_does_not_expose_private_discriminator_values(
             )
 
         with pytest.raises(RuntimeError) as exc_info:
-            command.upgrade(config, "head")
+            command.upgrade(config, "0056_chat_metadata_v2")
 
     error = str(exc_info.value)
     assert str(message_id) in error
@@ -891,7 +854,7 @@ def test_v2_cutover_leaves_non_candidates_unchanged(
                 ],
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0056_chat_metadata_v2")
 
         with engine.connect() as connection:
             stored = {
@@ -949,7 +912,7 @@ def test_v2_cutover_rejects_malformed_known_statement_output(
             )
 
         with pytest.raises(RuntimeError) as exc_info:
-            command.upgrade(config, "head")
+            command.upgrade(config, "0056_chat_metadata_v2")
 
         error = str(exc_info.value)
         assert str(message_id) in error

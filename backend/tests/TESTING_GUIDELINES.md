@@ -48,6 +48,10 @@ default wall/memory envelope. Override `TEST_TIMEOUT_SECONDS`,
 toolchain case. An explicitly requested service lane fails immediately when its
 required environment is absent; it never starts infrastructure.
 
+The `migration` lane contains focused, dialect-independent checks for one
+historical data transformation or cutover target. It does not claim that
+SQLite can migrate the production schema from base to the current head.
+
 Local runs remain usable without GNU `timeout` or user systemd, but the runner
 prints which bound is inactive. Automation sets
 `TEST_REQUIRE_AGGREGATE_TIMEOUT=1` and `TEST_REQUIRE_MEMORY_BOUND=1` so those
@@ -81,6 +85,19 @@ behind an outer transaction/savepoint fixture. DDL migration tests instead use
 a random sibling test database because PostgreSQL migrations cannot be safely
 contained by the schema fixture. The lane is intentionally serial; setting
 `TEST_PYTEST_WORKERS` above 1 is rejected.
+
+The authoritative empty-database deployment smoke is:
+
+```bash
+POSTGRES_TEST_DATABASE_URL=postgresql+asyncpg://... \
+  bash scripts/run-tests-bounded.sh postgres \
+  tests/app/db/test_postgres_migrations.py::test_postgres_empty_database_to_current_head_matches_application_schema
+```
+
+It upgrades an isolated empty PostgreSQL database to the current Alembic head,
+checks the application-owned schema and PostgreSQL-specific search contracts,
+and repeats the current-to-head command. No SQLite base-to-head run substitutes
+for this contract.
 
 CI builds the same pinned PostgreSQL image used by normal Compose, verifies
 package availability and preload without installing database objects, and runs

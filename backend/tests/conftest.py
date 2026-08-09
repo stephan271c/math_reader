@@ -68,7 +68,12 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
     for item in items:
         path = Path(str(item.path)).as_posix()
-        if "/research_pipeline/" in path:
+        requires_postgres = item.get_closest_marker("postgres") is not None
+        requires_network = item.get_closest_marker("network") is not None
+        if requires_postgres or requires_network:
+            # Explicit service ownership wins over every path-based tier.
+            pass
+        elif "/research_pipeline/" in path:
             item.add_marker(pytest.mark.research)
         elif "/db/" in path and "migration" in path:
             item.add_marker(pytest.mark.migration)

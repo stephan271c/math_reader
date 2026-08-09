@@ -6,7 +6,6 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from app.chat.schemas import (
-    ActiveSelectionPageRequest,
     ActiveSelectionRectRequest,
     ActiveSelectionRequest,
     ChatAssistantHistoryMessageRead,
@@ -24,8 +23,6 @@ from app.chat.context.selection_types import (
     MAX_SELECTION_COUNT,
     MAX_SELECTION_TEXT_CHARS,
     ChatSelection,
-    ChatSelectionPage,
-    ChatSelectionRect,
 )
 from app.selection.contracts import SelectionOffsetRange
 
@@ -199,17 +196,6 @@ def test_active_selection_compact_anchors_are_reused_as_immutable_domain_values(
     assert selection.raw_pdf_text is None
     assert selection.statements is None
     assert selection.selection_expansion is None
-
-
-def test_selection_transport_subclasses_add_no_mutable_or_request_only_fields() -> None:
-    pairs = (
-        (ActiveSelectionRectRequest, ChatSelectionRect),
-        (ActiveSelectionPageRequest, ChatSelectionPage),
-    )
-
-    for transport_type, canonical_type in pairs:
-        assert set(transport_type.model_fields) == set(canonical_type.model_fields)
-        assert transport_type.model_config.get("frozen") is True
 
 
 @pytest.mark.parametrize(

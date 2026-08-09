@@ -14,6 +14,8 @@ from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 from app.core.config import get_settings
+from app.db import models as _db_models  # noqa: F401
+from app.db.base import Base
 from app.rag.models import DocumentChunk
 from tests.postgres_support import isolated_postgres_migration_url
 
@@ -44,13 +46,22 @@ def _migrated_database(
                 get_settings.cache_clear()
 
 
-def test_postgres_alembic_base_to_head_builds_types_and_search_indexes(
+def test_postgres_empty_database_to_current_head_matches_application_schema(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with _migrated_database(monkeypatch) as (config, engine):
         command.upgrade(config, "head")
 
         inspector = inspect(engine)
+        tables = set(inspector.get_table_names())
+        orm_tables = set(Base.metadata.tables)
+        assert orm_tables.issubset(tables)
+        for table_name, table in Base.metadata.tables.items():
+            database_columns = {
+                column["name"] for column in inspector.get_columns(table_name)
+            }
+            assert set(table.columns.keys()).issubset(database_columns), table_name
+
         artifact_columns = {
             column["name"]: str(column["type"])
             for column in inspector.get_columns("document_artifacts")
@@ -62,6 +73,34 @@ def test_postgres_alembic_base_to_head_builds_types_and_search_indexes(
         message_columns = {
             column["name"]: str(column["type"])
             for column in inspector.get_columns("chat_messages")
+        }
+        usage_columns = {
+            column["name"]: column
+            for column in inspector.get_columns("llm_usage_events")
+        }
+        document_checks = {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints("documents")
+        }
+        anchor_checks = {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints("document_chat_anchors")
+        }
+        creation_uniques = {
+            constraint["name"]: set(constraint["column_names"])
+            for constraint in inspector.get_unique_constraints(
+                "chat_thread_creation_requests"
+            )
+        }
+        creation_foreign_keys = {
+            (
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys(
+                "chat_thread_creation_requests"
+            )
         }
         with engine.connect() as connection:
             revision = connection.scalar(
@@ -95,6 +134,18 @@ def test_postgres_alembic_base_to_head_builds_types_and_search_indexes(
                     )
                 ).tuples()
             }
+            arxiv_magic_labels = tuple(
+                connection.scalars(
+                    text(
+                        "SELECT e.enumlabel FROM pg_type AS t "
+                        "JOIN pg_enum AS e ON e.enumtypid = t.oid "
+                        "JOIN pg_namespace AS n ON n.oid = t.typnamespace "
+                        "WHERE n.nspname = current_schema() "
+                        "AND t.typname = 'arxiv_source_magic_type' "
+                        "ORDER BY e.enumsortorder"
+                    )
+                )
+            )
             bm25_access_method, bm25_options = connection.execute(
                 text(
                     """
@@ -110,6 +161,25 @@ def test_postgres_alembic_base_to_head_builds_types_and_search_indexes(
             ).one()
 
         assert revision == ScriptDirectory.from_config(config).get_current_head()
+        assert {
+            "projects",
+            "documents",
+            "project_documents",
+            "document_artifacts",
+            "document_chunks",
+            "chat_threads",
+            "chat_thread_creation_requests",
+            "chat_messages",
+            "document_chat_anchors",
+            "document_alignment_pages",
+            "document_statements",
+            "document_statement_labels",
+            "document_statement_extraction_parts",
+            "arxiv_document_sources",
+            "observability_events",
+            "llm_usage_events",
+            "extraction_pipeline_configs",
+        }.issubset(tables)
         assert artifact_columns["ocr_blocks_json"] == "JSONB"
         assert chunk_columns["embedding"].startswith("VECTOR")
         assert (
@@ -121,13 +191,47 @@ def test_postgres_alembic_base_to_head_builds_types_and_search_indexes(
             is False
         )
         assert message_columns["turn_context_json"] == "JSONB"
+        assert set(usage_columns).intersection({"cost", "cost_usd", "currency"}) == {
+            "cost"
+        }
+        assert usage_columns["cost"]["nullable"] is True
+        assert usage_columns["cost"]["type"].precision == 18
+        assert usage_columns["cost"]["type"].scale == 8
+        assert "ck_documents_statement_extraction_lease_pair" in document_checks
+        assert creation_uniques["uq_chat_thread_creation_requests_project_key"] == {
+            "project_id",
+            "idempotency_key_digest",
+        }
+        assert creation_foreign_keys == {
+            (("project_id",), "projects", "CASCADE"),
+            (("thread_id",), "chat_threads", "SET NULL"),
+        }
+        assert {
+            "ck_document_chat_anchors_selection_index_nonnegative",
+            "ck_document_chat_anchors_manual_selection_index_null",
+            "ck_document_chat_anchors_linked_submitted_selection_index",
+            "ck_document_chat_anchors_thread_anchor_selection_index_null",
+        }.issubset(anchor_checks)
         assert {
             "ix_document_chunks_embedding_hnsw_ip",
             "ix_document_chunks_search_text_english_bm25",
+            "ix_chat_thread_creation_requests_thread_id",
+            "uq_document_chat_anchors_thread_anchor",
+            "ix_document_chat_anchors_document_thread_anchor",
+            "ix_document_chat_anchors_thread_document_submitted",
+            "uq_document_chat_anchors_submitted_selection_message_index",
         }.issubset(indexes)
         assert "ix_document_chunks_search_text_english_gin" not in indexes
         assert extension_versions["vector"]
         assert extension_versions["pg_textsearch"] == "1.3.1"
+        assert arxiv_magic_labels == (
+            "gzip_tar",
+            "tar",
+            "gzip_tex",
+            "tex",
+            "pdf",
+            "unknown",
+        )
         assert bm25_access_method == "bm25"
         assert "text_config=english" in bm25_options
         assert valid_indexes["ix_document_chunks_embedding_hnsw_ip"] is True
@@ -136,6 +240,9 @@ def test_postgres_alembic_base_to_head_builds_types_and_search_indexes(
             "ix_document_chunks_embedding_hnsw_ip",
             "ix_document_chunks_search_text_english_bm25",
         }
+
+        # A current environment may safely execute the deployment command again.
+        command.upgrade(config, "head")
 
 
 def test_postgres_arxiv_source_magic_enum_upgrade_and_downgrade_preserve_data(
@@ -495,7 +602,7 @@ def test_postgres_observability_cost_legacy_upgrade_renames_without_data_loss(
                 )
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0054_repair_observability_cost")
 
         columns = {
             str(column["name"]): column
@@ -598,7 +705,7 @@ def test_postgres_v2_chat_cutover_rolls_back_then_repairs_missing_resolution(
             )
 
         with pytest.raises(RuntimeError, match=str(invalid_id)):
-            command.upgrade(config, "head")
+            command.upgrade(config, "0056_chat_metadata_v2")
 
         with engine.connect() as connection:
             revision = connection.scalar(
@@ -626,7 +733,7 @@ def test_postgres_v2_chat_cutover_rolls_back_then_repairs_missing_resolution(
                 .values(metadata_json=repaired_metadata)
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0056_chat_metadata_v2")
 
         with engine.connect() as connection:
             revision = connection.scalar(
@@ -640,245 +747,10 @@ def test_postgres_v2_chat_cutover_rolls_back_then_repairs_missing_resolution(
                     )
                 ).tuples()
             }
-        assert revision == ScriptDirectory.from_config(config).get_current_head()
+        assert revision == "0056_chat_metadata_v2"
         assert stored[valid_id] == {**valid_metadata, "message_schema_version": 2}
         assert "name_resolution" not in stored[valid_id]["ui_parts"][0]["output"]
         assert stored[invalid_id] == {
             **repaired_metadata,
             "message_schema_version": 2,
         }
-
-
-def test_postgres_0024_to_head_invalidates_statements_and_preserves_chat_metadata(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with _migrated_database(monkeypatch) as (config, engine):
-        command.upgrade(config, "0024_normalize_statement_reference_pointers")
-        project_id = uuid4()
-        document_id = uuid4()
-        thread_id = uuid4()
-        statement_ids = [uuid4() for _ in range(4)]
-        human_ids = [uuid4() for _ in range(3)]
-        assistant_id = uuid4()
-        metadata = sa.MetaData()
-        projects = sa.Table("projects", metadata, autoload_with=engine)
-        documents = sa.Table("documents", metadata, autoload_with=engine)
-        statements = sa.Table("document_statements", metadata, autoload_with=engine)
-        threads = sa.Table("chat_threads", metadata, autoload_with=engine)
-        messages = sa.Table("chat_messages", metadata, autoload_with=engine)
-        with engine.begin() as connection:
-            connection.execute(projects.insert().values(id=project_id, name="Legacy"))
-            connection.execute(
-                documents.insert().values(
-                    id=document_id,
-                    title="Legacy",
-                    original_filename="legacy.pdf",
-                    content_type="application/pdf",
-                    file_size=1,
-                    checksum_sha256="a" * 64,
-                    status="statements_ready",
-                )
-            )
-            connection.execute(
-                statements.insert(),
-                [
-                    {
-                        "id": statement_ids[0],
-                        "document_id": document_id,
-                        "statement_index": 0,
-                        "statement_text": "Valid mixed arrays.",
-                        "equations_json": ["x", 7, None],
-                        "references_json": [1, "bad", 2.5, True],
-                        "used_by_json": [2, "bad"],
-                    },
-                    {
-                        "id": statement_ids[1],
-                        "document_id": document_id,
-                        "statement_index": 1,
-                        "statement_text": "Empty arrays.",
-                        "equations_json": [],
-                        "references_json": [],
-                        "used_by_json": [],
-                    },
-                    {
-                        "id": statement_ids[2],
-                        "document_id": document_id,
-                        "statement_index": 2,
-                        "statement_text": "Null arrays.",
-                        "equations_json": None,
-                        "references_json": None,
-                        "used_by_json": None,
-                    },
-                    {
-                        "id": statement_ids[3],
-                        "document_id": document_id,
-                        "statement_index": 3,
-                        "statement_text": "Malformed objects.",
-                        "equations_json": {"bad": True},
-                        "references_json": {"bad": True},
-                        "used_by_json": {"bad": True},
-                    },
-                ],
-            )
-            connection.execute(
-                threads.insert().values(
-                    id=thread_id,
-                    project_id=project_id,
-                    title="Legacy chat",
-                    metadata_json=None,
-                )
-            )
-            connection.execute(
-                messages.insert(),
-                [
-                    {
-                        "id": human_ids[0],
-                        "thread_id": thread_id,
-                        "role": "human",
-                        "content": "Null metadata",
-                        "metadata_json": None,
-                        "turn_id": uuid4(),
-                        "is_generated_context": False,
-                        "context_event": None,
-                        "context_human_message_id": None,
-                    },
-                    {
-                        "id": human_ids[1],
-                        "thread_id": thread_id,
-                        "role": "human",
-                        "content": "Empty metadata",
-                        "metadata_json": {},
-                        "turn_id": uuid4(),
-                        "is_generated_context": False,
-                        "context_event": None,
-                        "context_human_message_id": None,
-                    },
-                    {
-                        "id": human_ids[2],
-                        "thread_id": thread_id,
-                        "role": "human",
-                        "content": "Valid metadata",
-                        "metadata_json": {
-                            "selections": [
-                                {
-                                    "document_id": str(document_id),
-                                    "document_title": "Legacy",
-                                    "text": "Selected text",
-                                    "pages": [
-                                        {
-                                            "page_index": 0,
-                                            "rects": [
-                                                {
-                                                    "x0": 0.0,
-                                                    "y0": 0.0,
-                                                    "x1": 1.0,
-                                                    "y1": 1.0,
-                                                }
-                                            ],
-                                        }
-                                    ],
-                                }
-                            ]
-                        },
-                        "turn_id": uuid4(),
-                        "is_generated_context": False,
-                        "context_event": None,
-                        "context_human_message_id": None,
-                    },
-                    {
-                        "id": assistant_id,
-                        "thread_id": thread_id,
-                        "role": "ai",
-                        "content": "Malformed metadata is retained",
-                        "metadata_json": ["historical", "malformed"],
-                        "turn_id": uuid4(),
-                        "is_generated_context": False,
-                        "context_event": None,
-                        "context_human_message_id": None,
-                    },
-                ],
-            )
-
-        command.upgrade(config, "head")
-
-        final_statements = sa.Table(
-            "document_statements",
-            sa.MetaData(),
-            autoload_with=engine,
-        )
-        final_messages = sa.Table("chat_messages", sa.MetaData(), autoload_with=engine)
-        with engine.connect() as connection:
-            statement_rows = list(
-                connection.execute(
-                    select(
-                        final_statements.c.statement_index,
-                        final_statements.c.equations,
-                        final_statements.c["references"],
-                        final_statements.c.used_by,
-                    )
-                    .where(final_statements.c.document_id == document_id)
-                    .order_by(final_statements.c.statement_index)
-                )
-            )
-            message_rows = {
-                row.id: row
-                for row in connection.execute(
-                    select(
-                        final_messages.c.id,
-                        final_messages.c.metadata_json,
-                        final_messages.c.turn_context_json,
-                    ).where(final_messages.c.thread_id == thread_id)
-                )
-            }
-            type_row = connection.execute(
-                text(
-                    "SELECT "
-                    "(SELECT format_type(atttypid, atttypmod) "
-                    " FROM pg_attribute "
-                    " WHERE attrelid = 'document_statements'::regclass "
-                    " AND attname = 'references'), "
-                    "(SELECT format_type(atttypid, atttypmod) "
-                    " FROM pg_attribute "
-                    " WHERE attrelid = 'chat_messages'::regclass "
-                    " AND attname = 'metadata_json'), "
-                    "(SELECT format_type(atttypid, atttypmod) "
-                    " FROM pg_attribute "
-                    " WHERE attrelid = 'chat_messages'::regclass "
-                    " AND attname = 'turn_context_json')"
-                )
-            ).one()
-
-        # Revision 0051 intentionally clears this derived projection so the
-        # supported ingestion path can rebuild it under the new body contract.
-        assert statement_rows == []
-        assert message_rows[human_ids[0]].metadata_json is None
-        assert message_rows[human_ids[1]].metadata_json == {}
-        assert message_rows[human_ids[2]].metadata_json == {
-            "message_schema_version": 2,
-            "selections": [
-                {
-                    "document_id": str(document_id),
-                    "document_title": "Legacy",
-                    "text": "Selected text",
-                    "pages": [
-                        {
-                            "page_index": 0,
-                            "rects": [
-                                {
-                                    "x0": 0.0,
-                                    "y0": 0.0,
-                                    "x1": 1.0,
-                                    "y1": 1.0,
-                                }
-                            ],
-                        }
-                    ],
-                }
-            ],
-        }
-        assert message_rows[assistant_id].metadata_json == [
-            "historical",
-            "malformed",
-        ]
-        assert all(message_rows[human_id].turn_context_json for human_id in human_ids)
-        assert tuple(type_row) == ("integer[]", "jsonb", "jsonb")

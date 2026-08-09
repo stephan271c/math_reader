@@ -117,7 +117,7 @@ def test_current_pdf_context_collapse_migration_rewrites_canonical_rows(
                 )
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0041_chat_context_snapshot_shapes")
 
         with engine.connect() as connection:
             thread_metadata = connection.scalar(
@@ -196,7 +196,7 @@ def test_current_pdf_context_collapse_migration_rewrites_historical_rows(
                 )
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0041_chat_context_snapshot_shapes")
 
         with engine.connect() as connection:
             thread_metadata = connection.scalar(
@@ -351,7 +351,7 @@ def test_current_pdf_context_collapse_migration_rolls_back_object_failure(
             RuntimeError,
             match="stored reading position does not have the exact canonical keys",
         ):
-            command.upgrade(config, "head")
+            command.upgrade(config, "0039_collapse_current_pdf_context")
 
         with engine.connect() as connection:
             thread_metadata = connection.scalar(

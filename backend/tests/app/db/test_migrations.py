@@ -136,190 +136,6 @@ def _assert_concurrent_index_sql(
     assert _compact_sql(drop_sql) == expected_drop_sql
 
 
-def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) -> None:
-    with _migration_database(tmp_path, monkeypatch, "migration.sqlite3") as (
-        _,
-        config,
-        engine,
-    ):
-        command.upgrade(config, "head")
-
-        inspector = inspect(engine)
-        tables = set(inspector.get_table_names())
-        assert {
-            "projects",
-            "documents",
-            "project_documents",
-            "document_artifacts",
-            "document_chunks",
-            "chat_threads",
-            "chat_thread_creation_requests",
-            "chat_messages",
-            "document_chat_anchors",
-            "document_alignment_pages",
-            "document_statements",
-            "document_statement_labels",
-            "arxiv_document_sources",
-            "observability_events",
-            "llm_usage_events",
-            "extraction_pipeline_configs",
-        }.issubset(tables)
-        assert "chat_turns" not in tables
-        assert "chat_turn_admissions" not in tables
-
-        chat_thread_columns = {
-            column["name"]: column for column in inspector.get_columns("chat_threads")
-        }
-        assert chat_thread_columns["stable_anchor_initialized"]["nullable"] is False
-
-        creation_columns = {
-            column["name"]
-            for column in inspector.get_columns("chat_thread_creation_requests")
-        }
-        assert creation_columns == {
-            "id",
-            "project_id",
-            "idempotency_key_digest",
-            "payload_fingerprint",
-            "thread_id",
-            "created_at",
-            "updated_at",
-        }
-        creation_uniques = inspector.get_unique_constraints(
-            "chat_thread_creation_requests"
-        )
-        assert any(
-            unique["name"] == "uq_chat_thread_creation_requests_project_key"
-            and set(unique["column_names"]) == {"project_id", "idempotency_key_digest"}
-            for unique in creation_uniques
-        )
-
-        document_chunk_columns = {
-            column["name"] for column in inspector.get_columns("document_chunks")
-        }
-        assert {
-            "source_ocr_markdown_sha256",
-            "source_ocr_blocks_sha256",
-            "source_pdf_sha256",
-            "chunker_version",
-            "chunker_config_json",
-        }.isdisjoint(document_chunk_columns)
-        assert {
-            "chunk_id",
-            "text",
-            "search_text",
-            "is_oversized",
-            "embedding",
-        }.issubset(document_chunk_columns)
-
-        artifact_columns = {
-            column["name"] for column in inspector.get_columns("document_artifacts")
-        }
-        assert {
-            "pdf_line_index_json",
-            "pdf_line_index_version",
-            "ocr_revision",
-            "annotations_json",
-            "annotation_revision",
-        }.issubset(artifact_columns)
-        assert "annotated_pdf" not in artifact_columns
-        assert "pdf_line_index_source_pdf_sha256" not in artifact_columns
-
-        alignment_columns = {
-            column["name"]
-            for column in inspector.get_columns("document_alignment_pages")
-        }
-        assert "pipeline_generation_id" in alignment_columns
-        assert {
-            "source_ocr_markdown_sha256",
-            "source_ocr_blocks_sha256",
-            "source_pdf_sha256",
-        }.isdisjoint(alignment_columns)
-
-        chat_message_turn_fks = [
-            foreign_key
-            for foreign_key in inspector.get_foreign_keys("chat_messages")
-            if foreign_key["constrained_columns"] == ["turn_id"]
-        ]
-        assert chat_message_turn_fks == []
-
-        chat_anchor_columns = {
-            column["name"]: column
-            for column in inspector.get_columns("document_chat_anchors")
-        }
-        assert chat_anchor_columns["source"]["nullable"] is False
-        assert chat_anchor_columns["selection_index"]["nullable"] is True
-
-        chat_anchor_indexes = {
-            index["name"]: index
-            for index in inspector.get_indexes("document_chat_anchors")
-        }
-        assert "uq_document_chat_anchors_submitted_selection_message" not in (
-            chat_anchor_indexes
-        )
-        submitted_anchor_index = chat_anchor_indexes[
-            "uq_document_chat_anchors_submitted_selection_message_index"
-        ]
-        assert submitted_anchor_index["unique"] == 1
-        assert submitted_anchor_index["column_names"] == [
-            "thread_id",
-            "message_id",
-            "selection_index",
-        ]
-        assert (
-            chat_anchor_indexes["uq_document_chat_anchors_thread_anchor"]["unique"] == 1
-        )
-        assert chat_anchor_indexes["ix_document_chat_anchors_document_thread_anchor"][
-            "column_names"
-        ] == ["document_id", "id"]
-        assert chat_anchor_indexes[
-            "ix_document_chat_anchors_thread_document_submitted"
-        ]["column_names"] == ["thread_id", "document_id", "id"]
-        chat_anchor_checks = {
-            check["name"]: _compact_sql(check["sqltext"])
-            for check in inspector.get_check_constraints("document_chat_anchors")
-        }
-        assert (
-            chat_anchor_checks["ck_document_chat_anchors_selection_index_nonnegative"]
-            == "selection_index IS NULL OR selection_index >= 0"
-        )
-        assert (
-            chat_anchor_checks["ck_document_chat_anchors_manual_selection_index_null"]
-            == "source != 'manual' OR selection_index IS NULL"
-        )
-        assert chat_anchor_checks[
-            "ck_document_chat_anchors_linked_submitted_selection_index"
-        ] == (
-            "source != 'submitted_selection' OR message_id IS NULL "
-            "OR selection_index IS NOT NULL"
-        )
-        assert (
-            chat_anchor_checks[
-                "ck_document_chat_anchors_thread_anchor_selection_index_null"
-            ]
-            == "source != 'thread_anchor' OR selection_index IS NULL"
-        )
-
-
-def test_observability_cost_clean_migration_uses_canonical_physical_schema(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with _migration_database(
-        tmp_path, monkeypatch, "observability-cost-clean-history.sqlite3"
-    ) as (_, config, engine):
-        command.upgrade(config, "head")
-
-        columns = {
-            str(column["name"]): column
-            for column in inspect(engine).get_columns("llm_usage_events")
-        }
-        assert set(columns).intersection({"cost", "cost_usd", "currency"}) == {"cost"}
-        assert columns["cost"]["nullable"] is True
-        assert columns["cost"]["type"].precision == 18
-        assert columns["cost"]["type"].scale == 8
-
-
 def test_submitted_anchor_index_migration_backfills_and_downgrades_deterministically(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -589,7 +405,7 @@ def test_drop_artifact_resolved_statements_migration_backfills_statement_rows(
                 )
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0022_drop_artifact_resolved_statements_json")
 
         inspector = inspect(engine)
         artifact_columns = {
@@ -604,7 +420,7 @@ def test_drop_artifact_resolved_statements_migration_backfills_statement_rows(
             sa.column("statement_index", sa.Integer()),
             sa.column("statement_text", sa.Text()),
             sa.column("markdown_start_line", sa.Integer()),
-            sa.column("references", sa.JSON()),
+            sa.column("references_json", sa.JSON()),
         )
         labels = sa.table(
             "document_statement_labels",
@@ -625,7 +441,7 @@ def test_drop_artifact_resolved_statements_migration_backfills_statement_rows(
         assert statement.statement_index == 0
         assert statement.statement_text == "Lemma 1. A."
         assert statement.markdown_start_line == 1
-        assert statement._mapping["references"] == []
+        assert statement.references_json == []
         assert ("lemma", "1") in label_rows
 
 
@@ -702,27 +518,27 @@ def test_statement_reference_pointer_migration_normalizes_existing_rows(
                 ],
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0024_normalize_statement_reference_pointers")
 
         migrated_statements = sa.table(
             "document_statements",
             sa.column("document_id", sa.Uuid()),
             sa.column("statement_index", sa.Integer()),
-            sa.column("references", sa.JSON()),
-            sa.column("used_by", sa.JSON()),
+            sa.column("references_json", sa.JSON()),
+            sa.column("used_by_json", sa.JSON()),
         )
         with engine.connect() as connection:
             rows = connection.execute(
                 select(
                     migrated_statements.c.statement_index,
-                    migrated_statements.c["references"],
-                    migrated_statements.c.used_by,
+                    migrated_statements.c.references_json,
+                    migrated_statements.c.used_by_json,
                 )
                 .where(migrated_statements.c.document_id == document_id)
                 .order_by(migrated_statements.c.statement_index)
             ).all()
 
-        assert [(row._mapping["references"], row.used_by) for row in rows] == [
+        assert [(row.references_json, row.used_by_json) for row in rows] == [
             ([], [1]),
             ([0, 2], []),
             ([], [1]),
@@ -841,7 +657,7 @@ def test_app_region_schema_migration_normalizes_existing_region_blobs(
                 )
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0026_normalize_app_region_schema")
 
         with engine.connect() as connection:
             statement = connection.execute(select(statements)).one()
@@ -1929,7 +1745,7 @@ def test_document_chunks_search_text_migration_backfills_existing_chunks(
                 ],
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0029_add_document_chunk_search_text")
 
         upgraded_chunks = sa.table(
             "document_chunks",
@@ -1943,7 +1759,7 @@ def test_document_chunks_search_text_migration_backfills_existing_chunks(
 
         assert [(row.chunk_id, row.search_text) for row in rows] == [
             ("chunk_001", "the rendered inequality alpha le beta appears here"),
-            ("chunk_002", "the integer set_integer form a ring"),
+            ("chunk_002", "the integer form a ring"),
         ]
 
 
@@ -1956,7 +1772,7 @@ def test_extraction_pipeline_config_fk_cascades_on_document_delete(
         config,
         engine,
     ):
-        command.upgrade(config, "head")
+        command.upgrade(config, "0035_harden_extraction_config_document_fk")
 
         document_id = uuid4().hex
         config_id = uuid4().hex
@@ -1975,7 +1791,6 @@ def test_extraction_pipeline_config_fk_cascades_on_document_delete(
                             original_filename,
                             file_size,
                             checksum_sha256,
-                            pipeline_generation_id,
                             status,
                             created_at,
                             updated_at
@@ -1986,7 +1801,6 @@ def test_extraction_pipeline_config_fk_cascades_on_document_delete(
                             'cascade.pdf',
                             10,
                             :checksum,
-                            :pipeline_generation_id,
                             'uploaded',
                             :now,
                             :now
@@ -1996,7 +1810,6 @@ def test_extraction_pipeline_config_fk_cascades_on_document_delete(
                     {
                         "document_id": document_id,
                         "checksum": "a" * 64,
-                        "pipeline_generation_id": uuid4().hex,
                         "now": "2026-06-08 12:00:00",
                     },
                 )
@@ -2184,7 +1997,7 @@ def test_extraction_pipeline_config_fk_added_after_old_0034_shape(
             )
 
         command.stamp(config, "0034_add_extraction_pipeline_configs")
-        command.upgrade(config, "head")
+        command.upgrade(config, "0035_harden_extraction_config_document_fk")
 
         reopened_engine = create_engine(f"sqlite:///{database_path}")
         try:

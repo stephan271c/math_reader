@@ -83,7 +83,7 @@ def test_simplified_rag_migration_invalidates_only_incomplete_checkpoints(
                 ],
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0063_simplify_rag_resume")
 
         document_columns = {
             column["name"] for column in inspect(engine).get_columns("documents")

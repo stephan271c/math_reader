@@ -154,7 +154,7 @@ def test_stable_thread_anchor_backfill_uses_earliest_canonical_first_selection(
                 ],
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0067_stable_thread_anchor")
 
         refreshed = sa.MetaData()
         refreshed.reflect(engine)

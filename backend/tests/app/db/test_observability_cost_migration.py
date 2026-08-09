@@ -113,25 +113,6 @@ def test_observability_cost_canonical_shape_upgrade_is_noop(
         assert cost == Decimal("0.00000001")
 
 
-def test_observability_cost_clean_base_to_head_is_canonical(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with migration_database(
-        tmp_path, monkeypatch, "observability-cost-clean.sqlite3"
-    ) as (_, config, engine):
-        command.upgrade(config, "head")
-
-        columns = {
-            str(column["name"]): column
-            for column in inspect(engine).get_columns("llm_usage_events")
-        }
-        assert set(columns).intersection({"cost", "cost_usd", "currency"}) == {"cost"}
-        assert columns["cost"]["nullable"] is True
-        assert columns["cost"]["type"].precision == 18
-        assert columns["cost"]["type"].scale == 8
-
-
 def test_observability_cost_both_columns_fail_without_changing_data(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -151,7 +132,7 @@ def test_observability_cost_both_columns_fail_without_changing_data(
             )
 
         with pytest.raises(RuntimeError, match="both cost and cost_usd"):
-            command.upgrade(config, "head")
+            command.upgrade(config, REPAIR_REVISION)
 
         usage = _usage_table(engine)
         with engine.connect() as connection:
@@ -177,7 +158,7 @@ def test_observability_cost_neither_column_fails_loudly(
             )
 
         with pytest.raises(RuntimeError, match="neither cost nor cost_usd"):
-            command.upgrade(config, "head")
+            command.upgrade(config, REPAIR_REVISION)
 
         assert "currency" in _column_names(engine)
 
@@ -197,7 +178,7 @@ def test_observability_cost_non_usd_fails_before_mutation(
         )
 
         with pytest.raises(RuntimeError, match="non-USD value"):
-            command.upgrade(config, "head")
+            command.upgrade(config, REPAIR_REVISION)
 
         usage = _usage_table(engine)
         with engine.connect() as connection:
@@ -238,7 +219,7 @@ def test_observability_cost_inconsistent_currency_shapes_fail(
             else "currency exists alongside canonical cost"
         )
         with pytest.raises(RuntimeError, match=expected):
-            command.upgrade(config, "head")
+            command.upgrade(config, REPAIR_REVISION)
 
 
 def test_observability_cost_downgrade_and_reupgrade_preserve_costs(
@@ -276,7 +257,7 @@ def test_observability_cost_downgrade_and_reupgrade_preserve_costs(
         }["currency"]
         assert currency["nullable"] is False
 
-        command.upgrade(config, "head")
+        command.upgrade(config, REPAIR_REVISION)
         canonical_usage = _usage_table(engine)
         with engine.connect() as connection:
             cost = connection.scalar(
@@ -295,7 +276,7 @@ async def test_normalized_llm_usage_model_works_after_cost_migration(
     with migration_database(
         tmp_path, monkeypatch, "observability-cost-repository.sqlite3"
     ) as (database_path, config, _):
-        command.upgrade(config, "head")
+        command.upgrade(config, REPAIR_REVISION)
         async_engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
         session_factory = async_sessionmaker(async_engine, expire_on_commit=False)
         try:
