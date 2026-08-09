@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -67,17 +68,12 @@ def _selection(document_id: UUID) -> dict[str, object]:
     }
 
 
-def _postgres_checkpointer_uri(postgres_database) -> str:
-    return (
-        postgres_database.url.set(drivername="postgresql")
-        .update_query_dict(
-            {
-                "options": (
-                    f"-c search_path={postgres_database.schema},public"
-                )
-            }
-        )
-        .render_as_string(hide_password=False)
+def _postgres_checkpointer_conninfo(postgres_database) -> str:
+    return make_conninfo(
+        postgres_database.url.set(drivername="postgresql").render_as_string(
+            hide_password=False
+        ),
+        options=f"-c search_path={postgres_database.schema},public",
     )
 
 
@@ -107,8 +103,13 @@ async def test_async_postgres_checkpointer_preserves_canonical_fork_contract(
     target_second_human_id = uuid4()
     target_second_assistant_id = uuid4()
 
+    checkpointer_conninfo = _postgres_checkpointer_conninfo(postgres_database)
+    expected_options = f"-c search_path={postgres_database.schema},public"
+    assert conninfo_to_dict(checkpointer_conninfo)["options"] == expected_options
+    assert "-c+search_path" not in checkpointer_conninfo
+
     async with AsyncPostgresSaver.from_conn_string(
-        _postgres_checkpointer_uri(postgres_database)
+        checkpointer_conninfo
     ) as checkpointer:
         await checkpointer.setup()
         history = PdfChatCheckpointHistory(checkpointer=checkpointer)
@@ -225,8 +226,7 @@ async def test_async_postgres_checkpointer_preserves_canonical_fork_contract(
         )
         assert copied_head is not None
         assert [
-            (type(message), message.id)
-            for message in _pending_messages(copied_head)
+            (type(message), message.id) for message in _pending_messages(copied_head)
         ] == [
             (HumanMessage, str(target_second_human_id)),
             (AIMessage, str(target_second_assistant_id)),

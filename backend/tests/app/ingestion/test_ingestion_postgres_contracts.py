@@ -32,6 +32,7 @@ from app.rag.repository import (
     RAGCheckpointRepository,
     RAGIndexingSourceStaleError,
     RAGRepository,
+    _document_chunk_from_draft,
 )
 from app.statement_index.models import DocumentStatement
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
@@ -127,8 +128,22 @@ def _rag_result(document_id: UUID, *, ocr_revision: int):
                 chunk_id="stale",
                 text="Stale text.",
                 search_text="stale text",
-                pdf_regions=(),
-                line_regions=(),
+                source_offsets={"start": 10, "end": 40},
+                markdown_start_offset=10,
+                markdown_end_offset=40,
+                markdown_start_line=3,
+                markdown_end_line=5,
+                page_start_index=1,
+                page_end_index=2,
+                page_indices=[2, 1, 2],
+                pdf_regions=({"page_index": 2, "bbox_2d": (5, 6, 7, 8)},),
+                line_regions=(
+                    {"page_index": 2, "bbox_2d": (1, 2, 3, 4)},
+                    {"page_index": 2, "block_index": 4, "line_index": 5},
+                ),
+                statement_indices=[7, 3, 7],
+                math_spans=("inline_math", "display_math"),
+                oversized=True,
             ),
         ),
     )
@@ -137,6 +152,28 @@ def _rag_result(document_id: UUID, *, ocr_revision: int):
         [[0.1] * dimensions],
         expected_dimensions=dimensions,
     )
+
+
+async def _wait_for_event_or_task_failure(
+    event: asyncio.Event,
+    task: asyncio.Task[None],
+) -> None:
+    """Reach a task pause point or surface an earlier task failure."""
+
+    event_waiter = asyncio.create_task(event.wait())
+    try:
+        done, _pending = await asyncio.wait(
+            (event_waiter, task),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if task in done:
+            await task
+            raise AssertionError("Background task completed before its pause point.")
+        await event_waiter
+    finally:
+        if not event_waiter.done():
+            event_waiter.cancel()
+        await asyncio.gather(event_waiter, return_exceptions=True)
 
 
 async def test_postgres_concurrent_statement_retries_both_publish_repair_work(
@@ -591,13 +628,12 @@ async def test_postgres_stale_rag_publication_preserves_newer_graph(
             document_id,
             ocr_revision=artifact.ocr_revision,
         )
+        stale_chunk = stale_result.chunks[0]
         session.add(
-            DocumentChunk(
+            _document_chunk_from_draft(
                 document_id=document_id,
-                chunk_id="stale",
-                text="Stale text.",
-                search_text="stale text",
-                embedding=[0.1] * get_settings().pgvector_dimensions,
+                chunk=stale_chunk,
+                embedding=list(stale_chunk.embedding),
             )
         )
         await session.commit()
@@ -624,36 +660,41 @@ async def test_postgres_stale_rag_publication_preserves_newer_graph(
 
     stale_task = asyncio.create_task(publish_stale())
     try:
-        await asyncio.wait_for(claim_reached.wait(), timeout=10)
-        async with factory() as session:
-            document = await session.get(Document, document_id)
-            artifact = await session.get(DocumentArtifact, document_id)
-            assert document is not None
-            assert artifact is not None
-            artifact.ocr_markdown = "# Newer source"
-            artifact.ocr_blocks_json = canonical_ocr_payload("Newer source", index=7)
-            artifact.rag_manifest_json = {"revision": "newer"}
-            artifact.ocr_revision += 1
-            document.status = DocumentStatus.indexed
-            await session.execute(
-                delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
-            )
-            session.add(
-                DocumentChunk(
-                    document_id=document_id,
-                    chunk_id="newer",
-                    text="Newer text.",
-                    search_text="newer text",
+        async with asyncio.timeout(10):
+            await _wait_for_event_or_task_failure(claim_reached, stale_task)
+            async with factory() as session:
+                document = await session.get(Document, document_id)
+                artifact = await session.get(DocumentArtifact, document_id)
+                assert document is not None
+                assert artifact is not None
+                artifact.ocr_markdown = "# Newer source"
+                artifact.ocr_blocks_json = canonical_ocr_payload(
+                    "Newer source", index=7
                 )
-            )
-            await session.commit()
-        resume_claim.set()
-        await asyncio.wait_for(stale_task, timeout=10)
+                artifact.rag_manifest_json = {"revision": "newer"}
+                artifact.ocr_revision += 1
+                document.status = DocumentStatus.indexed
+                await session.execute(
+                    delete(DocumentChunk).where(
+                        DocumentChunk.document_id == document_id
+                    )
+                )
+                session.add(
+                    DocumentChunk(
+                        document_id=document_id,
+                        chunk_id="newer",
+                        text="Newer text.",
+                        search_text="newer text",
+                    )
+                )
+                await session.commit()
+            resume_claim.set()
+            await stale_task
     finally:
         resume_claim.set()
         if not stale_task.done():
             stale_task.cancel()
-            await asyncio.gather(stale_task, return_exceptions=True)
+        await asyncio.gather(stale_task, return_exceptions=True)
 
     async with factory() as session:
         document = await session.get(Document, document_id)
