@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy import null, update
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.exceptions import (
     DocumentNotFoundError,
@@ -223,14 +222,28 @@ async def test_mark_ocr_pending_for_retry_updates_failed_document(
         DocumentStatus.indexed,
     ],
 )
+@pytest.mark.parametrize("line_index_state", ["absent", "older_complete"])
 async def test_mark_ocr_pending_for_retry_repairs_legacy_settled_document(
     session_factory,
     app_factory,
     status: DocumentStatus,
+    line_index_state: str,
 ) -> None:
     document_id = await app_factory.create_document(status=status)
     await app_factory.add_artifact(document_id, source_pdf=b"%PDF legacy retry")
-    await _store_migration_shaped_absent_line_index(session_factory, document_id)
+    if line_index_state == "absent":
+        await _store_migration_shaped_absent_line_index(session_factory, document_id)
+    else:
+        async with session_factory() as session:
+            await session.execute(
+                update(DocumentArtifact)
+                .where(DocumentArtifact.document_id == document_id)
+                .values(
+                    pdf_line_index_json={"legacy": "complete"},
+                    pdf_line_index_version=PDF_LINE_INDEX_VERSION - 1,
+                )
+            )
+            await session.commit()
 
     async with session_factory() as session:
         preparation = await _ingest(
@@ -302,105 +315,6 @@ async def test_mark_ocr_pending_for_retry_rejects_legacy_absence_in_ineligible_s
             await _ingest(session, session_factory).mark_ocr_pending_for_retry(
                 document_id
             )
-
-
-async def test_concurrent_ocr_retry_admits_exactly_one_enqueue(
-    session_factory,
-    app_factory,
-) -> None:
-    document_id = await app_factory.create_document(status=DocumentStatus.indexed)
-    await app_factory.add_artifact(document_id, source_pdf=b"%PDF legacy retry")
-    await _store_migration_shaped_absent_line_index(session_factory, document_id)
-
-    async with (
-        session_factory() as winning_session,
-        session_factory() as losing_session,
-    ):
-        winner = await _ingest(
-            winning_session, session_factory
-        ).mark_ocr_pending_for_retry(document_id)
-        assert winner.should_enqueue is True
-        assert winning_session.in_transaction() is True
-
-        losing_update_reached = asyncio.Event()
-        losing_update_completed = asyncio.Event()
-        losing_connection = await losing_session.connection()
-
-        def is_contested_document_update(context) -> bool:
-            return bool(
-                context.isupdate
-                and context.compiled is not None
-                and context.compiled.statement.table.name == Document.__tablename__
-            )
-
-        def observe_contested_document_update_start(
-            _connection,
-            _cursor,
-            _statement,
-            _parameters,
-            context,
-            _executemany,
-        ) -> None:
-            if is_contested_document_update(context):
-                losing_update_reached.set()
-
-        def observe_contested_document_update_completion(
-            _connection,
-            _cursor,
-            _statement,
-            _parameters,
-            context,
-            _executemany,
-        ) -> None:
-            if is_contested_document_update(context):
-                losing_update_completed.set()
-
-        sqlalchemy_event.listen(
-            losing_connection.sync_connection,
-            "before_cursor_execute",
-            observe_contested_document_update_start,
-        )
-        sqlalchemy_event.listen(
-            losing_connection.sync_connection,
-            "after_cursor_execute",
-            observe_contested_document_update_completion,
-        )
-        loser_task = asyncio.create_task(
-            _ingest(losing_session, session_factory).mark_ocr_pending_for_retry(
-                document_id
-            )
-        )
-        try:
-            await asyncio.wait_for(losing_update_reached.wait(), timeout=5)
-            assert loser_task.done() is False
-            assert losing_update_completed.is_set() is False
-            await winning_session.commit()
-            loser = await asyncio.wait_for(loser_task, timeout=5)
-            assert losing_update_completed.is_set() is True
-            await losing_session.commit()
-        finally:
-            sqlalchemy_event.remove(
-                losing_connection.sync_connection,
-                "before_cursor_execute",
-                observe_contested_document_update_start,
-            )
-            sqlalchemy_event.remove(
-                losing_connection.sync_connection,
-                "after_cursor_execute",
-                observe_contested_document_update_completion,
-            )
-            if not loser_task.done():
-                loser_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await loser_task
-
-    results = [winner, loser]
-
-    assert sum(result.should_enqueue for result in results) == 1
-    assert loser.should_enqueue is False
-    assert all(
-        result.document.status == DocumentStatus.ocr_pending for result in results
-    )
 
 
 async def test_record_ocr_enqueue_failure_marks_document_failed(
@@ -590,6 +504,44 @@ async def test_mark_statement_extraction_pending_for_resume_republishes_when_pen
 
     assert preparation.should_enqueue is True
     assert preparation.document.status == DocumentStatus.statements_pending
+
+
+async def test_mark_statement_extraction_pending_does_not_republish_active_lease(
+    session_factory,
+    app_factory,
+    pdf_bytes: bytes,
+) -> None:
+    document_id = await app_factory.create_document(
+        status=DocumentStatus.statements_pending
+    )
+    await app_factory.add_artifact(
+        document_id,
+        source_pdf=pdf_bytes,
+        ocr_markdown="# OCR\n\nStatement text.",
+        ocr_blocks_json=[],
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert await DocumentPipelineStateService(
+            session
+        ).claim_statement_extraction_task(
+            document_id=document_id,
+            expected_generation_id=document.pipeline_generation_id,
+            celery_task_id="active-statement-task",
+            lease_seconds=90,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        preparation = await DocumentIngestService(
+            session
+        ).mark_statement_extraction_pending_for_resume(document_id)
+
+    assert preparation.should_enqueue is False
+    assert preparation.document.statement_extraction_task_id == (
+        "active-statement-task"
+    )
 
 
 async def test_record_statement_extraction_enqueue_failure_marks_statement_failed(

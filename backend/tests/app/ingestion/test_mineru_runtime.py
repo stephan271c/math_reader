@@ -286,47 +286,24 @@ async def test_version_probe_value_error_propagates(
         )
 
 
-async def test_inactive_glm_is_cached_without_resolving_mineru() -> None:
-    class _Resolver:
-        calls = 0
-
-        async def resolve(self, preference):
-            del preference
-            self.calls += 1
-            pytest.fail("GLM boot must not enter MinerU resolution")
-
-    resolver = _Resolver()
+def test_process_state_retains_directly_captured_inactive_glm_state() -> None:
     process_state = MineruProcessState()
     first = process_state.capture(None)
     second = process_state.capture(_ready_runtime())
 
     assert first is None
     assert second is None
-    assert resolver.calls == 0
 
 
-async def test_independent_process_states_do_not_share_readiness() -> None:
+def test_independent_process_states_do_not_share_captured_readiness() -> None:
     readiness = _ready_runtime()
-
-    class _Resolver:
-        calls = 0
-
-        async def resolve(self, preference):
-            assert preference.provider == "mineru"
-            self.calls += 1
-            return readiness
-
-    resolver = _Resolver()
-    preference = MineruOcrPreference(
-        provider="mineru",
-        mineru_executable=readiness.executable,
-    )
     first_state = MineruProcessState()
     second_state = MineruProcessState()
 
-    assert first_state.capture(await resolver.resolve(preference)) is readiness
-    assert second_state.capture(await resolver.resolve(preference)) is readiness
-    assert resolver.calls == 2
+    assert first_state.capture(readiness) is readiness
+    assert second_state.capture(readiness) is readiness
+    assert first_state.readiness() is readiness
+    assert second_state.readiness() is readiness
 
 
 def test_process_state_retains_first_available_readiness() -> None:

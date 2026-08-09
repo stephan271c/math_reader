@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+import io
 from pathlib import Path
+import tarfile
 from threading import Event
 
 import pytest
@@ -256,36 +258,50 @@ async def test_source_processing_oserror_is_explicit_optional_degradation(
     assert "private workspace path" not in str(raised.value)
 
 
+def _tar_with_member(member_name: str) -> bytes:
+    payload = io.BytesIO()
+    with tarfile.open(fileobj=payload, mode="w") as archive:
+        info = tarfile.TarInfo(member_name)
+        info.size = 0
+        archive.addfile(info, io.BytesIO())
+    return payload.getvalue()
+
+
 @pytest.mark.parametrize(
-    "diagnostic_code",
+    "member_name",
     [
-        "archive_security_rejected",
-        "archive_resource_rejected",
-        "compressed_size_limit",
-        "destination_not_empty",
+        "../../private-workspace/secret.tex",
+        "/".join(["deep"] * 25) + "/paper.tex",
     ],
+    ids=("path traversal", "path depth resource limit"),
 )
-def test_security_resource_and_invariant_archive_rejections_remain_fatal(
-    diagnostic_code: str,
+async def test_rejected_archive_bytes_remain_fatal_and_private(
+    session_factory,
+    app_factory,
+    member_name: str,
 ) -> None:
-    invalid = replace(
-        _tex_result(),
-        status="invalid",
-        selected_root=None,
-        reachable_files=(),
-        source_tree_hash=None,
-        compilation=TexCompilationArtifacts(),
-        diagnostics=(
-            TexSourceDiagnostic(
-                code=diagnostic_code,
-                message="private rejected archive detail",
-                severity="error",
-            ),
-        ),
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    await _seed_arxiv_source(
+        session_factory,
+        document_id,
+        payload=_tar_with_member(member_name),
     )
 
-    with pytest.raises(PersistedTexSourceInvariantError, match="strict boundary"):
-        tex_source_module._usable_tex_result(invalid)
+    with pytest.raises(PersistedTexSourceInvariantError) as raised:
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
+            aux_compilation_enabled=False,
+        )
+
+    assert str(raised.value) == (
+        "TeX source materialization was rejected by a strict boundary."
+    )
+    assert "private-workspace" not in str(raised.value)
+    assert "secret.tex" not in str(raised.value)
 
 
 async def test_disabling_aux_preserves_structural_tex_extraction(

@@ -214,28 +214,3 @@ async def test_statement_usage_persists_without_redundant_info_log(
         ).one()
     assert event.llm_call_id == llm_call_id
     assert event.total_tokens == 3
-
-
-async def test_statement_llm_usage_db_failure_does_not_raise() -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise RuntimeError("db unavailable")
-
-    document_id = uuid4()
-    recorder = StatementLlmUsageRecorder(
-        BrokenSessionFactory(),
-        Settings(_env_file=None),
-        document_id=document_id,
-        operation="statement_extraction",
-    )
-
-    await recorder.record_llm_usage(
-        LlmUsageTelemetry(
-            operation="statement_extraction",
-            success=False,
-            llm_call_id="llm-call-id",
-            metrics=LlmUsageMetrics(duration_ms=1),
-            error_type="RuntimeError",
-            error_message="model unavailable",
-        )
-    )

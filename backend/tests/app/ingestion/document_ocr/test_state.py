@@ -176,6 +176,73 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
     assert storage_event.payload_json["stale_generation"] is True
 
 
+async def test_document_ocr_service_suppresses_publication_after_source_removal(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document(
+        source_pdf=b"%PDF-1.4 fake",
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        stale_generation_id = document.pipeline_generation_id
+
+    provider = _PausedParseProvider()
+    processing = asyncio.create_task(
+        DocumentOcrService(
+            session_factory,
+            provider=provider,
+            settings=get_settings(),
+        ).process_document(
+            document_id,
+            expected_generation_id=stale_generation_id,
+        )
+    )
+    await asyncio.wait_for(provider.parse_started.wait(), timeout=5)
+
+    async with session_factory() as session:
+        state = DocumentPipelineStateService(session)
+        replacement_generation_id = await state.begin_fresh_pipeline_generation(
+            document_id
+        )
+        artifact = await session.get(DocumentArtifact, document_id)
+        document = await session.get(Document, document_id)
+        assert artifact is not None
+        assert document is not None
+        artifact.source_pdf = None
+        artifact.ocr_markdown = None
+        artifact.ocr_blocks_json = None
+        artifact.rag_manifest_json = None
+        document.status = DocumentStatus.uploaded
+        await session.commit()
+
+    provider.resume_parse.set()
+    assert (
+        await asyncio.wait_for(processing, timeout=5)
+        is PipelineTaskOutcome.SKIPPED_STALE_GENERATION
+    )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        pages = list(
+            await session.scalars(
+                select(DocumentAlignmentPage).where(
+                    DocumentAlignmentPage.document_id == document_id
+                )
+            )
+        )
+    assert document is not None
+    assert artifact is not None
+    assert document.pipeline_generation_id == replacement_generation_id
+    assert document.status == DocumentStatus.uploaded
+    assert artifact.source_pdf is None
+    assert artifact.ocr_markdown is None
+    assert artifact.ocr_blocks_json is None
+    assert pages == []
+
+
 async def test_document_ocr_service_skips_missing_document_without_events(
     session_factory,
 ) -> None:

@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from celery.exceptions import OperationalError as CeleryOperationalError
@@ -13,7 +10,7 @@ from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.document_pipeline.publication import EnqueuedPipelineTask
-from app.document_pipeline.tasks import build_celery_document_pipeline_publisher
+import app.document_pipeline.tasks as pipeline_tasks
 from app.documents.enums import DocumentStatus
 from app.core.daily_run import DailyRunGate
 from app.documents.models import Document
@@ -23,6 +20,7 @@ from app.ingestion.extraction_config_dispatcher import (
 from app.ingestion.extraction_config_handoff import (
     DatabaseExtractionConfigReference,
     EnvironmentExtractionConfigReference,
+    ExtractionConfigResolver,
     ExtractionConfigHandoffPlan,
     ExtractionTaskReference,
 )
@@ -40,8 +38,6 @@ from app.ingestion.schemas import (
     ResolvedExtractionPipelineConfig,
     resolve_extraction_pipeline_config,
 )
-import app.observability.pipeline as observability_pipeline
-from app.document_pipeline.tasks import process_document_ocr_task
 
 
 OcrDispatch = Callable[
@@ -586,56 +582,104 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
     assert handoff_record.document_id == document_id
 
 
-async def test_app_handoff_dispatch_is_direct_async_without_per_enqueue_pruning(
+async def test_dispatch_database_resolver_consumer_round_trip_preserves_all_fields(
     session_factory,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     document_id = uuid4()
     async with session_factory() as session:
-        session.add(_document(document_id, title="Direct async dispatch"))
+        session.add(_document(document_id, title="All fields handoff"))
         await session.commit()
 
-    async def reject_to_thread(*_args, **_kwargs):
-        raise AssertionError("extraction dispatch must not use asyncio.to_thread")
-
-    async def reject_prune(*_args, **_kwargs):
-        raise AssertionError("retention pruning is a maintenance responsibility")
-
-    @asynccontextmanager
-    async def reject_disposable_task_factory():
-        raise AssertionError("app enqueue must reuse the application session factory")
-        yield
-
-    monkeypatch.setattr(asyncio, "to_thread", reject_to_thread)
-    monkeypatch.setattr(
-        extraction_config_maintenance,
-        "best_effort_prune_expired_extraction_configs",
-        reject_prune,
-    )
-    monkeypatch.setattr(
-        observability_pipeline,
-        "task_session_factory_context",
-        reject_disposable_task_factory,
-    )
-    monkeypatch.setattr(
-        process_document_ocr_task,
-        "apply_async",
-        lambda **_kwargs: SimpleNamespace(id="direct-async-task-id"),
-    )
-
     settings = get_settings()
+    captured: list[DatabaseExtractionConfigReference] = []
+
+    async def enqueue_statements(
+        queued_document_id, extraction_config_reference, parent_request_id
+    ) -> EnqueuedPipelineTask:
+        assert queued_document_id == document_id
+        assert parent_request_id == "req-all-fields"
+        assert isinstance(
+            extraction_config_reference, DatabaseExtractionConfigReference
+        )
+        captured.append(extraction_config_reference)
+        return _enqueued(document_id, "statement_extraction")
+
     dispatcher = ExtractionConfigHandoffDispatcher(
         session_factory,
         settings=settings,
-        publisher=build_celery_document_pipeline_publisher(session_factory, settings),
+        publisher=_FakeDispatchGateway(statements=enqueue_statements),
     )
-    for _ in range(2):
-        await dispatcher.dispatch_ocr(
-            document_id,
-            extraction_config=_request_config(),
-            expected_generation_id=await _generation(session_factory, document_id),
-            parent_request_id="req-direct-async",
+    before_dispatch = datetime.now(UTC)
+    await dispatcher.dispatch_statements(
+        document_id,
+        extraction_config=ResolvedExtractionPipelineConfig(
+            api_key="round-trip-secret",
+            model="round-trip-model",
+            provider="openrouter",
+            base_url="https://round-trip.test/v1",
+            chunk_limit=12345,
+            reasoning_effort="high",
+            source="request",
+            handoff="database",
+        ),
+        expected_generation_id=await _generation(session_factory, document_id),
+        parent_request_id="req-all-fields",
+    )
+    after_dispatch = datetime.now(UTC)
+
+    assert len(captured) == 1
+    reference = captured[0]
+    async with session_factory() as session:
+        row = await session.get(ExtractionPipelineConfigRecord, reference.config_id)
+    assert row is not None
+    assert (
+        row.api_key,
+        row.model,
+        row.provider,
+        row.base_url,
+        row.chunk_limit,
+        row.reasoning_effort,
+        row.source,
+    ) == (
+        "round-trip-secret",
+        "round-trip-model",
+        "openrouter",
+        "https://round-trip.test/v1",
+        12345,
+        "high",
+        "request",
+    )
+    retention = timedelta(hours=settings.extraction_pipeline_config_retention_hours)
+    assert before_dispatch + retention <= _as_utc(row.expires_at)
+    assert _as_utc(row.expires_at) <= after_dispatch + retention
+    assert row.consumed_at is None
+
+    resolved = await ExtractionConfigResolver(
+        session_factory,
+        settings=settings,
+    ).resolve_task_reference(
+        reference.to_task_arg(),
+        document_id=document_id,
+    )
+    consumed = pipeline_tasks._build_statement_pipeline_config(
+        resolved,
+        settings=settings,
+    )
+
+    assert consumed.extraction_chunk_limit == 12345
+    assert consumed.extraction is not None
+    assert consumed.extraction.provider == "llm"
+    assert consumed.extraction.api_key == "round-trip-secret"
+    assert consumed.extraction.model == "round-trip-model"
+    assert consumed.extraction.custom_llm_provider == "openrouter"
+    assert consumed.extraction.base_url == "https://round-trip.test/v1"
+    assert consumed.extraction.reasoning_effort == "high"
+    async with session_factory() as session:
+        consumed_row = await session.get(
+            ExtractionPipelineConfigRecord, reference.config_id
         )
+    assert consumed_row is not None
+    assert consumed_row.consumed_at is not None
 
 
 async def test_failed_startup_prune_does_not_advance_daily_guard(

@@ -18,3 +18,9 @@ external document.
 All names, prose, mathematical expressions, citations, measurements, image
 paths, and table values are invented for this test suite. The page positions,
 source ordering, block labels, and geometry are deliberate compatibility cases.
+
+Provider drift is checked separately by the opt-in live contract in
+`test_mineru_executable_contract.py`. Set
+`MATH_READER_LIVE_MINERU_EXECUTABLE=/absolute/path/to/mineru` and run that test
+with network tests enabled to verify an installed MinerU version; ordinary test
+runs remain network-free.

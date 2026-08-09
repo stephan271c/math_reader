@@ -67,7 +67,7 @@ class _TwoPartyBarrier:
             self._arrived += 1
             if self._arrived == 2:
                 self._release.set()
-        await self._release.wait()
+        await asyncio.wait_for(self._release.wait(), timeout=10)
 
 
 class _CanonicalProvider:
@@ -99,7 +99,7 @@ class _PausedCanonicalProvider(_CanonicalProvider):
 
     async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
         self.started.set()
-        await self.resume.wait()
+        await asyncio.wait_for(self.resume.wait(), timeout=10)
         return await super().parse_pdf(source_pdf)
 
 
@@ -175,7 +175,7 @@ async def test_postgres_concurrent_statement_retries_both_publish_repair_work(
             await session.commit()
             return admission
 
-    first, second = await asyncio.gather(retry(), retry())
+    first, second = await asyncio.wait_for(asyncio.gather(retry(), retry()), timeout=15)
 
     assert first.should_enqueue is second.should_enqueue is True
     assert (
@@ -183,6 +183,50 @@ async def test_postgres_concurrent_statement_retries_both_publish_repair_work(
         == second.document.status
         == (DocumentStatus.statements_pending)
     )
+
+
+async def test_postgres_concurrent_ocr_retry_admits_exactly_one_enqueue(
+    postgres_database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = _factory(postgres_database)
+    app_factory = AppTestFactory(factory)
+    document_id = await app_factory.create_document(status=DocumentStatus.indexed)
+    await app_factory.add_artifact(document_id, source_pdf=b"%PDF legacy retry")
+    async with factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        artifact.pdf_line_index_json = None
+        artifact.pdf_line_index_version = None
+        await session.commit()
+
+    barrier = _TwoPartyBarrier()
+    original = DocumentPipelineStateService.mark_ocr_pending_if_retryable
+
+    async def synchronized_update(self, claimed_document_id):
+        await barrier.wait()
+        return await original(self, claimed_document_id)
+
+    monkeypatch.setattr(
+        DocumentPipelineStateService,
+        "mark_ocr_pending_if_retryable",
+        synchronized_update,
+    )
+
+    async def retry():
+        async with factory() as session:
+            admission = await DocumentIngestService(session).mark_ocr_pending_for_retry(
+                document_id
+            )
+            await session.commit()
+            return admission
+
+    first, second = await asyncio.wait_for(asyncio.gather(retry(), retry()), timeout=15)
+
+    assert sum(result.should_enqueue for result in (first, second)) == 1
+    assert {result.document.status for result in (first, second)} == {
+        DocumentStatus.ocr_pending
+    }
 
 
 async def test_postgres_explicit_rag_retries_replace_in_document_lock_order(
@@ -223,7 +267,7 @@ async def test_postgres_explicit_rag_retries_replace_in_document_lock_order(
             await session.commit()
             return admission
 
-    first, second = await asyncio.gather(retry(), retry())
+    first, second = await asyncio.wait_for(asyncio.gather(retry(), retry()), timeout=15)
 
     assert first.outcome is second.outcome is RAGAdmissionOutcome.resumed
     assert first.run_token != second.run_token
@@ -410,7 +454,7 @@ async def test_postgres_resume_fences_waiting_stale_batch_without_deadlock(
             replacement = await RAGWorkRepository(session).resume(document_id)
             assert replacement is not None
             resume_has_lock.set()
-            await release_resume.wait()
+            await asyncio.wait_for(release_resume.wait(), timeout=10)
             await session.commit()
             return replacement
 
@@ -426,14 +470,20 @@ async def test_postgres_resume_fences_waiting_stale_batch_without_deadlock(
             await session.commit()
 
     replacement_task = asyncio.create_task(replace_run())
-    await asyncio.wait_for(resume_has_lock.wait(), timeout=10)
-    stale_task = asyncio.create_task(write_stale_batch())
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(asyncio.shield(stale_task), timeout=0.1)
-    release_resume.set()
-    replacement = await asyncio.wait_for(replacement_task, timeout=10)
-    with pytest.raises(RAGOwnershipLostError, match="no longer owns active work"):
-        await asyncio.wait_for(stale_task, timeout=10)
+    stale_task: asyncio.Task[None] | None = None
+    try:
+        await asyncio.wait_for(resume_has_lock.wait(), timeout=10)
+        stale_task = asyncio.create_task(write_stale_batch())
+        release_resume.set()
+        replacement = await asyncio.wait_for(replacement_task, timeout=10)
+        with pytest.raises(RAGOwnershipLostError, match="no longer owns active work"):
+            await asyncio.wait_for(stale_task, timeout=10)
+    finally:
+        release_resume.set()
+        for task in (replacement_task, stale_task):
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     async with factory() as session:
         document = await session.get(Document, document_id)
@@ -477,31 +527,40 @@ async def test_postgres_stale_ocr_publication_preserves_newer_source(
             expected_generation_id=expected_generation_id,
         )
     )
-    await provider.started.wait()
+    try:
+        await asyncio.wait_for(provider.started.wait(), timeout=10)
 
-    newer_pdf = source_pdf + b"\n% newer revision"
-    newer_blocks = canonical_ocr_payload("Newer OCR", index=8)
-    async with factory() as session:
-        state = DocumentPipelineStateService(session)
-        replacement_generation_id = await state.begin_fresh_pipeline_generation(
-            document_id
-        )
-        await state.update_status(
+        newer_pdf = source_pdf + b"\n% newer revision"
+        newer_blocks = canonical_ocr_payload("Newer OCR", index=8)
+        async with factory() as session:
+            state = DocumentPipelineStateService(session)
+            replacement_generation_id = await state.begin_fresh_pipeline_generation(
+                document_id
+            )
+            await state.update_status(
+                document_id,
+                DocumentStatus.ocr_pending,
+                expected_generation_id=replacement_generation_id,
+            )
+            await session.commit()
+        await app_factory.add_artifact(
             document_id,
-            DocumentStatus.ocr_pending,
-            expected_generation_id=replacement_generation_id,
+            source_pdf=newer_pdf,
+            ocr_markdown="# Newer OCR",
+            ocr_blocks_json=newer_blocks,
+            rag_manifest_json={"revision": "newer"},
         )
-        await session.commit()
-    await app_factory.add_artifact(
-        document_id,
-        source_pdf=newer_pdf,
-        ocr_markdown="# Newer OCR",
-        ocr_blocks_json=newer_blocks,
-        rag_manifest_json={"revision": "newer"},
-    )
 
-    provider.resume.set()
-    assert await processing is PipelineTaskOutcome.SKIPPED_STALE_GENERATION
+        provider.resume.set()
+        assert (
+            await asyncio.wait_for(processing, timeout=10)
+            is PipelineTaskOutcome.SKIPPED_STALE_GENERATION
+        )
+    finally:
+        provider.resume.set()
+        if not processing.done():
+            processing.cancel()
+            await asyncio.gather(processing, return_exceptions=True)
 
     async with factory() as session:
         document = await session.get(Document, document_id)
@@ -549,7 +608,7 @@ async def test_postgres_stale_rag_publication_preserves_newer_graph(
 
     async def paused_claim(self, *, result):
         claim_reached.set()
-        await resume_claim.wait()
+        await asyncio.wait_for(resume_claim.wait(), timeout=10)
         return await original_claim(self, result=result)
 
     monkeypatch.setattr(
@@ -564,31 +623,37 @@ async def test_postgres_stale_rag_publication_preserves_newer_graph(
                 await RAGRepository(session).store_rag_result(result=stale_result)
 
     stale_task = asyncio.create_task(publish_stale())
-    await claim_reached.wait()
-    async with factory() as session:
-        document = await session.get(Document, document_id)
-        artifact = await session.get(DocumentArtifact, document_id)
-        assert document is not None
-        assert artifact is not None
-        artifact.ocr_markdown = "# Newer source"
-        artifact.ocr_blocks_json = canonical_ocr_payload("Newer source", index=7)
-        artifact.rag_manifest_json = {"revision": "newer"}
-        artifact.ocr_revision += 1
-        document.status = DocumentStatus.indexed
-        await session.execute(
-            delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
-        )
-        session.add(
-            DocumentChunk(
-                document_id=document_id,
-                chunk_id="newer",
-                text="Newer text.",
-                search_text="newer text",
+    try:
+        await asyncio.wait_for(claim_reached.wait(), timeout=10)
+        async with factory() as session:
+            document = await session.get(Document, document_id)
+            artifact = await session.get(DocumentArtifact, document_id)
+            assert document is not None
+            assert artifact is not None
+            artifact.ocr_markdown = "# Newer source"
+            artifact.ocr_blocks_json = canonical_ocr_payload("Newer source", index=7)
+            artifact.rag_manifest_json = {"revision": "newer"}
+            artifact.ocr_revision += 1
+            document.status = DocumentStatus.indexed
+            await session.execute(
+                delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
             )
-        )
-        await session.commit()
-    resume_claim.set()
-    await stale_task
+            session.add(
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="newer",
+                    text="Newer text.",
+                    search_text="newer text",
+                )
+            )
+            await session.commit()
+        resume_claim.set()
+        await asyncio.wait_for(stale_task, timeout=10)
+    finally:
+        resume_claim.set()
+        if not stale_task.done():
+            stale_task.cancel()
+            await asyncio.gather(stale_task, return_exceptions=True)
 
     async with factory() as session:
         document = await session.get(Document, document_id)

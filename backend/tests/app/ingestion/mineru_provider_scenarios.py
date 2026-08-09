@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+import re
 
 from app.ingestion.ocr_providers.mineru_runtime import (
     AvailableMineruRuntime,
@@ -11,6 +12,28 @@ from app.ingestion.ocr_providers.mineru_runtime import (
 )
 
 FIXTURE_ROOT = Path(__file__).parents[2] / "fixtures" / "mineru"
+
+
+def assert_canonical_blocks_follow_markdown_order(
+    *,
+    markdown: str,
+    pages: list[list[dict[str, object]]],
+) -> None:
+    """Independent oracle for the provider's stable monotonic-content promise."""
+
+    cursor = 0
+    folded = markdown.casefold()
+    for page in pages:
+        for block in page:
+            content = block.get("content")
+            if not isinstance(content, str) or not content.strip():
+                continue
+            tokens = re.findall(r"\S+", content)
+            assert tokens
+            for token in tokens:
+                found = folded.find(token.casefold(), cursor)
+                assert found >= 0, (token, content)
+                cursor = found + len(token)
 
 
 def _invocation() -> MineruInvocationSettings:

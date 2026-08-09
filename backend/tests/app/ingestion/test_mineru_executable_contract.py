@@ -17,7 +17,16 @@ from app.ingestion.ocr_providers.mineru_runtime import (
     MineruRawRunner,
     MineruRuntimeTimeoutError,
 )
+from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
+from app.ingestion.ocr_providers.mineru import MineruProvider
+from app.ingestion.ocr_providers.mineru_runtime import MineruProcessState
 from app.settings.ocr import MineruOcrPreference
+from app.settings.ocr import (
+    get_process_boot_ocr_preference,
+    OCR_BOOT_PREFERENCE_ENV,
+    serialize_ocr_boot_preference,
+)
+from tests.app.factories import default_ocr_source_pdf
 
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX process contract")
@@ -76,9 +85,13 @@ def _install_fake_mineru(tmp_path: Path, *, behavior: str = "success") -> Path:
             )
             (artifact_root / "source_content_list_v2.json").write_text(
                 json.dumps([[{{
-                    "type": "text",
-                    "text": "Canonical output.",
-                    "page_idx": 0,
+                    "type": "paragraph",
+                    "content": {{
+                        "paragraph_content": [{{
+                            "type": "text",
+                            "content": "Canonical output."
+                        }}]
+                    }},
                     "bbox": [10, 20, 300, 60],
                 }}]]),
                 encoding="utf-8",
@@ -154,13 +167,71 @@ async def test_executable_fake_contract_probes_invokes_and_reads_output_tree(
     assert output.content_list == [
         [
             {
-                "type": "text",
-                "text": "Canonical output.",
-                "page_idx": 0,
+                "type": "paragraph",
+                "content": {
+                    "paragraph_content": [
+                        {"type": "text", "content": "Canonical output."}
+                    ]
+                },
                 "bbox": [10, 20, 300, 60],
             }
         ]
     ]
+
+
+@pytest.mark.asyncio
+async def test_executable_fake_runs_through_public_composition_to_canonical_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executable = _install_fake_mineru(tmp_path)
+    preference = MineruOcrPreference(
+        provider="mineru",
+        mineru_executable=str(executable),
+    )
+    readiness = await MineruExecutableResolver().resolve(preference)
+    assert isinstance(readiness, AvailableMineruRuntime)
+    process_state = MineruProcessState()
+    process_state.capture(readiness)
+    monkeypatch.setenv(
+        OCR_BOOT_PREFERENCE_ENV,
+        serialize_ocr_boot_preference(preference),
+    )
+    get_process_boot_ocr_preference.cache_clear()
+    try:
+        provider = build_boot_ocr_provider(
+            Settings(_env_file=None),
+            mineru_process_state=process_state,
+        )
+        assert isinstance(provider, MineruProvider)
+        result = await provider.parse_pdf(b"%PDF executable contract")
+    finally:
+        get_process_boot_ocr_preference.cache_clear()
+
+    assert result.content.markdown == "# Executable fake\n\nCanonical output."
+    assert result.content.copy_blocks() == [
+        [
+            {
+                "index": 0,
+                "label": "text",
+                "native_label": "paragraph",
+                "content": "Canonical output.",
+                "bbox_2d": [10.0, 20.0, 300.0, 60.0],
+                "polygon": [
+                    [10.0, 20.0],
+                    [300.0, 20.0],
+                    [300.0, 60.0],
+                    [10.0, 60.0],
+                ],
+            }
+        ]
+    ]
+    assert result.provider_metadata.diagnostic_fields() == {
+        "ocr_method": "auto",
+        "ocr_backend": "hybrid-engine",
+        "ocr_effort": "medium",
+        "ocr_content_list_version": "v2",
+    }
 
 
 @pytest.mark.asyncio
@@ -198,3 +269,39 @@ async def test_cancellation_settles_the_fake_cli_process_group_before_reraising(
     )
     await _assert_process_not_running(parent_pid)
     await _assert_process_not_running(child_pid)
+
+
+@pytest.mark.network
+@pytest.mark.skipif(
+    not os.environ.get("MATH_READER_LIVE_MINERU_EXECUTABLE"),
+    reason=(
+        "set MATH_READER_LIVE_MINERU_EXECUTABLE to opt into the live MinerU "
+        "provider compatibility contract"
+    ),
+)
+@pytest.mark.asyncio
+async def test_opt_in_live_mineru_provider_emits_reviewed_v2_boundary_shape() -> None:
+    executable = Path(os.environ["MATH_READER_LIVE_MINERU_EXECUTABLE"])
+    preference = MineruOcrPreference(
+        provider="mineru",
+        mineru_executable=str(executable),
+    )
+    readiness = await MineruExecutableResolver().resolve(preference)
+    assert isinstance(readiness, AvailableMineruRuntime)
+
+    result = await MineruProvider(_runner(executable)).parse_pdf(
+        default_ocr_source_pdf()
+    )
+
+    assert readiness.version is not None
+    assert result.provider_metadata.content_list_version == "v2"
+    assert result.content.markdown.strip()
+    pages = result.content.copy_blocks()
+    assert isinstance(pages, list)
+    assert pages
+    assert all(isinstance(page, list) for page in pages)
+    assert all(
+        set(block) >= {"index", "label", "native_label", "content", "bbox_2d"}
+        for page in pages
+        for block in page
+    )

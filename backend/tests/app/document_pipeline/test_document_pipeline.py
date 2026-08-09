@@ -11,6 +11,7 @@ from sqlalchemy import select
 import doc_processing.extraction.extraction_runner as extraction_runner_module
 from app.core.config import Settings, get_settings
 from app.document_pipeline.state import (
+    DocumentPipelineGenerationStaleError,
     DocumentPipelineStateService,
     OcrPublicationSourceStaleError,
 )
@@ -746,6 +747,51 @@ async def test_statement_extraction_cache_rejects_non_object_matching_payload(
         ),
     ):
         await cache.load_parts(run_key=run_key, chunks=[chunk])
+
+
+async def test_statement_extraction_cache_fences_stale_generation_load_and_store(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="# Doc\n\nStatement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    stale_cache = await _statement_extraction_cache(
+        session_factory,
+        document_id=document_id,
+    )
+    chunk = MarkdownChunk(
+        chunk_id="chunk_001",
+        source_text="Statement text.",
+        start=7,
+        end=22,
+        metadata={},
+    )
+    async with session_factory() as session:
+        await DocumentPipelineStateService(session).begin_fresh_pipeline_generation(
+            document_id
+        )
+        await session.commit()
+
+    with pytest.raises(DocumentPipelineGenerationStaleError):
+        await stale_cache.load_parts(run_key="e" * 64, chunks=[chunk])
+    with pytest.raises(DocumentPipelineGenerationStaleError):
+        await stale_cache.store_part(
+            run_key="e" * 64,
+            chunk=chunk,
+            payload=_normalized_extraction_payload("Statement text."),
+        )
+
+    async with session_factory() as session:
+        rows = list(
+            await session.scalars(
+                select(DocumentStatementExtractionPart).where(
+                    DocumentStatementExtractionPart.document_id == document_id
+                )
+            )
+        )
+    assert rows == []
 
 
 async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(

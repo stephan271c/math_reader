@@ -57,13 +57,8 @@ async def test_ready_mineru_composition_does_not_import_glm(
     preference: MineruOcrPreference,
     readiness: AvailableMineruRuntime,
 ) -> None:
-    class _Resolver:
-        async def resolve(self, selected_preference):
-            assert selected_preference == preference
-            return readiness
-
     process_state = MineruProcessState()
-    process_state.capture(await _Resolver().resolve(preference))
+    process_state.capture(readiness)
     real_import = builtins.__import__
 
     def guarded_import(name: str, *args: object, **kwargs: object):
@@ -103,17 +98,8 @@ async def test_repeated_mineru_composition_reuses_worker_snapshot_without_reprob
         discovery_source="configured",
     )
 
-    class _Resolver:
-        calls = 0
-
-        async def resolve(self, selected_preference):
-            self.calls += 1
-            assert selected_preference == preference
-            return readiness
-
-    resolver = _Resolver()
     process_state = MineruProcessState()
-    process_state.capture(await resolver.resolve(preference))
+    process_state.capture(readiness)
     captured_contexts: list[MineruExecutionContext] = []
     real_runner = MineruRawRunner
 
@@ -151,7 +137,7 @@ async def test_repeated_mineru_composition_reuses_worker_snapshot_without_reprob
         context.invocation == MineruInvocationSettings()
         for context in captured_contexts
     )
-    assert resolver.calls == 1
+    assert process_state.readiness() is readiness
 
 
 def test_mineru_composition_requires_captured_worker_readiness(
@@ -205,13 +191,8 @@ async def test_mineru_composition_builds_captured_unavailable_provider(
         discovery_source="path",
     )
 
-    class _Resolver:
-        async def resolve(self, selected_preference):
-            assert selected_preference == preference
-            return readiness
-
     process_state = MineruProcessState()
-    process_state.capture(await _Resolver().resolve(preference))
+    process_state.capture(readiness)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(preference),

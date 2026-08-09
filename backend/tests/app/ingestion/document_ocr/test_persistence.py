@@ -17,9 +17,8 @@ from app.documents.alignment.service import (
 )
 from app.documents.alignment.sources import AlignmentPageBuildSource
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.ocr_source import load_pdf_backed_ocr_layout_source
-from app.documents.repositories.alignment import DocumentAlignmentRepository
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.ocr import DocumentOcrService, OcrSourcePdf
@@ -288,7 +287,7 @@ async def test_ocr_builds_pdf_line_index_once_and_downstream_layout_reuses_it(
     assert first.ocr_source.pdf_line_index == second.ocr_source.pdf_line_index
 
 
-async def test_successful_ocr_alignment_replaces_pages_once(
+async def test_successful_ocr_alignment_replaces_stale_pages_with_exact_rebuilt_set(
     session_factory,
     app_factory,
     monkeypatch: pytest.MonkeyPatch,
@@ -308,30 +307,59 @@ async def test_successful_ocr_alignment_replaces_pages_once(
                 )
             )
 
-    delete_calls: list[UUID] = []
-    original_delete = DocumentAlignmentRepository.delete_alignment_pages
-
-    async def count_delete(self, *, document_id: UUID) -> None:
-        delete_calls.append(document_id)
-        await original_delete(self, document_id=document_id)
+    generation_id = await _generation(session_factory, document_id)
+    async with session_factory() as session:
+        session.add_all(
+            [
+                DocumentAlignmentPage(
+                    document_id=document_id,
+                    page_index=0,
+                    alignment_version=0,
+                    pipeline_generation_id=uuid4(),
+                    alignment_json={"owner": "stale-page-zero"},
+                ),
+                DocumentAlignmentPage(
+                    document_id=document_id,
+                    page_index=9,
+                    alignment_version=0,
+                    pipeline_generation_id=uuid4(),
+                    alignment_json={"owner": "stale-page-nine"},
+                ),
+            ]
+        )
+        await session.commit()
 
     monkeypatch.setattr("app.ingestion.ocr.build_pdf_line_index", build_pdf_line_index)
-    monkeypatch.setattr(
-        DocumentAlignmentRepository,
-        "delete_alignment_pages",
-        count_delete,
-    )
-
     await DocumentOcrService(
         session_factory,
         provider=_FixtureProvider(),
         settings=get_settings(),
     ).process_document(
         document_id,
-        expected_generation_id=await _generation(session_factory, document_id),
+        expected_generation_id=generation_id,
     )
 
-    assert delete_calls == [document_id]
+    async with session_factory() as session:
+        pages = list(
+            await session.scalars(
+                select(DocumentAlignmentPage)
+                .where(DocumentAlignmentPage.document_id == document_id)
+                .order_by(DocumentAlignmentPage.page_index)
+            )
+        )
+
+    assert [page.page_index for page in pages] == [0]
+    [rebuilt] = pages
+    assert rebuilt.pipeline_generation_id == generation_id
+    assert rebuilt.alignment_version > 0
+    assert rebuilt.pdf_line_count == 1
+    assert rebuilt.mapped_line_count == 1
+    assert rebuilt.markdown_start_offset == 0
+    assert rebuilt.markdown_end_offset == len(source_fixture.markdown_text)
+    assert rebuilt.markdown_start_line == rebuilt.markdown_end_line == 1
+    assert rebuilt.alignment_json["document_id"] == str(document_id)
+    assert rebuilt.alignment_json["page_index"] == 0
+    assert "owner" not in rebuilt.alignment_json
     await _assert_document_status(
         session_factory, document_id, DocumentStatus.ocr_ready
     )

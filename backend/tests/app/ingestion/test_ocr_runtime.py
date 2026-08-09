@@ -7,6 +7,7 @@ import pytest
 from app.core.config import Settings
 from app.ingestion.ocr_providers.glm_runtime import (
     GlmOcrDockerRuntime,
+    GlmOcrRuntimeError,
     GlmOcrRuntimeManager,
     GlmOcrRuntimeProbe,
 )
@@ -83,6 +84,33 @@ def _record_subprocess_run(monkeypatch, handler):
         "app.ingestion.ocr_providers.glm_runtime.subprocess.run", fake_run
     )
     return commands
+
+
+def _docker_run_command(settings: Settings, port_binding: str) -> list[str]:
+    command = [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        settings.ocr_container_name,
+        "--restart",
+        "unless-stopped",
+        "--ipc=host",
+        "-p",
+        port_binding,
+        "-v",
+        f"{settings.ocr_hf_cache_dir}:/root/.cache/huggingface",
+        "-v",
+        f"{settings.ocr_vllm_cache_dir}:/root/.cache/vllm",
+        "-v",
+        f"{settings.ocr_artifacts_mount_dir}:/data",
+    ]
+    if settings.ocr_docker_gpus:
+        command.extend(["--gpus", settings.ocr_docker_gpus])
+    if settings.ocr_hf_token:
+        command.extend(["-e", f"HF_TOKEN={settings.ocr_hf_token}"])
+    command.append(settings.ocr_image_name)
+    return command
 
 
 def test_ocr_runtime_manager_skips_all_work_when_ocr_disabled() -> None:
@@ -177,16 +205,19 @@ def test_ocr_runtime_probe_reports_first_failed_readiness_stage(
         "app.ingestion.ocr_providers.glm_runtime.requests.get", fake_get
     )
 
-    ready, error = probe._probe_ready(
-        "http://127.0.0.1:8080/health",
-        "http://127.0.0.1:8080/v1/models",
-        "http://127.0.0.1:8080/v1/chat/completions",
-        request_timeout=2,
-        verify_generation=True,
+    monotonic_values = iter((0.0, 0.0, 1.0))
+    monkeypatch.setattr(
+        "app.ingestion.ocr_providers.glm_runtime.time.monotonic",
+        lambda: next(monotonic_values),
     )
 
-    assert not ready
-    assert error == expected_error
+    with pytest.raises(GlmOcrRuntimeError) as exc_info:
+        probe.wait_for_ready(verify_generation=True)
+
+    assert str(exc_info.value) == (
+        "OCR runtime at http://127.0.0.1:8080 was not ready within 1 seconds. "
+        f"Last error: {expected_error}"
+    )
 
 
 def test_ocr_runtime_probe_can_skip_generation_probe(monkeypatch) -> None:
@@ -259,15 +290,17 @@ def test_ocr_runtime_docker_builds_runs_and_preserves_port_and_gpu(
 
     commands = _record_subprocess_run(monkeypatch, handle_command)
 
-    docker_runtime = GlmOcrDockerRuntime(_settings(ocr_api_host="localhost"))
+    settings = _settings(ocr_api_host="localhost")
+    docker_runtime = GlmOcrDockerRuntime(settings)
     docker_runtime.ensure_running()
 
-    assert ["docker", "version"] in commands
-    run_command = next(
-        command for command in commands if command[:2] == ["docker", "run"]
-    )
-    assert run_command[run_command.index("-p") + 1] == "127.0.0.1:8080:8080"
-    assert run_command[run_command.index("--gpus") + 1] == "all"
+    assert commands == [
+        ["docker", "version"],
+        ["docker", "image", "inspect", "math-reader-glmocr"],
+        ["bash", str(settings.ocr_build_script_path)],
+        ["docker", "container", "inspect", "math-reader-glmocr"],
+        _docker_run_command(settings, "127.0.0.1:8080:8080"),
+    ]
 
 
 def test_ocr_runtime_docker_recreates_existing_container_without_gpu(
@@ -296,14 +329,25 @@ def test_ocr_runtime_docker_recreates_existing_container_without_gpu(
 
     commands = _record_subprocess_run(monkeypatch, handle_command)
 
-    docker_runtime = GlmOcrDockerRuntime(_settings())
+    settings = _settings()
+    docker_runtime = GlmOcrDockerRuntime(settings)
     docker_runtime.ensure_running()
 
-    assert any(command[:3] == ["docker", "rm", "-f"] for command in commands)
-    run_command = next(
-        command for command in commands if command[:2] == ["docker", "run"]
-    )
-    assert run_command[run_command.index("--gpus") + 1] == "all"
+    assert commands == [
+        ["docker", "version"],
+        ["docker", "image", "inspect", "math-reader-glmocr"],
+        ["docker", "container", "inspect", "math-reader-glmocr"],
+        [
+            "docker",
+            "image",
+            "inspect",
+            "math-reader-glmocr",
+            "--format",
+            "{{.Id}}",
+        ],
+        ["docker", "rm", "-f", "math-reader-glmocr"],
+        _docker_run_command(settings, "127.0.0.1:8080:8080"),
+    ]
 
 
 def test_ocr_runtime_docker_starts_existing_stopped_container(monkeypatch) -> None:
@@ -324,10 +368,24 @@ def test_ocr_runtime_docker_starts_existing_stopped_container(monkeypatch) -> No
 
     commands = _record_subprocess_run(monkeypatch, handle_command)
 
-    docker_runtime = GlmOcrDockerRuntime(_settings())
+    settings = _settings()
+    docker_runtime = GlmOcrDockerRuntime(settings)
     docker_runtime.ensure_running()
 
-    assert any(command[:2] == ["docker", "start"] for command in commands)
+    assert commands == [
+        ["docker", "version"],
+        ["docker", "image", "inspect", "math-reader-glmocr"],
+        ["docker", "container", "inspect", "math-reader-glmocr"],
+        [
+            "docker",
+            "image",
+            "inspect",
+            "math-reader-glmocr",
+            "--format",
+            "{{.Id}}",
+        ],
+        ["docker", "start", "math-reader-glmocr"],
+    ]
 
 
 def test_ocr_runtime_docker_recreates_container_from_stale_image(monkeypatch) -> None:
@@ -354,27 +412,52 @@ def test_ocr_runtime_docker_recreates_container_from_stale_image(monkeypatch) ->
 
     commands = _record_subprocess_run(monkeypatch, handle_command)
 
-    docker_runtime = GlmOcrDockerRuntime(_settings())
+    settings = _settings()
+    docker_runtime = GlmOcrDockerRuntime(settings)
     docker_runtime.ensure_running()
 
-    assert any(command[:3] == ["docker", "rm", "-f"] for command in commands)
-    assert any(command[:2] == ["docker", "run"] for command in commands)
+    assert commands == [
+        ["docker", "version"],
+        ["docker", "image", "inspect", "math-reader-glmocr"],
+        ["docker", "container", "inspect", "math-reader-glmocr"],
+        [
+            "docker",
+            "image",
+            "inspect",
+            "math-reader-glmocr",
+            "--format",
+            "{{.Id}}",
+        ],
+        ["docker", "rm", "-f", "math-reader-glmocr"],
+        _docker_run_command(settings, "127.0.0.1:8080:8080"),
+    ]
 
 
-def test_ocr_runtime_docker_port_bindings() -> None:
-    assert (
-        GlmOcrDockerRuntime(_settings(ocr_api_host="127.0.0.1"))._port_binding()
-        == "127.0.0.1:8080:8080"
-    )
-    assert (
-        GlmOcrDockerRuntime(_settings(ocr_api_host="localhost"))._port_binding()
-        == "127.0.0.1:8080:8080"
-    )
-    assert (
-        GlmOcrDockerRuntime(_settings(ocr_api_host="0.0.0.0"))._port_binding()
-        == "8080:8080"
-    )
-    assert (
-        GlmOcrDockerRuntime(_settings(ocr_api_host="192.168.1.10"))._port_binding()
-        == "192.168.1.10:8080:8080"
-    )
+@pytest.mark.parametrize(
+    ("host", "expected_binding"),
+    [
+        ("127.0.0.1", "127.0.0.1:8080:8080"),
+        ("localhost", "127.0.0.1:8080:8080"),
+        ("0.0.0.0", "8080:8080"),
+        ("192.168.1.10", "192.168.1.10:8080:8080"),
+    ],
+)
+def test_ocr_runtime_docker_port_bindings_through_run_command(
+    monkeypatch, host: str, expected_binding: str
+) -> None:
+    def handle_command(command):
+        if command == ["docker", "version"]:
+            return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+        if command == ["docker", "image", "inspect", "math-reader-glmocr"]:
+            return subprocess.CompletedProcess(command, 0, stdout="image", stderr="")
+        if command == ["docker", "container", "inspect", "math-reader-glmocr"]:
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="missing")
+        if command[:2] == ["docker", "run"]:
+            return subprocess.CompletedProcess(command, 0, stdout="id", stderr="")
+
+    commands = _record_subprocess_run(monkeypatch, handle_command)
+    settings = _settings(ocr_api_host=host)
+
+    GlmOcrDockerRuntime(settings).ensure_running()
+
+    assert commands[-1] == _docker_run_command(settings, expected_binding)

@@ -17,6 +17,7 @@ from app.ingestion.statement_observability import StatementPipelineTelemetryAdap
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import load_document_tex_result
 from app.observability.models import ObservabilityEvent
+from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.parts import FlattenedStatement
@@ -555,6 +556,28 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
         == raw_statements
     )
     async with session_factory() as session:
+        persisted_statements = list(
+            await session.scalars(
+                select(DocumentStatement)
+                .where(DocumentStatement.document_id == document_id)
+                .order_by(DocumentStatement.statement_index)
+            )
+        )
+        persisted_labels = list(
+            await session.scalars(
+                select(DocumentStatementLabel).where(
+                    DocumentStatementLabel.document_id == document_id
+                )
+            )
+        )
+        diagnostic_events = list(
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.correlation_json["document_id"].as_string()
+                    == str(document_id)
+                )
+            )
+        )
         reconciliation_event = await session.scalar(
             select(ObservabilityEvent).where(
                 ObservabilityEvent.correlation_json["document_id"].as_string()
@@ -563,8 +586,83 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
                 == "document_pipeline.statement_extraction.tex_reconcile.completed",
             )
         )
+    persisted_projection = [
+        {
+            column: getattr(statement, column)
+            for column in (
+                "statement_index",
+                "statement_type",
+                "author_label",
+                "system_number",
+                "statement_text",
+                "statement_text_origin",
+                "proof_text",
+                "references",
+                "used_by",
+                "markdown_start_offset",
+                "markdown_end_offset",
+                "markdown_start_line",
+                "markdown_end_line",
+            )
+        }
+        for statement in persisted_statements
+    ]
+    assert persisted_projection == [
+        {
+            "statement_index": 0,
+            "statement_type": "Lemma",
+            "author_label": "4.2",
+            "system_number": "1",
+            "statement_text": "The auxiliary lemma.",
+            "statement_text_origin": "tex",
+            "proof_text": None,
+            "references": [],
+            "used_by": [1],
+            "markdown_start_offset": None,
+            "markdown_end_offset": None,
+            "markdown_start_line": None,
+            "markdown_end_line": None,
+        },
+        {
+            "statement_index": 1,
+            "statement_type": "Theorem",
+            "author_label": "4.3",
+            "system_number": "2",
+            "statement_text": rendered,
+            "statement_text_origin": "tex",
+            "proof_text": proof,
+            "references": [0],
+            "used_by": [],
+            "markdown_start_offset": None,
+            "markdown_end_offset": None,
+            "markdown_start_line": None,
+            "markdown_end_line": None,
+        },
+    ]
     assert reconciliation_event is not None
     assert reconciliation_event.payload_json["statement_pair_count"] == 1
+    public_persistence = repr(
+        (
+            [
+                {
+                    column.name: getattr(statement, column.name)
+                    for column in DocumentStatement.__table__.columns
+                }
+                for statement in persisted_statements
+            ],
+            [
+                (
+                    label.label_kind,
+                    label.normalized_type,
+                    label.normalized_label,
+                )
+                for label in persisted_labels
+            ],
+            [event.payload_json for event in diagnostic_events],
+        )
+    )
+    assert "[lemma]" not in public_persistence
+    assert "paper.tex" not in public_persistence
 
 
 @pytest.mark.parametrize("tex_status", ["available", "partial"])

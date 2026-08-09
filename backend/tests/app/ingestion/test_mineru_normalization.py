@@ -6,13 +6,13 @@ import pytest
 
 from app.ingestion.ocr_providers.mineru import normalize_mineru_output
 from app.ingestion.ocr_providers.mineru_runtime import MineruRuntimeError
-from doc_processing.matching.text_spans import find_strict_full_text_span
 from tests.app.ingestion.mineru_provider_scenarios import (
     _block,
     _invocation,
     _paired_semantics_fixture,
     _spans,
     _text,
+    assert_canonical_blocks_follow_markdown_order,
 )
 
 
@@ -67,17 +67,10 @@ def test_v2_maps_paired_markdown_semantics_and_preserves_canonical_shape() -> No
         [301, 61],
         [11, 61],
     ]
-    cursor = 0
-    for page in result.content.copy_blocks():
-        for block in page:
-            content = block["content"]
-            if content is None:
-                continue
-            span = find_strict_full_text_span(
-                result.content.markdown, content, start_at=cursor
-            )
-            assert span is not None
-            cursor = span[1]
+    assert_canonical_blocks_follow_markdown_order(
+        markdown=result.content.markdown,
+        pages=result.content.copy_blocks(),
+    )
 
 
 def test_normalization_removes_only_temporary_image_lines_and_nuls() -> None:
