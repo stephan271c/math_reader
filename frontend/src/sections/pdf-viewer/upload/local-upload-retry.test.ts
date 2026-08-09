@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { Blob as NodeBlob, File as NodeFile } from "node:buffer";
 import { test } from "node:test";
 import { act, waitFor } from "@testing-library/react";
 import { toast, type ToastT } from "sonner";
 
-import { jsonResponse } from "@/test/fetch";
+import {
+  captureFetchRequest,
+  jsonResponse,
+  type RecordedFetchRequest,
+} from "@/test/fetch";
 import { renderRetryUploadHarness } from "@/sections/pdf-viewer/upload/local-upload-test-harness";
-import { isUploadDocumentMutationVariables } from "@/sections/pdf-viewer/upload/local-upload-types";
 import {
   createDeferred,
   documentFixture,
@@ -31,22 +35,24 @@ function lastToast(): ToastT {
 
 test("retry upload uses the draft project when the active project is unavailable", async (t) => {
   const originalFetch = globalThis.fetch;
-  const uploadPaths: string[] = [];
-  globalThis.fetch = async (input) => {
-    const url =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.href
-          : input.url;
-    uploadPaths.push(new URL(url).pathname);
+  const originalBlob = globalThis.Blob;
+  const originalFile = globalThis.File;
+  globalThis.Blob = NodeBlob as typeof Blob;
+  globalThis.File = NodeFile as typeof File;
+  const uploadRequests: RecordedFetchRequest[] = [];
+  globalThis.fetch = async (input, init) => {
+    uploadRequests.push(await captureFetchRequest(input, init));
     return jsonResponse(documentFixture("backend-new"));
   };
   t.after(() => {
+    globalThis.Blob = originalBlob;
+    globalThis.File = originalFile;
     globalThis.fetch = originalFetch;
   });
 
-  const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
+  const file = new NodeFile(["pdf"], "Local.pdf", {
+    type: "application/pdf",
+  }) as unknown as File;
   const toastCount = toast.getToasts().length;
   const harness = renderRetryUploadHarness({
     draftFile: file,
@@ -59,24 +65,27 @@ test("retry upload uses the draft project when the active project is unavailable
   });
   await waitFor(() => assertSyncedRetryUpload(harness));
 
-  assert.deepEqual(uploadPaths, [
+  assert.equal(uploadRequests.length, 1);
+  const request = uploadRequests[0];
+  assert.ok(request);
+  assert.equal(request.method, "POST");
+  assert.equal(
+    new URL(request.url).pathname,
     "/api/v1/projects/project-draft/documents/upload",
-  ]);
+  );
+  assert.match(request.contentType, /^multipart\/form-data;/);
+  const multipart = request.formData;
+  assert.ok(multipart);
+  const uploadedFile = multipart.get("file");
+  assert.ok(uploadedFile && typeof uploadedFile !== "string");
+  assert.equal((uploadedFile as File).name, file.name);
+  assert.equal(uploadedFile.type, file.type);
+  assert.equal(await uploadedFile.text(), "pdf");
   assert.deepEqual(harness.projectDocumentIds("project-draft"), [
     "backend-new",
   ]);
   assert.equal(harness.projectDocumentsInvalidated("project-draft"), true);
-  const variables = harness.queryClient.getMutationCache().getAll()[0]
-    ?.state.variables;
-  assert.equal(isUploadDocumentMutationVariables(variables), true);
-  if (!isUploadDocumentMutationVariables(variables)) {
-    throw new Error("Expected local upload mutation variables.");
-  }
-  assert.equal(variables.file, file);
-  assert.equal(variables.tempId, "viewer-temp");
-  assert.equal(variables.projectId, "project-draft");
-  assert.equal(variables.requestId, harness.getUploadRequestId());
-  assert.equal("fileName" in variables, false);
+  assert.equal(harness.projectDocumentsInvalidated(), false);
   assert.equal(toast.getToasts().length, toastCount + 1);
   assert.equal(lastToast().title, "Upload complete");
 });

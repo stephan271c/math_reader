@@ -128,7 +128,7 @@ test("optimistic loading geometry survives query settlement, errors, and documen
   view.unmount();
 });
 
-test("unavailable annotations do not poll and a readiness change retries once", async () => {
+test("unavailable annotations retry only after a readiness event", async () => {
   let replacements = 0;
   const applyFailures: unknown[] = [];
   const clear = () => true;
@@ -156,12 +156,13 @@ test("unavailable annotations do not poll and a readiness change retries once", 
   const view = render(
     createElement(ActiveThreadHighlightApplicationRuntime, props),
   );
-  await act(
-    () =>
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, 80);
-      }),
-  );
+  assert.equal(replacements, 1);
+  assert.equal(applyFailures.length, 1);
+
+  await act(async () => {
+    window.dispatchEvent(new Event("resize"));
+    await Promise.resolve();
+  });
   assert.equal(replacements, 1);
   assert.equal(applyFailures.length, 1);
 

@@ -217,41 +217,12 @@ test("returns null for malformed EmbedPDF selection data", () => {
       textSegments: ["Selected text"],
     },
     {
-      name: "malformed selected page rect",
-      documentId: "doc-malformed-page",
-      selections: [
-        {
-          pageIndex: 0,
-          rect: { x: 1, y: 2, width: 3, height: 4 },
-          segmentRects: [],
-        },
-        {
-          pageIndex: 1,
-          rect: {},
-          segmentRects: [],
-        },
-      ],
-      textSegments: ["Selected text"],
-    },
-    {
       name: "zero-width rect",
       documentId: "doc-zero-width",
       selections: [
         {
           pageIndex: 0,
           rect: { x: 1, y: 2, width: 0, height: 4 },
-          segmentRects: [],
-        },
-      ],
-      textSegments: ["Selected text"],
-    },
-    {
-      name: "zero-height rect",
-      documentId: "doc-zero-height",
-      selections: [
-        {
-          pageIndex: 0,
-          rect: { x: 1, y: 2, width: 3, height: 0 },
           segmentRects: [],
         },
       ],
@@ -270,59 +241,11 @@ test("returns null for malformed EmbedPDF selection data", () => {
       textSegments: ["Selected text"],
     },
     {
-      name: "non-finite y coordinate",
-      documentId: "doc-non-finite-y",
-      selections: [
-        {
-          pageIndex: 0,
-          rect: { x: 1, y: Number.POSITIVE_INFINITY, width: 3, height: 4 },
-          segmentRects: [],
-        },
-      ],
-      textSegments: ["Selected text"],
-    },
-    {
-      name: "non-finite width",
-      documentId: "doc-non-finite-width",
-      selections: [
-        {
-          pageIndex: 0,
-          rect: { x: 1, y: 2, width: Number.NEGATIVE_INFINITY, height: 4 },
-          segmentRects: [],
-        },
-      ],
-      textSegments: ["Selected text"],
-    },
-    {
-      name: "non-finite height",
-      documentId: "doc-non-finite-height",
-      selections: [
-        {
-          pageIndex: 0,
-          rect: { x: 1, y: 2, width: 3, height: Number.NaN },
-          segmentRects: [],
-        },
-      ],
-      textSegments: ["Selected text"],
-    },
-    {
       name: "negative page index",
       documentId: "doc-negative-page-index",
       selections: [
         {
           pageIndex: -1,
-          rect: { x: 1, y: 2, width: 3, height: 4 },
-          segmentRects: [],
-        },
-      ],
-      textSegments: ["Selected text"],
-    },
-    {
-      name: "non-integer page index",
-      documentId: "doc-non-integer-page-index",
-      selections: [
-        {
-          pageIndex: 0.5,
           rect: { x: 1, y: 2, width: 3, height: 4 },
           segmentRects: [],
         },

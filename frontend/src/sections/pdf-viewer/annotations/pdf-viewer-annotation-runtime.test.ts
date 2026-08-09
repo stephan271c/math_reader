@@ -7,10 +7,18 @@ import { toast } from "sonner";
 import {
   AnnotationResponseContractError,
   annotationRevisionFromResponse,
+  readAnnotations,
   reportAnnotationAutosaveFailure,
   saveAnnotations,
   validateAnnotationNotModifiedResponse,
 } from "./pdf-viewer-annotation-runtime";
+import { AnnotationRevisionConflictError } from "./annotation-autosave-coordinator";
+
+const emptySnapshot = {
+  annotations: [],
+  deleted_annotation_ids: [],
+  version: 1 as const,
+};
 
 test("annotation responses require an exact strong nonnegative revision ETag", () => {
   assert.deepEqual(
@@ -61,33 +69,160 @@ test("autosave failures distinguish load, conflict reload, and ordinary save UX"
   );
 });
 
-test("annotation save sends bounded JSON state and never PDF or multipart content", async (t) => {
+test("annotation read sends an exact conditional request and accepts matching 304", async (t) => {
   const originalFetch = globalThis.fetch;
-  let request: Request | undefined;
+  const controller = new AbortController();
+  let requestUrl = "";
+  let requestInit: RequestInit | undefined;
   globalThis.fetch = async (input, init) => {
-    request = new Request(input, init);
-    return new Response(null, { headers: { ETag: '"1"' }, status: 204 });
+    requestUrl = String(input);
+    requestInit = init;
+    return new Response(null, { headers: { ETag: '"3"' }, status: 304 });
   };
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
 
-  await saveAnnotations({
-    apiUrl: "http://api.test",
-    backendDocumentId: "document-1",
-    expectedRevision: 0,
-    signal: new AbortController().signal,
-    snapshot: { annotations: [], deleted_annotation_ids: [], version: 1 },
+  const result = await readAnnotations({
+    apiUrl: "http://api.test/",
+    backendDocumentId: "document/1",
+    etag: '"3"',
+    signal: controller.signal,
   });
 
-  assert.ok(request);
-  assert.equal(request.method, "PUT");
-  assert.equal(request.headers.get("content-type"), "application/json");
   assert.equal(
-    request.headers.get("content-type")?.includes("multipart"),
-    false,
+    requestUrl,
+    "http://api.test/api/v1/documents/document%2F1/annotations",
   );
-  assert.equal((await request.text()).includes("application/pdf"), false);
+  assert.equal(requestInit?.method, "GET");
+  assert.deepEqual(requestInit?.headers, { "If-None-Match": '"3"' });
+  assert.equal(requestInit?.signal, controller.signal);
+  assert.deepEqual(result, { etag: '"3"', status: "not-modified" });
+});
+
+test("annotation read validates snapshots and matching body/ETag revisions", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const requestInits: RequestInit[] = [];
+  const responses = [
+    new Response(JSON.stringify({ revision: 2, snapshot: emptySnapshot }), {
+      headers: { "content-type": "application/json", ETag: '"2"' },
+    }),
+    new Response(JSON.stringify({ revision: 2, snapshot: emptySnapshot }), {
+      headers: { "content-type": "application/json", ETag: '"3"' },
+    }),
+    new Response(
+      JSON.stringify({
+        revision: 2,
+        snapshot: { ...emptySnapshot, version: 2 },
+      }),
+      { headers: { "content-type": "application/json", ETag: '"2"' } },
+    ),
+    new Response("backend unavailable", { status: 503 }),
+  ];
+  globalThis.fetch = async (_input, init) => {
+    requestInits.push(init ?? {});
+    return responses.shift()!;
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const input = {
+    apiUrl: "http://api.test",
+    backendDocumentId: "document-1",
+    signal: new AbortController().signal,
+  };
+
+  assert.deepEqual(await readAnnotations(input), {
+    etag: '"2"',
+    status: "ok",
+    value: { revision: 2, snapshot: emptySnapshot },
+  });
+  assert.equal(requestInits[0]?.headers, undefined);
+  await assert.rejects(() => readAnnotations(input), {
+    name: "AnnotationResponseContractError",
+    message: "Annotation response body and ETag revisions disagree.",
+  });
+  await assert.rejects(
+    () => readAnnotations(input),
+    /unsupported shape or version/,
+  );
+  await assert.rejects(
+    () => readAnnotations(input),
+    /Annotation request failed \(503\)/,
+  );
+});
+
+test("annotation save sends exact JSON state and returns the response revision", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  let requestUrl = "";
+  let requestInit: RequestInit | undefined;
+  globalThis.fetch = async (input, init) => {
+    requestUrl = String(input);
+    requestInit = init;
+    return new Response(null, { headers: { ETag: '"7"' }, status: 204 });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const result = await saveAnnotations({
+    apiUrl: "http://api.test/",
+    backendDocumentId: "document/1",
+    expectedRevision: 6,
+    signal: controller.signal,
+    snapshot: emptySnapshot,
+  });
+
+  assert.equal(
+    requestUrl,
+    "http://api.test/api/v1/documents/document%2F1/annotations",
+  );
+  assert.equal(requestInit?.method, "PUT");
+  assert.deepEqual(requestInit?.headers, {
+    "Content-Type": "application/json",
+  });
+  assert.equal(requestInit?.signal, controller.signal);
+  assert.deepEqual(JSON.parse(String(requestInit?.body)), {
+    expected_revision: 6,
+    snapshot: emptySnapshot,
+  });
+  assert.deepEqual(result, { etag: '"7"', revision: 7 });
+});
+
+test("annotation save translates a structured revision conflict", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    Response.json(
+      {
+        error: {
+          code: "document_annotation_revision_conflict",
+          details: { current_revision: 9 },
+        },
+      },
+      { status: 409 },
+    );
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  await assert.rejects(
+    () =>
+      saveAnnotations({
+        apiUrl: "http://api.test",
+        backendDocumentId: "document-1",
+        expectedRevision: 8,
+        signal: new AbortController().signal,
+        snapshot: emptySnapshot,
+      }),
+    (error) => {
+      assert.ok(error instanceof AnnotationRevisionConflictError);
+      assert.equal(error.code, "document_annotation_revision_conflict");
+      assert.equal(error.currentRevision, 9);
+      assert.equal(error.expectedRevision, 8);
+      return true;
+    },
+  );
 });
 
 test("not-modified responses require the exact requested strong ETag", () => {

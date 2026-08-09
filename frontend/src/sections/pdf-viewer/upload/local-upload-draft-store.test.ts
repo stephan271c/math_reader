@@ -179,14 +179,6 @@ test("dispose releases files and keeps commands inert until reactivated", () => 
   assert.equal(store.getDraft("stale")?.file, stale.file);
 });
 
-test("draft store API has no open-attempt tokens or generations", () => {
-  const store = new LocalUploadDraftStore();
-  assert.equal("getGeneration" in store, false);
-  assert.equal("isActiveGeneration" in store, false);
-  assert.equal("createOpenScopeToken" in store, false);
-  assert.equal("claimOpenScope" in store, false);
-});
-
 test("the draft hook remains subscribed after Strict Mode lifecycle replay", async () => {
   let store: LocalUploadDraftStore | null = null;
 

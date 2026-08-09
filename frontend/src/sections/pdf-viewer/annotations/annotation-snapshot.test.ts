@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { test } from "node:test";
 
 import {
@@ -88,6 +89,25 @@ function item(id: string): PersistedAnnotation {
   } as PersistedAnnotation;
 }
 
+function pdfAppearanceItem(
+  id: string,
+  appearanceByteLength: number,
+): PersistedAnnotation {
+  const appearance = Buffer.alloc(appearanceByteLength);
+  appearance.write("%PDF-1.7\n");
+  return {
+    annotation: { id, pageIndex: 0, rect, type: 13 },
+    appearance: {
+      data_base64: appearance.toString("base64"),
+      mime_type: "application/pdf",
+    },
+  } as PersistedAnnotation;
+}
+
+function jsonByteLength(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}
+
 test("narrow snapshot checks protect count, identity, tombstones, and base64 bytes", () => {
   assert.throws(
     () =>
@@ -135,5 +155,195 @@ test("narrow snapshot checks protect count, identity, tombstones, and base64 byt
         version: 1,
       }),
     /base64/,
+  );
+});
+
+test("stamp exports require supported appearance bytes and matching MIME", () => {
+  const stamp = { id: "stamp", pageIndex: 0, rect, type: 13 } as never;
+  assert.throws(
+    () => persistedAnnotationFromViewer({ annotation: stamp }),
+    /missing appearance data/,
+  );
+  const pdfData = new TextEncoder().encode("%PDF-1.7 appearance").buffer;
+  assert.throws(
+    () =>
+      persistedAnnotationFromViewer({
+        annotation: stamp,
+        ctx: {
+          data: pdfData,
+          mimeType: "application/octet-stream" as never,
+        },
+      }),
+    /MIME type does not match/,
+  );
+  assert.throws(
+    () =>
+      persistedAnnotationFromViewer({
+        annotation: stamp,
+        ctx: { data: pdfData, mimeType: "image/png" },
+      }),
+    /MIME type does not match/,
+  );
+  assert.throws(
+    () =>
+      viewerAnnotationFromPersisted({
+        annotation: stamp,
+        appearance: {
+          data_base64: Buffer.from("%PDF-1.7 appearance").toString("base64"),
+          mime_type: "image/png",
+        },
+      } as PersistedAnnotation),
+    /MIME type does not match/,
+  );
+});
+
+test("snapshot shape, ID, and tombstone boundaries are explicit", () => {
+  assert.throws(
+    () =>
+      assertBoundedAnnotationSnapshot({
+        annotations: [],
+        deleted_annotation_ids: [],
+        version: 2,
+      } as never),
+    /unsupported shape or version/,
+  );
+  assert.throws(
+    () =>
+      assertBoundedAnnotationSnapshot({
+        annotations: "not-an-array",
+        deleted_annotation_ids: [],
+        version: 1,
+      } as never),
+    /unsupported shape or version/,
+  );
+  const maximumId = "i".repeat(ANNOTATION_SNAPSHOT_LIMITS.maxIdLength);
+  assert.equal(
+    assertBoundedAnnotationSnapshot({
+      annotations: [item(maximumId)],
+      deleted_annotation_ids: [],
+      version: 1,
+    }).annotations[0]?.annotation.id,
+    maximumId,
+  );
+  assert.throws(
+    () =>
+      assertBoundedAnnotationSnapshot({
+        annotations: [item(`${maximumId}x`)],
+        deleted_annotation_ids: [],
+        version: 1,
+      }),
+    /invalid or duplicate id/,
+  );
+  assert.throws(
+    () =>
+      assertBoundedAnnotationSnapshot({
+        annotations: [],
+        deleted_annotation_ids: ["removed", "removed"],
+        version: 1,
+      }),
+    /duplicate deleted id/,
+  );
+});
+
+test("snapshot aggregate appearance and JSON byte limits are enforced", () => {
+  const halfAppearanceLimit = ANNOTATION_SNAPSHOT_LIMITS.maxAppearanceBytes / 2;
+  const exactLimitAppearances = [
+    pdfAppearanceItem("exact-limit-a", halfAppearanceLimit),
+    pdfAppearanceItem("exact-limit-b", halfAppearanceLimit),
+  ];
+  const exactLimitAppearanceBytes = exactLimitAppearances.map((annotation) =>
+    Buffer.from(annotation.appearance!.data_base64, "base64"),
+  );
+  assert.ok(
+    exactLimitAppearanceBytes.every(
+      (appearance) =>
+        appearance.byteLength < ANNOTATION_SNAPSHOT_LIMITS.maxAppearanceBytes,
+    ),
+  );
+  assert.equal(
+    exactLimitAppearanceBytes.reduce(
+      (total, appearance) => total + appearance.byteLength,
+      0,
+    ),
+    ANNOTATION_SNAPSHOT_LIMITS.maxAppearanceBytes,
+  );
+  assert.doesNotThrow(() =>
+    assertBoundedAnnotationSnapshot({
+      annotations: exactLimitAppearances,
+      deleted_annotation_ids: [],
+      version: 1,
+    }),
+  );
+
+  const overLimitAppearances = [
+    pdfAppearanceItem("over-limit-a", halfAppearanceLimit),
+    pdfAppearanceItem("over-limit-b", halfAppearanceLimit + 1),
+  ];
+  const overLimitAppearanceBytes = overLimitAppearances.map((annotation) =>
+    Buffer.from(annotation.appearance!.data_base64, "base64"),
+  );
+  assert.ok(
+    overLimitAppearanceBytes.every(
+      (appearance) =>
+        appearance.byteLength < ANNOTATION_SNAPSHOT_LIMITS.maxAppearanceBytes,
+    ),
+  );
+  assert.equal(
+    overLimitAppearanceBytes.reduce(
+      (total, appearance) => total + appearance.byteLength,
+      0,
+    ),
+    ANNOTATION_SNAPSHOT_LIMITS.maxAppearanceBytes + 1,
+  );
+  assert.throws(
+    () =>
+      assertBoundedAnnotationSnapshot({
+        annotations: overLimitAppearances,
+        deleted_annotation_ids: [],
+        version: 1,
+      }),
+    /aggregate byte limit/,
+  );
+
+  const annotationWithContents = (id: string, contents: string) => {
+    const annotation = item(id) as PersistedAnnotation & {
+      annotation: PersistedAnnotation["annotation"] & { contents: string };
+    };
+    annotation.annotation.contents = contents;
+    return annotation;
+  };
+  const jsonSkeleton = {
+    annotations: [
+      annotationWithContents("aggregate-json-a", ""),
+      annotationWithContents("aggregate-json-b", ""),
+    ],
+    deleted_annotation_ids: [],
+    version: 1 as const,
+  };
+  const multibyteCharacterBytes = jsonByteLength("é") - jsonByteLength("");
+  const contentsLength =
+    Math.floor(
+      (ANNOTATION_SNAPSHOT_LIMITS.maxBytes - jsonByteLength(jsonSkeleton)) /
+        (2 * multibyteCharacterBytes),
+    ) + 1;
+  const aggregateJsonSnapshot = {
+    ...jsonSkeleton,
+    annotations: [
+      annotationWithContents("aggregate-json-a", "é".repeat(contentsLength)),
+      annotationWithContents("aggregate-json-b", "é".repeat(contentsLength)),
+    ],
+  };
+  assert.ok(
+    aggregateJsonSnapshot.annotations.every(
+      (annotation) =>
+        jsonByteLength(annotation) < ANNOTATION_SNAPSHOT_LIMITS.maxBytes,
+    ),
+  );
+  assert.ok(
+    jsonByteLength(aggregateJsonSnapshot) > ANNOTATION_SNAPSHOT_LIMITS.maxBytes,
+  );
+  assert.throws(
+    () => assertBoundedAnnotationSnapshot(aggregateJsonSnapshot),
+    /supported byte size/,
   );
 });

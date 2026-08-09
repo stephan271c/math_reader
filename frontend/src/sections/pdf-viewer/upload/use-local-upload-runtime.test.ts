@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement, StrictMode, useLayoutEffect } from "react";
+import { createElement, StrictMode } from "react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -33,7 +33,6 @@ import {
   useLocalUploadActionsRuntime,
   useLocalUploadDraftRuntime,
 } from "./use-local-upload-runtime";
-import type { LocalUploadOpenOperationOwner } from "./local-upload-open-operation-owner";
 
 // Import after upload modules so use-upload-document keeps the short Node gcTime.
 import "@/test/dom-test-setup";
@@ -127,8 +126,6 @@ function renderLocalUploadRuntimeFlowHarness({
   let projectId = initialProjectId;
   let previewId: string | null = null;
   let viewerState: ViewerState = createViewerState();
-  let settleOnNextLayout:
-    ((owner: LocalUploadOpenOperationOwner) => void) | null = null;
   let uploadDrafts!: ReturnType<typeof useLocalUploadDraftRuntime>;
   let uploadActions!: ReturnType<typeof useLocalUploadActionsRuntime>;
 
@@ -192,11 +189,6 @@ function renderLocalUploadRuntimeFlowHarness({
       selectProject,
       uploadDrafts,
     });
-    useLayoutEffect(() => {
-      const settle = settleOnNextLayout;
-      settleOnNextLayout = null;
-      settle?.(uploadDrafts.localUploadOpenOperationOwner);
-    });
     return null;
   }
 
@@ -228,13 +220,9 @@ function renderLocalUploadRuntimeFlowHarness({
         nextProjectId,
       ),
     queryClient,
-    rerender: (
-      next: { apiUrl?: string; projectId?: string } = {},
-      settleDuringLayout?: (owner: LocalUploadOpenOperationOwner) => void,
-    ) => {
+    rerender: (next: { apiUrl?: string; projectId?: string } = {}) => {
       apiUrl = next.apiUrl ?? apiUrl;
       projectId = next.projectId ?? projectId;
-      settleOnNextLayout = settleDuringLayout ?? null;
       act(() => {
         rendered.rerender(
           createElement(
@@ -556,76 +544,6 @@ test("API replacement invalidates a deferred local open before it can retain or 
     );
 
     assert.equal(fetchCalls, 0);
-    assert.equal(harness.getPreviewId(), null);
-  } finally {
-    harness.unmount();
-  }
-});
-
-test("scope replacement fences a resolver settled during the replacement layout", async () => {
-  const file = new File(["pdf"], "Layout Settlement.pdf", {
-    type: "application/pdf",
-  });
-  const harness = renderLocalUploadRuntimeFlowHarness({
-    initialApiUrl: "http://api-old.test",
-    initialProjectId: "",
-  });
-  let fetchCalls = 0;
-  let staleResolverCalls = 0;
-
-  try {
-    await withMockFetch(
-      async () => {
-        fetchCalls += 1;
-        throw new Error("fetch should not run");
-      },
-      async () => {
-        let openPromise!: Promise<void>;
-        await act(async () => {
-          openPromise = harness.openLocalDocument(file);
-          await Promise.resolve();
-        });
-        assert.equal(harness.ensureProjectCalls.length, 1);
-
-        harness.rerender({ apiUrl: "http://api-new.test" }, (owner) => {
-          void owner.open(
-            {
-              apiUrl: "http://api-old.test",
-              file,
-              projectId: "",
-            },
-            {
-              createTempId: () => "stale-layout-probe",
-              getUploadProjectId: async () => {
-                staleResolverCalls += 1;
-                return null;
-              },
-              hasPreview: () => false,
-              openPreview: async () => {},
-              readCurrentScope: () => ({
-                apiUrl: "http://api-new.test",
-                projectId: "",
-              }),
-              remember: () => {},
-              reportPreviewError: () => {},
-              reportProjectResolutionError: () => {},
-              selectProject: async () => {},
-              startUpload: () => {},
-            },
-          );
-          harness.resolveEnsureProject({
-            id: "project-created",
-            name: "Layout Settlement",
-          });
-        });
-        await act(async () => {
-          await openPromise;
-        });
-      },
-    );
-
-    assert.equal(fetchCalls, 0);
-    assert.equal(staleResolverCalls, 0);
     assert.equal(harness.getPreviewId(), null);
   } finally {
     harness.unmount();
