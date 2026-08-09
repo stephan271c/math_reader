@@ -5,7 +5,6 @@ from dataclasses import replace
 import pytest
 
 from doc_processing.matching.content import PreparedStatementContent
-from doc_processing.matching.command_evidence import CommandEvidence
 from doc_processing.matching.statement_alignment import (
     DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
     NoLinkReason,
@@ -21,7 +20,6 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 import 
     STRONG_FIRST_2026_POLICY_ID,
     compare_paper_v2,
     compare_statement_pair_v2,
-    classify_research_pair,
     historical_checkpoint_by_id,
     policy_profile_by_id,
     run_production_baseline,
@@ -202,7 +200,7 @@ def test_assignment_diagnostics_preserve_real_canonical_reason(
 
 
 def test_confirmation_is_a_filter_of_selected_and_retention_is_not_assignment() -> None:
-    conflict = compare_paper_v2(
+    structurally_different = compare_paper_v2(
         [_gold(1, r"For all $\frac{n}{k}$ the bound holds.")],
         [_candidate(0, r"For all $\binom{n}{k}$ the bound holds.")],
     )[0]
@@ -212,10 +210,10 @@ def test_confirmation_is_a_filter_of_selected_and_retention_is_not_assignment() 
         collect_diagnostics=True,
     )[0]
 
-    assert conflict.identity_selected is True
-    assert conflict.identity_confirmed is False
-    assert conflict.confirmation_disposition == "command_conflict"
-    assert conflict.index_eligible is True
+    assert structurally_different.identity_selected is True
+    assert structurally_different.identity_confirmed is True
+    assert structurally_different.confirmation_disposition == "confirmed"
+    assert structurally_different.index_eligible is True
     assert suggestion.identity_selected is False
     assert suggestion.identity_confirmed is False
     assert suggestion.index_eligible is False
@@ -290,43 +288,6 @@ def test_pair_analysis_is_derived_from_shared_evidence() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "category",
-    [
-        "exact_semantic_agreement",
-        "one_sided_command_loss",
-        "audited_representational_alias",
-        "rendered_projection_resolved",
-        "unresolved_unknown_command_difference",
-        "structural_lossy_command_conflict",
-        "explicit_semantic_operator_conflict",
-        "unavailable_or_unrenderable",
-    ],
-)
-def test_research_uses_the_canonical_command_category(category: str) -> None:
-    base = compare_statement_pair_v2(
-        _gold(1, "alpha beta gamma"),
-        _candidate(0, "alpha beta gamma"),
-    ).shared
-    command = CommandEvidence(
-        category=category,  # type: ignore[arg-type]
-        source_signature=base.command_evidence.source_signature,
-        candidate_signature=base.command_evidence.candidate_signature,
-    )
-    shared = replace(base, command_evidence=command)
-
-    classification = classify_research_pair(
-        shared,
-        type_agreement="exact",
-        settings=EVIDENCE_V2_BASELINE_PROFILE.settings,
-    )
-
-    assert classification.shared.command_evidence is command
-    shared_payload = classification.to_dict()["shared_evidence"]
-    assert isinstance(shared_payload, dict)
-    assert shared_payload["command_evidence"] == command.to_payload()
-
-
 def test_historical_matchers_are_metadata_not_live_profiles() -> None:
     recall = historical_checkpoint_by_id(RECALL_FIRST_2026_POLICY_ID)
     strong = historical_checkpoint_by_id(STRONG_FIRST_2026_POLICY_ID)
@@ -344,21 +305,23 @@ def test_historical_matchers_are_metadata_not_live_profiles() -> None:
         policy_profile_by_id(STRONG_FIRST_2026_POLICY_ID)
 
 
-def test_reference_adapter_exposes_only_confirmed_selected_edges() -> None:
+def test_reference_adapter_exposes_confirmed_selected_edges() -> None:
     safe = compare_paper_v2(
         [_gold(1, "Every compact alpha space has a finite beta cover.")],
         [_candidate(0, "Every compact alpha space has a finite beta cover.")],
     )[0]
-    conflict = compare_paper_v2(
+    structurally_different = compare_paper_v2(
         [_gold(2, r"For all $\frac{n}{k}$ the bound holds.")],
         [_candidate(1, r"For all $\binom{n}{k}$ the bound holds.")],
     )[0]
 
-    adapted_safe, adapted_conflict = v2_reference_adapter([safe, conflict])
+    adapted_safe, adapted_structural = v2_reference_adapter(
+        [safe, structurally_different]
+    )
     assert adapted_safe.result == "matched"
     assert adapted_safe.best_same_type_candidate is not None
-    assert adapted_conflict.result == "missing"
-    assert adapted_conflict.best_same_type_candidate is None
+    assert adapted_structural.result == "matched"
+    assert adapted_structural.best_same_type_candidate is not None
 
 
 def test_baseline_profile_pins_shared_core_and_has_no_recovery() -> None:
@@ -372,4 +335,7 @@ def test_baseline_profile_pins_shared_core_and_has_no_recovery() -> None:
     }
     assert payload["shared_core_policy"] == (
         DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.to_payload()
+    )
+    assert EVIDENCE_V2_BASELINE_PROFILE.semantic_hash == (
+        "a351e4d67c2dd40f7c35f8984b41abc1f57c21303ae7cee46f761b467ed789cc"
     )

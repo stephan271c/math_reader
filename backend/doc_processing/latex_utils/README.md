@@ -22,8 +22,8 @@ reconcile extracted records. Those workflows live in `doc_processing.tex_source`
 - `statements/types.py` and `statement_types.json`: the canonical statement-type
   vocabulary, aliases, environment names, and matching configuration.
 - `statements/normalization.py`: statement body keys that remove source-only
-  syntax while retaining lossy-command and unknown-command evidence needed for
-  safe exact comparisons.
+  syntax while retaining known-loss and unknown-command facts needed for safe
+  exact comparisons.
 - `references/`: command patterns, distinct source/prose identity keys, parsing,
   grouped expansion, classification policy, and semantic enrichment. See
   `references/README.md` for its detailed contracts.
@@ -36,7 +36,7 @@ the concrete module that owns the required interpretation.
 ```text
 isolated LaTeX source or rendered text
     -> syntax masking or comparison-oriented cleanup
-    -> statement branch: vocabulary lookup + evidence-carrying body key
+    -> statement branch: vocabulary lookup + exact-safe body key
        reference branch: command recognition + purpose-specific normalization
                          + optional parsing, expansion, or enrichment
     -> extraction, matching, indexing, reconciliation, or resolution consumer

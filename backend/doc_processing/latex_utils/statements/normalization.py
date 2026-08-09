@@ -21,8 +21,8 @@ from ..syntax.rendered import RENDERED_CHARACTER_TRANSLATION
 from .types import STATEMENT_ENVIRONMENTS
 
 # These repository-observed shorthands carry identity in source statements.
-# Arbitrary unknown command names are removed from the text key but retained as
-# exact-safety evidence; source macro expansion is the correct future boundary
+# Arbitrary unknown command names are removed from the text key but retained in
+# the erased-command signature; source macro expansion is the correct future boundary
 # for understanding document-specific commands.
 STATEMENT_LATEX_COMMAND_TOKEN_MAP = {
     **SEMANTIC_LATEX_COMMAND_TOKEN_MAP,
@@ -130,7 +130,7 @@ LEADING_STATEMENT_LABEL_RE = re.compile(
 
 @dataclass(frozen=True, slots=True)
 class StatementBodyKey:
-    """Lossy statement-body key plus evidence required for exact-safe use.
+    """Lossy statement-body key plus facts required for exact-safe use.
 
     The text alone is suitable for candidate comparison, not exact source
     identity.  ``exact_key`` is available only when every erased command has a
@@ -153,7 +153,9 @@ class StatementBodyKey:
 StatementNormalization = StatementBodyKey
 
 
-def _command_evidence(text: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _erased_command_signature(text: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return canonical known-loss families and uninterpreted erased commands."""
+
     normalized = unicodedata.normalize("NFKC", str(text or ""))
     lossy: list[str] = []
     unknown: list[str] = []
@@ -180,8 +182,8 @@ def strip_comments_and_labels(text: str) -> str:
 
 
 def analyze_statement_text(text: Any) -> StatementBodyKey:
-    """Normalize a statement while retaining evidence erased from its text key."""
-    lossy_commands, unknown_commands = _command_evidence(text)
+    """Normalize a statement while retaining its exact-safety signature."""
+    lossy_commands, unknown_commands = _erased_command_signature(text)
     rendered_equivalent_text = unicodedata.normalize("NFKC", str(text or "")).translate(
         RENDERED_CHARACTER_TRANSLATION
     )

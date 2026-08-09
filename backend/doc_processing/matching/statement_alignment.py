@@ -66,8 +66,6 @@ class OrderedStatementRow:
     stable_id: str
     sequence_index: int
     content: PreparedStatementContent
-    command_content: PreparedStatementContent | None = None
-    raw_command_content: PreparedStatementContent | None = None
 
     def __post_init__(self) -> None:
         if not self.stable_id or self.stable_id.strip() != self.stable_id:
@@ -80,9 +78,6 @@ class OrderedStatementRow:
             raise ValueError("ordered statement sequence index must be non-negative")
         if not isinstance(self.content, PreparedStatementContent):
             raise TypeError("ordered statement content must be prepared")
-        for value in (self.command_content, self.raw_command_content):
-            if value is not None and not isinstance(value, PreparedStatementContent):
-                raise TypeError("ordered statement command content must be prepared")
 
 
 @dataclass(frozen=True, slots=True)
@@ -503,8 +498,6 @@ def _collect_evidence(
     return collect_statement_pair_evidence(
         source.content,
         candidate.content,
-        command_source=source.command_content,
-        raw_command_source=source.raw_command_content,
         overlap_count=overlap_count,
     )
 

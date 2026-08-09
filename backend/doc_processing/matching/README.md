@@ -14,8 +14,8 @@ and evidence are admissible; this is not a mathematical-equivalence prover.
   `text_spans.py` provide offset-preserving windows, lookup, and span recovery.
 - `content.py` prepares statement bodies and computes repetition-aware scores;
   `evidence.py` contains smaller score-free token edit facts.
-- `command_evidence.py` classifies command conflicts; `statement_identity.py`
-  combines matching facts into a stable, policy-free pair-evidence payload.
+- `statement_identity.py` combines normalized identity and content facts into a
+  stable, policy-free pair-evidence payload.
 - `statement_alignment.py` applies typed admission gates and performs the
   definitive sparse assignment. It returns selected edges, explicit unlinked
   reasons, order disposition, and optional structural observations.
@@ -75,8 +75,8 @@ research tooling also consumes statement evidence and the composite scorer.
   loss signatures, and no unknown commands. Normalized equality alone is not
   sufficient mathematical identity evidence.
 - Whole-statement overlap preserves token multiplicity. Pair evidence records
-  facts and command categories; admission and assignment policy are applied in
-  a later step.
+  normalized identity and content facts; admission and assignment policy are
+  applied in a later step.
 - Selected statement edges are one-to-one. Trusted-order results are strictly
   monotonic; crossing anchors do not silently weaken that contract and instead
   select the order-independent path.

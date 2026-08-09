@@ -54,7 +54,7 @@ RECALL_FIRST_2026_POLICY_ID = "evidence-v2-recall-first-2026"
 STRONG_FIRST_2026_POLICY_ID = "evidence-v2-strong-first-2026"
 
 EVIDENCE_V2_ALGORITHM_VERSION = STATEMENT_ALIGNMENT_ALGORITHM_VERSION
-EVIDENCE_V2_SCHEMA_VERSION = "statement-verifier-report-v6"
+EVIDENCE_V2_SCHEMA_VERSION = "statement-verifier-report-v7"
 EVIDENCE_V2_REPORT_NAME = "verification_report.production-baseline-v2.json"
 EVIDENCE_V2_MARKDOWN_REPORT_NAME = "verification_report.production-baseline-v2.md"
 EVIDENCE_V2_NORMALIZATION_PROFILE_ID = "statement-identity-preparation-v1"
@@ -74,9 +74,7 @@ DecisionStatus = Literal[
     "ambiguous",
     "unmatched",
 ]
-ConfirmationDisposition = Literal[
-    "confirmed", "not_selected", "tier_not_confirmable", "command_conflict"
-]
+ConfirmationDisposition = Literal["confirmed", "not_selected", "tier_not_confirmable"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,7 +177,7 @@ class EvidenceV2PolicyProfile:
             },
             "research_adapter": {
                 "selected": "shared_core_selected_edge",
-                "confirmed": "selected_edge_passing_conservative_command_gate",
+                "confirmed": "selected_exact_or_full_body_edge",
                 "retained": "selected_edge_available_to_downstream_analysis",
             },
             "settings": self.settings.to_dict(),
@@ -430,9 +428,7 @@ def prepare_research_rows(
         OrderedStatementRow(
             stable_id=_gold_id(row),
             sequence_index=position,
-            content=(prepared := PreparedStatementContent.from_text(row.content_raw)),
-            command_content=prepared,
-            raw_command_content=prepared,
+            content=PreparedStatementContent.from_text(row.content_raw),
         )
         for position, row in enumerate(_ordered_gold(gold))
     )
@@ -472,8 +468,6 @@ def _collect_diagnostic_evidence(
         (source.stable_id, candidate.stable_id): collect_statement_pair_evidence(
             source.content,
             candidate.content,
-            command_source=source.command_content,
-            raw_command_source=source.raw_command_content,
         )
         for source in source_rows
         for candidate in candidate_rows
@@ -496,9 +490,6 @@ def classify_research_pair(
         failed.append("full_candidate_precision")
     if scores.ordered_similarity < settings.min_full_order_similarity:
         failed.append("full_order_similarity")
-    if shared.command_evidence.conflicting:
-        failed.append("command_conflict")
-
     full = (
         scores.overlap_count >= settings.min_full_overlap_tokens
         and scores.multiset_recall >= settings.min_full_source_recall
@@ -545,8 +536,6 @@ def compare_statement_pair_v2(
     shared = collect_statement_pair_evidence(
         source_content,
         candidate_content,
-        command_source=source_content,
-        raw_command_source=source_content,
     )
     return classify_research_pair(
         shared,
@@ -736,17 +725,14 @@ def compare_paper_v2(
             selected
             and chosen_assessment is not None
             and chosen_assessment.tier in {"exact", "full_body"}
-            and not chosen_assessment.shared.command_evidence.conflicting
         )
         retained = selected
         if confirmed:
             confirmation: ConfirmationDisposition = "confirmed"
         elif not selected or chosen_assessment is None:
             confirmation = "not_selected"
-        elif chosen_assessment.tier not in {"exact", "full_body"}:
-            confirmation = "tier_not_confirmable"
         else:
-            confirmation = "command_conflict"
+            confirmation = "tier_not_confirmable"
 
         candidate_report = (
             _candidate_report(

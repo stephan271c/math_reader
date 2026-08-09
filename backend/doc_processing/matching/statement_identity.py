@@ -5,11 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
-from .command_evidence import CommandEvidence, classify_command_evidence
 from .content import ContentMatchScores, PreparedStatementContent, score_content
 
 
-STATEMENT_PAIR_EVIDENCE_VERSION = "statement-pair-evidence-v1"
+STATEMENT_PAIR_EVIDENCE_VERSION = "statement-pair-evidence-v2"
 
 ContainmentDirection = Literal[
     "equal",
@@ -54,7 +53,6 @@ class StatementPairEvidence:
     containment_direction: ContainmentDirection
     shared_prefix_token_count: int
     shared_suffix_token_count: int
-    command_evidence: CommandEvidence
     evidence_version: ClassVar[str] = STATEMENT_PAIR_EVIDENCE_VERSION
 
     @property
@@ -86,7 +84,6 @@ class StatementPairEvidence:
             "containment_direction": self.containment_direction,
             "shared_prefix_token_count": self.shared_prefix_token_count,
             "shared_suffix_token_count": self.shared_suffix_token_count,
-            "command_evidence": self.command_evidence.to_payload(),
         }
 
 
@@ -94,8 +91,6 @@ def collect_statement_pair_evidence(
     source: PreparedStatementContent,
     candidate: PreparedStatementContent,
     *,
-    command_source: PreparedStatementContent | None = None,
-    raw_command_source: PreparedStatementContent | None = None,
     overlap_count: int | None = None,
 ) -> StatementPairEvidence:
     """Collect shared facts without applying an admission or assignment policy."""
@@ -108,11 +103,6 @@ def collect_statement_pair_evidence(
         containment_direction=_containment_direction(source, candidate),
         shared_prefix_token_count=_common_prefix(source.tokens, candidate.tokens),
         shared_suffix_token_count=_common_suffix(source.tokens, candidate.tokens),
-        command_evidence=classify_command_evidence(
-            command_source if command_source is not None else source,
-            candidate,
-            raw_source=raw_command_source,
-        ),
     )
 
 

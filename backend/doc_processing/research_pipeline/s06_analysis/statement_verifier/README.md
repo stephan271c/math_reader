@@ -38,7 +38,9 @@ controlled comparisons; its tuning options do not apply to modern verification.
 2. Modern mode converts the rows for
    `doc_processing.matching.statement_alignment.align_statements()`, runs the
    pinned production policy once with untrusted input order, and derives
-   selected, confirmed, and retained research views from that result.
+   selected, confirmed, and retained research views from that result. A selected
+   identity is confirmed when its evidence tier is `exact` or `full_body`; there
+   is no additional pairwise command gate.
 3. Historical mode instead scans candidates with configurable fuzzy thresholds,
    lookahead, coverage acceptance, and optional reorder recovery.
 4. If requested, reference analysis joins `resolved_statements.json` back to
@@ -78,7 +80,8 @@ directly. These are research seams rather than a curated package-level API;
   retained as report warnings.
 - Modern policy settings may classify shared pair evidence but cannot change the
   production core's one-to-one assignment. Confirmed identities are a subset of
-  selected identities, and reference analysis sees only confirmed selections.
+  selected identities, confirmation depends only on the `exact` and `full_body`
+  evidence tiers, and reference analysis sees only confirmed selections.
 - Reference analysis requires exactly one candidate input root so resolved
   indices cannot collide across separately loaded roots. Missing or malformed
   resolved-reference data is reported as unavailable rather than changing the

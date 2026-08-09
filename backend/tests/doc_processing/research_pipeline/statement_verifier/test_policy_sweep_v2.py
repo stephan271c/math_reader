@@ -5,6 +5,9 @@ import inspect
 
 import pytest
 
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.policy_selection import (
+    POLICY_SELECTION_SCHEMA_VERSION,
+)
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
     Candidate,
     GoldStatement,
@@ -18,6 +21,10 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 import 
     policy_profile_by_id,
     recall_policy_profiles,
 )
+
+
+def test_policy_selection_contract_uses_current_schema() -> None:
+    assert POLICY_SELECTION_SCHEMA_VERSION == "statement-verifier-policy-selection-v2"
 
 
 def _gold(index: int, text: str) -> GoldStatement:

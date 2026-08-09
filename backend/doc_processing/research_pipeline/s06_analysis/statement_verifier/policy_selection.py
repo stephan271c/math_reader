@@ -9,6 +9,9 @@ from typing import Any
 from .v2 import LEGACY_POLICY_ID
 
 
+POLICY_SELECTION_SCHEMA_VERSION = "statement-verifier-policy-selection-v2"
+
+
 def _canonical_sha256(value: Any) -> str:
     encoded = json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -236,7 +239,7 @@ def build_policy_selection_report(
         if not example[challenger].get("identity_confirmed")
     ][:10]
     payload = {
-        "schema_version": "statement-verifier-policy-selection-v1",
+        "schema_version": POLICY_SELECTION_SCHEMA_VERSION,
         "selected_research_policy_id": challenger,
         "production_default_changed": False,
         "selection_objective": "recall_first_with_safety_and_resource_guardrails",
@@ -275,10 +278,10 @@ def build_policy_selection_report(
             "completeness_labels_available": False,
             "truncation_direction_labels_available": False,
             "duplicate_slice_proxy": "ambiguous tie count",
-            "normalization_loss_proxy": "command-conflict and failed-gate slices",
             "note": (
                 "reviewed pairs support identity scoring; unlabeled retained statements "
-                "are not negatives, and conflict-bearing selections remain unconfirmed"
+                "are not negatives, and selections below the confirmable evidence tiers "
+                "remain unconfirmed"
             ),
         },
     }
@@ -286,4 +289,8 @@ def build_policy_selection_report(
     return payload
 
 
-__all__ = ["build_policy_selection_report", "evaluate_promotion_gate"]
+__all__ = [
+    "POLICY_SELECTION_SCHEMA_VERSION",
+    "build_policy_selection_report",
+    "evaluate_promotion_gate",
+]

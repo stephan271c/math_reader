@@ -315,6 +315,107 @@ def test_diagnostics_do_not_change_authoritative_decisions() -> None:
     assert disabled.observation is None
 
 
+@pytest.mark.parametrize("collect_diagnostics", [True, False])
+def test_command_cleanup_production_parity_matrix(
+    collect_diagnostics: bool,
+) -> None:
+    """Pin production decisions without depending on retired command diagnostics."""
+
+    source_texts = [
+        "ordinary exact-safe compact alpha theorem conclusion",
+        r"fraction spelling keeps ratio $\frac{n}{k}$ bounded",
+        r"structural comparison coefficient $\frac{n}{k}$ remains integral",
+        r"equal macro signature $\AuthorMacro{x}$ preserves omega property",
+        r"different macro signature $\SourceMacro{x}$ preserves theta property",
+        r"ellipsis notation $a \dots z$ closes sigma sequence",
+        r"membership operator $x \in A$ preserves rho condition",
+        "alpha beta gamma delta epsilon zeta",
+        "beta gamma delta epsilon zeta eta",
+        "source only unrelated tau upsilon phi chi statement",
+    ]
+    candidate_texts = [
+        "ordinary exact-safe compact alpha theorem conclusion",
+        r"fraction spelling keeps ratio $\dfrac{n}{k}$ bounded",
+        r"structural comparison coefficient $\binom{n}{k}$ remains integral",
+        r"equal macro signature $\AuthorMacro{x}$ preserves omega property",
+        r"different macro signature $\CandidateMacro{x}$ preserves theta property",
+        r"ellipsis notation $a \ldots z$ closes sigma sequence",
+        r"membership operator $x \notin A$ preserves rho condition",
+        "alpha beta gamma delta epsilon",
+        "beta gamma delta epsilon zeta eta extra",
+        "candidate only unrelated psi omega eta zeta statement",
+    ]
+
+    sources = [
+        _row(f"s-{index}", index, text) for index, text in enumerate(source_texts)
+    ]
+    candidates = [
+        _row(f"c-{index}", index, text) for index, text in enumerate(candidate_texts)
+    ]
+    assert DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admits(
+        collect_statement_pair_evidence(sources[7].content, candidates[8].content)
+    )
+
+    result = align_statements(
+        sources,
+        candidates,
+        order_contract="trusted",
+        collect_diagnostics=collect_diagnostics,
+    )
+
+    expected_edges = [
+        ("s-0|c-0", "exact_anchor", True, 7, 1.0, 1.0, 1.0),
+        ("s-1|c-1", "exact_anchor", True, 7, 1.0, 1.0, 1.0),
+        ("s-2|c-2", "monotonic_assignment", False, 7, 1.0, 1.0, 1.0),
+        ("s-3|c-3", "monotonic_assignment", False, 7, 1.0, 1.0, 1.0),
+        ("s-4|c-4", "monotonic_assignment", False, 7, 1.0, 1.0, 1.0),
+        ("s-5|c-5", "monotonic_assignment", False, 7, 1.0, 1.0, 1.0),
+        (
+            "s-6|c-6",
+            "monotonic_assignment",
+            False,
+            7,
+            0.875,
+            0.875,
+            0.970873786407767,
+        ),
+        (
+            "s-7|c-7",
+            "monotonic_assignment",
+            False,
+            5,
+            5 / 6,
+            1.0,
+            0.923076923076923,
+        ),
+        (
+            "s-8|c-8",
+            "monotonic_assignment",
+            False,
+            6,
+            1.0,
+            6 / 7,
+            0.9166666666666665,
+        ),
+    ]
+    assert [edge.stable_edge_id for edge in result.selected_edges] == [
+        expected[0] for expected in expected_edges
+    ]
+    for edge, expected in zip(result.selected_edges, expected_edges, strict=True):
+        _, method, exact, overlap, recall, precision, order = expected
+        assert edge.assignment_method == method
+        assert edge.evidence.exact_safe_equal is exact
+        assert edge.evidence.multiset_overlap_count == overlap
+        assert edge.evidence.source_recall == pytest.approx(recall)
+        assert edge.evidence.candidate_precision == pytest.approx(precision)
+        assert edge.evidence.ordered_similarity == pytest.approx(order)
+    assert [(row.side, row.stable_id, row.reason) for row in result.unlinked_rows] == [
+        ("source", "s-9", "no_admissible_pair"),
+        ("candidate", "c-9", "no_admissible_pair"),
+    ]
+    assert result.order_disposition == "trusted_monotonic"
+
+
 def test_disconnected_singletons_report_one_pair_as_largest_work_unit() -> None:
     rows = [
         _row(
