@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import math
+
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
@@ -44,6 +47,52 @@ def _snapshot(**overrides: object) -> dict[str, object]:
     }
     value.update(overrides)
     return value
+
+
+def _serialized_snapshot_size(snapshot: dict[str, object]) -> int:
+    """Measure the UTF-8 JSON request bytes independently of the schema."""
+    return len(
+        json.dumps(
+            snapshot,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+
+
+def _snapshot_with_serialized_size(
+    target_bytes: int,
+    *,
+    text_unit: str,
+) -> dict[str, object]:
+    """Build a valid snapshot whose compact UTF-8 encoding has an exact size."""
+    unit_bytes = len(text_unit.encode("utf-8"))
+    snapshot = _snapshot()
+    annotation = snapshot["annotations"][0]
+    assert isinstance(annotation, dict)
+    native = annotation["annotation"]
+    assert isinstance(native, dict)
+
+    remaining_bytes = target_bytes - _serialized_snapshot_size(snapshot)
+    # Fixed-width keys keep each field's compact-JSON framing cost identical.
+    field_overhead = len(b',"field-0000":""')
+    field_capacity = DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH * unit_bytes
+    field_count = math.ceil(remaining_bytes / (field_capacity + field_overhead))
+    text_bytes = remaining_bytes - (field_count * field_overhead)
+    assert 0 <= text_bytes <= field_count * field_capacity
+
+    for index in range(field_count):
+        field_bytes = min(text_bytes, field_capacity)
+        unit_count, ascii_padding = divmod(field_bytes, unit_bytes)
+        assert unit_count + ascii_padding <= DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH
+        native[f"field-{index:04d}"] = (text_unit * unit_count) + (
+            "x" * ascii_padding
+        )
+        text_bytes -= field_bytes
+
+    assert text_bytes == 0
+    assert _serialized_snapshot_size(snapshot) == target_bytes
+    return snapshot
 
 
 @pytest.mark.parametrize(
@@ -156,20 +205,33 @@ def test_annotation_snapshot_caps_aggregate_serialized_bytes() -> None:
         DocumentAnnotationSnapshot.model_validate(_snapshot(annotations=annotations))
 
 
-def test_annotation_snapshot_counts_unicode_as_utf8_request_bytes() -> None:
-    annotations = [
-        _annotation(
-            id=f"annotation-{index}",
-            contents="é" * DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
-        )
-        for index in range(60)
-    ]
-
-    snapshot = DocumentAnnotationSnapshot.model_validate(
-        _snapshot(annotations=annotations)
+@pytest.mark.parametrize("text_unit", ["x", "é"], ids=["one-byte", "multibyte"])
+def test_annotation_snapshot_accepts_utf8_payload_immediately_below_maximum(
+    text_unit: str,
+) -> None:
+    payload = _snapshot_with_serialized_size(
+        DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES - 1,
+        text_unit=text_unit,
     )
 
-    assert len(snapshot.annotations) == 60
+    snapshot = DocumentAnnotationSnapshot.model_validate(payload)
+
+    assert _serialized_snapshot_size(
+        snapshot.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+    ) == (DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES - 1)
+
+
+@pytest.mark.parametrize("text_unit", ["x", "é"], ids=["one-byte", "multibyte"])
+def test_annotation_snapshot_rejects_utf8_payload_immediately_above_maximum(
+    text_unit: str,
+) -> None:
+    payload = _snapshot_with_serialized_size(
+        DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES + 1,
+        text_unit=text_unit,
+    )
+
+    with pytest.raises(ValidationError, match="maximum size"):
+        DocumentAnnotationSnapshot.model_validate(payload)
 
 
 @pytest.mark.parametrize(

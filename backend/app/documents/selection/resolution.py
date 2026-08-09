@@ -70,9 +70,6 @@ class SelectionResolutionService:
         session: AsyncSession,
     ) -> ResolvedSelectionResponse:
         """Resolve selection geometry, then optionally expand to statements."""
-        if session is None:
-            raise ValueError("resolve_with_alignment requires an AsyncSession")
-
         try:
             # SelectionGeometry owns duplicate-page and rectangle validation; the
             # app layer only translates the request shape into that contract.

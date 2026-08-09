@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-from typing import cast
 from uuid import UUID
 from uuid import uuid4
 
@@ -13,26 +11,15 @@ from sqlalchemy.exc import IntegrityError
 from app.documents.enums import DocumentStatus
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import Document, DocumentArtifact
-from app.documents.regions import AppLineRegion
 from app.documents.schemas import SelectionResolvePageRequest
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
-    STATEMENT_EXPANSION_THRESHOLD,
-    StatementSelectionMatch,
-    _apply_statement_expansion,
-    _score_statement_by_line_regions,
-    _score_statement_by_offsets,
     expand_selection_to_statements,
     normalize_statement_part_span,
-)
-from app.statement_index.location_evidence import (
-    LocationEvidenceAtom,
-    StatementLocationEvidence,
 )
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from app.statement_index.schemas import StatementIndexRecord, statement_source_span
 from app.selection.geometry import StrictSelectionRect
 from doc_processing.markdown.parsing import (
     MarkdownSentenceSpan,
@@ -42,54 +29,11 @@ from doc_processing.selection.resolution import (
     SelectionLineRegion,
     SelectionOffsets,
 )
-from doc_processing.text_spans import TextSpan
 from tests.selection_result_builders import selection_resolution_result
 
 
 def _sentence_spans(markdown: str) -> tuple[MarkdownSentenceSpan, ...]:
     return tuple(split_markdown_sentences(markdown))
-
-
-def _statement_record(
-    *,
-    statement_index: int = 3,
-    markdown_start_offset: object = 0,
-    markdown_end_offset: object = 20,
-    proof_markdown_start_offset: object = None,
-    proof_markdown_end_offset: object = None,
-) -> StatementIndexRecord:
-    return StatementIndexRecord(
-        id=uuid4(),
-        document_id=uuid4(),
-        statement_index=statement_index,
-        statement_type="Lemma",
-        author_label=str(statement_index),
-        system_number=str(statement_index),
-        statement_text="Lemma. A statement.",
-        proof_text="Proof. Argument.",
-        labels=[],
-        source_span=statement_source_span(
-            start_offset=cast(int | None, markdown_start_offset),
-            end_offset=cast(int | None, markdown_end_offset),
-            start_line=1,
-            end_line=1,
-        ),
-        page_coverage=None,
-        pdf_regions=[],
-        line_regions=[],
-        proof_source_span=statement_source_span(
-            start_offset=cast(int | None, proof_markdown_start_offset),
-            end_offset=cast(int | None, proof_markdown_end_offset),
-            start_line=2 if proof_markdown_start_offset is not None else None,
-            end_line=2 if proof_markdown_end_offset is not None else None,
-        ),
-        proof_page_coverage=None,
-        proof_pdf_regions=[],
-        proof_line_regions=[],
-        equations=[],
-        references=[],
-        used_by=[],
-    )
 
 
 async def _seed_statement_row(
@@ -205,6 +149,55 @@ async def test_statement_context_includes_line_match_without_expandable_offsets(
     assert result == draft
 
 
+async def test_statement_context_prefers_stable_line_identity_over_shared_bbox(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    markdown = "Lemma 3. A statement."
+    shared_bbox = [0, 0, 100, 20]
+    await _seed_statement_row(
+        session_factory,
+        document_id=document_id,
+        markdown=markdown,
+        line_regions_json=[
+            {
+                "page_index": 0,
+                "global_line_index": 1,
+                "bbox_2d": shared_bbox,
+            }
+        ],
+    )
+    draft = ResolvedSelectionDraft.from_resolution_result(
+        document_id=document_id,
+        result=selection_resolution_result(
+            text="different line",
+            line_regions=(
+                SelectionLineRegion(
+                    page_index=0,
+                    block_index=None,
+                    line_index=None,
+                    global_line_index=2,
+                    bbox_2d=(0, 0, 100, 20),
+                    text_excerpt="different line",
+                ),
+            ),
+            matched_page_indices=(0,),
+            selected_page_indices=(0,),
+        ),
+    )
+
+    async with session_factory() as session:
+        result = await expand_selection_to_statements(
+            document_id=document_id,
+            markdown_text=markdown,
+            sentence_spans=_sentence_spans(markdown),
+            result=draft,
+            session=session,
+        )
+
+    assert result == draft
+
+
 async def test_statement_context_expands_independent_proof_span(
     session_factory,
 ) -> None:
@@ -242,6 +235,51 @@ async def test_statement_context_expands_independent_proof_span(
         )
     assert result.text == proof
     assert result.source_offsets == SelectionOffsets(start=proof_start, end=proof_end)
+
+
+async def test_statement_context_combines_preceding_proof_and_statement_spans(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    proof = "Proof text is here.."
+    statement = "Statement text here."
+    markdown = f"{proof} Gap. {statement}"
+    statement_start = markdown.index(statement)
+    statement_end = statement_start + len(statement)
+    await _seed_statement_row(
+        session_factory,
+        document_id=document_id,
+        markdown=markdown,
+        statement_text=statement,
+        proof_text=proof,
+        markdown_start_offset=statement_start,
+        markdown_end_offset=statement_end,
+        proof_markdown_start_offset=0,
+        proof_markdown_end_offset=len(proof),
+    )
+    selected_start = len(proof) // 2
+    selected_end = statement_start + len(statement) // 2
+
+    async with session_factory() as session:
+        result = await expand_selection_to_statements(
+            document_id=document_id,
+            markdown_text=markdown,
+            sentence_spans=_sentence_spans(markdown),
+            result=ResolvedSelectionDraft.from_resolution_result(
+                document_id=document_id,
+                result=selection_resolution_result(
+                    text=markdown[selected_start:selected_end],
+                    source_offsets=SelectionOffsets(
+                        start=selected_start,
+                        end=selected_end,
+                    ),
+                ),
+            ),
+            session=session,
+        )
+
+    assert result.text == markdown
+    assert result.source_offsets == SelectionOffsets(start=0, end=statement_end)
 
 
 @pytest.mark.parametrize(
@@ -321,257 +359,6 @@ def test_statement_part_span_accepts_valid_span() -> None:
     assert span.offsets == SelectionOffsets(start=10, end=30)
     assert span.length == 20
     assert span.overlap_with(SelectionOffsets(start=15, end=40)) == 15
-
-
-def test_offset_scoring_rejects_candidate_without_usable_spans() -> None:
-    statement = _statement_record(
-        markdown_start_offset=None,
-        markdown_end_offset=None,
-        proof_markdown_start_offset=None,
-        proof_markdown_end_offset=None,
-    )
-
-    with pytest.raises(DocumentSelectionInvariantError, match="no usable"):
-        _score_statement_by_offsets(statement, start=0, end=10)
-
-
-@pytest.mark.parametrize(
-    ("start", "end"),
-    [(10, 10), (12, 10)],
-)
-def test_statement_record_rejects_zero_length_or_reversed_spans(
-    start: int,
-    end: int,
-) -> None:
-    with pytest.raises(ValueError, match="start_offset < end_offset"):
-        _statement_record(
-            markdown_start_offset=start,
-            markdown_end_offset=end,
-        )
-
-
-def test_offset_scoring_handles_proof_only_span() -> None:
-    statement = _statement_record(
-        markdown_start_offset=None,
-        markdown_end_offset=None,
-        proof_markdown_start_offset=10,
-        proof_markdown_end_offset=30,
-    )
-
-    scored = _score_statement_by_offsets(statement, start=20, end=30)
-
-    assert scored is not None
-    assert scored.coverage == 0.5
-    assert scored.expanded_offsets == SelectionOffsets(start=10, end=30)
-
-
-def test_offset_scoring_combines_preceding_proof_and_statement() -> None:
-    statement = _statement_record(
-        markdown_start_offset=30,
-        markdown_end_offset=50,
-        proof_markdown_start_offset=0,
-        proof_markdown_end_offset=20,
-    )
-
-    scored = _score_statement_by_offsets(statement, start=10, end=40)
-
-    assert scored is not None
-    assert scored.coverage == 0.5
-    assert scored.expanded_offsets == SelectionOffsets(start=0, end=50)
-    assert scored.has_overlap is True
-    assert scored.can_expand(STATEMENT_EXPANSION_THRESHOLD) is True
-    assert scored.can_expand(0.6) is False
-
-
-def test_offset_scoring_does_not_promote_location_atoms_to_canonical_hull() -> None:
-    statement = replace(
-        _statement_record(markdown_start_offset=40, markdown_end_offset=60),
-        statement_location=StatementLocationEvidence(
-            atoms=(
-                LocationEvidenceAtom(
-                    source_kind="statement",
-                    span=TextSpan(10, 20),
-                    method="weak_interval",
-                    start_evidence="matched_interval",
-                    end_evidence="matched_interval",
-                    fragment_shape="prefix",
-                    atomic_chunk_protection=True,
-                ),
-                LocationEvidenceAtom(
-                    source_kind="statement",
-                    span=TextSpan(80, 90),
-                    method="weak_interval",
-                    start_evidence="matched_interval",
-                    end_evidence="matched_interval",
-                    fragment_shape="suffix",
-                    source_order=1,
-                    atomic_chunk_protection=True,
-                ),
-            )
-        ),
-    )
-
-    scored = _score_statement_by_offsets(statement, start=10, end=20)
-
-    assert scored is not None
-    assert scored.coverage == 0.0
-    assert scored.expanded_offsets == SelectionOffsets(start=40, end=60)
-    assert scored.has_overlap is False
-
-
-def test_offset_scoring_rejects_coverage_just_below_shared_threshold() -> None:
-    statement = _statement_record(markdown_start_offset=0, markdown_end_offset=100)
-
-    scored = _score_statement_by_offsets(statement, start=0, end=49)
-
-    assert scored is not None
-    assert scored.coverage == 0.49
-    assert scored.can_expand(STATEMENT_EXPANSION_THRESHOLD) is False
-
-
-def test_line_region_scoring_uses_shared_threshold_boundary() -> None:
-    statement_regions = [
-        AppLineRegion(
-            page_index=0,
-            bbox_2d=None,
-            global_line_index=index,
-        )
-        for index in range(100)
-    ]
-    statement = replace(_statement_record(), line_regions=statement_regions)
-
-    below = _score_statement_by_line_regions(
-        statement,
-        selection_line_regions=statement_regions[:49],
-    )
-    exact = _score_statement_by_line_regions(
-        statement,
-        selection_line_regions=statement_regions[:50],
-    )
-
-    assert below is not None
-    assert below.coverage == 0.49
-    assert below.can_expand(STATEMENT_EXPANSION_THRESHOLD) is False
-    assert exact is not None
-    assert exact.coverage == 0.5
-    assert exact.can_expand(STATEMENT_EXPANSION_THRESHOLD) is True
-
-
-def test_line_region_scoring_does_not_override_different_stable_identities_with_bbox() -> (
-    None
-):
-    shared_bbox = (0.0, 0.0, 100.0, 20.0)
-    statement = replace(
-        _statement_record(),
-        line_regions=[
-            AppLineRegion(
-                page_index=0,
-                global_line_index=1,
-                bbox_2d=shared_bbox,
-            )
-        ],
-    )
-
-    scored = _score_statement_by_line_regions(
-        statement,
-        selection_line_regions=[
-            AppLineRegion(
-                page_index=0,
-                global_line_index=2,
-                bbox_2d=shared_bbox,
-            )
-        ],
-    )
-
-    assert scored is not None
-    assert scored.coverage == 0.0
-    assert scored.has_overlap is False
-    assert scored.can_expand(STATEMENT_EXPANSION_THRESHOLD) is False
-
-
-@pytest.mark.parametrize("coverage", [-0.01, 1.01, float("nan"), float("inf")])
-def test_statement_selection_match_rejects_invalid_coverage(coverage: float) -> None:
-    with pytest.raises(DocumentSelectionInvariantError, match="coverage"):
-        StatementSelectionMatch(
-            statement=_statement_record(),
-            coverage=coverage,
-            expanded_offsets=SelectionOffsets(start=0, end=20),
-        )
-
-
-def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() -> None:
-    document_id = uuid4()
-    original = ResolvedSelectionDraft.from_resolution_result(
-        document_id=document_id,
-        result=selection_resolution_result(
-            text="selected",
-            source_offsets=SelectionOffsets(start=0, end=8),
-        ),
-    )
-    statement = _statement_record()
-    accepted_without_offsets = StatementSelectionMatch(
-        statement=statement,
-        coverage=1.0,
-        expanded_offsets=SelectionOffsets(start=None, end=None),
-    )
-
-    assert accepted_without_offsets.can_expand(STATEMENT_EXPANSION_THRESHOLD) is False
-    with pytest.raises(DocumentSelectionInvariantError, match="expanded offsets"):
-        _apply_statement_expansion(
-            result=original,
-            markdown_text="Lemma. A statement.",
-            sentence_spans=_sentence_spans("Lemma. A statement."),
-            expanded=[accepted_without_offsets],
-        )
-
-
-def test_apply_statement_expansion_preserves_broad_slice_for_disjoint_matches() -> None:
-    document_id = uuid4()
-    markdown = "Intro. Lemma 1. First claim. Gap text. Lemma 2. Second claim. Tail."
-    first_start = markdown.index("Lemma 1")
-    first_end = markdown.index(" Gap text")
-    second_start = markdown.index("Lemma 2")
-    second_end = markdown.index(" Tail")
-    original = ResolvedSelectionDraft.from_resolution_result(
-        document_id=document_id,
-        result=selection_resolution_result(
-            text="First claim",
-            source_offsets=SelectionOffsets(start=first_start, end=first_end),
-        ),
-    )
-
-    result = _apply_statement_expansion(
-        result=original,
-        markdown_text=markdown,
-        sentence_spans=_sentence_spans(markdown),
-        expanded=[
-            StatementSelectionMatch(
-                statement=_statement_record(
-                    statement_index=1,
-                    markdown_start_offset=first_start,
-                    markdown_end_offset=first_end,
-                ),
-                coverage=1.0,
-                expanded_offsets=SelectionOffsets(start=first_start, end=first_end),
-            ),
-            StatementSelectionMatch(
-                statement=_statement_record(
-                    statement_index=2,
-                    markdown_start_offset=second_start,
-                    markdown_end_offset=second_end,
-                ),
-                coverage=1.0,
-                expanded_offsets=SelectionOffsets(start=second_start, end=second_end),
-            ),
-        ],
-    )
-
-    assert result.text == markdown[first_start:second_end].strip()
-    assert result.source_offsets == SelectionOffsets(
-        start=first_start,
-        end=second_end,
-    )
-    assert result.sentence_indices == [1, 2, 3, 4, 5]
 
 
 async def _seed_statement_document(

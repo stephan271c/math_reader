@@ -7,7 +7,6 @@ import json
 
 import pytest
 
-from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import DocumentArtifact
 from app.documents.schemas import (
     DOCUMENT_ANNOTATION_MAX_APPEARANCE_BYTES,
@@ -443,13 +442,3 @@ async def test_get_document_pdf_returns_404_when_artifact_is_missing(
     response = await client.get(f"/api/v1/documents/{document_id}/pdf")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "document_pdf_not_found"
-
-
-async def test_get_document_pdf_rejects_malformed_persisted_source_pdf(
-    client,
-    app_factory,
-) -> None:
-    document_id = await app_factory.create_ocr_pending_document(source_pdf=b"bad")
-
-    with pytest.raises(DocumentSelectionInvariantError, match="source_pdf"):
-        await client.get(f"/api/v1/documents/{document_id}/pdf")

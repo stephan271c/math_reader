@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime
 import logging
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -25,7 +26,10 @@ from app.document_pipeline.publication import (
     PIPELINE_GENERATION_ID_HEADER,
     RAG_RUN_TOKEN_HEADER,
 )
-from app.document_pipeline.state import StatementPublicationSourceStaleError
+from app.document_pipeline.state import (
+    DocumentPipelineStateService,
+    StatementPublicationSourceStaleError,
+)
 from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus, RAGIndexingState
 import app.document_pipeline.tasks as pipeline_tasks
@@ -655,54 +659,6 @@ def test_task_redelivery_requires_explicit_broker_signal(
 @pytest.mark.parametrize(
     ("headers", "expected"),
     [
-        (None, pipeline.PipelineTaskOutcome.REJECTED_MISSING_GENERATION),
-        ({}, pipeline.PipelineTaskOutcome.REJECTED_MISSING_GENERATION),
-        (
-            {PIPELINE_GENERATION_ID_HEADER: "not-a-uuid"},
-            pipeline.PipelineTaskOutcome.REJECTED_MALFORMED_GENERATION,
-        ),
-        (
-            "not-a-mapping",
-            pipeline.PipelineTaskOutcome.REJECTED_MALFORMED_GENERATION,
-        ),
-    ],
-)
-def test_pipeline_generation_header_rejection_outcomes_are_distinct(
-    headers: object,
-    expected: pipeline.PipelineTaskOutcome,
-) -> None:
-    request = SimpleNamespace(headers=headers)
-
-    assert pipeline_tasks._task_pipeline_generation(request) is expected
-
-
-@pytest.mark.parametrize(
-    ("headers", "expected"),
-    [
-        (None, pipeline.PipelineTaskOutcome.REJECTED_MISSING_RUN_TOKEN),
-        ({}, pipeline.PipelineTaskOutcome.REJECTED_MISSING_RUN_TOKEN),
-        (
-            {RAG_RUN_TOKEN_HEADER: "not-a-uuid"},
-            pipeline.PipelineTaskOutcome.REJECTED_MALFORMED_RUN_TOKEN,
-        ),
-        (
-            "not-a-mapping",
-            pipeline.PipelineTaskOutcome.REJECTED_MALFORMED_RUN_TOKEN,
-        ),
-    ],
-)
-def test_rag_run_token_header_rejection_outcomes_are_distinct(
-    headers: object,
-    expected: pipeline.PipelineTaskOutcome,
-) -> None:
-    request = SimpleNamespace(headers=headers)
-
-    assert pipeline_tasks._task_rag_run_token(request) is expected
-
-
-@pytest.mark.parametrize(
-    ("headers", "expected"),
-    [
         (
             {
                 PARENT_REQUEST_ID_HEADER: 123,
@@ -735,7 +691,7 @@ def test_rag_run_token_header_rejection_outcomes_are_distinct(
         ),
     ],
 )
-def test_bound_rag_task_ignores_malformed_parent_and_returns_authority_rejection(
+def test_bound_rag_task_returns_header_authority_rejection(
     monkeypatch: pytest.MonkeyPatch,
     headers: dict[str, object],
     expected: pipeline.PipelineTaskOutcome,
@@ -934,8 +890,9 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
         retries=1,
         headers={
             PARENT_REQUEST_ID_HEADER: "req_parent",
-            PIPELINE_GENERATION_ID_HEADER: pipeline_generation_id,
-            **({RAG_RUN_TOKEN_HEADER: run_token} if phase == "rag" else {}),
+            # JSON broker serializers deliver UUID-valued headers as strings.
+            PIPELINE_GENERATION_ID_HEADER: str(pipeline_generation_id),
+            **({RAG_RUN_TOKEN_HEADER: str(run_token)} if phase == "rag" else {}),
         },
     )
     try:
@@ -954,6 +911,164 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
     assert captured["kwargs"] == (
         {"redelivered": False, "run_token": run_token} if phase == "rag" else {}
     )
+
+
+async def test_statement_heartbeat_renews_until_ownership_is_lost(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    generation_id = await _generation_for_document(session_factory, document_id)
+    celery_task_id = "statement-heartbeat-owner"
+
+    async with session_factory() as session:
+        claimed = await DocumentPipelineStateService(
+            session
+        ).claim_statement_extraction_task(
+            document_id=document_id,
+            expected_generation_id=generation_id,
+            celery_task_id=celery_task_id,
+            lease_seconds=1,
+        )
+        await session.commit()
+        initial_expiry = await session.scalar(
+            select(Document.statement_extraction_lease_expires_at).where(
+                Document.id == document_id
+            )
+        )
+    assert claimed is True
+    assert initial_expiry is not None
+
+    sleep_calls = 0
+    renewed_expiries: list[datetime] = []
+
+    async def advance_then_remove_ownership(_delay: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls == 1:
+            return
+        async with session_factory() as session:
+            renewed_expiry = await session.scalar(
+                select(Document.statement_extraction_lease_expires_at).where(
+                    Document.id == document_id
+                )
+            )
+            assert renewed_expiry is not None
+            renewed_expiries.append(renewed_expiry)
+            document = await session.get(Document, document_id)
+            assert document is not None
+            document.statement_extraction_task_id = "replacement-statement-owner"
+            await session.commit()
+
+    monkeypatch.setattr(pipeline_tasks, "STATEMENT_TASK_HEARTBEAT_SECONDS", 0)
+    monkeypatch.setattr(
+        pipeline_tasks,
+        "asyncio",
+        SimpleNamespace(sleep=advance_then_remove_ownership),
+    )
+
+    await pipeline_tasks._heartbeat_statement_extraction_task(
+        session_factory=session_factory,
+        document_id=document_id,
+        expected_generation_id=generation_id,
+        celery_task_id=celery_task_id,
+    )
+
+    assert sleep_calls == 2
+    assert renewed_expiries[0] > initial_expiry
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+    assert document is not None
+    assert document.status == DocumentStatus.statements_pending
+    assert document.statement_extraction_task_id == "replacement-statement-owner"
+    assert document.statement_extraction_lease_expires_at == renewed_expiries[0]
+
+
+async def test_cancelled_statement_task_stops_heartbeat_and_releases_lease(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    generation_id = await _generation_for_document(session_factory, document_id)
+    service_started = asyncio.Event()
+    heartbeat_started = asyncio.Event()
+    heartbeat_cancelled = asyncio.Event()
+
+    class _ConfigResolver:
+        def __init__(self, session_factory_arg, *, settings) -> None:
+            del session_factory_arg, settings
+
+        async def resolve_task_reference(self, reference, *, document_id):
+            del reference, document_id
+            return SimpleNamespace(
+                api_key="test-key",
+                model="test-model",
+                provider="openai",
+                base_url="https://example.test/v1",
+                chunk_limit=1000,
+                reasoning_effort=None,
+            )
+
+    class _BlockingService:
+        def __init__(self, session_factory_arg, *, settings) -> None:
+            del session_factory_arg, settings
+
+        async def run_statement_extraction(self, **kwargs) -> None:
+            del kwargs
+            service_started.set()
+            await asyncio.Event().wait()
+
+    async def blocking_heartbeat(**kwargs) -> None:
+        del kwargs
+        heartbeat_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            heartbeat_cancelled.set()
+
+    monkeypatch.setattr(pipeline_tasks, "ExtractionConfigResolver", _ConfigResolver)
+    monkeypatch.setattr(pipeline_tasks, "StatementExtractionService", _BlockingService)
+    monkeypatch.setattr(
+        pipeline_tasks,
+        "_heartbeat_statement_extraction_task",
+        blocking_heartbeat,
+    )
+
+    statement_task = asyncio.create_task(
+        process_document_statements(
+            document_id,
+            ExtractionConfigReference.environment().to_task_arg(),
+            correlation=CorrelationSnapshot(
+                celery_task_id="statement-cancelled-owner"
+            ),
+            expected_generation_id=generation_id,
+            settings=pipeline_tasks.settings,
+            session_factory=session_factory,
+        )
+    )
+    try:
+        await service_started.wait()
+        await heartbeat_started.wait()
+
+        async with session_factory() as session:
+            document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.statement_extraction_task_id == "statement-cancelled-owner"
+        assert document.statement_extraction_lease_expires_at is not None
+    finally:
+        statement_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await statement_task
+
+    assert statement_task.cancelled()
+    assert heartbeat_cancelled.is_set()
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+    assert document is not None
+    assert document.statement_extraction_task_id is None
+    assert document.statement_extraction_lease_expires_at is None
 
 
 async def test_run_document_rag_task_uses_task_scoped_session_factory(

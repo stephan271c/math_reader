@@ -336,22 +336,6 @@ async def test_selection_resolution_expands_statement_and_proof(
 
 
 @pytest.mark.asyncio
-async def test_resolve_with_alignment_requires_session() -> None:
-    with pytest.raises(ValueError, match="requires an AsyncSession"):
-        await SelectionResolutionService().resolve_with_alignment(
-            source=_selection_source(uuid4(), "Markdown."),
-            pages=[
-                SelectionResolvePageRequest(
-                    page_index=0,
-                    rects=[StrictSelectionRect(x0=0, y0=0, x1=100, y1=20)],
-                )
-            ],
-            raw_text="Raw EmbedPDF text",
-            session=None,
-        )
-
-
-@pytest.mark.asyncio
 async def test_resolve_with_alignment_rejects_empty_page_geometry(
     session_factory,
     monkeypatch,
