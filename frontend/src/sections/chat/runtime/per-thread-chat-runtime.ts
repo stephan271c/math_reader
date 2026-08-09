@@ -732,6 +732,7 @@ export function usePerThreadChatRuntime(
     const initialHydrationCanImport =
       !initialHydrationImportedRef.current &&
       !ownsPromotedCanonicalRuntime &&
+      !ownedSubmissionRef.current &&
       (!isRunning || resumableSession.hasActiveStreamCapability());
     const observationAlreadyImported =
       importedHistoryRef.current?.history === history &&

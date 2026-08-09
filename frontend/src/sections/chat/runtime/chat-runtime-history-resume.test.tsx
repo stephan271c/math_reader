@@ -662,6 +662,9 @@ test(
     await waitForStream(harness, threadA);
     await waitForRunning(runtime, [threadA]);
     await act(async () => harness.stream(threadA).pushText("Current answer"));
+    await waitFor(() => {
+      assert.match(selectedMessageText(runtime), /Current answer/);
+    }, boundedWait);
 
     await act(async () => harness.releaseMessages());
     await waitFor(() => {
