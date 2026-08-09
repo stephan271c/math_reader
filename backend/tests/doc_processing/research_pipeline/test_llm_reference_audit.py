@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import tempfile
 import unittest
@@ -20,6 +21,10 @@ from doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit 
     StatementJob,
     parse_reference_response,
     process_files_async,
+)
+from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
+    resume_manifest_path,
+    sha256_file,
 )
 
 
@@ -116,6 +121,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             source_model="GLM-5",
             api_model="GLM-5",
             total_statements=1,
+            source_sha256="0" * 64,
         )
 
     def _validate_batch_results(
@@ -419,15 +425,46 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                 ],
             }
             part_file.write_text(json.dumps(payload), encoding="utf-8")
+            completion = {
+                "model": "GLM-5",
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
+                "choices": [{"finish_reason": "stop", "message": {"content": "[]"}}],
+            }
+            send_mock = AsyncMock(return_value=completion)
+            with (
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.send_llm_request",
+                    new=send_mock,
+                ),
+            ):
+                initial_stats = asyncio.run(
+                    process_files_async(
+                        input_paths=[root],
+                        prompt_file=prompt_file,
+                        model="GLM-5",
+                        source_model="GLM-5",
+                        output_model="reference-audit-GLM-5",
+                        delay=0,
+                        delay_after_request=0,
+                        concurrency=1,
+                        batch_char_limit=None,
+                        dry_run=False,
+                        skip_existing=True,
+                        api_key="key",
+                    )
+                )
 
-            audit_path = llm_output_path_for_reference_audit(
-                part_file, "reference-audit-GLM-5"
-            )
-            audit_path.parent.mkdir(parents=True, exist_ok=True)
-            audit_path.write_text(
-                json.dumps({"old": True, "results": [{"stale": True}]}),
-                encoding="utf-8",
-            )
+            self.assertEqual(initial_stats.parts_processed, 1)
+            self.assertEqual(initial_stats.parts_skipped, 0)
+            self.assertEqual(send_mock.await_count, 1)
 
             skipped_stats = asyncio.run(
                 process_files_async(
@@ -448,15 +485,33 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             self.assertEqual(skipped_stats.parts_skipped, 1)
             self.assertEqual(skipped_stats.parts_processed, 0)
 
-            completion = {
-                "model": "GLM-5",
-                "usage": {
-                    "prompt_tokens": 1,
-                    "completion_tokens": 1,
-                    "total_tokens": 2,
-                },
-                "choices": [{"finish_reason": "stop", "message": {"content": "[]"}}],
-            }
+            audit_path = llm_output_path_for_reference_audit(
+                part_file, "reference-audit-GLM-5"
+            )
+            malformed = json.loads(audit_path.read_text(encoding="utf-8"))
+            malformed["results"][0].pop("request")
+            audit_path.write_text(json.dumps(malformed), encoding="utf-8")
+            manifest_path = resume_manifest_path(audit_path)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["output_sha256"] = sha256_file(audit_path)
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            malformed_stats = asyncio.run(
+                process_files_async(
+                    input_paths=[root],
+                    prompt_file=prompt_file,
+                    model="GLM-5",
+                    source_model="GLM-5",
+                    output_model="reference-audit-GLM-5",
+                    delay=0,
+                    delay_after_request=0,
+                    concurrency=1,
+                    batch_char_limit=None,
+                    dry_run=True,
+                    skip_existing=True,
+                )
+            )
+            self.assertEqual(malformed_stats.parts_skipped, 0)
+
             send_mock = AsyncMock(return_value=completion)
             with (
                 patch(
@@ -490,7 +545,6 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             self.assertEqual(send_mock.await_count, 1)
 
             rewritten = json.loads(audit_path.read_text(encoding="utf-8"))
-            self.assertNotIn("old", rewritten)
             self.assertEqual(rewritten["source_model"], "GLM-5")
             self.assertEqual(rewritten["api_model"], "GLM-5")
             self.assertEqual(rewritten["total_statements"], 1)
@@ -501,6 +555,173 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             self.assertEqual(rewritten["results"][0]["response"], [])
             self.assertEqual(rewritten["results"][0]["audited_references"], [])
             self.assertEqual(rewritten["results"][0]["usage"]["total_tokens"], 2)
+
+    def test_source_change_during_audit_retains_job_creation_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            self._write_single_statement_payload(part_file)
+            consumed_bytes = part_file.read_bytes()
+            changed_bytes = json.dumps(
+                {
+                    "source_file": "dummy.md",
+                    "response": [
+                        {"type": "Remark", "statement": "Changed statement."},
+                        {"type": "Lemma", "statement": "New statement."},
+                    ],
+                }
+            ).encode("utf-8")
+            completion = {
+                "model": "GLM-5",
+                "choices": [{"finish_reason": "stop", "message": {"content": "[]"}}],
+            }
+
+            async def change_source_during_request(*_args) -> dict:
+                part_file.write_bytes(changed_bytes)
+                return completion
+
+            with (
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.send_llm_request",
+                    new=change_source_during_request,
+                ),
+            ):
+                initial_stats = asyncio.run(
+                    process_files_async(
+                        input_paths=[root],
+                        prompt_file=prompt_file,
+                        model="GLM-5",
+                        source_model="GLM-5",
+                        output_model="reference-audit-GLM-5",
+                        delay=0,
+                        delay_after_request=0,
+                        concurrency=1,
+                        batch_char_limit=None,
+                        api_key="key",
+                    )
+                )
+
+            self.assertEqual(initial_stats.parts_processed, 1)
+            audit_path = llm_output_path_for_reference_audit(
+                part_file, "reference-audit-GLM-5"
+            )
+            manifest = json.loads(
+                resume_manifest_path(audit_path).read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                manifest["source_sha256"], hashlib.sha256(consumed_bytes).hexdigest()
+            )
+            self.assertNotEqual(
+                manifest["source_sha256"], hashlib.sha256(changed_bytes).hexdigest()
+            )
+
+            rerun_stats = asyncio.run(
+                process_files_async(
+                    input_paths=[root],
+                    prompt_file=prompt_file,
+                    model="GLM-5",
+                    source_model="GLM-5",
+                    output_model="reference-audit-GLM-5",
+                    delay=0,
+                    delay_after_request=0,
+                    concurrency=1,
+                    batch_char_limit=None,
+                    dry_run=True,
+                )
+            )
+            self.assertEqual(rerun_stats.parts_skipped, 0)
+
+    def test_resume_requires_exact_valid_source_statement_indices(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            part_file.write_text(
+                json.dumps(
+                    {
+                        "source_file": "dummy.md",
+                        "response": [
+                            {"type": "Remark", "statement": "First statement."},
+                            {"type": "Remark", "statement": None, "proof": None},
+                            {"type": "Lemma", "statement": "Third statement."},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            completion = {
+                "model": "GLM-5",
+                "choices": [{"finish_reason": "stop", "message": {"content": "[]"}}],
+            }
+            with (
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.send_llm_request",
+                    new=AsyncMock(return_value=completion),
+                ),
+            ):
+                asyncio.run(
+                    process_files_async(
+                        input_paths=[root],
+                        prompt_file=prompt_file,
+                        model="GLM-5",
+                        source_model="GLM-5",
+                        output_model="reference-audit-GLM-5",
+                        delay=0,
+                        delay_after_request=0,
+                        concurrency=1,
+                        batch_char_limit=None,
+                        api_key="key",
+                    )
+                )
+
+            audit_path = llm_output_path_for_reference_audit(
+                part_file, "reference-audit-GLM-5"
+            )
+            manifest_path = resume_manifest_path(audit_path)
+            valid_report = json.loads(audit_path.read_text(encoding="utf-8"))
+            valid_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+            for indices, expected_skipped in (
+                ([-1, 2], 0),
+                ([0, 3], 0),
+                ([0, 1], 0),
+                ([0, 2], 1),
+            ):
+                with self.subTest(indices=indices):
+                    report = json.loads(json.dumps(valid_report))
+                    for result, statement_index in zip(
+                        report["results"], indices, strict=True
+                    ):
+                        result["statement_index"] = statement_index
+                    audit_path.write_text(json.dumps(report), encoding="utf-8")
+                    manifest = json.loads(json.dumps(valid_manifest))
+                    manifest["output_sha256"] = hashlib.sha256(
+                        audit_path.read_bytes()
+                    ).hexdigest()
+                    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+                    stats = asyncio.run(
+                        process_files_async(
+                            input_paths=[root],
+                            prompt_file=prompt_file,
+                            model="GLM-5",
+                            source_model="GLM-5",
+                            output_model="reference-audit-GLM-5",
+                            delay=0,
+                            delay_after_request=0,
+                            concurrency=1,
+                            batch_char_limit=None,
+                            dry_run=True,
+                        )
+                    )
+                    self.assertEqual(stats.parts_skipped, expected_skipped)
 
     def test_process_files_async_requires_api_key_for_pending_requests(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

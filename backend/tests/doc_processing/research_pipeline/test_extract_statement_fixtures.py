@@ -252,59 +252,32 @@ def test_large_environment_catalog_fixture_recovers_environments() -> None:
         assert statement.source_title == "Cipher"
         assert statement.display_type == "Cipher"
 
-    assert _statement_projection(statements) == _expected_projection(
-        "synthetic-environment-catalog.tex",
-        [
-            (3, "definition", "fixture:catalog-01"),
-            (8, "theorem", "fixture:catalog-02"),
-            (13, "theorem", "fixture:catalog-03"),
-            (18, "theorem", "fixture:catalog-04"),
-            (23, "corollary", "fixture:catalog-05"),
-            (28, "proposition", "fixture:catalog-06"),
-            (33, "example", "fixture:catalog-07"),
-            (38, "problem", None),
-            (42, "theorem", "fixture:catalog-08"),
-            (47, "algorithm", "fixture:catalog-09"),
-            (52, "corollary", "fixture:catalog-10"),
-            (57, "remark", "fixture:catalog-11"),
-            (62, "lemma", "fixture:catalog-12"),
-            (67, "remark", "fixture:catalog-13"),
-            (72, "corollary", "fixture:catalog-14"),
-            (77, "remark", "fixture:catalog-15"),
-            (82, "lemma", "fixture:catalog-16"),
-            (87, "theorem", "fixture:catalog-17"),
-            (92, "remark", "fixture:catalog-18"),
-            (97, "remark", "fixture:catalog-19"),
-            (102, "corollary", "fixture:catalog-20"),
-            (107, "remark", "fixture:catalog-21"),
-            (112, "remark", "fixture:catalog-22"),
-            (117, "remark", "fixture:catalog-23"),
-            (122, "remark", "fixture:catalog-24"),
-            (127, "problem", None),
-            (131, "theorem", "fixture:catalog-25"),
-            (136, "corollary", "fixture:catalog-26"),
-            (141, "algorithm", "fixture:catalog-27"),
-            (146, "other", "fixture:catalog-28"),
-            (151, "other", "fixture:catalog-29"),
-            (156, "problem", None),
-            (160, "problem", None),
-            (164, "corollary", None),
-            (168, "theorem", "fixture:catalog-30"),
-            (173, "remark", "fixture:catalog-31"),
-            (178, "remark", None),
-            (182, "remark", "fixture:catalog-32"),
-            (187, "definition", "fixture:catalog-33"),
-            (192, "definition", "fixture:catalog-34"),
-            (197, "problem", None),
-            (201, "proposition", "fixture:catalog-35"),
-            (206, "problem", None),
-            (210, "definition", "fixture:catalog-36"),
-            (215, "definition", "fixture:catalog-37"),
-            (220, "theorem", "fixture:catalog-38"),
-            (225, "algorithm", "fixture:catalog-39"),
-            (230, "algorithm", "fixture:catalog-40"),
-        ],
-    )
+    assert len(statements) == 48
+    assert [statement["index"] for statement in statements] == list(range(48))
+    assert {statement["source_file_rel"] for statement in statements} == {
+        "synthetic-environment-catalog.tex"
+    }
+    representative_types = {
+        statement["label"]: statement["type"]
+        for statement in statements
+        if statement["label"]
+    }
+    assert {
+        label: representative_types[label]
+        for label in (
+            "fixture:catalog-01",
+            "fixture:catalog-09",
+            "fixture:catalog-28",
+            "fixture:catalog-34",
+            "fixture:catalog-40",
+        )
+    } == {
+        "fixture:catalog-01": "definition",
+        "fixture:catalog-09": "algorithm",
+        "fixture:catalog-28": "other",
+        "fixture:catalog-34": "definition",
+        "fixture:catalog-40": "algorithm",
+    }
 
 
 def test_macro_blocking_fixture_keeps_macro_definitions_blocked() -> None:

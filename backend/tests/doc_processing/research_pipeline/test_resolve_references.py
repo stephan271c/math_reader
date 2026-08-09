@@ -1,9 +1,176 @@
+from doc_processing.layout.artifacts.bbox_index import (
+    build_document_statement_bbox_index,
+)
+from doc_processing.references.resolver import resolve_references
 from doc_processing.research_pipeline.s05_postprocess.resolve_statement_references import (
     resolve_directory,
 )
 from tests.doc_processing.research_pipeline.artifact_builders import (
     PaperArtifactBuilder,
 )
+from tests.ocr_fixtures import canonical_ocr_block
+
+
+def _equation_resolver_statement(
+    *,
+    index: int,
+    statement: str,
+    reference: bool = False,
+    markdown_start_offset: int | None = None,
+    markdown_end_offset: int | None = None,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "index": index,
+        "type": "Theorem",
+        "author_label": str(index + 1),
+        "system_number": str(index + 1),
+        "inferred": False,
+        "statement": statement,
+        "proof": None,
+        "equations": [],
+        "references": (
+            [
+                {
+                    "raw": "Equation (4)",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "4",
+                    "equation_reference": True,
+                    "equation_labels": ["4"],
+                }
+            ]
+            if reference
+            else []
+        ),
+    }
+    if markdown_start_offset is not None:
+        payload["markdown_start_offset"] = markdown_start_offset
+    if markdown_end_offset is not None:
+        payload["markdown_end_offset"] = markdown_end_offset
+    return payload
+
+
+def _resolve_equation_case(
+    statement: dict[str, object],
+    bbox_index,
+) -> dict[str, object]:
+    result = resolve_references(
+        [statement],
+        bbox_index=bbox_index,
+        link_equation_bboxes=True,
+        bbox_near_window=5,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+    return result.statements[0]["references"][0]
+
+
+def test_public_resolver_uses_markdown_span_instead_of_ambiguous_fuzzy_anchor() -> None:
+    repeated = "Theorem 1. Repeated source statement."
+    first_formula = r"x = 1 \tag{4}"
+    second_formula = r"y = 2 \tag{4}"
+    filler = "Unrelated intervening OCR block."
+    markdown = (
+        f"{repeated}\n\n{first_formula}\n\n{filler}\n\n{filler}\n\n"
+        f"{filler}\n\n{second_formula}\n\n{repeated}"
+    )
+    second_start = markdown.rindex(repeated)
+    bbox_index = build_document_statement_bbox_index(
+        "paper-1",
+        [
+            [
+                canonical_ocr_block(repeated, index=0),
+                canonical_ocr_block(
+                    first_formula, index=1, label="formula", native_label="equation"
+                ),
+                canonical_ocr_block(filler, index=2),
+                canonical_ocr_block(filler, index=3),
+                canonical_ocr_block(filler, index=4),
+                canonical_ocr_block(
+                    second_formula, index=5, label="formula", native_label="equation"
+                ),
+                canonical_ocr_block(repeated, index=6),
+            ]
+        ],
+        markdown_text=markdown,
+    )
+    statement = _equation_resolver_statement(
+        index=0,
+        statement="TeX-enriched statement absent from OCR text.",
+        reference=True,
+        markdown_start_offset=second_start,
+        markdown_end_offset=second_start + len(repeated),
+    )
+
+    reference = _resolve_equation_case(statement, bbox_index)
+
+    geometry = reference["equation_link"]["geometry_resolution"]
+    assert geometry["bbox_refs"][0]["global_block_index"] == 5
+
+
+def test_public_resolver_keeps_text_equation_mention_as_suggestion() -> None:
+    bbox_index = build_document_statement_bbox_index(
+        "paper-1",
+        [
+            [
+                canonical_ocr_block("Source theorem", index=0),
+                canonical_ocr_block(
+                    "As noted in (4), x = y in this prose discussion.",
+                    index=1,
+                    label="text",
+                    native_label="text",
+                ),
+            ]
+        ],
+    )
+
+    reference = _resolve_equation_case(
+        _equation_resolver_statement(
+            index=0, statement="Source theorem", reference=True
+        ),
+        bbox_index,
+    )
+
+    geometry = reference["equation_link"]["geometry_resolution"]
+    assert reference["equation_link"]["status"] == "unresolved"
+    assert geometry["status"] == "suggested"
+    assert geometry["exactness"] == "inferred_bbox"
+    assert geometry["bbox_refs"][0]["global_block_index"] == 1
+
+
+def test_public_resolver_formula_region_confirms_repeated_text_mention() -> None:
+    bbox_index = build_document_statement_bbox_index(
+        "paper-1",
+        [
+            [
+                canonical_ocr_block("Source theorem", index=0),
+                canonical_ocr_block(
+                    "We use (4) in the prose discussion.",
+                    index=1,
+                    label="text",
+                    native_label="text",
+                ),
+                canonical_ocr_block(
+                    r"x = y \quad (4)",
+                    index=2,
+                    label="formula",
+                    native_label="display_formula",
+                ),
+            ]
+        ],
+    )
+
+    reference = _resolve_equation_case(
+        _equation_resolver_statement(
+            index=0, statement="Source theorem", reference=True
+        ),
+        bbox_index,
+    )
+
+    geometry = reference["equation_link"]["geometry_resolution"]
+    assert geometry["status"] == "resolved"
+    assert geometry["exactness"] == "exact_bbox"
+    assert geometry["bbox_refs"][0]["global_block_index"] == 2
 
 
 def test_bare_simple_equation_is_promoted_only_by_exact_registry_corroboration(

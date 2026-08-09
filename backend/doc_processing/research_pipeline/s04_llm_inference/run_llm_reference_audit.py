@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -36,7 +37,9 @@ from .runner_helpers import (
     find_source_part_files,  # noqa: F401 - re-exported for existing imports
     log_llm_result_summary,
     partition_existing_outputs,
+    publish_resumable_json,
     print_dry_run_report,
+    resumable_json_is_complete,
     setup_runner_signal_handlers,
     validate_input_paths,
 )
@@ -302,6 +305,8 @@ class PartAuditState:
     source_model: str
     api_model: str
     total_statements: int
+    source_sha256: str
+    resume_identity: dict[str, Any] = field(default_factory=dict)
     invalid_source_entries: int = 0
     results_by_index: dict[int, dict[str, Any]] = field(default_factory=dict)
 
@@ -515,10 +520,12 @@ def _build_part_jobs(
     prompt_file: Path,
     source_model: str,
     api_model: str,
+    resume_identity: dict[str, Any],
 ) -> tuple[PartAuditState | None, list[StatementJob], str | None]:
     """Load one extraction part and create auditable statement jobs from it."""
     try:
-        payload = json.loads(part_file.read_text(encoding="utf-8"))
+        source_bytes = part_file.read_bytes()
+        payload = json.loads(source_bytes)
     except Exception as exc:  # noqa: BLE001
         return None, [], f"invalid_json: {exc}"
 
@@ -534,6 +541,8 @@ def _build_part_jobs(
         source_model=source_model,
         api_model=api_model,
         total_statements=len(response),
+        source_sha256=hashlib.sha256(source_bytes).hexdigest(),
+        resume_identity=resume_identity,
     )
 
     jobs: list[StatementJob] = []
@@ -732,9 +741,12 @@ def write_part_audit(state: PartAuditState) -> tuple[int, int]:
         "invalid_source_entries": state.invalid_source_entries,
         "results": ordered_results,
     }
-    state.output_path.parent.mkdir(parents=True, exist_ok=True)
-    state.output_path.write_text(
-        json.dumps(output_data, indent=2, ensure_ascii=False), encoding="utf-8"
+    publish_resumable_json(
+        state.output_path,
+        output_data,
+        source_path=state.source_part_path,
+        source_sha256=state.source_sha256,
+        identity=state.resume_identity,
     )
     return success_count, error_count
 
@@ -766,6 +778,15 @@ async def process_files_async(
     if batch_char_limit is not None:
         logger.info("Batch character limit: %d", batch_char_limit)
 
+    resume_identity: dict[str, Any] = {
+        "artifact_kind": "reference_audit",
+        "api_model": model,
+        "source_model": source_model,
+        "output_model": selected_output_model,
+        "prompt_sha256": hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(),
+        "batch_char_limit": batch_char_limit,
+    }
+
     part_files = collect_source_part_files(input_paths, source_model)
     stats = RunStats(parts_found=len(part_files))
 
@@ -776,14 +797,115 @@ async def process_files_async(
 
     logger.info("Found %d source part files to check", len(part_files))
 
+    def output_is_complete(source_path: Path, output_path: Path) -> bool:
+        try:
+            source_bytes = source_path.read_bytes()
+            source_payload = json.loads(source_bytes)
+            if not isinstance(source_payload, dict):
+                return False
+            source_response = source_payload.get("response")
+            if not isinstance(source_response, list):
+                return False
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            return False
+
+        scheduled_indices = {
+            statement_index
+            for statement_index, item in enumerate(source_response)
+            if warning_for_statement_entry(item)[1]
+        }
+        current_source_sha256 = hashlib.sha256(source_bytes).hexdigest()
+
+        def validate(payload: object) -> bool:
+            if not isinstance(payload, dict):
+                return False
+            required = {
+                "source_part_file",
+                "source_model",
+                "api_model",
+                "total_statements",
+                "attempted_statements",
+                "success_count",
+                "error_count",
+                "invalid_source_entries",
+                "results",
+            }
+            if not required.issubset(payload):
+                return False
+            counts = [
+                payload.get("total_statements"),
+                payload.get("attempted_statements"),
+                payload.get("success_count"),
+                payload.get("error_count"),
+                payload.get("invalid_source_entries"),
+            ]
+            if any(type(value) is not int or value < 0 for value in counts):
+                return False
+            total, attempted, succeeded, failed, invalid = counts
+            results = payload.get("results")
+            result_fields = {
+                "source_part_path",
+                "statement_index",
+                "statement_name",
+                "type",
+                "request",
+                "response",
+                "audited_references",
+                "audited_equations",
+                "error",
+            }
+            if not isinstance(results, list) or any(
+                not isinstance(result, dict)
+                or not result_fields.issubset(result)
+                or result.get("source_part_path") != str(source_path)
+                or type(result.get("statement_index")) is not int
+                or not isinstance(result.get("request"), dict)
+                or (
+                    result.get("error") is None
+                    and (
+                        not isinstance(result.get("audited_references"), list)
+                        or not isinstance(result.get("audited_equations"), list)
+                    )
+                )
+                or (
+                    result.get("error") is not None
+                    and not isinstance(result.get("error"), str)
+                )
+                for result in results
+            ):
+                return False
+            statement_indices = [result["statement_index"] for result in results]
+            actual_successes = sum(result["error"] is None for result in results)
+            return (
+                payload.get("source_part_file") == str(source_path)
+                and payload.get("source_model") == source_model
+                and payload.get("api_model") == model
+                and total == len(source_response)
+                and len(results) == attempted
+                and len(set(statement_indices)) == len(statement_indices)
+                and set(statement_indices) == scheduled_indices
+                and attempted + invalid == total
+                and succeeded + failed == attempted
+                and actual_successes == succeeded
+            )
+
+        return resumable_json_is_complete(
+            source_path,
+            output_path,
+            identity=resume_identity,
+            validate_payload=validate,
+            current_source_sha256=current_source_sha256,
+        )
+
     part_output_jobs, stats.parts_skipped = partition_existing_outputs(
         part_files,
         lambda part_file: llm_output_path_for_reference_audit(
             part_file, selected_output_model
         ),
         skip_existing=skip_existing,
+        is_complete=output_is_complete,
         logger=logger,
-        skip_log_message="Skipping (audit exists): %s",
+        skip_log_message="Skipping (validated audit complete): %s",
     )
     parts_to_process = [part_file for _, part_file, _ in part_output_jobs]
 
@@ -802,6 +924,7 @@ async def process_files_async(
             prompt_file=prompt_file,
             source_model=source_model,
             api_model=model,
+            resume_identity=resume_identity,
         )
         if error is not None:
             stats.parts_errors += 1

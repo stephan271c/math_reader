@@ -7,8 +7,9 @@ licenses, preserving the original license URL as the auditable contract.
 
 import csv
 import json
-import os
 from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
 
 INPUT_FILE = "/home/omni/.cache/kagglehub/datasets/Cornell-University/arxiv/versions/270/arxiv-metadata-oai-snapshot.json"
 
@@ -23,6 +24,14 @@ TARGET_LICENSES = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class LicenseSelectionSummary:
+    total_papers: int
+    math_papers: int
+    exported_papers: int
+    math_license_counts: Counter[str]
+
+
 def is_math_paper(categories: str) -> bool:
     """Return whether arXiv category metadata includes a math namespace."""
     if not categories:
@@ -33,23 +42,19 @@ def is_math_paper(categories: str) -> bool:
     return any(cat.startswith("math.") for cat in cats)
 
 
-def main():
-    if not os.path.exists(INPUT_FILE):
-        print(f"Error: File not found: {INPUT_FILE}")
-        return
-
-    print(f"Scanning: {INPUT_FILE}")
-    print(f"Output will be saved to: {OUTPUT_CSV}")
-    print("-" * 60)
-
+def select_open_license_math_papers(
+    input_file: Path,
+    output_csv: Path,
+) -> LicenseSelectionSummary:
+    """Filter one arXiv JSONL snapshot into the auditable license manifest."""
     total_papers = 0
     math_papers = 0
-    math_license_counts = Counter()
+    math_license_counts: Counter[str] = Counter()
     exported_count = 0
 
     with (
-        open(INPUT_FILE, "r", encoding="utf-8") as infile,
-        open(OUTPUT_CSV, "w", newline="", encoding="utf-8") as outfile,
+        input_file.open("r", encoding="utf-8") as infile,
+        output_csv.open("w", newline="", encoding="utf-8") as outfile,
     ):
         writer = csv.DictWriter(outfile, fieldnames=["id", "title", "doi", "license"])
         writer.writeheader()
@@ -86,16 +91,40 @@ def main():
                     }
                 )
 
+    return LicenseSelectionSummary(
+        total_papers=total_papers,
+        math_papers=math_papers,
+        exported_papers=exported_count,
+        math_license_counts=math_license_counts,
+    )
+
+
+def main() -> None:
+    input_file = Path(INPUT_FILE)
+    output_csv = Path(OUTPUT_CSV)
+    if not input_file.exists():
+        print(f"Error: File not found: {input_file}")
+        return
+
+    print(f"Scanning: {input_file}")
+    print(f"Output will be saved to: {output_csv}")
+    print("-" * 60)
+
+    summary = select_open_license_math_papers(input_file, output_csv)
+
     # Print statistics
     print("\n" + "=" * 60)
     print("STATISTICS")
     print("=" * 60)
-    print(f"\nTotal papers scanned: {total_papers:,}")
-    print(f"Total math papers: {math_papers:,}")
-    print(f"Math papers with target licenses (exported): {exported_count:,}")
+    print(f"\nTotal papers scanned: {summary.total_papers:,}")
+    print(f"Total math papers: {summary.math_papers:,}")
+    print(
+        "Math papers with target licenses (exported): "
+        f"{summary.exported_papers:,}"
+    )
 
     print("\n--- License Distribution (Math Papers) ---")
-    for license_url, count in math_license_counts.most_common():
+    for license_url, count in summary.math_license_counts.most_common():
         # Add friendly name if it's a target license
         friendly = TARGET_LICENSES.get(license_url, "")
         marker = " ✓ TARGET" if license_url in TARGET_LICENSES else ""
@@ -104,7 +133,7 @@ def main():
         else:
             print(f"  {count:>8,}  {license_url}{marker}")
 
-    print(f"\nExported {exported_count:,} papers to: {OUTPUT_CSV}")
+    print(f"\nExported {summary.exported_papers:,} papers to: {output_csv}")
 
 
 if __name__ == "__main__":

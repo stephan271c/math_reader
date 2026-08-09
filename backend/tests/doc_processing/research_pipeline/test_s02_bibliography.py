@@ -12,6 +12,73 @@ from doc_processing.tex_source.source_graph import select_source_graph
 
 
 class BibliographyRegistryTests(unittest.TestCase):
+    def test_explicit_outside_bibliographies_are_rejected_before_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            source_dir = root / "source"
+            source_dir.mkdir()
+            outside = root / "outside.bib"
+            outside.write_text("@article{escape, title={Outside}}\n", encoding="utf-8")
+            (source_dir / "linked.bib").symlink_to(outside)
+            real_read_text = Path.read_text
+
+            def guarded_read_text(path: Path, *args, **kwargs):
+                if path.resolve() == outside:
+                    raise AssertionError("read escaped the extraction root")
+                return real_read_text(path, *args, **kwargs)
+
+            with patch.object(Path, "read_text", guarded_read_text):
+                registry = extract_bibliography_registry(
+                    source_dir,
+                    tex_contents={
+                        "main.tex": (
+                            rf"\bibliography{{../outside,{outside.as_posix()},linked}}"
+                        )
+                    },
+                    aux_bib_key_to_marker={},
+                )
+
+            self.assertEqual(list(registry), [])
+            self.assertEqual(dict(registry.source_texts), {})
+
+    def test_bibliography_symlink_loop_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            (source_dir / "first.bib").symlink_to("second.bib")
+            (source_dir / "second.bib").symlink_to("first.bib")
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": r"\bibliography{first}"},
+                aux_bib_key_to_marker={},
+            )
+
+            self.assertEqual(list(registry), [])
+            self.assertEqual(dict(registry.source_texts), {})
+
+    def test_in_root_bibliography_symlink_is_accepted_with_canonical_identity(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            canonical_dir = source_dir / "sources"
+            canonical_dir.mkdir()
+            canonical = canonical_dir / "refs.bib"
+            canonical.write_text(
+                "@article{inside, title={Contained}}\n", encoding="utf-8"
+            )
+            (source_dir / "linked.bib").symlink_to(canonical)
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": r"\bibliography{linked}"},
+                aux_bib_key_to_marker={},
+            )
+
+            self.assertEqual(list(registry), ["inside"])
+            self.assertEqual(registry["inside"].source_file_rel, "sources/refs.bib")
+            self.assertEqual(set(registry.source_texts), {"sources/refs.bib"})
+
     def test_multiline_bib_entries_retain_exact_balanced_source_slices(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             source_dir = Path(tmpdir)

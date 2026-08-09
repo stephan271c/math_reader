@@ -69,14 +69,19 @@ def test_paper_report_input_hash_is_owned_by_named_v1_serializer() -> None:
             "index_in_part": 8,
         }
     ]
-    assert (
-        evidence_v2_paper_input_sha256_v1(
-            paper_id="paper-b",
-            gold=gold,
-            candidates=candidates,
-        )
-        == hashlib.sha256(canonical_json_bytes(payload, ensure_ascii=False)).hexdigest()
+    expected_bytes = (
+        b'{"candidates":[{"global_index":8,"index_in_part":8,'
+        b'"part_file":"paper_part_001.json","raw_statement_type":"Theorem",'
+        b'"statement_raw":"Every caf\xc3\xa9 is compact."}],"gold":'
+        b'[{"content_raw":"Every caf\xc3\xa9 is compact.","index":4,'
+        b'"raw_statement_type":"Theorem"}],"paper_id":"paper-b"}'
     )
+    assert canonical_json_bytes(payload, ensure_ascii=False) == expected_bytes
+    assert evidence_v2_paper_input_sha256_v1(
+        paper_id="paper-b",
+        gold=gold,
+        candidates=candidates,
+    ) == "697b15ef3d8df5d72796c1a781b69510012b67e93a468bc266c64b5c8282c626"
 
 
 def test_evaluation_corpus_serializer_sorts_papers_and_keeps_its_own_shape() -> None:

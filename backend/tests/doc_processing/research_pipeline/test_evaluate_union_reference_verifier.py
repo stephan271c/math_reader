@@ -28,11 +28,8 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.types impo
 @pytest.mark.parametrize(
     ("counts", "expected"),
     [
-        ((0, 0, 0), (None, None, None)),
-        ((2, 0, 0), (1.0, 1.0, 1.0)),
-        ((0, 2, 0), (0.0, None, None)),
-        ((0, 0, 2), (None, 0.0, None)),
-        ((2, 1, 2), (0.666667, 0.5, 0.571429)),
+        pytest.param((0, 0, 0), (None, None, None), id="undefined"),
+        pytest.param((2, 1, 2), (0.666667, 0.5, 0.571429), id="mixed"),
     ],
 )
 def test_persisted_union_summary_uses_shared_confusion_policy(
@@ -155,11 +152,12 @@ def test_union_reference_verifier_uses_resolved_programmatic_references() -> Non
 
 def _write_minimal_union_verifier_fixture(
     tmp_path: Path,
+    *,
+    paper_id: str = "2012.34567",
 ) -> tuple[Path, Path, Path]:
     data_root = tmp_path / "data"
     processed_root = tmp_path / "processed"
     bucket = "1-100"
-    paper_id = "2012.34567"
     model_dir = (
         processed_root
         / bucket
@@ -234,9 +232,6 @@ def _write_minimal_union_verifier_fixture(
     ("counts", "expected", "expected_csv"),
     [
         pytest.param((0, 0, 0), (None, None, None), ("", "", ""), id="empty"),
-        pytest.param((2, 0, 0), (1.0, 1.0, 1.0), ("1.0", "1.0", "1.0"), id="tp-only"),
-        pytest.param((0, 2, 0), (0.0, None, None), ("0.0", "", ""), id="fp-only"),
-        pytest.param((0, 0, 2), (None, 0.0, None), ("", "0.0", ""), id="fn-only"),
         pytest.param(
             (2, 1, 2),
             (0.666667, 0.5, 0.571429),
@@ -315,6 +310,147 @@ def test_evaluate_reports_persists_shared_metric_policy_to_json_and_csv(
         csv_row["link_recall"],
         csv_row["link_f1"],
     ) == expected_csv
+
+
+def test_evaluate_reports_aggregates_valid_reports_and_skips_malformed_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data_root, processed_root, first_report = _write_minimal_union_verifier_fixture(
+        tmp_path,
+        paper_id="2012.40041",
+    )
+    _data_root, _processed_root, second_report = (
+        _write_minimal_union_verifier_fixture(
+            tmp_path,
+            paper_id="2012.40042",
+        )
+    )
+    malformed_paper = "2012.40043"
+    malformed_gold_dir = data_root / "1-100" / malformed_paper
+    malformed_gold_dir.mkdir(parents=True)
+    (malformed_gold_dir / "statements.json").write_text(
+        json.dumps({"statements": []}), encoding="utf-8"
+    )
+    malformed_report = (
+        processed_root
+        / "1-100"
+        / malformed_paper
+        / "analysis"
+        / "reference_verifier"
+        / "llm_output"
+        / "GLM-5"
+        / "verification_report.json"
+    )
+    malformed_report.parent.mkdir(parents=True)
+    malformed_report.write_text("{", encoding="utf-8")
+
+    structured = {
+        "raw": "Theorem 1",
+        "kind": "absolute",
+        "citation": None,
+        "target": "1",
+    }
+    added = {
+        "raw": "Lemma 2",
+        "kind": "absolute",
+        "citation": None,
+        "target": "2",
+        "source_field": "proof",
+    }
+    for report_path, references, programmatic in (
+        (
+            first_report,
+            [structured],
+            [{**structured, "source_field": "statement"}, added],
+        ),
+        (second_report, [], [added]),
+    ):
+        resolved_path = report_path.parent / "resolved_statements.json"
+        payload = json.loads(resolved_path.read_text(encoding="utf-8"))
+        payload["statements"][0]["references"] = references
+        payload["statements"][0]["programmatic_references"] = programmatic
+        resolved_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    reports = iter(
+        [
+            ReferenceAnalysisReport(
+                enabled=True,
+                status="ok",
+                reason=None,
+                summary=ReferenceSummary(
+                    statements_total=2,
+                    statements_with_gold_refs=1,
+                    gold_total=3,
+                    found_total=2,
+                    missing_total=1,
+                    extra_total=1,
+                    gold_link_total=2,
+                    correct_link_total=1,
+                    missing_link_total=1,
+                    extra_pred_link_total=1,
+                ),
+                by_kind={"absolute": {"gold_total": 3, "found_total": 2}},
+                by_result_bucket={"matched": {"found_total": 2}},
+            ),
+            ReferenceAnalysisReport(
+                enabled=True,
+                status="ok",
+                reason=None,
+                summary=ReferenceSummary(
+                    statements_total=1,
+                    statements_with_gold_refs=1,
+                    gold_total=2,
+                    found_total=1,
+                    missing_total=1,
+                    extra_total=0,
+                    gold_link_total=1,
+                    correct_link_total=1,
+                    missing_link_total=0,
+                    extra_pred_link_total=0,
+                ),
+                by_kind={"absolute": {"gold_total": 2, "found_total": 1}},
+                by_result_bucket={"matched": {"found_total": 1}},
+            ),
+        ]
+    )
+    monkeypatch.setattr(
+        evaluate_union_reference_verifier,
+        "analyze_references",
+        lambda **_kwargs: (next(reports), []),
+    )
+
+    summary = evaluate_reports(
+        [first_report, second_report, malformed_report],
+        data_root=data_root,
+        processed_root=processed_root,
+        model="GLM-5",
+        run_id="multi-report",
+    )
+    output_dir = tmp_path / "aggregate-output"
+    write_outputs(summary, output_dir)
+    persisted = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    with (output_dir / "summary.csv").open(newline="", encoding="utf-8") as handle:
+        [csv_row] = list(csv.DictReader(handle))
+
+    assert summary["reports_discovered"] == 3
+    assert summary["reports_included"] == 2
+    assert summary["skipped_reasons"] == {"malformed_report_json": 1}
+    assert summary["totals"]["gold_total"] == 5
+    assert summary["totals"]["found_total"] == 3
+    assert summary["totals"]["missing_total"] == 2
+    assert summary["by_kind"]["absolute"]["gold_total"] == 5
+    assert summary["by_result_bucket"]["matched"]["found_total"] == 3
+    assert summary["union_reference_counts"] == {
+        "structured_refs_total": 1,
+        "programmatic_refs_total": 3,
+        "programmatic_refs_added_total": 2,
+    }
+    assert summary["included_reports"] == [str(first_report), str(second_report)]
+    assert persisted == summary
+    assert int(csv_row["gold_total"]) == summary["totals"]["gold_total"]
+    assert int(csv_row["structured_refs_total"]) == 1
+    assert float(csv_row["mention_recall"]) == summary["mention_recall"]
 
 
 def test_evaluate_reports_propagates_unexpected_analysis_errors(

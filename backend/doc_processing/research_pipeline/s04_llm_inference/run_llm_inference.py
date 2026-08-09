@@ -18,7 +18,7 @@ Usage:
 
 import argparse
 import asyncio
-import json
+import hashlib
 import logging
 import sys
 import time
@@ -26,7 +26,10 @@ from pathlib import Path
 from typing import Optional
 
 from doc_processing.extraction.contracts import DEFAULT_EXTRACTION_PROMPT_FILE
-from doc_processing.extraction.normalization import normalize_extraction_completion
+from doc_processing.extraction.normalization import (
+    as_normalized_extraction_payload,
+    normalize_extraction_completion,
+)
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import send_llm_request
@@ -39,7 +42,9 @@ from .runner_helpers import (
     find_split_files,  # noqa: F401 - re-exported for existing imports
     log_llm_result_summary,
     partition_existing_outputs,
+    publish_resumable_json,
     print_dry_run_report,
+    resumable_json_is_complete,
     setup_runner_signal_handlers,
     validate_input_paths,
 )
@@ -65,11 +70,14 @@ async def _process_single_file_body(
     model: str,
     idx: int,
     total: int,
+    resume_identity: dict[str, object],
 ) -> tuple[bool, Optional[str]]:
     """Run one extraction request and persist the normalized completion payload."""
     logger.info("[%d/%d] Processing: %s", idx, total, split_file)
 
-    content = split_file.read_text(encoding="utf-8")
+    source_bytes = split_file.read_bytes()
+    content = source_bytes.decode("utf-8")
+    source_sha256 = hashlib.sha256(source_bytes).hexdigest()
 
     start_time = time.monotonic()
     completion = await send_llm_request(
@@ -82,9 +90,12 @@ async def _process_single_file_body(
 
     # The normalization layer is the redaction/safety boundary for persisted
     # completions; this runner does not inspect or rewrite model text.
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
-        json.dumps(normalized_output, indent=2, ensure_ascii=False), encoding="utf-8"
+    publish_resumable_json(
+        output_path,
+        normalized_output,
+        source_path=split_file,
+        source_sha256=source_sha256,
+        identity=resume_identity,
     )
     elapsed = time.monotonic() - start_time
 
@@ -116,8 +127,9 @@ async def process_files_async(
 ) -> tuple[int, int, int]:
     """Process split markdown files through the extraction job contract.
 
-    Existing output files are treated as completed artifacts unless ``force`` is
-    passed by the CLI. Returns ``(processed_count, skipped_count, error_count)``.
+    Only schema-valid outputs whose resume manifests match the current source,
+    model, and prompt are complete unless ``force`` is passed by the CLI. Returns
+    ``(processed_count, skipped_count, error_count)``.
     """
     system_prompt = load_prompt_file(prompt_file)
 
@@ -132,12 +144,37 @@ async def process_files_async(
 
     logger.info("Found %d split files to check", len(split_files))
 
+    resume_identity: dict[str, object] = {
+        "artifact_kind": "statement_extraction",
+        "model": model,
+        "prompt_sha256": hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(),
+        "base_url": base_url,
+    }
+
+    def output_is_complete(source_path: Path, output_path: Path) -> bool:
+        def validate(payload: object) -> bool:
+            if not isinstance(payload, dict):
+                return False
+            try:
+                normalized = as_normalized_extraction_payload(payload)
+            except ValueError:
+                return False
+            return normalized["source_file"] == str(source_path)
+
+        return resumable_json_is_complete(
+            source_path,
+            output_path,
+            identity=resume_identity,
+            validate_payload=validate,
+        )
+
     files_to_process, skipped = partition_existing_outputs(
         split_files,
         lambda split_file: llm_output_path_for_split(split_file, model),
         skip_existing=skip_existing,
+        is_complete=output_is_complete,
         logger=logger,
-        skip_log_message="Skipping (output exists): %s",
+        skip_log_message="Skipping (validated output complete): %s",
     )
 
     logger.info(
@@ -181,6 +218,7 @@ async def process_files_async(
             model,
             idx,
             total,
+            resume_identity,
         )
 
     results = await run_llm_jobs(

@@ -42,3 +42,23 @@ def test_confusion_metrics_persist_explicit_denominator_policy(
         persisted["labeled_false_positive"],
         persisted["labeled_false_negative"],
     ) == counts
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("true_positive", -1, id="negative"),
+        pytest.param("false_positive", True, id="boolean"),
+        pytest.param("false_negative", 1.5, id="non-integer"),
+    ],
+)
+def test_confusion_metrics_reject_invalid_counts(field: str, value: object) -> None:
+    counts: dict[str, object] = {
+        "true_positive": 0,
+        "false_positive": 0,
+        "false_negative": 0,
+    }
+    counts[field] = value
+
+    with pytest.raises(ValueError, match="non-negative integers"):
+        ConfusionMetrics.from_counts(**counts)  # type: ignore[arg-type]

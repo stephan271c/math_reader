@@ -50,12 +50,18 @@ ASSOC_PARTIAL_MIN = 86.0
 ASSOC_COMPOSITE_MIN = 75.0
 
 
-def derive_bbox_file(source_files: list[str]) -> tuple[str | None, Path | None]:
+def derive_bbox_file(
+    source_files: list[str],
+    *,
+    base_path: Path | None = None,
+) -> tuple[str | None, Path | None]:
     """Locate the OCR bbox artifact implied by known extraction layouts."""
     for raw_source in source_files:
         source_path = Path(raw_source)
-        if not source_path.exists():
-            source_path = Path.cwd() / raw_source
+        if not source_path.is_absolute() and base_path is not None:
+            source_path = base_path / source_path
+        elif not source_path.exists():
+            source_path = Path.cwd() / source_path
         if not source_path.exists():
             continue
         if source_path.parent.name == "split":
@@ -73,9 +79,13 @@ def derive_bbox_file(source_files: list[str]) -> tuple[str | None, Path | None]:
     return None, None
 
 
-def load_bbox_index(source_files: list[str]) -> DocumentBboxIndex | None:
+def load_bbox_index(
+    source_files: list[str],
+    *,
+    base_path: Path | None = None,
+) -> DocumentBboxIndex | None:
     """Load bbox evidence if available; malformed or absent OCR data is non-fatal."""
-    paper_id, bbox_file = derive_bbox_file(source_files)
+    paper_id, bbox_file = derive_bbox_file(source_files, base_path=base_path)
     if not paper_id or not bbox_file:
         return None
 

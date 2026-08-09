@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import tempfile
 import unittest
@@ -12,6 +13,9 @@ from doc_processing.research_pipeline.llm_artifacts.model_paths import (
 )
 from doc_processing.research_pipeline.s04_llm_inference.run_llm_inference import (
     process_files_async,
+)
+from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
+    resume_manifest_path,
 )
 
 
@@ -34,6 +38,7 @@ class OpenRouterInferenceTests(unittest.TestCase):
         completion: dict,
         *,
         model: str,
+        skip_existing: bool = True,
     ) -> tuple[int, int, int]:
         with (
             patch(
@@ -53,6 +58,7 @@ class OpenRouterInferenceTests(unittest.TestCase):
                     delay=0,
                     delay_after_request=0,
                     concurrency=1,
+                    skip_existing=skip_existing,
                     api_key="key",
                 )
             )
@@ -226,6 +232,179 @@ class OpenRouterInferenceTests(unittest.TestCase):
                 statement = normalized["response"][0]
                 self.assertEqual(statement["equations"], [])
                 self.assertEqual(statement["references"], [])
+
+    def test_resume_rejects_malformed_stale_and_wrong_model_artifacts_and_force_runs(
+        self,
+    ) -> None:
+        completion = {
+            "model": "GLM-5",
+            "usage": {
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+                "total_tokens": 2,
+            },
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "content": json.dumps(
+                            [
+                                {
+                                    "type": "Theorem",
+                                    "author_label": "1",
+                                    "system_number": "1",
+                                    "inferred": False,
+                                    "statement": "A theorem.",
+                                    "proof": None,
+                                    "equations": [],
+                                    "references": [],
+                                }
+                            ]
+                        )
+                    },
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            split_file, prompt_file = self._setup_split_tree(root)
+            output_path = llm_output_path_for_split(split_file, "GLM-5")
+
+            self.assertEqual(
+                self._process_one_completion(
+                    root, prompt_file, completion, model="GLM-5"
+                ),
+                (1, 0, 0),
+            )
+            self.assertEqual(
+                self._process_one_completion(
+                    root, prompt_file, completion, model="GLM-5"
+                ),
+                (0, 1, 0),
+            )
+
+            output_path.write_text("{", encoding="utf-8")
+            self.assertEqual(
+                self._process_one_completion(
+                    root, prompt_file, completion, model="GLM-5"
+                ),
+                (1, 0, 0),
+            )
+
+            split_file.write_text("changed source", encoding="utf-8")
+            self.assertEqual(
+                self._process_one_completion(
+                    root, prompt_file, completion, model="GLM-5"
+                ),
+                (1, 0, 0),
+            )
+
+            manifest_path = resume_manifest_path(output_path)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["identity"]["model"] = "wrong-model"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            self.assertEqual(
+                self._process_one_completion(
+                    root, prompt_file, completion, model="GLM-5"
+                ),
+                (1, 0, 0),
+            )
+
+            self.assertEqual(
+                self._process_one_completion(
+                    root,
+                    prompt_file,
+                    completion,
+                    model="GLM-5",
+                    skip_existing=False,
+                ),
+                (1, 0, 0),
+            )
+
+    def test_source_change_during_request_does_not_certify_new_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            split_file, prompt_file = self._setup_split_tree(root)
+            consumed_bytes = b"input chunk"
+            changed_bytes = b"changed during request"
+            completion = {
+                "model": "GLM-5",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": json.dumps(
+                                [
+                                    {
+                                        "type": "Theorem",
+                                        "author_label": "1",
+                                        "system_number": "1",
+                                        "inferred": False,
+                                        "statement": "A theorem.",
+                                        "proof": None,
+                                        "equations": [],
+                                        "references": [],
+                                    }
+                                ]
+                            )
+                        },
+                    }
+                ],
+            }
+
+            async def change_source_during_request(
+                _client, content: str, _system_prompt: str, _model: str
+            ) -> dict:
+                self.assertEqual(content, consumed_bytes.decode("utf-8"))
+                split_file.write_bytes(changed_bytes)
+                return completion
+
+            with (
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_inference.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_inference.send_llm_request",
+                    new=change_source_during_request,
+                ),
+            ):
+                result = asyncio.run(
+                    process_files_async(
+                        input_paths=[root],
+                        prompt_file=prompt_file,
+                        model="GLM-5",
+                        delay=0,
+                        delay_after_request=0,
+                        concurrency=1,
+                        api_key="key",
+                    )
+                )
+
+            self.assertEqual(result, (1, 0, 0))
+            output_path = llm_output_path_for_split(split_file, "GLM-5")
+            manifest = json.loads(
+                resume_manifest_path(output_path).read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                manifest["source_sha256"], hashlib.sha256(consumed_bytes).hexdigest()
+            )
+            self.assertNotEqual(
+                manifest["source_sha256"], hashlib.sha256(changed_bytes).hexdigest()
+            )
+
+            dry_run_result = asyncio.run(
+                process_files_async(
+                    input_paths=[root],
+                    prompt_file=prompt_file,
+                    model="GLM-5",
+                    delay=0,
+                    delay_after_request=0,
+                    concurrency=1,
+                    dry_run=True,
+                )
+            )
+            self.assertEqual(dry_run_result, (1, 0, 0))
 
 
 if __name__ == "__main__":

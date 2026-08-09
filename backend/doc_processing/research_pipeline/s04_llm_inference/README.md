@@ -65,8 +65,8 @@ python -m doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_a
   <processed-root> --source-model GLM-5
 ```
 
-Both runners skip existing outputs by default, accept `--force` to replace their own
-derived artifacts, and support `--dry-run`. Model directory names and output paths
+Both runners skip validated current outputs by default, accept `--force` to replace
+their own derived artifacts, and support `--dry-run`. Model directory names and output paths
 must be constructed through `research_pipeline.llm_artifacts.model_paths`, including
 its slash-to-underscore model-name sanitization.
 
@@ -86,7 +86,10 @@ its slash-to-underscore model-name sanitization.
 - A part audit is written only after every valid source statement has a routed result.
   Invalid source rows are counted separately; parse and request failures remain
   explicit per-statement result rows.
-- Existing output means completed work for resume purposes. Overlapping input roots
-  are resolved and de-duplicated before jobs are indexed.
+- Resume requires a valid output plus a companion manifest binding its schema,
+  source path and SHA-256, output SHA-256, model, prompt, and result-affecting
+  configuration. Malformed, partial, stale, or wrong-model artifacts are recomputed.
+  Both files use same-directory atomic replacement. Overlapping input roots are
+  resolved and de-duplicated before jobs are indexed.
 - The first termination signal stops new scheduling while allowing in-flight work to
   finish; a second signal exits immediately. Incomplete part audits are not written.

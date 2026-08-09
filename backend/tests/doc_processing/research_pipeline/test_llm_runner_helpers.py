@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import signal
 from pathlib import Path
 
+import pytest
+
 from doc_processing.research_pipeline.s04_llm_inference import shutdown as llm_shutdown
+from doc_processing.research_pipeline.s04_llm_inference import runner_helpers
 from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
+    atomic_write_json,
     collect_source_part_files,
     collect_unique_paths,
     find_split_files,
     partition_existing_outputs,
+    publish_resumable_json,
     print_dry_run_report,
+    resumable_json_is_complete,
     setup_runner_signal_handlers,
 )
 
@@ -114,7 +121,7 @@ def test_collect_source_part_files_rejects_audit_and_report_json(
     assert collect_source_part_files([tmp_path], "GLM-5") == [part_file]
 
 
-def test_partition_existing_outputs_preserves_indices_and_supports_force(
+def test_partition_existing_outputs_skips_only_validated_outputs_and_supports_force(
     tmp_path: Path,
 ) -> None:
     source_1 = tmp_path / "a.md"
@@ -132,10 +139,30 @@ def test_partition_existing_outputs_preserves_indices_and_supports_force(
         [source_1, source_2],
         output_for,
         skip_existing=True,
+        is_complete=lambda _source, output: (
+            output.is_file() and output.read_text(encoding="utf-8") == "complete"
+        ),
         logger=logging.getLogger(__name__),
         skip_log_message="Skipping: %s",
     )
 
+    assert skipped == 0
+    assert jobs == [
+        (1, source_1, output_dir / "a.json"),
+        (2, source_2, output_dir / "b.json"),
+    ]
+
+    (output_dir / "a.json").write_text("complete", encoding="utf-8")
+    jobs, skipped = partition_existing_outputs(
+        [source_1, source_2],
+        output_for,
+        skip_existing=True,
+        is_complete=lambda _source, output: (
+            output.is_file() and output.read_text(encoding="utf-8") == "complete"
+        ),
+        logger=logging.getLogger(__name__),
+        skip_log_message="Skipping: %s",
+    )
     assert skipped == 1
     assert jobs == [(2, source_2, output_dir / "b.json")]
 
@@ -143,6 +170,7 @@ def test_partition_existing_outputs_preserves_indices_and_supports_force(
         [source_1, source_2],
         output_for,
         skip_existing=False,
+        is_complete=lambda _source, _output: True,
         logger=logging.getLogger(__name__),
         skip_log_message="Skipping: %s",
     )
@@ -152,6 +180,72 @@ def test_partition_existing_outputs_preserves_indices_and_supports_force(
         (1, source_1, output_dir / "a.json"),
         (2, source_2, output_dir / "b.json"),
     ]
+
+
+def test_atomic_write_json_preserves_old_output_and_cleans_temp_on_interruption(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output = tmp_path / "artifact.json"
+    output.write_text('{"old":true}', encoding="utf-8")
+
+    def interrupt_replace(source: Path, destination: Path) -> None:
+        assert source.parent == destination.parent == tmp_path
+        raise OSError("interrupted publication")
+
+    monkeypatch.setattr(runner_helpers.os, "replace", interrupt_replace)
+
+    with pytest.raises(OSError, match="interrupted publication"):
+        atomic_write_json(output, {"new": True})
+
+    assert output.read_text(encoding="utf-8") == '{"old":true}'
+    assert list(tmp_path.iterdir()) == [output]
+
+
+def test_interrupted_manifest_publication_does_not_leave_complete_artifact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source.md"
+    output = tmp_path / "artifact.json"
+    source.write_text("source", encoding="utf-8")
+    identity = {"model": "model-a"}
+    publish_resumable_json(
+        output,
+        {"generation": 1},
+        source_path=source,
+        source_sha256=hashlib.sha256(b"source").hexdigest(),
+        identity=identity,
+    )
+
+    real_replace = runner_helpers.os.replace
+    replacement_count = 0
+
+    def interrupt_manifest_replace(source_path: Path, destination: Path) -> None:
+        nonlocal replacement_count
+        replacement_count += 1
+        if replacement_count == 2:
+            raise OSError("manifest publication interrupted")
+        real_replace(source_path, destination)
+
+    monkeypatch.setattr(runner_helpers.os, "replace", interrupt_manifest_replace)
+
+    with pytest.raises(OSError, match="manifest publication interrupted"):
+        publish_resumable_json(
+            output,
+            {"generation": 2},
+            source_path=source,
+            source_sha256=hashlib.sha256(b"source").hexdigest(),
+            identity=identity,
+        )
+
+    assert not resumable_json_is_complete(
+        source,
+        output,
+        identity=identity,
+        validate_payload=lambda payload: isinstance(payload, dict),
+    )
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_print_dry_run_report_limits_preview_and_reports_overflow(capsys) -> None:
