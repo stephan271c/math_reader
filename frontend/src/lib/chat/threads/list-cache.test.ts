@@ -220,7 +220,7 @@ test("list summaries never masquerade as full cached thread detail", () => {
   );
 });
 
-test("removeProjectThread removes cached threads and preserves identity when unchanged", () => {
+test("removeProjectThread updates matching caches without mutating source data", () => {
   const queryClient = new QueryClient();
   const key = queryKeys.projectThreads(scope.apiUrl, scope.projectId);
   const threadId = canonicalThreadId("thread-1");
@@ -245,8 +245,8 @@ test("removeProjectThread removes cached threads and preserves identity when unc
   removeProjectThread(queryClient, scope, canonicalThreadId("missing"));
 
   assert.deepEqual(queryClient.getQueryData(singleThreadKey), threads[0]);
-  assert.equal(queryClient.getQueryData(key), threads);
-  assert.equal(queryClient.getQueryData(infiniteKey), infiniteData);
+  assert.deepEqual(queryClient.getQueryData(key), threads);
+  assert.deepEqual(queryClient.getQueryData(infiniteKey), infiniteData);
 
   removeProjectThread(queryClient, scope, threadId);
 
@@ -256,6 +256,14 @@ test("removeProjectThread removes cached threads and preserves identity when unc
     ...infiniteData,
     pages: [[threads[1]], []],
   });
+  assert.deepEqual(threads, [
+    threadFixture("thread-1"),
+    threadFixture("thread-2"),
+  ]);
+  assert.deepEqual(infiniteData.pages, [
+    [threads[0], threads[1]],
+    [threads[0]],
+  ]);
 });
 
 test("removeProjectThread leaves missing cache entries missing", () => {

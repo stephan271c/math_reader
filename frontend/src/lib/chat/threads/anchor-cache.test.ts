@@ -6,6 +6,7 @@ import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   invalidateChatAnchorMutationScope,
+  mergeDocumentChatAnchorPages,
   removeChatAnchorsForThreadFromCachedDocuments,
   removeChatAnchorsForThreadFromDocument,
 } from "@/lib/chat/threads/anchor-cache";
@@ -31,6 +32,43 @@ function pageAnchor(id: string): ChatAnchorOverlayRead {
 function signalIsAborted(signal: AbortSignal | null): boolean {
   return signal?.aborted ?? false;
 }
+
+test("cursor pages keep one frozen target for a repeated stable anchor", () => {
+  const shared = {
+    id: "anchor-1",
+    preview: "Selected theorem",
+    thread_id: "thread-1",
+  };
+
+  assert.deepEqual(
+    mergeDocumentChatAnchorPages([
+      {
+        items: [
+          {
+            ...shared,
+            pages: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+          },
+        ],
+        next_cursor: null,
+      },
+      {
+        items: [
+          {
+            ...shared,
+            pages: [{ page_index: 3, rect: { x0: 5, y0: 6, x1: 7, y1: 8 } }],
+          },
+        ],
+        next_cursor: null,
+      },
+    ]),
+    [
+      {
+        ...shared,
+        pages: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+      },
+    ],
+  );
+});
 
 async function assertSettlementRestartsInitialDrain(
   t: TestContext,
@@ -116,22 +154,14 @@ async function assertSettlementRestartsInitialDrain(
 test("removeChatAnchorsForThreadFromDocument removes deleted thread anchors from one document", () => {
   const keep = anchor("anchor-keep", "thread-keep");
   const remove = anchor("anchor-remove", "thread-delete");
+  const anchors = [remove, keep];
   const deletedThreadId = canonicalThreadId("thread-delete");
 
   assert.deepEqual(
-    removeChatAnchorsForThreadFromDocument([remove, keep], deletedThreadId),
+    removeChatAnchorsForThreadFromDocument(anchors, deletedThreadId),
     [keep],
   );
-});
-
-test("removeChatAnchorsForThreadFromDocument preserves cache identity when unchanged", () => {
-  const anchors = [anchor("anchor-keep", "thread-keep")];
-  const deletedThreadId = canonicalThreadId("thread-delete");
-
-  assert.equal(
-    removeChatAnchorsForThreadFromDocument(anchors, deletedThreadId),
-    anchors,
-  );
+  assert.deepEqual(anchors, [remove, keep]);
 });
 
 test("removeChatAnchorsForThreadFromCachedDocuments patches only matching document anchor queries", () => {

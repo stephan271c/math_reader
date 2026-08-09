@@ -340,3 +340,38 @@ test("oversized resolved expansion settles as the ready raw fallback", () => {
     "raw fallback",
   );
 });
+
+test("identity-mismatched resolution is rejected without changing the reservation", () => {
+  const getControls = renderHarness(["entry"]);
+  act(() => {
+    getControls().reservePendingSelection({
+      backendDocumentId: "backend-a",
+      highlightRegions: [region],
+      rawSelection: rawSelection("viewer-a", "reserved text"),
+    });
+  });
+  const reserved = getControls().pendingSelections[0]!;
+
+  act(() => {
+    assert.equal(
+      getControls().resolvePendingSelection(reserved.id, {
+        highlightRegions: [{ ...region, page_index: 3 }],
+        selection: {
+          ...reserved.selection,
+          identity: {
+            type: "backend",
+            backendDocumentId: "backend-b",
+            viewerDocumentId: "viewer-a",
+          },
+          text: "mismatched result",
+        },
+      }),
+      "missing",
+    );
+  });
+
+  assert.strictEqual(getControls().pendingSelections[0], reserved);
+  assert.equal(reserved.status, "resolving");
+  assert.equal(reserved.selection.text, "reserved text");
+  assert.deepEqual(reserved.highlightRegions, [region]);
+});

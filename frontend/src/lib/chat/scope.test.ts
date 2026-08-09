@@ -140,7 +140,7 @@ test("pending selection rejects invalid text and geometry", () => {
   );
 });
 
-test("pending selection re-owns page and rect geometry while preserving order", () => {
+test("pending selection owns mutable selection data while preserving order", () => {
   const firstRect = { x0: 0, y0: 0, x1: 1, y1: 1 };
   const firstPage = { page_index: 1, rects: [firstRect] };
   const duplicatePage = {
@@ -148,6 +148,8 @@ test("pending selection re-owns page and rect geometry while preserving order", 
     rects: [{ x0: 2, y0: 2, x1: 3, y1: 3 }],
   };
   const pages = [firstPage, duplicatePage];
+  const sentenceIndices = [1, 2];
+  const sourceOffsets = { start: 3, end: 8 };
 
   const selection = createPendingSelection({
     identity: {
@@ -155,22 +157,23 @@ test("pending selection re-owns page and rect geometry while preserving order", 
       viewerDocumentId: "viewer-doc-1",
     },
     pages,
+    sentence_indices: sentenceIndices,
+    source_offsets: sourceOffsets,
     text: "Selected text",
   });
-
-  assert.notEqual(selection.pages, pages);
-  assert.notEqual(selection.pages[0], firstPage);
-  assert.notEqual(selection.pages[0]?.rects, firstPage.rects);
-  assert.notEqual(selection.pages[0]?.rects[0], firstRect);
 
   firstRect.x1 = 99;
   firstPage.rects.push({ x0: 4, y0: 4, x1: 5, y1: 5 });
   pages.push({ page_index: 0, rects: [{ x0: 6, y0: 6, x1: 7, y1: 7 }] });
+  sentenceIndices.push(3);
+  sourceOffsets.end = 99;
 
   assert.deepEqual(selection.pages, [
     { page_index: 1, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] },
     { page_index: 1, rects: [{ x0: 2, y0: 2, x1: 3, y1: 3 }] },
   ]);
+  assert.deepEqual(selection.sentence_indices, [1, 2]);
+  assert.deepEqual(selection.source_offsets, { start: 3, end: 8 });
 });
 
 for (const { name, identity } of [
@@ -260,13 +263,11 @@ for (const { name, sourceIdentity, expectedIdentity } of [
       document_id: "legacy-doc-1",
     });
 
-    assert.notEqual(selection.identity, identity);
     assert.deepEqual(selection.identity, expectedIdentity);
-    assert.equal("document_id" in selection.identity, false);
   });
 }
 
-test("pending selection reidentification preserves selection data with backend identity", () => {
+test("pending selection reidentification isolates mutable selection data", () => {
   const selection = createPendingSelection({
     identity: {
       type: "viewer" as const,
@@ -285,10 +286,9 @@ test("pending selection reidentification preserves selection data with backend i
     viewerDocumentId: "viewer-doc-1",
   });
 
-  assert.notEqual(reidentified, selection);
-  assert.equal(reidentified.pages, selection.pages);
-  assert.equal(reidentified.sentence_indices, selection.sentence_indices);
-  assert.equal(reidentified.source_offsets, selection.source_offsets);
+  selection.pages[0]!.rects[0]!.x1 = 99;
+  selection.sentence_indices!.push(2);
+  selection.source_offsets!.end = 99;
   assert.deepEqual(reidentified, {
     identity: {
       type: "backend",
@@ -296,7 +296,7 @@ test("pending selection reidentification preserves selection data with backend i
       viewerDocumentId: "viewer-doc-1",
     },
     document_title: null,
-    pages: selection.pages,
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
     text: "Selected text",
     sentence_indices: [1],
     source_offsets: { start: 0, end: 13 },
@@ -413,9 +413,7 @@ test("pending selection reidentification re-owns replacement identities", () => 
       viewerDocumentId: "mutated-viewer-doc",
     });
 
-    assert.notEqual(reidentified.identity, identity, name);
     assert.deepEqual(reidentified.identity, expectedIdentity, name);
-    assert.equal("document_id" in reidentified.identity, false, name);
   }
 });
 

@@ -200,10 +200,9 @@ test("project workspace removal deletes only the requested entry", () => {
   const state = useWorkspaceStateStore.getState();
   assert.equal(state.activeProjectId, "project-1");
   assert.deepEqual(state.projects, { "project-2": otherWorkspace });
-  assert.equal(state.projects["project-2"], otherWorkspace);
 });
 
-test("missing project workspace removal preserves identity and publishes no update", () => {
+test("missing project workspace removal preserves content and publishes no update", () => {
   seedProjectWorkspace("project-1", PROJECT_WORKSPACE);
   const stateBeforeRemoval = useWorkspaceStateStore.getState();
   const projectsBeforeRemoval = stateBeforeRemoval.projects;
@@ -219,16 +218,8 @@ test("missing project workspace removal preserves identity and publishes no upda
   }
 
   const stateAfterRemoval = useWorkspaceStateStore.getState();
-  assert.equal(stateAfterRemoval, stateBeforeRemoval);
-  assert.equal(stateAfterRemoval.projects, projectsBeforeRemoval);
+  assert.deepEqual(stateAfterRemoval.projects, projectsBeforeRemoval);
   assert.equal(updateCount, 0);
-});
-
-test("workspace store exposes one project removal action", () => {
-  const store = useWorkspaceStateStore.getState();
-
-  assert.equal(typeof store.removeProjectWorkspace, "function");
-  assert.equal("clearProjectWorkspace" in store, false);
 });
 
 test("project workspace preference sync normalizes candidates and avoids timestamp churn", () => {

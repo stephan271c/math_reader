@@ -200,3 +200,36 @@ test("GET returns a proxy error response when upstream fetch rejects", async () 
     },
   );
 });
+
+test("GET propagates caller cancellation to the upstream PDF request", async () => {
+  const controller = new AbortController();
+  const proxyRequest = new NextRequest(
+    `http://frontend.test/api/documents/${VALID_UUID}/pdf`,
+    { signal: controller.signal },
+  );
+  let upstreamSignal: AbortSignal | null | undefined;
+
+  await withMockFetch(
+    async (_input, init) => {
+      upstreamSignal = init?.signal;
+      return await new Promise<Response>((_resolve, reject) => {
+        upstreamSignal?.addEventListener(
+          "abort",
+          () => reject(upstreamSignal?.reason),
+          { once: true },
+        );
+      });
+    },
+    async () => {
+      const responsePromise = GET(proxyRequest, context());
+      await Promise.resolve();
+
+      assert.equal(upstreamSignal, proxyRequest.signal);
+      controller.abort(new DOMException("Client disconnected", "AbortError"));
+
+      const response = await responsePromise;
+      assert.equal(upstreamSignal?.aborted, true);
+      assert.equal(response.status, 502);
+    },
+  );
+});

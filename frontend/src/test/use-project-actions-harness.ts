@@ -9,7 +9,6 @@ import {
   type ReactNode,
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { render } from "@testing-library/react";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
@@ -18,6 +17,7 @@ import {
   installWorkspaceQueryFixture,
   type WorkspaceQueryFixture,
 } from "@/test/workspace-query-fixture";
+import { NextSearchParamsTestProvider } from "@/test/next-search-params-provider";
 import {
   WorkspaceScopeProvider,
   useWorkspaceScope,
@@ -34,7 +34,7 @@ import {
   ProjectActionsProvider,
   useProjectActions,
   type ProjectActions,
-} from "./use-project-actions";
+} from "@/hooks/use-project-actions";
 import {
   SessionCleanupProvider,
   type SessionCleanupActions,
@@ -225,6 +225,7 @@ export function renderProjectActionsHarness(
     );
 
     useEffect(() => {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- rerendering harness props intentionally replaces its in-memory URL.
       setSearchParams(searchParamsForProps(props));
     }, [props]);
 
@@ -244,8 +245,8 @@ export function renderProjectActionsHarness(
         QueryClientProvider,
         { client: queryClient },
         createElement(
-          SearchParamsContext.Provider,
-          { value: searchParams },
+          NextSearchParamsTestProvider,
+          { searchParams },
           createElement(
             WorkspaceScopeProvider,
             null,

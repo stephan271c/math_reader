@@ -304,7 +304,10 @@ function installSidebarFetchMock({
       url.pathname.match(/^\/api\/v1\/projects\/[^/]+\/documents$/)
     ) {
       const projectId = url.pathname.split("/").at(-2) ?? "";
-      return Response.json(documentsByProject[projectId] ?? []);
+      return Response.json({
+        items: documentsByProject[projectId] ?? [],
+        next_cursor: null,
+      });
     }
 
     const threadPathMatch = url.pathname.match(

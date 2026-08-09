@@ -12,7 +12,10 @@ import {
 } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 
-import type { ProjectDocumentSummaryRead, ProjectRead } from "@/lib/api/backend";
+import type {
+  ProjectDocumentSummaryRead,
+  ProjectRead,
+} from "@/lib/api/backend";
 import { DEFAULT_API_URL } from "@/lib/chat/config";
 import { useProjectDocuments, useProjects } from "@/hooks/use-server-state";
 import {
@@ -65,7 +68,7 @@ test("workspace hooks consume dehydrated data without manual cache seeding", asy
   });
   globalThis.fetch = async () => {
     fetchCalls += 1;
-    return Response.json([]);
+    throw new Error("Unexpected request in hydrated workspace test.");
   };
 
   const view = render(
@@ -105,7 +108,8 @@ test("workspace hooks consume dehydrated data without manual cache seeding", asy
   }
 });
 
-test("hydration and remount keep newer browser cache data", async () => {
+test("production provider remount preserves newer browser cache data", async (t) => {
+  const originalFetch = globalThis.fetch;
   const apiUrl = "http://newer-browser-cache.test";
   const queryKey = projectsQueryOptions(apiUrl).queryKey;
   const serverProjects = [{ id: "project-server", name: "Server project" }];
@@ -113,47 +117,72 @@ test("hydration and remount keep newer browser cache data", async () => {
     { id: "project-browser", name: "Newer browser project" },
   ];
   const serverQueryClient = new QueryClient();
-  const browserQueryClient = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity } },
-  });
   serverQueryClient.setQueryData(queryKey, serverProjects, {
     updatedAt: 1_000,
   });
-  browserQueryClient.setQueryData(queryKey, browserProjects, {
-    updatedAt: 2_000,
-  });
   const state = dehydrate(serverQueryClient);
   let observedProjects: ProjectRead[] | undefined;
+  let firstBrowserClient: QueryClient | undefined;
+  let remountedBrowserClient: QueryClient | undefined;
+  globalThis.fetch = async () => {
+    throw new Error("Unexpected request during provider remount.");
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
 
-  const boundary = () =>
+  const firstMount = render(
     createElement(
-      QueryClientProvider,
-      { client: browserQueryClient },
-      createElement(
-        HydrationBoundary,
-        { state },
-        createElement(ProjectsProbe, {
-          apiUrl,
-          onProjects: (value) => {
-            observedProjects = value;
-          },
-        }),
-      ),
-    );
-  const view = render(boundary());
+      WorkspaceQueryClientProvider,
+      null,
+      createElement(QueryClientProbe, {
+        onClient: (client) => {
+          firstBrowserClient = client;
+        },
+      }),
+    ),
+  );
 
   try {
-    await waitFor(() => assert.deepEqual(observedProjects, browserProjects));
-    view.rerender(boundary());
-    await waitFor(() =>
-      assert.deepEqual(
-        browserQueryClient.getQueryData(queryKey),
-        browserProjects,
+    await waitFor(() => assert.ok(firstBrowserClient));
+    const browserClient = firstBrowserClient!;
+    browserClient.setQueryData(queryKey, browserProjects, {
+      updatedAt: Date.now(),
+    });
+    firstMount.unmount();
+
+    const remount = render(
+      createElement(
+        WorkspaceQueryClientProvider,
+        null,
+        createElement(
+          HydrationBoundary,
+          { state },
+          createElement(
+            "div",
+            null,
+            createElement(QueryClientProbe, {
+              onClient: (client) => {
+                remountedBrowserClient = client;
+              },
+            }),
+            createElement(ProjectsProbe, {
+              apiUrl,
+              onProjects: (value) => {
+                observedProjects = value;
+              },
+            }),
+          ),
+        ),
       ),
     );
+    t.after(() => remount.unmount());
+    await waitFor(() => assert.deepEqual(observedProjects, browserProjects));
+    assert.equal(remountedBrowserClient, browserClient);
+    assert.deepEqual(browserClient.getQueryData(queryKey), browserProjects);
   } finally {
-    view.unmount();
-    browserQueryClient.clear();
+    firstMount.unmount();
+    firstBrowserClient?.clear();
     serverQueryClient.clear();
   }
 });
@@ -189,7 +218,7 @@ test("a failed server document prefetch is fetched by the ordinary client hook",
     if (pathname.endsWith("/chat/threads")) {
       return Response.json([]);
     }
-    return new Response("Unexpected request", { status: 500 });
+    throw new Error(`Unexpected request: ${request.method} ${request.url}`);
   };
 
   const serverQueryClient = new QueryClient({

@@ -13,7 +13,7 @@ import type {
   ProjectDocumentSummaryRead,
 } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
-import { activeProjectDocumentIds } from "@/hooks/use-server-state";
+import { activeProjectDocumentIds } from "@/lib/workspace/project-document-cache";
 import type { DocumentProcessingRetryIntent } from "@/sections/navigation/document-processing-retry";
 import {
   captureFetchRequest,

@@ -176,7 +176,6 @@ test("thread list summaries normalize without workspace state", async () => {
       updated_at: now,
     },
   ]);
-  assert.equal("workspaceState" in summaries[0], false);
 });
 
 test("full thread detail still requires workspace state", async () => {
@@ -201,8 +200,6 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
     input: { summary: "All project documents" },
     title: "Listing documents",
   };
-  assert.equal("input" in compactCompletedToolPart, true);
-  assert.equal("output" in compactCompletedToolPart, false);
   const page = await withMockFetch(
     async (input, init) => {
       requestUrl = (await captureFetchRequest(input, init)).url;

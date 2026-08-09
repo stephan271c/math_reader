@@ -34,9 +34,17 @@ function firstSearchParamValue(value: string | string[] | undefined): string {
   return value ?? "";
 }
 
-function urlOrigin(value: string): string | null {
+function safeServerApiOrigin(value: string): string | null {
   try {
-    return new URL(value).origin;
+    const url = new URL(value);
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      url.username !== "" ||
+      url.password !== ""
+    ) {
+      return null;
+    }
+    return url.origin;
   } catch {
     return null;
   }
@@ -50,22 +58,18 @@ function serverApiUrlAllowlist(): string[] {
 }
 
 export function canServerLoadInitialWorkspaceApi(apiUrl: string): boolean {
-  if (apiUrl === DEFAULT_API_URL) {
-    return true;
-  }
-
-  const apiOrigin = urlOrigin(apiUrl);
+  const apiOrigin = safeServerApiOrigin(apiUrl);
   if (!apiOrigin) {
     return false;
   }
 
-  const defaultOrigin = urlOrigin(DEFAULT_API_URL);
+  const defaultOrigin = safeServerApiOrigin(DEFAULT_API_URL);
   if (defaultOrigin && apiOrigin === defaultOrigin) {
     return true;
   }
 
   return serverApiUrlAllowlist().some((allowedUrl) => {
-    const allowedOrigin = urlOrigin(allowedUrl);
+    const allowedOrigin = safeServerApiOrigin(allowedUrl);
     return allowedOrigin === apiOrigin;
   });
 }

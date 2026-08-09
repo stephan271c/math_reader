@@ -1,6 +1,9 @@
 import type { QueryClient, QueryFilters } from "@tanstack/react-query";
 
-import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
+import type {
+  ChatAnchorOverlayPageRead,
+  ChatAnchorOverlayRead,
+} from "@/lib/api/backend";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { queryKeys } from "@/lib/query-keys";
 
@@ -13,6 +16,20 @@ export type ChatAnchorMutationScope =
       }>[];
     }>
   | Readonly<{ kind: "unknown" }>;
+
+export function mergeDocumentChatAnchorPages(
+  pages: readonly (ChatAnchorOverlayPageRead | undefined)[],
+): ChatAnchorOverlayRead[] {
+  const anchorsById = new Map<string, ChatAnchorOverlayRead>();
+  for (const page of pages) {
+    for (const anchor of page?.items ?? []) {
+      if (!anchorsById.has(anchor.id)) {
+        anchorsById.set(anchor.id, anchor);
+      }
+    }
+  }
+  return [...anchorsById.values()];
+}
 
 export function removeChatAnchorsForThreadFromDocument(
   anchors: ChatAnchorOverlayRead[] | undefined,

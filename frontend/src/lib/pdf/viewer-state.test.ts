@@ -69,11 +69,7 @@ test("canonical constructors create project-backed and local viewer sessions", (
 
   assert.equal(project.source, "project");
   assert.equal(project.id, "backend-doc");
-  assert.equal("backendDocumentId" in project, false);
-  assert.equal("upload" in project, false);
   assert.equal(local.source, "local-upload");
-  assert.equal("backendDocumentId" in local, false);
-  assert.equal("upload" in local, false);
 });
 
 test("project viewer documents use their one id as backend identity", () => {

@@ -1,5 +1,40 @@
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { ProjectDocumentStatusRead } from "@/lib/api-client/types.gen";
+import { isDocumentProcessing } from "@/lib/document-status";
+
+const DOCUMENT_STATUS_REQUEST_MAX_IDS = 100;
+
+export function activeProjectDocumentIds(
+  documents: readonly ProjectDocumentSummaryRead[] | undefined,
+): string[] {
+  if (!documents) return [];
+  const ids = new Set<string>();
+  for (const document of documents) {
+    if (isDocumentProcessing(document)) ids.add(document.id);
+  }
+  return [...ids].slice(0, DOCUMENT_STATUS_REQUEST_MAX_IDS);
+}
+
+export function mergeProjectDocumentPage(
+  current: ProjectDocumentSummaryRead[] | undefined,
+  incoming: readonly ProjectDocumentSummaryRead[],
+  hydrationOnlyIds: readonly string[] = [],
+): ProjectDocumentSummaryRead[] {
+  if (!current) return [...incoming];
+  const incomingIds = new Set(incoming.map((document) => document.id));
+  const hydrationIds = new Set(hydrationOnlyIds);
+  return [
+    ...current.filter(
+      (document) =>
+        !incomingIds.has(document.id) && !hydrationIds.has(document.id),
+    ),
+    ...incoming,
+    ...current.filter(
+      (document) =>
+        !incomingIds.has(document.id) && hydrationIds.has(document.id),
+    ),
+  ];
+}
 
 function sameProcessingProgress(
   left: ProjectDocumentSummaryRead["processing_progress"],

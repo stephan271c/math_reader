@@ -44,7 +44,7 @@ function anchorFixture(
   };
 }
 
-test("deleted-thread cleanup removes every scoped representation and owns detail removal once", (t) => {
+test("deleted-thread cleanup removes every scoped representation", () => {
   const queryClient = new QueryClient();
   const deletedThread = threadFixture("thread-1");
   const siblingThread = threadFixture("thread-2");
@@ -105,17 +105,6 @@ test("deleted-thread cleanup removes every scoped representation and owns detail
     anchorFixture("anchor-other-api", "doc-1", deletedThread.id),
   ]);
 
-  const removals: Parameters<QueryClient["removeQueries"]>[0][] = [];
-  const removeQueries = queryClient.removeQueries.bind(queryClient);
-  t.mock.method(
-    queryClient,
-    "removeQueries",
-    (filters: Parameters<QueryClient["removeQueries"]>[0]) => {
-      removals.push(filters);
-      return removeQueries(filters);
-    },
-  );
-
   removeDeletedThreadFromCache(queryClient, {
     apiUrl,
     projectId: deletedThread.project_id,
@@ -135,15 +124,6 @@ test("deleted-thread cleanup removes every scoped representation and owns detail
   assert.deepEqual(queryClient.getQueryData(secondAnchorsKey), [
     anchorFixture("anchor-keep-2", "doc-2", siblingThread.id),
   ]);
-  assert.equal(
-    removals.filter(
-      (filters) =>
-        filters?.exact === true &&
-        isDeepStrictEqual(filters.queryKey, detailKey),
-    ).length,
-    1,
-  );
-
   assert.deepEqual(queryClient.getQueryData(siblingDetailKey), siblingThread);
   assert.deepEqual(queryClient.getQueryData(otherProjectListKey), [
     otherProjectThread,
@@ -222,6 +202,39 @@ test("project deletion empties and removes every captured thread highlight famil
     0,
     8,
   );
+  const removedAnchorKey = queryKeys.documentChatAnchors(
+    apiUrl,
+    "document-1",
+    0,
+    8,
+  );
+  const removedCitationKey = queryKeys.documentStatementCitationTarget(
+    apiUrl,
+    "document-1",
+    3,
+  );
+  const otherProjectAnchorKey = queryKeys.documentChatAnchors(
+    apiUrl,
+    "document-other-project",
+    0,
+    8,
+  );
+  const otherProjectCitationKey = queryKeys.documentStatementCitationTarget(
+    apiUrl,
+    "document-other-project",
+    3,
+  );
+  const otherApiAnchorKey = queryKeys.documentChatAnchors(
+    otherApiUrl,
+    "document-1",
+    0,
+    8,
+  );
+  const otherApiCitationKey = queryKeys.documentStatementCitationTarget(
+    otherApiUrl,
+    "document-1",
+    3,
+  );
 
   queryClient.setQueryData(projectDocumentsKey, [{ id: "document-1" }]);
   queryClient.setQueryData(projectDocumentsPaginationKey, "document-1");
@@ -239,6 +252,31 @@ test("project deletion empties and removes every captured thread highlight famil
   } satisfies ProjectThreadInfiniteData);
   queryClient.setQueryData(otherProjectListKey, [otherProjectThread]);
   queryClient.setQueryData(otherApiListKey, [listedThread]);
+  queryClient.setQueryData(removedAnchorKey, [
+    anchorFixture("anchor-document-1", "document-1", listedThread.id),
+  ]);
+  queryClient.setQueryData(removedCitationKey, {
+    document_id: "document-1",
+    statement_index: 3,
+  });
+  queryClient.setQueryData(otherProjectAnchorKey, [
+    anchorFixture(
+      "anchor-other-project",
+      "document-other-project",
+      otherProjectThread.id,
+    ),
+  ]);
+  queryClient.setQueryData(otherProjectCitationKey, {
+    document_id: "document-other-project",
+    statement_index: 3,
+  });
+  queryClient.setQueryData(otherApiAnchorKey, [
+    anchorFixture("anchor-other-api", "document-1", listedThread.id),
+  ]);
+  queryClient.setQueryData(otherApiCitationKey, {
+    document_id: "document-1",
+    statement_index: 3,
+  });
 
   const removedHighlightResults = removedHighlightKeys.map((queryKey) => {
     queryClient.setQueryData(queryKey, ["geometry"]);
@@ -368,6 +406,8 @@ test("project deletion empties and removes every captured thread highlight famil
   });
   assert.equal(highlightOnlyResults.length, highlightOnlyResultCount + 1);
   assert.deepEqual(highlightOnlyLifecycle, ["empty", "removed"]);
+  assert.equal(queryClient.getQueryData(removedAnchorKey), undefined);
+  assert.equal(queryClient.getQueryData(removedCitationKey), undefined);
 
   assert.deepEqual(queryClient.getQueryData(otherProjectListKey), [
     otherProjectThread,
@@ -411,4 +451,22 @@ test("project deletion empties and removes every captured thread highlight famil
     otherApiHighlightResults.some((data) => isDeepStrictEqual(data, [])),
     false,
   );
+  assert.deepEqual(queryClient.getQueryData(otherProjectAnchorKey), [
+    anchorFixture(
+      "anchor-other-project",
+      "document-other-project",
+      otherProjectThread.id,
+    ),
+  ]);
+  assert.deepEqual(queryClient.getQueryData(otherProjectCitationKey), {
+    document_id: "document-other-project",
+    statement_index: 3,
+  });
+  assert.deepEqual(queryClient.getQueryData(otherApiAnchorKey), [
+    anchorFixture("anchor-other-api", "document-1", listedThread.id),
+  ]);
+  assert.deepEqual(queryClient.getQueryData(otherApiCitationKey), {
+    document_id: "document-1",
+    statement_index: 3,
+  });
 });

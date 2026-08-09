@@ -176,7 +176,7 @@ test("project mutations create trims, validates, and updates the captured projec
       return Response.json(createdProject);
     }
 
-    return new Response("Unexpected request", { status: 500 });
+    throw new Error("Unexpected request.");
   };
 
   try {
@@ -220,7 +220,7 @@ test("ensureProjectByName selects cached exact project without creating", async 
 
   globalThis.fetch = async () => {
     fetchCalls += 1;
-    return new Response("Unexpected request", { status: 500 });
+    throw new Error("Unexpected request.");
   };
 
   try {
@@ -271,7 +271,7 @@ test("ensureProjectByName loads projects before creating a missing project", asy
       return Response.json(createdProject);
     }
 
-    return new Response("Unexpected request", { status: 500 });
+    throw new Error("Unexpected request.");
   };
 
   try {
@@ -349,7 +349,7 @@ test("ensureProjectByName recovers project name conflicts from the projects quer
       return Response.json([conflictingProject]);
     }
 
-    return new Response("Unexpected request", { status: 500 });
+    throw new Error("Unexpected request.");
   };
 
   try {
@@ -422,7 +422,7 @@ test("project rename updates cached projects and invalidates the exact projects 
       return Response.json(renamedTwo);
     }
 
-    return new Response("Unexpected request", { status: 500 });
+    throw new Error("Unexpected request.");
   };
 
   try {
@@ -917,7 +917,7 @@ for (const pendingScopeCase of pendingScopeCases) {
         return new Response(null, { status: 204 });
       }
 
-      return new Response("Unexpected request", { status: 500 });
+      throw new Error("Unexpected request.");
     };
 
     try {

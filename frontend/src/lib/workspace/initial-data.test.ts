@@ -6,7 +6,10 @@ import {
   type DehydratedState,
 } from "@tanstack/react-query";
 
-import type { ProjectDocumentSummaryRead, ProjectRead } from "@/lib/api/backend";
+import type {
+  ProjectDocumentSummaryRead,
+  ProjectRead,
+} from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { DEFAULT_API_URL } from "@/lib/chat/config";
 import type { ChatThreadSummary } from "@/lib/chat/types";
@@ -16,7 +19,10 @@ import {
 } from "@/lib/chat/threads/history-cache";
 import type { ProjectThreadInfiniteData } from "@/lib/chat/threads/pagination";
 import { queryKeys } from "@/lib/query-keys";
-import { loadInitialWorkspaceQueryState } from "@/lib/workspace/initial-data";
+import {
+  canServerLoadInitialWorkspaceApi,
+  loadInitialWorkspaceQueryState,
+} from "@/lib/workspace/initial-data";
 
 const now = "2026-06-22T12:00:00.000Z";
 
@@ -80,7 +86,7 @@ test("prefetches explicit project resources in projects-first order with no-stor
     if (url.pathname.endsWith("/chat/threads")) {
       return Response.json(threads);
     }
-    return new Response("Unexpected request", { status: 500 });
+    assert.fail(`Unexpected request: ${request.method} ${request.url}`);
   });
 
   const state = await loadInitialWorkspaceQueryState({
@@ -90,7 +96,6 @@ test("prefetches explicit project resources in projects-first order with no-stor
   });
   const queryClient = hydratedClient(state);
 
-  console.error("DEBUG PF: calls=", JSON.stringify(calls));
   assert.equal(calls[0], "/api/v1/projects::no-store");
   assert.equal(calls.length, 3);
   assert.ok(
@@ -136,9 +141,9 @@ test("prefetches explicit project resources in projects-first order with no-stor
 
 test("rejects untrusted custom API URLs without issuing a server request", async (t) => {
   let requests = 0;
-  installFetchMock(t, () => {
+  installFetchMock(t, (request) => {
     requests += 1;
-    return Response.json([]);
+    assert.fail(`Unexpected request: ${request.method} ${request.url}`);
   });
 
   const state = await loadInitialWorkspaceQueryState({
@@ -160,9 +165,9 @@ test("keeps E2E server hydration empty for browser-owned API mocks", async (t) =
       process.env.NEXT_PUBLIC_E2E = previousE2E;
     }
   });
-  installFetchMock(t, () => {
+  installFetchMock(t, (request) => {
     requests += 1;
-    return Response.json([projectFixture("live-project")]);
+    assert.fail(`Unexpected request: ${request.method} ${request.url}`);
   });
 
   const state = await loadInitialWorkspaceQueryState({
@@ -186,7 +191,11 @@ test("allows explicitly allowlisted API URL origins", async (t) => {
       process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST = previousAllowlist;
     }
   });
-  installFetchMock(t, () => Response.json(projects));
+  installFetchMock(t, (request) => {
+    assert.equal(request.method, "GET");
+    assert.equal(new URL(request.url).pathname, "/api/v1/projects");
+    return Response.json(projects);
+  });
 
   const state = await loadInitialWorkspaceQueryState({ apiUrl });
   const queryClient = hydratedClient(state);
@@ -197,11 +206,45 @@ test("allows explicitly allowlisted API URL origins", async (t) => {
   );
 });
 
+test("requires an exact credential-free HTTP(S) allowlist origin", (t) => {
+  const previousAllowlist = process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST;
+  process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST =
+    "https://allowed-api.test:8443";
+  t.after(() => {
+    if (previousAllowlist === undefined) {
+      delete process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST;
+    } else {
+      process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST = previousAllowlist;
+    }
+  });
+
+  assert.equal(
+    canServerLoadInitialWorkspaceApi("https://allowed-api.test:8443/v1"),
+    true,
+  );
+  for (const rejectedUrl of [
+    "https://allowed-api.test.evil.test:8443",
+    "https://user:password@allowed-api.test:8443",
+    "http://allowed-api.test:8443",
+    "ftp://allowed-api.test:8443",
+    "https://allowed-api.test:9443",
+  ]) {
+    assert.equal(
+      canServerLoadInitialWorkspaceApi(rejectedUrl),
+      false,
+      rejectedUrl,
+    );
+  }
+});
+
 test("keeps a URL without a project query projects-only", async (t) => {
   const projects = [projectFixture("project-1"), projectFixture("project-2")];
   const paths: string[] = [];
   installFetchMock(t, (request) => {
-    paths.push(new URL(request.url).pathname);
+    assert.equal(request.method, "GET");
+    const path = new URL(request.url).pathname;
+    assert.equal(path, "/api/v1/projects");
+    paths.push(path);
     return Response.json(projects);
   });
 
@@ -225,12 +268,19 @@ test("normalizes an invalid explicit project before resource prefetch", async (t
   const projects = [projectFixture("project-1"), projectFixture("project-2")];
   const resourcePaths: string[] = [];
   installFetchMock(t, (request) => {
+    assert.equal(request.method, "GET");
     const path = new URL(request.url).pathname;
     if (path === "/api/v1/projects") {
       return Response.json(projects);
     }
     resourcePaths.push(path);
-    return Response.json([]);
+    if (path === "/api/v1/projects/project-1/documents") {
+      return Response.json({ items: [], next_cursor: null });
+    }
+    if (path === "/api/v1/projects/project-1/chat/threads") {
+      return Response.json([]);
+    }
+    assert.fail(`Unexpected request: ${request.method} ${request.url}`);
   });
 
   await loadInitialWorkspaceQueryState({ projectId: "missing-project" });
@@ -245,7 +295,10 @@ test("projects failure stops project resource prefetch and dehydrates no failed 
   const paths: string[] = [];
   let projectsRequests = 0;
   installFetchMock(t, (request) => {
-    paths.push(new URL(request.url).pathname);
+    assert.equal(request.method, "GET");
+    const path = new URL(request.url).pathname;
+    assert.equal(path, "/api/v1/projects");
+    paths.push(path);
     projectsRequests += 1;
     return projectsRequests === 1
       ? new Response("projects failed", { status: 500 })
@@ -275,12 +328,16 @@ test("document prefetch failure preserves projects and successful thread history
   const projects = [projectFixture("project-1")];
   const threads = [threadFixture("thread-1", "project-1")];
   installFetchMock(t, (request) => {
+    assert.equal(request.method, "GET");
     const path = new URL(request.url).pathname;
     if (path === "/api/v1/projects") return Response.json(projects);
-    if (path.endsWith("/documents")) {
+    if (path === "/api/v1/projects/project-1/documents") {
       return new Response("documents failed", { status: 500 });
     }
-    return Response.json(threads);
+    if (path === "/api/v1/projects/project-1/chat/threads") {
+      return Response.json(threads);
+    }
+    assert.fail(`Unexpected request: ${request.method} ${request.url}`);
   });
 
   const state = await loadInitialWorkspaceQueryState({
@@ -310,11 +367,16 @@ test("thread prefetch failure preserves projects and successful documents", asyn
   const projects = [projectFixture("project-1")];
   const documents = [documentFixture("doc-1")];
   installFetchMock(t, (request) => {
+    assert.equal(request.method, "GET");
     const path = new URL(request.url).pathname;
     if (path === "/api/v1/projects") return Response.json(projects);
-    if (path.endsWith("/documents"))
+    if (path === "/api/v1/projects/project-1/documents") {
       return Response.json({ items: documents, next_cursor: null });
-    return new Response("threads failed", { status: 500 });
+    }
+    if (path === "/api/v1/projects/project-1/chat/threads") {
+      return new Response("threads failed", { status: 500 });
+    }
+    assert.fail(`Unexpected request: ${request.method} ${request.url}`);
   });
 
   const state = await loadInitialWorkspaceQueryState({
@@ -342,7 +404,9 @@ test("thread prefetch failure preserves projects and successful documents", asyn
 
 test("each server load uses an isolated QueryClient", async (t) => {
   let requestNumber = 0;
-  installFetchMock(t, () => {
+  installFetchMock(t, (request) => {
+    assert.equal(request.method, "GET");
+    assert.equal(new URL(request.url).pathname, "/api/v1/projects");
     requestNumber += 1;
     return Response.json([projectFixture(`project-${requestNumber}`)]);
   });

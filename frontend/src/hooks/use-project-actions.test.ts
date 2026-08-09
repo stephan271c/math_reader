@@ -8,10 +8,21 @@ import {
   createDeferred,
   projectFixture,
   renderProjectActionsHarness,
-} from "./use-project-actions-test-harness";
+} from "@/test/use-project-actions-harness";
 import type { ProjectRead } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
+
+function emptyProjectDocumentsResponse(request: Request): Response {
+  const url = new URL(request.url);
+  if (
+    request.method === "GET" &&
+    /^\/api\/v1\/projects\/[^/]+\/documents$/.test(url.pathname)
+  ) {
+    return Response.json({ items: [], next_cursor: null });
+  }
+  throw new Error(`Unexpected ${request.method} request to ${url}`);
+}
 
 for (const mutationKind of ["create", "ensure", "delete"] as const) {
   const mutationDescription =
@@ -63,7 +74,7 @@ for (const mutationKind of ["create", "ensure", "delete"] as const) {
       if (request.method === "GET" && url.pathname === "/api/v1/projects") {
         return Response.json([projectB]);
       }
-      return new Response("Unexpected request", { status: 500 });
+      throw new Error(`Unexpected ${request.method} request to ${url}`);
     };
 
     try {
@@ -137,7 +148,14 @@ test("project actions provider shares one mutation facade across consumers", asy
     apiUrl,
   });
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => Response.json(await deferredProject.promise);
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/api/v1/projects") {
+      return Response.json(await deferredProject.promise);
+    }
+    throw new Error(`Unexpected ${request.method} request to ${url}`);
+  };
 
   try {
     await waitFor(() => {
@@ -190,7 +208,7 @@ test("createProject composes mutation cache updates with optional route selectio
       return Response.json(createdProject);
     }
 
-    return new Response("Unexpected request", { status: 500 });
+    throw new Error(`Unexpected ${request.method} request to ${url}`);
   };
 
   try {
@@ -240,7 +258,7 @@ test("createProject can preserve pending new-thread submission workspace by skip
       return Response.json(createdProject);
     }
 
-    return new Response("Unexpected request", { status: 500 });
+    throw new Error(`Unexpected ${request.method} request to ${url}`);
   };
 
   try {
@@ -292,7 +310,7 @@ test("ensureProjectByName composes creation with the stale route guard", async (
       return Response.json(await createDeferredProject.promise);
     }
 
-    return new Response("Unexpected request", { status: 500 });
+    throw new Error(`Unexpected ${request.method} request to ${url}`);
   };
 
   try {
@@ -396,7 +414,7 @@ test("deleteProject removes visible project state and persists fallback workspac
       return new Response(null, { status: 204 });
     }
 
-    return new Response("Unexpected request", { status: 500 });
+    throw new Error(`Unexpected ${request.method} request to ${url}`);
   };
 
   try {
@@ -474,7 +492,7 @@ test("deleteProject detaches only the requested project after backend deletion",
       events.push("delete");
       return new Response(null, { status: 204 });
     }
-    return Response.json([]);
+    return emptyProjectDocumentsResponse(request);
   };
 
   try {
@@ -508,11 +526,20 @@ test("deleteProject preserves readers when backend deletion fails", async () => 
   });
   harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [project]);
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () =>
-    Response.json(
-      { error: { code: "delete_failed", message: "Deletion failed." } },
-      { status: 503 },
-    );
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (
+      request.method === "DELETE" &&
+      url.pathname === "/api/v1/projects/project-a"
+    ) {
+      return Response.json(
+        { error: { code: "delete_failed", message: "Deletion failed." } },
+        { status: 503 },
+      );
+    }
+    throw new Error(`Unexpected ${request.method} request to ${url}`);
+  };
 
   try {
     await waitFor(() => assert.ok(harness.controls));
@@ -563,7 +590,7 @@ test("deleteProject clears visible project and durable preference when deleting 
       return new Response(null, { status: 204 });
     }
 
-    return new Response("Unexpected request", { status: 500 });
+    throw new Error(`Unexpected ${request.method} request to ${url}`);
   };
 
   try {
@@ -612,7 +639,7 @@ test("same-tick selected create calls share the admitted navigation capture", as
       createCalls += 1;
       return Response.json(await request.promise);
     }
-    return Response.json([]);
+    return emptyProjectDocumentsResponse(fetchRequest);
   };
 
   try {
@@ -661,7 +688,7 @@ test("same-tick selected ensure calls share the admitted navigation capture", as
       createCalls += 1;
       return Response.json(await request.promise);
     }
-    return Response.json([]);
+    return emptyProjectDocumentsResponse(fetchRequest);
   };
 
   try {
@@ -718,7 +745,7 @@ test("same-tick current-project delete calls preserve the admitted fallback", as
     if (url.pathname === "/api/v1/projects") {
       return Response.json([projectB]);
     }
-    return Response.json([]);
+    return emptyProjectDocumentsResponse(fetchRequest);
   };
 
   try {
@@ -766,7 +793,9 @@ test("API override is tracked and settled by mutation variables", async () => {
       requestOrigins.push(new URL(fetchRequest.url).origin);
       return Response.json(await request.promise);
     }
-    return Response.json([]);
+    throw new Error(
+      `Unexpected ${fetchRequest.method} request to ${fetchRequest.url}`,
+    );
   };
 
   try {
@@ -812,7 +841,7 @@ test("upload auto-project provisioning returns before explicit selection", async
     if (fetchRequest.method === "POST") {
       return Response.json(await request.promise);
     }
-    return Response.json([]);
+    return emptyProjectDocumentsResponse(fetchRequest);
   };
   const file = new File(["pdf"], "Upload Project.pdf", {
     type: "application/pdf",

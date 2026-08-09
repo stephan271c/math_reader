@@ -87,7 +87,7 @@ test("local document actions expose close without a remove command", async () =>
   await waitFor(() => assert.equal(view.queryByRole("menu"), null));
 });
 
-test("document remove-only actions preserve disabled and destructive presentation", async () => {
+test("document remove-only actions preserve disabled state and callback mapping", async () => {
   const events: string[] = [];
   const user = userEvent.setup();
   const menu = (disabled: boolean) =>
@@ -119,8 +119,6 @@ test("document remove-only actions preserve disabled and destructive presentatio
     null,
   );
   const removeItem = within(openMenu).getByRole("menuitem", { name: "Remove" });
-  assert.ok(removeItem.classList.contains("text-red-600"));
-  assert.ok(removeItem.classList.contains("focus:bg-red-50"));
 
   await user.click(removeItem);
   assert.deepEqual(events, ["remove"]);

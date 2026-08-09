@@ -30,7 +30,6 @@ import type {
   ProjectDocumentStatusRead,
 } from "@/lib/api-client/types.gen";
 import { backendClient } from "@/lib/api/client";
-import { isDocumentProcessing } from "@/lib/document-status";
 import {
   getChatThreadHistoryPageForApi,
   getChatThreadForApi,
@@ -46,6 +45,7 @@ import {
 } from "@/lib/chat/threads/pagination";
 import { queryKeys } from "@/lib/query-keys";
 import { findCachedChatThread } from "@/lib/chat/threads/list-cache";
+import { mergeDocumentChatAnchorPages } from "@/lib/chat/threads/anchor-cache";
 import {
   canonicalHistoryFromPage,
   newestCanonicalHistory,
@@ -58,11 +58,14 @@ import {
   projectsQueryOptions,
   projectThreadsInfiniteQueryOptions,
 } from "@/lib/workspace/query-options";
-import { patchProjectDocumentStatuses } from "@/lib/workspace/project-document-cache";
+import {
+  activeProjectDocumentIds,
+  mergeProjectDocumentPage,
+  patchProjectDocumentStatuses,
+} from "@/lib/workspace/project-document-cache";
 
 const STATEMENT_CITATION_TARGET_STALE_TIME_MS = 60_000;
 const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5_000;
-const DOCUMENT_STATUS_REQUEST_MAX_IDS = 100;
 const EMPTY_CHAT_ANCHOR_OVERLAYS: ChatAnchorOverlayRead[] = [];
 const EMPTY_THREAD_SELECTION_HIGHLIGHTS: ThreadSelectionHighlightRead[] = [];
 
@@ -119,6 +122,7 @@ export function useProjectDocuments(
   const queryClient = useQueryClient();
   const scopeKey = `${apiUrl}\u0000${projectId}`;
   const currentScopeRef = useRef(scopeKey);
+  // eslint-disable-next-line react-hooks/refs -- the latest committed scope fences stale async continuations.
   currentScopeRef.current = scopeKey;
   const [isFetchingMore, setIsFetchingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<Error | null>(null);
@@ -171,6 +175,7 @@ export function useProjectDocuments(
   }, [apiUrl, pollStatuses, projectId, queryClient, statusQuery.data]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a scope change must synchronously hide stale pagination state.
     setIsFetchingMore(false);
     setLoadMoreError(null);
   }, [scopeKey]);
@@ -220,7 +225,15 @@ export function useProjectDocuments(
         setIsFetchingMore(false);
       }
     }
-  }, [apiUrl, paginationKey, projectId, queryClient, scopeKey]);
+  }, [
+    apiUrl,
+    paginationKey,
+    projectId,
+    queryClient,
+    scopeKey,
+    setIsFetchingMore,
+    setLoadMoreError,
+  ]);
 
   return {
     ...documentsQuery,
@@ -229,38 +242,6 @@ export function useProjectDocuments(
     loadMoreError,
     loadMore,
   };
-}
-
-export function activeProjectDocumentIds(
-  documents: readonly ProjectDocumentSummaryRead[] | undefined,
-): string[] {
-  if (!documents) return [];
-  const ids = new Set<string>();
-  for (const document of documents) {
-    if (isDocumentProcessing(document)) ids.add(document.id);
-  }
-  return [...ids].slice(0, DOCUMENT_STATUS_REQUEST_MAX_IDS);
-}
-
-export function mergeProjectDocumentPage(
-  current: ProjectDocumentSummaryRead[] | undefined,
-  incoming: readonly ProjectDocumentSummaryRead[],
-  hydrationOnlyIds: readonly string[] = [],
-): ProjectDocumentSummaryRead[] {
-  if (!current) return [...incoming];
-  const incomingIds = new Set(incoming.map((document) => document.id));
-  const hydrationIds = new Set(hydrationOnlyIds);
-  return [
-    ...current.filter(
-      (document) =>
-        !incomingIds.has(document.id) && !hydrationIds.has(document.id),
-    ),
-    ...incoming,
-    ...current.filter(
-      (document) =>
-        !incomingIds.has(document.id) && hydrationIds.has(document.id),
-    ),
-  ];
 }
 
 export function useProjectThreadsInfinite(
@@ -473,21 +454,6 @@ export function documentChatAnchorRangeQueryOptions(
     },
     enabled: queryEnabled([apiUrl, documentId], enabled),
   });
-}
-
-export function mergeDocumentChatAnchorPages(
-  pages: readonly (ChatAnchorOverlayPageRead | undefined)[],
-): ChatAnchorOverlayRead[] {
-  const anchorsById = new Map<string, ChatAnchorOverlayRead>();
-  for (const page of pages) {
-    for (const anchor of page?.items ?? []) {
-      const existing = anchorsById.get(anchor.id);
-      if (!existing) {
-        anchorsById.set(anchor.id, anchor);
-      }
-    }
-  }
-  return [...anchorsById.values()];
 }
 
 export function useDocumentChatAnchors(

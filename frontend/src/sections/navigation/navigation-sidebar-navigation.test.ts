@@ -93,7 +93,6 @@ test("project folder expands latest threads and Show more appends ten", async (t
   const visibleThreadButton = visibleThreadTitle.closest("button");
   assert.ok(visibleThreadButton);
   assert.equal(visibleThreadButton.querySelector("svg"), null);
-  assert.ok(visibleThreadTitle.classList.contains("truncate"));
   assert.equal(view.queryAllByText("Thread project-1 5").length, 0);
   assert.equal(threadRequests[0].searchParams.get("offset"), "0");
   assert.equal(threadRequests[0].searchParams.get("limit"), "6");

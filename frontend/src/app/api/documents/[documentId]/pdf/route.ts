@@ -22,7 +22,7 @@ function buildDocumentPdfUpstreamUrl(
 }
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ documentId: string }> },
 ) {
   const { documentId } = await context.params;
@@ -42,6 +42,7 @@ export async function GET(
   try {
     upstreamResponse = await fetch(upstreamUrl, {
       cache: "no-store",
+      signal: request.signal,
     });
   } catch {
     return new Response("Failed to fetch document PDF.", {

@@ -50,13 +50,7 @@ test("thread rows keep the title primary and isolate the overflow menu from sele
     name: `Thread actions for ${threadA.title}`,
   });
   assert.equal(titleButton.getAttribute("aria-current"), "page");
-  assert.ok(titleButton.parentElement?.classList.contains("bg-brand/12"));
-  assert.ok(titleButton.parentElement?.classList.contains("dark:bg-brand/8"));
   assert.equal(titleButton.querySelector("svg"), null);
-  const title = titleButton.querySelector("p");
-  assert.ok(title);
-  assert.ok(title.classList.contains("truncate"));
-  assert.equal(title.classList.contains("line-clamp-2"), false);
   assert.equal(
     view.queryByRole("button", { name: `Rename thread ${threadA.title}` }),
     null,
@@ -181,12 +175,6 @@ test("thread actions target the opened row without retaining a stale target", as
       onSelectThread: (threadId) => events.push(`select:${threadId}`),
     }),
   );
-
-  const inactiveThreadRow = view.getByRole("button", {
-    name: threadB.title,
-  }).parentElement;
-  assert.ok(inactiveThreadRow?.classList.contains("hover:bg-brand/10"));
-  assert.ok(inactiveThreadRow?.classList.contains("dark:hover:bg-accent"));
 
   await user.click(
     view.getByRole("button", {

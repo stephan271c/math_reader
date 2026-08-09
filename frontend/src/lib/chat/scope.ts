@@ -343,6 +343,12 @@ export function createPendingSelection<const T extends PendingSelectionInput>(
       ...input,
       identity,
       pages,
+      ...(input.sentence_indices !== undefined
+        ? { sentence_indices: [...input.sentence_indices] }
+        : {}),
+      ...(input.source_offsets !== undefined
+        ? { source_offsets: { ...input.source_offsets } }
+        : {}),
     },
     pendingSelectionBrand,
     {
@@ -356,17 +362,20 @@ export function reidentifyPendingSelection(
   selection: PendingSelection,
   identity: PendingSelectionDocumentIdentity,
 ): PendingSelection {
-  return Object.defineProperty(
-    {
-      ...selection,
-      identity: canonicalizePendingSelectionIdentity(identity),
-    },
-    pendingSelectionBrand,
-    {
-      enumerable: false,
-      value: true,
-    },
-  ) as unknown as PendingSelection;
+  return createPendingSelection({
+    identity,
+    pages: selection.pages,
+    text: selection.text,
+    ...(selection.document_title !== undefined
+      ? { document_title: selection.document_title }
+      : {}),
+    ...(selection.sentence_indices !== undefined
+      ? { sentence_indices: selection.sentence_indices }
+      : {}),
+    ...(selection.source_offsets !== undefined
+      ? { source_offsets: selection.source_offsets }
+      : {}),
+  });
 }
 
 export interface SelectionDocumentTitleSource {

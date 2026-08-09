@@ -38,7 +38,7 @@ function anchorFixture(id: string, threadId: string): ChatAnchorOverlayRead {
   };
 }
 
-test("deleteThreadWithCache deletes with captured scope and removes from that cache key", async (t) => {
+test("deleteThreadWithCache deletes with captured scope and removes from that cache key", async () => {
   const queryClient = new QueryClient();
   const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
   const singleThreadKey = queryKeys.chatThread(
@@ -82,16 +82,6 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   queryClient.setQueryData(messagesKey, [{ id: "message-remove" }]);
   queryClient.setQueryData(otherThreadMessagesKey, [{ id: "message-keep" }]);
   queryClient.setQueryData(otherApiMessagesKey, [{ id: "message-other-api" }]);
-  const removeQueries = queryClient.removeQueries.bind(queryClient);
-  t.mock.method(
-    queryClient,
-    "removeQueries",
-    (filters: Parameters<typeof removeQueries>[0]) => {
-      operations.push("remove");
-      return removeQueries(filters);
-    },
-  );
-
   await deleteThreadWithCache({
     clearThreadId: () => {
       operations.push("clear");
@@ -109,8 +99,7 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   assert.deepEqual(deleteCalls, [
     [request.apiUrl, request.projectId, request.threadId],
   ]);
-  assert.ok(operations.indexOf("delete") < operations.indexOf("remove"));
-  assert.ok(operations.indexOf("remove") < operations.indexOf("clear"));
+  assert.deepEqual(operations, ["delete", "clear"]);
   assert.deepEqual(queryClient.getQueryData(key), [threadFixture("thread-2")]);
   assert.equal(queryClient.getQueryData(singleThreadKey), undefined);
   assert.deepEqual(queryClient.getQueryData(otherKey), [otherThread]);

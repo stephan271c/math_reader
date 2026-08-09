@@ -144,6 +144,7 @@ async function flushAnimationFrame() {
 
 function renderResizeHarness() {
   let renderCount = 0;
+  let workspaceWidth = 1400;
   let latestLayout: ReturnType<typeof useResizableWorkspaceLayout> | null =
     null;
 
@@ -170,7 +171,7 @@ function renderResizeHarness() {
   const rightResizeButton = view.getByRole("button", {
     name: "Resize right",
   });
-  workspace.getBoundingClientRect = () => workspaceRect(1400);
+  workspace.getBoundingClientRect = () => workspaceRect(workspaceWidth);
 
   return {
     get renderCount() {
@@ -181,8 +182,103 @@ function renderResizeHarness() {
     },
     resizeButton,
     rightResizeButton,
+    setWorkspaceWidth: (width: number) => {
+      workspaceWidth = width;
+    },
+    unmount: view.unmount,
     workspace,
   };
+}
+
+function installFullscreenTestDoubles(workspace: HTMLElement) {
+  const originalFullscreenElement = Object.getOwnPropertyDescriptor(
+    document,
+    "fullscreenElement",
+  );
+  const originalRequestFullscreen = workspace.requestFullscreen;
+  const originalExitFullscreen = document.exitFullscreen;
+  let fullscreenElement: Element | null = null;
+  let requestFailure: Error | null = null;
+  let exitFailure: Error | null = null;
+  let requestCalls = 0;
+  let exitCalls = 0;
+
+  Object.defineProperty(document, "fullscreenElement", {
+    configurable: true,
+    get: () => fullscreenElement,
+  });
+  Object.defineProperty(workspace, "requestFullscreen", {
+    configurable: true,
+    value: async () => {
+      requestCalls += 1;
+      if (requestFailure) throw requestFailure;
+      fullscreenElement = workspace;
+    },
+  });
+  Object.defineProperty(document, "exitFullscreen", {
+    configurable: true,
+    value: async () => {
+      exitCalls += 1;
+      if (exitFailure) throw exitFailure;
+      fullscreenElement = null;
+    },
+  });
+
+  return {
+    get exitCalls() {
+      return exitCalls;
+    },
+    get requestCalls() {
+      return requestCalls;
+    },
+    setExitFailure: (error: Error | null) => {
+      exitFailure = error;
+    },
+    setFullscreen: (active: boolean) => {
+      fullscreenElement = active ? workspace : null;
+    },
+    setRequestFailure: (error: Error | null) => {
+      requestFailure = error;
+    },
+    restore: () => {
+      if (originalFullscreenElement) {
+        Object.defineProperty(
+          document,
+          "fullscreenElement",
+          originalFullscreenElement,
+        );
+      } else {
+        delete (document as unknown as Record<string, unknown>)
+          .fullscreenElement;
+      }
+      if (originalRequestFullscreen) {
+        Object.defineProperty(workspace, "requestFullscreen", {
+          configurable: true,
+          value: originalRequestFullscreen,
+        });
+      } else {
+        delete (workspace as Partial<HTMLElement>).requestFullscreen;
+      }
+      if (originalExitFullscreen) {
+        Object.defineProperty(document, "exitFullscreen", {
+          configurable: true,
+          value: originalExitFullscreen,
+        });
+      } else {
+        delete (document as Partial<Document>).exitFullscreen;
+      }
+    },
+  };
+}
+
+function dispatchF11() {
+  const event = new KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    key: "F11",
+  });
+  window.dispatchEvent(event);
+  return event;
 }
 
 function startLeftResize({
@@ -512,5 +608,126 @@ test("workspace pointer resize commits matching pointer cancel", async () => {
   } finally {
     pointerCapture.restore();
     localStorageSetItem.restore();
+  }
+});
+
+test("F11 enters and exits workspace fullscreen while owning the browser shortcut", async () => {
+  const harness = renderResizeHarness();
+  const fullscreen = installFullscreenTestDoubles(harness.workspace);
+
+  try {
+    const enterEvent = dispatchF11();
+    await waitFor(() => assert.equal(fullscreen.requestCalls, 1));
+    assert.equal(enterEvent.defaultPrevented, true);
+
+    const exitEvent = dispatchF11();
+    await waitFor(() => assert.equal(fullscreen.exitCalls, 1));
+    assert.equal(exitEvent.defaultPrevented, true);
+  } finally {
+    fullscreen.restore();
+    harness.unmount();
+  }
+});
+
+test("fullscreen request and exit failures are contained", async () => {
+  const harness = renderResizeHarness();
+  const fullscreen = installFullscreenTestDoubles(harness.workspace);
+
+  try {
+    fullscreen.setRequestFailure(new Error("fullscreen denied"));
+    dispatchF11();
+    await waitFor(() => assert.equal(fullscreen.requestCalls, 1));
+
+    fullscreen.setRequestFailure(null);
+    fullscreen.setFullscreen(true);
+    fullscreen.setExitFailure(new Error("exit denied"));
+    dispatchF11();
+    await waitFor(() => assert.equal(fullscreen.exitCalls, 1));
+  } finally {
+    fullscreen.restore();
+    harness.unmount();
+  }
+});
+
+test("workspace widths re-clamp when the fullscreen viewport resizes", async () => {
+  const harness = renderResizeHarness();
+  await waitFor(() => {
+    assert.equal(
+      harness.workspace.style.getPropertyValue("--workspace-right-width"),
+      "420px",
+    );
+  });
+
+  harness.setWorkspaceWidth(1000);
+  act(() => window.dispatchEvent(new Event("resize")));
+
+  await waitFor(() => {
+    assert.equal(
+      harness.workspace.style.getPropertyValue("--workspace-left-width"),
+      "260px",
+    );
+    assert.equal(
+      harness.workspace.style.getPropertyValue("--workspace-right-width"),
+      "320px",
+    );
+  });
+  harness.unmount();
+});
+
+test("unmount during resize releases capture, cancels live work, and restores body state", async () => {
+  const pointerCapture = installPointerCaptureTestDoubles();
+  const originalRequestAnimationFrame = window.requestAnimationFrame;
+  const originalCancelAnimationFrame = window.cancelAnimationFrame;
+  const cancelledHandles: number[] = [];
+  let nextHandle = 80;
+  Object.defineProperty(window, "requestAnimationFrame", {
+    configurable: true,
+    value: () => nextHandle++,
+  });
+  Object.defineProperty(window, "cancelAnimationFrame", {
+    configurable: true,
+    value: (handle: number) => cancelledHandles.push(handle),
+  });
+  document.body.style.cursor = "crosshair";
+  document.body.style.userSelect = "text";
+
+  try {
+    const harness = renderResizeHarness();
+    startLeftResize({ harness, pointerId: 41 });
+    await waitForActiveResize(harness);
+    assert.equal(document.body.style.cursor, "col-resize");
+    assert.equal(document.body.style.userSelect, "none");
+
+    act(() => {
+      dispatchWindowPointerEvent("pointermove", {
+        clientX: 580,
+        pointerId: 41,
+      });
+    });
+    harness.unmount();
+
+    assert.equal(pointerCapture.releasePointerCaptureCalls, 1);
+    assert.deepEqual(cancelledHandles, [80]);
+    assert.equal(document.body.style.cursor, "crosshair");
+    assert.equal(document.body.style.userSelect, "text");
+    act(() => {
+      dispatchWindowPointerEvent("pointerup", {
+        clientX: 580,
+        pointerId: 41,
+      });
+    });
+    assert.equal(pointerCapture.releasePointerCaptureCalls, 1);
+  } finally {
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    Object.defineProperty(window, "requestAnimationFrame", {
+      configurable: true,
+      value: originalRequestAnimationFrame,
+    });
+    Object.defineProperty(window, "cancelAnimationFrame", {
+      configurable: true,
+      value: originalCancelAnimationFrame,
+    });
+    pointerCapture.restore();
   }
 });
