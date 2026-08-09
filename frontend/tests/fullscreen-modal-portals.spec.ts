@@ -61,7 +61,7 @@ async function expectActiveMenuInsideFullscreen(page: Page) {
   return menu;
 }
 
-test("fullscreen workspace keeps shared modal portals visible", async ({
+test("fullscreen workspace keeps shared modal portals visible @compat", async ({
   page,
 }) => {
   await setupFullscreenModalMocks(page);

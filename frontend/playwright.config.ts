@@ -3,6 +3,9 @@ import { defineConfig, devices } from "@playwright/test";
 const APP_ORIGIN = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3100";
 const APP_URL = new URL(APP_ORIGIN);
 const APP_PORT = APP_URL.port || (APP_URL.protocol === "https:" ? "443" : "80");
+const ARTIFACT_SUFFIX = process.env.PLAYWRIGHT_ARTIFACT_SUFFIX
+  ? `-${process.env.PLAYWRIGHT_ARTIFACT_SUFFIX}`
+  : "";
 
 /**
  * Read environment variables from file.
@@ -17,6 +20,8 @@ const APP_PORT = APP_URL.port || (APP_URL.protocol === "https:" ? "443" : "80");
  */
 export default defineConfig({
   testDir: "./tests",
+  testIgnore: /production-full-stack\.spec\.ts/,
+  outputDir: `test-results${ARTIFACT_SUFFIX}`,
   /* Run tests in files in parallel */
   fullyParallel: true,
   /* Fail the build on CI if you accidentally left test.only in the source code. */
@@ -27,15 +32,34 @@ export default defineConfig({
   workers: process.env.CI ? 1 : undefined,
   /* Reporter to use. See https://playwright.dev/docs/test-reporters */
   reporter: process.env.CI
-    ? [["dot"], ["html", { open: "never" }]]
-    : [["list"], ["html", { open: "never" }]],
+    ? [
+        ["dot"],
+        [
+          "html",
+          {
+            open: "never",
+            outputFolder: `playwright-report${ARTIFACT_SUFFIX}`,
+          },
+        ],
+      ]
+    : [
+        ["list"],
+        [
+          "html",
+          {
+            open: "never",
+            outputFolder: `playwright-report${ARTIFACT_SUFFIX}`,
+          },
+        ],
+      ],
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
   use: {
     /* Base URL to use in actions like `await page.goto('')`. */
     baseURL: APP_ORIGIN,
 
-    /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
-    trace: "on-first-retry",
+    /* Retain actionable artifacts without recording successful journeys. */
+    screenshot: "only-on-failure",
+    trace: "retain-on-failure",
   },
 
   /* Configure projects for major browsers */
@@ -68,7 +92,7 @@ export default defineConfig({
 
   /* Run your local dev server before starting the tests */
   webServer: {
-    command: `NEXT_PUBLIC_E2E=1 pnpm exec next dev --hostname ${APP_URL.hostname} --port ${APP_PORT}`,
+    command: `NEXT_PUBLIC_E2E=1 pnpm exec next dev --webpack --hostname ${APP_URL.hostname} --port ${APP_PORT}`,
     url: APP_ORIGIN,
     reuseExistingServer: process.env.PLAYWRIGHT_REUSE_SERVER === "1",
     timeout: 120 * 1000,

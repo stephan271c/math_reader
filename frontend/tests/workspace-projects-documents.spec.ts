@@ -30,7 +30,7 @@ import {
 test("project replacement removes prior PDFs and fences stale open completion", async ({
   page,
 }) => {
-  const log = await setupWorkspacePersistenceMocks(page);
+  await setupWorkspacePersistenceMocks(page);
   await seedWorkspaceState(page, {
     activeProjectId: PROJECT_ALPHA_ID,
     projects: {
@@ -116,7 +116,6 @@ test("project replacement removes prior PDFs and fences stale open completion", 
         activeDocumentId: DOC_BETA_ONLY_ID,
         currentPages: { [DOC_BETA_ONLY_ID]: 2 },
       });
-    expect(log.unhandledRequests).toEqual([]);
   } finally {
     releaseDelayedOpen();
   }

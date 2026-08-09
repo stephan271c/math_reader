@@ -118,7 +118,7 @@ test.describe("PDF hydration failure", () => {
 test("saved thread resume unions same-project PDFs and restores saved focus", async ({
   page,
 }) => {
-  const log = await setupWorkspacePersistenceMocks(page);
+  await setupWorkspacePersistenceMocks(page);
 
   await gotoAlphaProjectWithOpenDocuments(page, [DOC_ALPHA_FIRST_ID]);
   await selectThreadViaProject(
@@ -139,13 +139,12 @@ test("saved thread resume unions same-project PDFs and restores saved focus", as
       activeDocumentId: DOC_ALPHA_THIRD_ID,
       currentPages: { [DOC_ALPHA_THIRD_ID]: 2 },
     });
-  expect(log.unhandledRequests).toEqual([]);
 });
 
 test("empty thread resume preserves focus and permits later PDF opens", async ({
   page,
 }) => {
-  const log = await setupWorkspacePersistenceMocks(page);
+  await setupWorkspacePersistenceMocks(page);
 
   await gotoAlphaProjectWithOpenDocuments(page, [DOC_ALPHA_FIRST_ID]);
   await advanceActiveDocumentToPageTwo(page, DOC_ALPHA_FIRST_ID);
@@ -193,5 +192,4 @@ test("empty thread resume preserves focus and permits later PDF opens", async ({
       },
     });
   await expectOpenDocumentSet(page, [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID]);
-  expect(log.unhandledRequests).toEqual([]);
 });

@@ -267,6 +267,51 @@ export function seedOlderSecondThreadSelection(
   };
 }
 
+export function seedCompletedDisclosureHistory(
+  state: SidebarWorkflowState,
+): void {
+  state.messagesByThread[THREAD_FIRST_ID] = [
+    {
+      id: MESSAGE_HUMAN_ID,
+      role: "human",
+      text: "Which documents were searched?",
+    },
+    {
+      citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
+      id: MESSAGE_ASSISTANT_ID,
+      parts: [
+        {
+          type: "tool-retrieve_project_context",
+          toolCallId: "tool-completed-history",
+          state: "output-available",
+          input: { summary: "Query: seeded documents" },
+          title: "Seeded documents",
+        },
+        {
+          type: "data-rag-sources",
+          id: "tool-completed-history",
+          data: {
+            sources: [
+              {
+                citationId: `${DOC_INDEXED_ID}:chunk:seeded-source`,
+                sourceRef: "seeded-source",
+                documentId: DOC_INDEXED_ID,
+                title: "Indexed Paper",
+                chunkId: "seeded-source",
+                target: { kind: "pdf", pageIndices: [0], regions: [] },
+                snippet: "Seeded completed history source",
+              },
+            ],
+          },
+        },
+        { type: "text", text: "The search is complete.", state: "done" },
+      ],
+      role: "ai",
+    },
+  ];
+  state.canonicalRevisionsByThread[THREAD_FIRST_ID] = 2;
+}
+
 export function findThread(state: SidebarWorkflowState, threadId: string) {
   return Object.values(state.threadsByProject)
     .flatMap((projectThreads) => projectThreads ?? [])

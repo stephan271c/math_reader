@@ -237,6 +237,142 @@ jobs:
           TEST_REQUIRE_MEMORY_BOUND: "1"
         run: pnpm test:unit
 
+  frontend-e2e-chromium:
+    name: Bounded Chromium browser contracts
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/setup@4700d737c3d7a2e7199f3d42a920f0bf7f34e411 # v2.0.1
+        with:
+          version: 11.20.0
+          runtime: node@24
+          cache: true
+          cache-dependency-path: frontend/pnpm-lock.yaml
+          package-json-file: frontend/package.json
+          install: false
+      - name: Install frontend
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        working-directory: frontend
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run selected Chromium contracts
+        working-directory: frontend
+        env:
+          TEST_EXTERNAL_MEMORY_BOUND: github-hosted
+          TEST_REQUIRE_AGGREGATE_TIMEOUT: "1"
+          TEST_REQUIRE_MEMORY_BOUND: "1"
+        run: pnpm test:e2e:ci:bounded
+      - name: Run bounded real-PDF smoke
+        working-directory: frontend
+        env:
+          TEST_EXTERNAL_MEMORY_BOUND: github-hosted
+          TEST_REQUIRE_AGGREGATE_TIMEOUT: "1"
+          TEST_REQUIRE_MEMORY_BOUND: "1"
+        run: pnpm test:e2e:real-pdf:bounded
+      - name: Upload Chromium failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-chromium-failure
+          path: |
+            frontend/playwright-report-chromium-ci
+            frontend/playwright-report-real-pdf
+            frontend/test-results-chromium-ci
+            frontend/test-results-real-pdf
+          if-no-files-found: ignore
+          retention-days: 7
+
+  frontend-e2e-production:
+    name: Production SSR and full-stack browser contracts
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          prune-cache: true
+      - name: Install backend
+        working-directory: backend
+        run: uv sync --frozen --no-group research
+      - uses: pnpm/setup@4700d737c3d7a2e7199f3d42a920f0bf7f34e411 # v2.0.1
+        with:
+          version: 11.20.0
+          runtime: node@24
+          cache: true
+          cache-dependency-path: frontend/pnpm-lock.yaml
+          package-json-file: frontend/package.json
+          install: false
+      - name: Install frontend
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        working-directory: frontend
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run production SSR and real backend workflow
+        working-directory: frontend
+        env:
+          PLAYWRIGHT_API_ORIGIN: http://127.0.0.1:8100
+          TEST_EXTERNAL_MEMORY_BOUND: github-hosted
+          TEST_REQUIRE_AGGREGATE_TIMEOUT: "1"
+          TEST_REQUIRE_MEMORY_BOUND: "1"
+        run: pnpm test:e2e:production:bounded
+      - name: Upload production failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-production-failure
+          path: |
+            frontend/playwright-report-production
+            frontend/test-results-production
+          if-no-files-found: ignore
+          retention-days: 7
+
+  frontend-e2e-compat:
+    name: Bounded Firefox and WebKit compatibility contracts
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/setup@4700d737c3d7a2e7199f3d42a920f0bf7f34e411 # v2.0.1
+        with:
+          version: 11.20.0
+          runtime: node@24
+          cache: true
+          cache-dependency-path: frontend/pnpm-lock.yaml
+          package-json-file: frontend/package.json
+          install: false
+      - name: Install frontend
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Install Firefox and WebKit
+        working-directory: frontend
+        run: pnpm exec playwright install --with-deps firefox webkit
+      - name: Run tagged compatibility subset
+        working-directory: frontend
+        env:
+          TEST_EXTERNAL_MEMORY_BOUND: github-hosted
+          TEST_REQUIRE_AGGREGATE_TIMEOUT: "1"
+          TEST_REQUIRE_MEMORY_BOUND: "1"
+        run: pnpm test:e2e:compat:bounded
+      - name: Upload compatibility failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-compat-failure
+          path: |
+            frontend/playwright-report-compat
+            frontend/test-results-compat
+          if-no-files-found: ignore
+          retention-days: 7
+
   api-contract:
     name: Generated API contract
     needs: changes

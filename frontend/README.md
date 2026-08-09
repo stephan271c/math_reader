@@ -58,15 +58,15 @@ opt out of resource bounds explicitly with `test:unit:raw` or
 `test:unit:file:raw`; those commands still deny unmatched network requests.
 
 The bounded runners accept `TEST_TIMEOUT_SECONDS`, `TEST_CASE_TIMEOUT_MS`,
-`TEST_NODE_HEAP_MAX_MB`, `TEST_MEMORY_MAX`, and `TEST_MEMORY_SWAP_MAX`. Keep
-swap at zero in automation so memory growth fails visibly.
+`TEST_NODE_HEAP_MAX_MB`, `TEST_MEMORY_MAX`, and `TEST_MEMORY_SWAP_MAX`. Unit-test
+automation keeps swap at zero so memory growth fails visibly.
 
-Automation also sets `TEST_REQUIRE_AGGREGATE_TIMEOUT=1` and
-`TEST_REQUIRE_MEMORY_BOUND=1`. GitHub-hosted jobs declare
-`TEST_EXTERNAL_MEMORY_BOUND=github-hosted`; the runners verify GitHub's default
-environment metadata and the VM's finite `MemTotal` before accepting that VM
-allocation as the external memory bound. Local runs stay best effort and print
-which cgroup or timeout bound is unavailable.
+Automation also sets `TEST_REQUIRE_AGGREGATE_TIMEOUT=1`. GitHub-hosted jobs
+declare `TEST_EXTERNAL_MEMORY_BOUND=github-hosted`; the runners verify GitHub's
+default environment metadata and the VM's finite `MemTotal` before accepting
+that VM allocation as the outer catastrophic-runaway boundary. This is not a
+fixed per-lane memory limit. Local runs stay best effort and print which cgroup
+or timeout bound is unavailable.
 
 Run Playwright browser tests against Chromium:
 
@@ -77,8 +77,8 @@ pnpm test:e2e
 `test:e2e` is the bounded aggregate. Use `test:e2e:raw`,
 `test:e2e:all:raw`, or `test:e2e:ui:raw` only for explicit human debugging.
 
-Playwright is a mocked-browser contract suite, not a full-stack E2E suite. It
-starts an isolated Next.js dev server on `http://127.0.0.1:3100`, fails on
+The main Playwright lane is a mocked-browser contract suite. It starts an
+isolated Next.js dev server on `http://127.0.0.1:3100`, fails on
 unexpected console/page errors, unmatched API routes, and external traffic, and
 shuts down its owned server after the run. Set `PLAYWRIGHT_BASE_URL` to use a
 different dedicated origin. Ambient server reuse is disabled; opt into it only
@@ -87,9 +87,25 @@ for local debugging with `PLAYWRIGHT_REUSE_SERVER=1` after starting the matching
 TypeScript check, unit tests, and then the Chromium mocked-browser suite.
 
 For focused agent or CI diagnostics, run one browser file at a time through the
-bounded runner: `pnpm test:e2e:file:bounded -- tests/example.spec.ts`. It enforces one
-worker, an aggregate timeout, a Node heap cap, and a cgroup memory/swap budget
-when user systemd is available.
+bounded runner: `pnpm test:e2e:file:bounded -- tests/example.spec.ts`. It
+enforces one worker, an aggregate timeout, and a Node heap cap. Environments
+with a justified memory budget may opt into a cgroup memory/swap limit with
+`TEST_MEMORY_MAX` and `TEST_MEMORY_SWAP_MAX` when user systemd is available.
+
+CI uses four explicit bounded commands:
+
+- `pnpm test:e2e:ci:bounded`: selected Chromium contracts, 480 seconds.
+- `pnpm test:e2e:real-pdf:bounded`: focused real-viewer smoke, 240 seconds.
+- `pnpm test:e2e:production:bounded`: production SSR plus real FastAPI/SQLite
+  upload and chat stream, 420 seconds, without `NEXT_PUBLIC_E2E`.
+- `pnpm test:e2e:compat:bounded`: the tagged Firefox/WebKit compatibility
+  subset, 480 seconds.
+
+All use one worker and run serially within their lane. On GitHub-hosted runners,
+the host allocation is the outer memory bound rather than a fixed browser-lane
+budget. The runner prints the active timeout, worker, project, configuration,
+and memory-bound mode before starting. Failed CI runs upload the corresponding
+trace, screenshot, and HTML-report directories.
 
 Run the full cross-browser Playwright suite:
 

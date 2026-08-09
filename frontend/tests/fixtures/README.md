@@ -35,8 +35,7 @@ spec files or their adjacent test-support modules.
   and embedded-viewer probes, and coordinate-based PDF interaction.
 - `document-annotations.ts`, `canonical-chat-history.ts`, and
   `project-document-navigation.ts`: reusable stateful annotation/history
-  handlers and visible document/PDF-readiness navigation helpers. The canonical
-  history fixture keeps its focused Node self-test beside the fixture.
+  handlers and visible document/PDF-readiness navigation helpers.
 
 ## How it works
 
@@ -48,8 +47,8 @@ spec files or their adjacent test-support modules.
 3. The application runs normally against those intercepted routes. Handlers
    match the method and generated API path, mutate scenario state when needed,
    and return deterministic backend-shaped responses.
-4. The spec asserts visible behavior and may inspect the returned request log or
-   a narrowly scoped probe for persistence, PDF state, or streaming lifecycle.
+4. The spec asserts visible behavior and may inspect a narrowly scoped request
+   log only when it proves ordering or a boundary that the page cannot expose.
 
 ## Usage
 

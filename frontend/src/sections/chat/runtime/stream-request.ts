@@ -185,7 +185,7 @@ function normalizedAgentSettings(
     const value = settings[key]?.trim();
     if (value) normalized[key] = value;
   }
-  if (settings.agentReasoningEffort !== undefined) {
+  if (settings.agentReasoningEffort) {
     normalized.agentReasoningEffort = settings.agentReasoningEffort;
   }
   return normalized;

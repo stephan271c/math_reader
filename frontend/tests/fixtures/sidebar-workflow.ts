@@ -9,6 +9,7 @@ import { settingsHandlers } from "./sidebar-workflow/settings";
 import { statementHandlers } from "./sidebar-workflow/statements";
 import {
   createSidebarWorkflowState,
+  seedCompletedDisclosureHistory,
   seedOlderSecondThreadSelection,
   type SidebarWorkflowRequestLog,
 } from "./sidebar-workflow/state";
@@ -34,6 +35,7 @@ export async function setupSidebarWorkflowMocks(
   page: Page,
   options: {
     apiOrigin?: string;
+    completedDisclosure?: boolean;
     delayedSubmit?: Readonly<{
       text: string;
       until: Promise<void>;
@@ -50,6 +52,9 @@ export async function setupSidebarWorkflowMocks(
   } = {},
 ): Promise<SidebarWorkflowRequestLog> {
   const state = createSidebarWorkflowState();
+  if (options.completedDisclosure) {
+    seedCompletedDisclosureHistory(state);
+  }
   if (options.olderSecondThreadSelection) {
     seedOlderSecondThreadSelection(state, options.olderSecondThreadSelection);
   }

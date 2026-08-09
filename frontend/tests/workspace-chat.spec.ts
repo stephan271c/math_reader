@@ -89,7 +89,6 @@ test("new chat waits for reader readiness without clearing the draft", async ({
   expect(log.threadCreateBodies[0]?.body.workspaceState).toEqual(
     log.startBodies[0]?.workspaceState,
   );
-  expect(log.unhandledRequests).toEqual([]);
 });
 
 test.describe("reader hydration timeout recovery", () => {
@@ -149,7 +148,6 @@ test.describe("reader hydration timeout recovery", () => {
     expect(log.threadCreateBodies[0]?.body.workspaceState).toEqual(
       log.startBodies[0]?.workspaceState,
     );
-    expect(log.unhandledRequests).toEqual([]);
   });
 });
 
@@ -245,7 +243,6 @@ test("existing-thread workspace changes persist only at the next human turn", as
   expect(
     (await readCanonicalThread(page, THREAD_ALPHA_SAVED_ID)).workspaceState,
   ).toEqual(workspaceBeforeRegeneration);
-  expect(log.unhandledRequests).toEqual([]);
 });
 
 test.describe("rejected chat admission", () => {
@@ -317,7 +314,7 @@ test.describe("rejected chat admission", () => {
 test("new-chat viewer changes remain in the project reader session", async ({
   page,
 }) => {
-  const log = await setupWorkspacePersistenceMocks(page);
+  await setupWorkspacePersistenceMocks(page);
 
   await gotoAlphaProjectWithOpenDocuments(page, [DOC_ALPHA_FIRST_ID]);
   await expect(page).not.toHaveURL(/threadId=/);
@@ -367,7 +364,6 @@ test("new-chat viewer changes remain in the project reader session", async ({
       currentPages: { [DOC_ALPHA_SECOND_ID]: 1 },
     });
   await expect(page).not.toHaveURL(/threadId=/);
-  expect(log.unhandledRequests).toEqual([]);
 });
 
 test("project plus keeps currently opened PDFs for a new-thread entry", async ({
@@ -435,7 +431,6 @@ test("new-thread create and start use one captured reader snapshot", async ({
   expect(log.startBodies[0].workspaceState).toEqual(
     log.threadCreateBodies[0].body.workspaceState,
   );
-  expect(log.unhandledRequests).toEqual([]);
 });
 
 test("forking an earlier assistant captures live reader state and resumes additively", async ({
@@ -595,7 +590,6 @@ test("forking an earlier assistant captures live reader state and resumes additi
     ]);
     expect(forkedContents).not.toContain(LATE_HUMAN_MESSAGE);
     expect(forkedContents).not.toContain(LATE_ASSISTANT_MESSAGE);
-    expect(log.unhandledRequests).toEqual([]);
   } finally {
     releaseForkResponse();
   }

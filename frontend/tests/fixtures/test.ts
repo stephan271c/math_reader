@@ -7,7 +7,13 @@ import {
 } from "./browser-contract";
 
 export type ExpectedBrowserError =
-  string | Readonly<{ message: string; optional?: boolean; urlPath: string }>;
+  | string
+  | Readonly<{
+      browserName?: "chromium" | "firefox" | "webkit";
+      message: string;
+      optional?: boolean;
+      urlPath?: string;
+    }>;
 
 type BrowserContractOptions = {
   expectedBrowserErrors: Readonly<{ entries: ExpectedBrowserError[] }>;
@@ -21,10 +27,18 @@ function errorText(message: ConsoleMessage): string {
 function matchesExpectedBrowserError(
   expected: ExpectedBrowserError,
   detail: string,
+  browserName: "chromium" | "firefox" | "webkit",
   sourceUrl?: string,
 ): boolean {
   if (typeof expected === "string") return detail.includes(expected);
-  if (!detail.includes(expected.message) || !sourceUrl) return false;
+  if (
+    !detail.includes(expected.message) ||
+    (expected.browserName !== undefined && expected.browserName !== browserName)
+  ) {
+    return false;
+  }
+  if (expected.urlPath === undefined) return true;
+  if (!sourceUrl) return false;
   try {
     return new URL(sourceUrl).pathname === expected.urlPath;
   } catch {
@@ -34,13 +48,16 @@ function matchesExpectedBrowserError(
 
 export const test = base.extend<BrowserContractOptions>({
   expectedBrowserErrors: [{ entries: [] }, { option: true }],
-  page: async ({ baseURL, expectedBrowserErrors, page }, use) => {
+  page: async ({ baseURL, browserName, expectedBrowserErrors, page }, use) => {
     if (!baseURL) throw new Error("Playwright baseURL is required.");
-    const state = installBrowserContractState(page, [new URL(baseURL).origin]);
+    const allowedOrigins = [new URL(baseURL).origin];
+    const apiOrigin = process.env.PLAYWRIGHT_API_ORIGIN;
+    if (apiOrigin) allowedOrigins.push(new URL(apiOrigin).origin);
+    const state = installBrowserContractState(page, allowedOrigins);
     const remainingExpectedErrors = [...expectedBrowserErrors.entries];
     const captureBrowserError = (detail: string, sourceUrl?: string) => {
       const expectedIndex = remainingExpectedErrors.findIndex((expected) =>
-        matchesExpectedBrowserError(expected, detail, sourceUrl),
+        matchesExpectedBrowserError(expected, detail, browserName, sourceUrl),
       );
       if (expectedIndex >= 0) {
         remainingExpectedErrors.splice(expectedIndex, 1);

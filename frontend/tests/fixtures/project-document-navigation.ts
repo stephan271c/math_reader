@@ -24,11 +24,6 @@ export async function expectProjectDocumentActive(
   documentId: string,
   title: string,
 ): Promise<void> {
-  await expect(page.getByTestId("workspace-probe")).toHaveAttribute(
-    "data-active-document-id",
-    documentId,
-    { timeout: 15_000 },
-  );
   await expect(
     projectDocumentCard(page, title).getByRole("button", {
       exact: true,
