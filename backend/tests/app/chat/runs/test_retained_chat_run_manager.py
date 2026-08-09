@@ -425,6 +425,42 @@ async def test_resume_cursor_transfers_only_the_event_aligned_suffix() -> None:
     await manager.shutdown()
 
 
+async def test_resume_rejects_active_stream_owned_by_another_thread() -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    release = asyncio.Event()
+    started = StartChunk(messageId=str(uuid4()))
+
+    async def stream(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield started
+        await release.wait()
+
+    admitted = await _start(manager, prepared, stream)
+    assert await anext(admitted.reader) == encode_ui_sse_chunk(started).encode()
+    await admitted.reader.aclose()
+
+    assert (
+        await manager.resume(
+            thread_id=uuid4(),
+            stream_id=admitted.stream_id,
+            cursor=0,
+        )
+        is None
+    )
+    canonical_reader = await manager.resume(
+        thread_id=prepared.thread_id,
+        stream_id=admitted.stream_id,
+        cursor=0,
+    )
+    assert canonical_reader is not None
+
+    release.set()
+    assert (await _bytes(canonical_reader)).endswith(encode_ui_done().encode())
+    await manager.shutdown()
+
+
 @pytest.mark.parametrize(
     "cursor_factory",
     [
@@ -1507,6 +1543,45 @@ async def test_preparation_failure_releases_reservation_without_starting_task() 
     followup = await _start(manager, _prepared(thread_id), stream)
     await _bytes(followup.reader)
     assert execution_count == 1
+    await manager.shutdown()
+
+
+async def test_prepared_project_mismatch_releases_owner_without_provider() -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    thread_id = uuid4()
+    admitted_project_id = uuid4()
+    mismatched = _prepared(thread_id, project_id=uuid4())
+    provider_calls = 0
+
+    async def prepare(_session: AsyncSession) -> PreparedChatRun:
+        return mismatched
+
+    async def stream(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        nonlocal provider_calls
+        provider_calls += 1
+        yield StartChunk(messageId=str(uuid4()))
+
+    with pytest.raises(RuntimeError, match="changed project identity"):
+        await manager.start(
+            thread_id=thread_id,
+            project_id=admitted_project_id,
+            request_id=f"req-{thread_id}",
+            prepare=prepare,
+            stream_factory=_managed_stream_factory(stream),
+        )
+
+    assert provider_calls == 0
+    assert not await manager.is_thread_active(thread_id)
+
+    followup = await _start(
+        manager,
+        _prepared(thread_id, project_id=admitted_project_id),
+        stream,
+    )
+    await _bytes(followup.reader)
+    assert provider_calls == 1
     await manager.shutdown()
 
 

@@ -160,10 +160,10 @@ def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
 
     assert second_input is not first_input
     assert second_input["messages"] is not first_input["messages"]
-    assert second_input["messages"][0] is owned_system
-    assert second_input["messages"][1] is owned_human
+    assert second_input["messages"][0] is not owned_system
+    assert second_input["messages"][1] is not owned_human
     assert second_input["messages"][1].content == [
-        {"type": "text", "text": "Consumer mutation"}
+        {"type": "text", "text": "Human original"}
     ]
     assert human_message.content == [{"type": "text", "text": "Caller human mutation"}]
     second_context = prepared.context

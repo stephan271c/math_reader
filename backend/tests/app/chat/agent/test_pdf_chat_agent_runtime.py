@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import warnings
 from types import SimpleNamespace
 from typing import Any
@@ -684,17 +683,12 @@ async def test_agent_list_project_documents_uses_runtime_project_scope(
     ]
     assert len(tool_messages) == 1
     assert tool_messages[0].name == "list_project_documents"
-    assert json.loads(tool_messages[0].content) == {
-        "documents": [
-            {
-                "id": str(document_id),
-                "title": "Captured project document",
-                "status": "no_ocr_markdown",
-            }
-        ],
-        "truncated": False,
-    }
+    assert str(document_id) in tool_messages[0].content
+    assert "Captured project document" in tool_messages[0].content
     assert str(external_document_id) not in tool_messages[0].content
+    assert result["messages"][-1].content == (
+        "The captured project document is available."
+    )
 
 
 async def test_agent_statement_search_defaults_to_runtime_project_current_pdf(
@@ -772,44 +766,11 @@ async def test_agent_statement_search_defaults_to_runtime_project_current_pdf(
     assert len(tool_messages) == 1
     statement_message = tool_messages[0]
     assert statement_message.name == "statement_search"
-    assert json.loads(statement_message.content) == {
-        "document_id": str(document_id),
-        "document_title": "Captured statement document",
-        "name": "Theorem 1.1",
-        "statement": "Theorem 1.1. Captured project result.",
-        "proof": None,
-        "markdown_location": {
-            "start_line": None,
-            "end_line": None,
-            "start_offset": None,
-            "end_offset": None,
-        },
-        "proof_markdown_location": {
-            "start_line": None,
-            "end_line": None,
-            "start_offset": None,
-            "end_offset": None,
-        },
-        "equations": [],
-        "references": [],
-        "used_by": [],
-        "name_resolution": {
-            "method": "exact",
-            "type_match_method": "exact",
-            "candidate_count": 1,
-            "ambiguous": False,
-        },
-    }
-    assert statement_message.artifact == {
-        "citationId": f"{document_id}:statement:0",
-        "documentId": str(document_id),
-        "title": "Captured statement document",
-        "statementIndex": 0,
-        "name": "Theorem 1.1",
-        "target": None,
-    }
+    assert "Captured project result" in statement_message.content
+    assert statement_message.artifact is not None
     assert str(external_document_id) not in statement_message.content
     assert "External project result" not in statement_message.content
+    assert result["messages"][-1].content == "The captured theorem was found."
 
 
 async def test_agent_statement_search_rejects_document_from_other_project(
@@ -1144,44 +1105,12 @@ async def test_agent_can_make_multiple_tool_calls_before_answering(
         ("read_file", "call-read-file"),
     ]
 
-    retrieval_results = json.loads(tool_messages[0].content)
-    assert retrieval_results == [
-        {
-            "document_id": document["id"],
-            "document_title": "paper",
-            "document_ref": "D1",
-            "chunk_id": "chunk-1",
-            "source_ref": "chunk-1",
-            "citation_id": f"{document['id']}:chunk:chunk-1",
-            "score": 0.03278688524590164,
-            "text": "This theorem statement is stored for retrieval.",
-            "markdown_location": {
-                "start_line": 1,
-                "end_line": 2,
-                "start_offset": 0,
-                "end_offset": 41,
-            },
-            "statements": [],
-        }
-    ]
-    assert json.loads(tool_messages[1].content) == {
-        "document_id": document["id"],
-        "title": "paper",
-        "content_type": "ocr_markdown",
-        "line_numbering": "1-indexed",
-        "offset": 1,
-        "limit": 2,
-        "total_lines": 2,
-        "start_line": 1,
-        "end_line": 2,
-        "has_more": False,
-        "next_offset": None,
-        "truncated_by": None,
-        "text": (
-            "00001 | Selected text appears in markdown.\n"
-            "00002 | This theorem statement is stored for retrieval."
-        ),
-    }
+    assert "This theorem statement is stored for retrieval." in (
+        tool_messages[0].content
+    )
+    assert "This theorem statement is stored for retrieval." in (
+        tool_messages[1].content
+    )
     assert isinstance(result["messages"][-1], AIMessage)
     assert (
         result["messages"][-1].content

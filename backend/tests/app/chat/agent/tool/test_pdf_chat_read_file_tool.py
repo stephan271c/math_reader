@@ -389,6 +389,36 @@ async def test_read_file_clamps_limit(
     assert result["truncated_by"] == "line_limit"
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("offset", 0, "offset must be greater than or equal to 1"),
+        ("offset", -1, "offset must be greater than or equal to 1"),
+        ("limit", 0, "limit must be greater than or equal to 1"),
+        ("limit", -1, "limit must be greater than or equal to 1"),
+    ],
+)
+async def test_read_file_rejects_nonpositive_window_bounds(
+    app_factory,
+    session_factory,
+    field: str,
+    value: int,
+    message: str,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_ocr_document(
+        title="paper.pdf", ocr_markdown="Alpha"
+    )
+
+    kwargs = {field: value}
+    with pytest.raises(ValueError, match=message):
+        await read_file_impl(
+            session_factory=session_factory,
+            project_id=project_id,
+            document_id=str(document_id),
+            **kwargs,
+        )
+
+
 async def test_read_file_rejects_unlinked_document(
     app_factory,
     session_factory,

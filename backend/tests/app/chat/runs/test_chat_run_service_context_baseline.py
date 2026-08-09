@@ -331,65 +331,6 @@ async def test_missing_context_baseline_builds_and_persists_new_shape() -> None:
     assert repository.get_thread_context_baseline(thread) == baseline
 
 
-async def test_missing_context_baseline_uses_explicit_thread_metadata_helper(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    document = _document("doc-fresh", "Fresh.pdf")
-    loader = _Loader([document])
-    workspace_metadata = {
-        "schema_version": 1,
-        "open_document_ids": ["doc-fresh"],
-        "active_document_id": "doc-fresh",
-        "page_by_document_id": {},
-    }
-    thread = ChatThread(
-        project_id=uuid4(),
-        title="Thread",
-        metadata_json={
-            "retained": "thread metadata",
-            "thread_workspace_state": workspace_metadata,
-        },
-    )
-    baseline_updates: list[PdfChatContextBaseline] = []
-    original_set_baseline = ChatRepository.set_thread_context_baseline
-
-    def track_set_baseline(
-        self: ChatRepository,
-        thread: ChatThread,
-        *,
-        baseline: PdfChatContextBaseline,
-    ) -> None:
-        baseline_updates.append(baseline)
-        original_set_baseline(self, thread, baseline=baseline)
-
-    monkeypatch.setattr(
-        ChatRepository,
-        "set_thread_context_baseline",
-        track_set_baseline,
-    )
-
-    baseline = await ensure_context_baseline(
-        repository=ChatRepository(cast(Any, loader.session)),
-        thread=thread,
-        current_pdf=CurrentPdfContext(
-            name="Fresh.pdf",
-            document_id="doc-fresh",
-        ),
-        document_loader=cast(Any, loader),
-    )
-
-    assert baseline_updates == [baseline]
-    assert thread.metadata_json == {
-        "retained": "thread metadata",
-        "thread_workspace_state": workspace_metadata,
-        "context_baseline": baseline.to_metadata(),
-        "project_document_snapshot_ledger": {
-            "schema_version": 2,
-            "snapshots": [document.to_metadata()],
-        },
-    }
-
-
 @pytest.mark.parametrize(
     "invalid_baseline, error_match",
     [

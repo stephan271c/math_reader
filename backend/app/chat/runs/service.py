@@ -185,7 +185,11 @@ class PreparedChatRun:
 
     @property
     def agent_input(self) -> PdfTurnAgentInput:
-        return {"messages": list(self._agent_messages)}
+        return {
+            "messages": [
+                message.model_copy(deep=True) for message in self._agent_messages
+            ]
+        }
 
     @property
     def context(self) -> PreparedPdfChatContext:

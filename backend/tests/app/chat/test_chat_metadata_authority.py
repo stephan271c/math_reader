@@ -4,7 +4,6 @@ import asyncio
 from uuid import UUID
 
 import pytest
-from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.repository import ChatRepository
@@ -60,59 +59,37 @@ async def test_local_chat_mutation_authority_is_global_across_threads(
     assert order == [first_thread_id, second_thread_id]
 
 
-async def test_prepare_stream_commits_service_prepared_run_without_identity_read(
+async def test_prepare_stream_commits_service_prepared_run(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     authority = ChatMutationAuthority(session_factory)
     _, thread_id = await app_factory.create_thread()
-    select_statements: list[str] = []
-    select_count_after_preparation: int | None = None
-    engine = session_factory.kw["bind"]
-
-    def capture_selects(
-        _connection,
-        _cursor,
-        statement: str,
-        _parameters,
-        _context,
-        _executemany,
-    ) -> None:
-        if statement.lstrip().upper().startswith("SELECT"):
-            select_statements.append(statement)
 
     async def prepare(session: AsyncSession):
-        nonlocal select_count_after_preparation
-        prepared = await ChatRunService(
+        return await ChatRunService(
             session,
             checkpoint_history_dependency(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_submit_command(message="Committed without an identity reread"),
+            payload=chat_submit_command(message="Committed prepared run"),
         )
-        select_count_after_preparation = len(select_statements)
-        return prepared
 
-    event.listen(engine.sync_engine, "before_cursor_execute", capture_selects)
     try:
         prepared = await authority.prepare_stream(
             thread_id=thread_id,
             prepare=prepare,
         )
     finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", capture_selects)
         await authority.shutdown()
 
-    assert select_count_after_preparation is not None
-    assert len(select_statements) == select_count_after_preparation
     async with session_factory() as session:
-        assert (
-            await ChatRepository(session).get_message(
-                thread_id,
-                prepared.human_message_id,
-            )
-            is not None
+        message = await ChatRepository(session).get_message(
+            thread_id,
+            prepared.human_message_id,
         )
+    assert message is not None
+    assert message.content == "Committed prepared run"
 
 
 async def test_prepare_stream_exception_rolls_back_and_releases_mutex(

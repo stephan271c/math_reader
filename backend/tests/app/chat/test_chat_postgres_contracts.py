@@ -4,11 +4,23 @@ import asyncio
 from uuid import UUID, uuid4
 
 import pytest
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.streaming.persistence as chat_persistence
+from app.chat.agent.checkpoint_forking import PdfChatCheckpointForker
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.runtime_config import (
+    CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
+    CHAT_THREAD_ID_METADATA_KEY,
+    CHAT_TURN_ID_METADATA_KEY,
+    PDF_CHAT_CHECKPOINT_NS,
+    PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
+    pdf_chat_agent_config,
+)
 from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.enums import ChatMessageRole
@@ -22,6 +34,7 @@ from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from app.projects.models import Project
 from tests.app.chat_message_test_support import list_persisted_chat_messages
+from tests.app.chat.agent.checkpoint_test_support import _run_turn
 from tests.app.chat_selection_helpers import admitted_chat_selection
 from tests.app.chat_request_helpers import (
     chat_submit_command,
@@ -52,6 +65,180 @@ def _selection(document_id: UUID) -> dict[str, object]:
             }
         ],
     }
+
+
+def _postgres_checkpointer_uri(postgres_database) -> str:
+    return (
+        postgres_database.url.set(drivername="postgresql")
+        .update_query_dict(
+            {
+                "options": (
+                    f"-c search_path={postgres_database.schema},public"
+                )
+            }
+        )
+        .render_as_string(hide_password=False)
+    )
+
+
+def _pending_messages(checkpoint) -> list[BaseMessage]:
+    return [
+        message
+        for _task_id, channel, value in checkpoint.pending_writes or ()
+        if channel == "messages" and isinstance(value, list)
+        for message in value
+        if isinstance(message, BaseMessage)
+    ]
+
+
+async def test_async_postgres_checkpointer_preserves_canonical_fork_contract(
+    postgres_database,
+) -> None:
+    source_thread_id = uuid4()
+    target_thread_id = uuid4()
+    first_turn_id = uuid4()
+    second_turn_id = uuid4()
+    source_first_human_id = uuid4()
+    source_first_assistant_id = uuid4()
+    source_second_human_id = uuid4()
+    source_second_assistant_id = uuid4()
+    target_first_human_id = uuid4()
+    target_first_assistant_id = uuid4()
+    target_second_human_id = uuid4()
+    target_second_assistant_id = uuid4()
+
+    async with AsyncPostgresSaver.from_conn_string(
+        _postgres_checkpointer_uri(postgres_database)
+    ) as checkpointer:
+        await checkpointer.setup()
+        history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+
+        await _run_turn(
+            checkpointer,
+            thread_id=str(source_thread_id),
+            turn_id=str(first_turn_id),
+            content="First PostgreSQL turn",
+            message_id=str(source_first_human_id),
+            assistant_run_id=str(source_first_assistant_id),
+        )
+        first_ref = await history.canonical_ref_for_completed_assistant(
+            thread_id=source_thread_id,
+            turn_id=first_turn_id,
+            assistant_run_id=source_first_assistant_id,
+        )
+        await _run_turn(
+            checkpointer,
+            thread_id=str(source_thread_id),
+            turn_id=str(second_turn_id),
+            content="Second PostgreSQL turn",
+            message_id=str(source_second_human_id),
+            checkpoint_id=first_ref.checkpoint_id,
+            assistant_run_id=str(source_second_assistant_id),
+        )
+        second_ref = await history.canonical_ref_for_completed_assistant(
+            thread_id=source_thread_id,
+            turn_id=second_turn_id,
+            assistant_run_id=source_second_assistant_id,
+        )
+
+        source_config = pdf_chat_agent_config(
+            str(source_thread_id),
+            checkpoint_id=second_ref.checkpoint_id,
+        )
+        source_head = await checkpointer.aget_tuple(source_config)
+        assert source_head is not None
+        source_configurable = source_head.config["configurable"]
+        assert source_configurable["thread_id"] == (
+            f"{PDF_CHAT_CHECKPOINT_NS}:{source_thread_id}"
+        )
+        assert source_configurable["checkpoint_ns"] == ""
+        assert source_configurable["checkpoint_id"] == second_ref.checkpoint_id
+        assert {
+            key: source_head.metadata[key]
+            for key in (
+                CHAT_THREAD_ID_METADATA_KEY,
+                PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
+                CHAT_TURN_ID_METADATA_KEY,
+                CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
+            )
+        } == {
+            CHAT_THREAD_ID_METADATA_KEY: str(source_thread_id),
+            PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: PDF_CHAT_CHECKPOINT_NS,
+            CHAT_TURN_ID_METADATA_KEY: str(second_turn_id),
+            CHAT_ASSISTANT_RUN_ID_METADATA_KEY: str(source_second_assistant_id),
+        }
+
+        listed_ids = [
+            checkpoint.config["configurable"]["checkpoint_id"]
+            async for checkpoint in checkpointer.alist(
+                pdf_chat_agent_config(str(source_thread_id))
+            )
+        ]
+        assert len(listed_ids) == len(set(listed_ids))
+        assert listed_ids.index(second_ref.checkpoint_id) < listed_ids.index(
+            first_ref.checkpoint_id
+        )
+
+        await checkpointer.aput_writes(
+            source_config,
+            [
+                (
+                    "messages",
+                    [
+                        HumanMessage(
+                            content="pending human",
+                            id=str(source_second_human_id),
+                        ),
+                        AIMessage(
+                            content="pending assistant",
+                            id=str(source_second_assistant_id),
+                        ),
+                    ],
+                )
+            ],
+            "pending-postgres-task",
+        )
+        copied_ref = await PdfChatCheckpointForker(
+            checkpointer=checkpointer
+        ).fork_thread_at_assistant_turn(
+            source_thread_id=source_thread_id,
+            target_thread_id=target_thread_id,
+            canonical_ref=second_ref,
+            message_id_map={
+                source_first_human_id: target_first_human_id,
+                source_first_assistant_id: target_first_assistant_id,
+                source_second_human_id: target_second_human_id,
+                source_second_assistant_id: target_second_assistant_id,
+            },
+        )
+
+        assert copied_ref == CanonicalCheckpointRef(
+            checkpoint_id=second_ref.checkpoint_id,
+            turn_id=second_turn_id,
+            producer_assistant_run_id=target_second_assistant_id,
+        )
+        copied_head = await checkpointer.aget_tuple(
+            pdf_chat_agent_config(
+                str(target_thread_id),
+                checkpoint_id=copied_ref.checkpoint_id,
+            )
+        )
+        assert copied_head is not None
+        assert [
+            (type(message), message.id)
+            for message in _pending_messages(copied_head)
+        ] == [
+            (HumanMessage, str(target_second_human_id)),
+            (AIMessage, str(target_second_assistant_id)),
+        ]
+        assert (
+            await history.canonical_ref_for_completed_assistant(
+                thread_id=target_thread_id,
+                turn_id=second_turn_id,
+                assistant_run_id=target_second_assistant_id,
+            )
+            == copied_ref
+        )
 
 
 async def test_postgres_submit_failure_rolls_back_complete_staged_turn(

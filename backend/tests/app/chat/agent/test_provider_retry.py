@@ -19,6 +19,7 @@ from litellm.exceptions import (
 from app.chat.agent.chat_model import ProviderRetryChatLiteLLM
 import app.chat.agent.provider_retry as provider_retry_module
 from app.chat.agent.provider_retry import (
+    aretry_provider_call,
     astream_provider_call,
     provider_chunk_has_usable_output,
     retry_provider_call,
@@ -96,6 +97,70 @@ def test_permanent_provider_errors_are_not_retried(
     with pytest.raises(error_type):
         retry_provider_call(call)
 
+    assert attempts == 1
+
+
+async def test_async_atomic_provider_call_retries_to_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        provider_retry_module,
+        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
+        0,
+    )
+    attempts = 0
+
+    async def call() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise _timeout()
+        return "ok"
+
+    assert await aretry_provider_call(call) == "ok"
+    assert attempts == 3
+
+
+async def test_async_atomic_provider_call_exhausts_retry_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        provider_retry_module,
+        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
+        0,
+    )
+    error = _timeout()
+    attempts = 0
+
+    async def call() -> str:
+        nonlocal attempts
+        attempts += 1
+        raise error
+
+    with pytest.raises(Timeout) as raised:
+        await aretry_provider_call(call, maximum_attempts=3)
+
+    assert raised.value is error
+    assert attempts == 3
+
+
+async def test_async_atomic_provider_call_does_not_retry_permanent_failure() -> None:
+    error = AuthenticationError(
+        "permanent",
+        model="test-model",
+        llm_provider="test-provider",
+    )
+    attempts = 0
+
+    async def call() -> str:
+        nonlocal attempts
+        attempts += 1
+        raise error
+
+    with pytest.raises(AuthenticationError) as raised:
+        await aretry_provider_call(call)
+
+    assert raised.value is error
     assert attempts == 1
 
 

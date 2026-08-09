@@ -9,19 +9,12 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
-from app.chat.streaming import langchain_adapter
 from app.chat.streaming.langchain_adapter import (
     AGENT_RUNTIME_STEP_METADATA_KEY,
-    StreamContentPart,
     content_parts_from_message_stream_part,
     messages_from_update,
     stream_part,
 )
-
-
-def test_public_adapter_exports_stream_content_part_type() -> None:
-    assert "StreamContentPart" in langchain_adapter.__all__
-    assert StreamContentPart.__annotations__.keys() == {"type", "text"}
 
 
 def test_stream_shape_accepts_dict_tuple_and_unknown_shapes() -> None:

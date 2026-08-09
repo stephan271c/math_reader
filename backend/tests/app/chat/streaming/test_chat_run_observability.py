@@ -644,8 +644,8 @@ async def test_stream_chat_run_hands_agent_detached_typed_prepared_messages(
     recorded_system, recorded_human = recorded_messages
     assert recorded_system is not system_message
     assert recorded_human is not human_message
-    assert recorded_system is prepared_system
-    assert recorded_human is prepared_human
+    assert recorded_system is not prepared_system
+    assert recorded_human is not prepared_human
     assert recorded_system.content == [{"type": "text", "text": "System original"}]
     assert recorded_human.content == [{"type": "text", "text": "Human original"}]
     assert recorded_system.additional_kwargs == {"system": {"flags": ["original"]}}

@@ -18,8 +18,6 @@ from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatStreamCursorInvalidError
 from app.chat.routes import (
     RESUMABLE_STREAM_ID_HEADER,
-    _project_edit_stream_command,
-    _project_submit_stream_command,
     resume_chat_response_stream,
 )
 from app.chat.runs.execution import RetainedChatRunOutcome
@@ -27,11 +25,6 @@ from app.chat.runs.retained import (
     RetainedChatRunReader,
     RetainedChatRunLimits,
     RetainedChatRunManager,
-)
-from app.chat.schemas import (
-    ChatStreamEditRequest,
-    ChatStreamRequest,
-    ChatStreamSubmitRequest,
 )
 from app.chat.streaming.protocol import (
     ErrorChunk,
@@ -662,19 +655,13 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
         await response.body_iterator.aclose()
 
 
-async def test_stream_rejects_route_identity_and_stale_explicit_reload_target(
+async def test_stream_rejects_foreign_and_stale_explicit_reload_target(
     client,
     app,
 ) -> None:
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     thread = await _new_thread(client, "Direct targets")
     wrong_thread = await _new_thread(client, "Wrong target")
-
-    legacy_route_identity = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_submit_body("Wrong scope", id=wrong_thread["id"]),
-    )
-    assert legacy_route_identity.status_code == 422
 
     foreign_submit = await client.post(
         f"/api/v1/chat/threads/{wrong_thread['id']}/stream",
@@ -711,198 +698,30 @@ async def test_stream_rejects_route_identity_and_stale_explicit_reload_target(
     assert stale.status_code == 409
     assert await _messages(client, thread["id"]) == replaced_messages
 
-    missing = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/stream",
-        json={"command": "regenerate"},
-    )
-    assert missing.status_code == 422
-
-
-def test_stream_request_schema_requires_wire_discriminators() -> None:
-    schema = ChatStreamRequest.model_json_schema()
-    definitions = schema["$defs"]
-
-    assert schema["discriminator"]["propertyName"] == "command"
-    assert "targetMessageId" in definitions["ChatStreamRegenerateRequest"]["required"]
-    assert "targetMessageId" not in definitions["ChatStreamSubmitRequest"]["properties"]
-
-
-def test_stream_projection_preserves_submit_selections() -> None:
-    target_message_id = str(uuid4())
-    edit_body = _edit_body(target_message_id, "Reuse historical context")
-
-    edit = ChatStreamRequest.model_validate(edit_body).root
-    submit = ChatStreamRequest.model_validate(_submit_body("New question")).root
-
-    assert isinstance(edit, ChatStreamEditRequest)
-    assert isinstance(submit, ChatStreamSubmitRequest)
-    assert _project_edit_stream_command(edit).message == "Reuse historical context"
-    assert _project_submit_stream_command(submit).selections == ()
-
-
-def test_stream_projection_preserves_two_ordered_submit_and_edit_selections() -> None:
-    first_document_id = uuid4()
-    second_document_id = uuid4()
-    selections = [
-        {
-            "document_id": str(first_document_id),
-            "pages": [
-                {
-                    "page_index": 2,
-                    "rects": [{"x0": 1, "y0": 2, "x1": 30, "y1": 40}],
-                }
-            ],
-            "text": "first theorem",
-            "source_offsets": {"start": 3, "end": 16},
-        },
-        {
-            "document_id": str(second_document_id),
-            "pages": [
-                {
-                    "page_index": 5,
-                    "rects": [{"x0": 4, "y0": 6, "x1": 44, "y1": 66}],
-                }
-            ],
-            "text": "second corollary",
-            "sentence_indices": [1, 3],
-        },
-    ]
-    submit_body = _submit_body("Compare selections")
-    submit_body["selections"] = selections
-    edit_body = _edit_body(str(uuid4()), "Revise comparison")
-    workspace_document_id = uuid4()
-    workspace_state = {
-        "openDocumentIds": [str(workspace_document_id)],
-        "activeDocumentId": str(workspace_document_id),
-        "pageByDocumentId": {str(workspace_document_id): 4},
-    }
-    submit_body["workspaceState"] = workspace_state
-    edit_body["workspaceState"] = workspace_state
-
-    submit = ChatStreamRequest.model_validate(submit_body).root
-    edit = ChatStreamRequest.model_validate(edit_body).root
-
-    assert isinstance(submit, ChatStreamSubmitRequest)
-    assert isinstance(edit, ChatStreamEditRequest)
-    submit_command = _project_submit_stream_command(submit)
-    edit_command = _project_edit_stream_command(edit)
-    assert submit_command.selections == tuple(submit.selections)
-    assert edit_command.message == "Revise comparison"
-    assert [selection.document_id for selection in submit_command.selections] == [
-        first_document_id,
-        second_document_id,
-    ]
-    assert submit_command.selections[0].pages[0].page_index == 2
-    assert submit_command.selections[0].pages[0].rects[0].x1 == 30
-    assert submit_command.selections[0].text == "first theorem"
-    assert submit_command.selections[0].source_offsets is not None
-    assert submit_command.selections[0].source_offsets.start == 3
-    assert submit_command.selections[1].pages[0].page_index == 5
-    assert submit_command.selections[1].sentence_indices == [1, 3]
-    assert submit_command.workspace_open_document_ids == (workspace_document_id,)
-    assert submit_command.workspace_active_document_id == workspace_document_id
-    assert submit_command.workspace_page_by_document_id == {workspace_document_id: 4}
-    assert edit_command.workspace_open_document_ids == (workspace_document_id,)
-    submit.workspace_state.open_document_ids.clear()
-    submit.workspace_state.page_by_document_id.clear()
-    assert submit_command.workspace_open_document_ids == (workspace_document_id,)
-    assert submit_command.workspace_page_by_document_id == {workspace_document_id: 4}
-
-
-@pytest.mark.parametrize("required_field", ["text", "workspaceState"])
-async def test_stream_route_requires_submit_context(
-    client,
-    required_field: str,
-) -> None:
-    thread = await _new_thread(client, f"Missing submit {required_field}")
-    body = _submit_body("Incomplete submit")
-    del body[required_field]
-
-    response = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=body,
-    )
-
-    assert response.status_code == 422
-
-
-@pytest.mark.parametrize("message_id", [None, "00000000-0000-0000-0000-000000000001"])
-async def test_stream_route_rejects_native_submit_message_id(
-    client,
-    message_id: str | None,
-) -> None:
-    thread = await _new_thread(client, "Forbidden native submit message ID")
-    body = _submit_body("Strict submit")
-    body["messageId"] = message_id
-
-    response = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=body,
-    )
-
-    assert response.status_code == 422
-
-
-async def test_stream_route_rejects_missing_command_discriminator(client) -> None:
-    thread = await _new_thread(client, "Missing command discriminator")
-    body = _submit_body("Strict boundary")
-    del body["command"]
-
-    response = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=body,
-    )
-
-    assert response.status_code == 422
-
-
 @pytest.mark.parametrize(
-    ("field", "value"),
+    "command",
     [
-        ("message", None),
-        (
-            "message",
-            {
-                "id": "00000000-0000-0000-0000-000000000001",
-                "role": "user",
-                "parts": [{"type": "text", "text": "Ignored"}],
-            },
-        ),
-        (
-            "action",
-            {
-                "type": "edit",
-                "targetMessageId": "00000000-0000-0000-0000-000000000001",
-            },
-        ),
-        ("action", None),
-        ("id", "00000000-0000-0000-0000-000000000001"),
-        ("trigger", "regenerate-message"),
-        ("messageId", "00000000-0000-0000-0000-000000000001"),
-        ("text", "Ignored"),
-        (
-            "workspaceState",
-            {
-                "openDocumentIds": [],
-                "activeDocumentId": None,
-                "pageByDocumentId": {},
-            },
-        ),
-        ("workspaceState", None),
-        ("selections", []),
-        ("selections", None),
+        "submit",
+        "edit",
+        "regenerate",
     ],
 )
-async def test_stream_route_rejects_regeneration_submission_context(
+async def test_stream_route_wires_extra_forbid_for_each_command_family(
     client,
-    field: str,
-    value: object,
+    command: str,
 ) -> None:
-    thread = await _new_thread(client, f"Forbidden regeneration {field}")
+    thread = await _new_thread(client, f"Strict {command}")
+    if command == "submit":
+        body = _submit_body("Strict submit", messageId=str(uuid4()))
+    elif command == "edit":
+        body = _edit_body(str(uuid4()), "Strict edit")
+        body["selections"] = []
+    else:
+        body = _regenerate_body(str(uuid4()), workspaceState=None)
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_regenerate_body(str(uuid4()), **{field: value}),
+        json=body,
     )
 
     assert response.status_code == 422

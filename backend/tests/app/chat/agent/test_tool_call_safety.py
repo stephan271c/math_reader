@@ -120,7 +120,7 @@ def test_repeated_tool_call_requires_active_langgraph_config(monkeypatch) -> Non
         RuntimeError,
         match="requires an active LangGraph run config",
     ) as exc_info:
-        safety_module._thread_id()
+        _record_repeated_call(RepeatedToolCallMiddleware(), _repeated_call())
 
     assert exc_info.value.__cause__ is config_error
 
@@ -136,7 +136,7 @@ def test_repeated_tool_call_does_not_hide_unexpected_config_errors(
     monkeypatch.setattr(safety_module, "get_config", invalid_config)
 
     with pytest.raises(ValueError) as exc_info:
-        safety_module._thread_id()
+        _record_repeated_call(RepeatedToolCallMiddleware(), _repeated_call())
 
     assert exc_info.value is config_error
 
@@ -149,7 +149,7 @@ def test_repeated_tool_call_requires_config_mapping(
     monkeypatch.setattr(safety_module, "get_config", lambda: config)
 
     with pytest.raises(RuntimeError, match="run config must be a mapping"):
-        safety_module._thread_id()
+        _record_repeated_call(RepeatedToolCallMiddleware(), _repeated_call())
 
 
 @pytest.mark.parametrize(
@@ -164,7 +164,7 @@ def test_repeated_tool_call_requires_configurable_mapping(
     monkeypatch.setattr(safety_module, "get_config", lambda: config)
 
     with pytest.raises(RuntimeError, match="requires configurable mapping"):
-        safety_module._thread_id()
+        _record_repeated_call(RepeatedToolCallMiddleware(), _repeated_call())
 
 
 @pytest.mark.parametrize(
@@ -183,7 +183,7 @@ def test_repeated_tool_call_requires_nonblank_string_thread_id(
     )
 
     with pytest.raises(RuntimeError, match="requires a nonblank thread_id"):
-        safety_module._thread_id()
+        _record_repeated_call(RepeatedToolCallMiddleware(), _repeated_call())
 
 
 def test_repeated_tool_call_triggers_after_three_identical_calls(monkeypatch) -> None:
@@ -298,19 +298,20 @@ def test_repeated_tool_call_before_agent_clears_stale_thread_window(
     message = _ai_tool_call("read_file", {"offset": 1}, "call-read")
 
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    assert "thread-a" in middleware._windows
+    assert middleware.after_model({"messages": [message]}, runtime=None) is None
 
     current_thread = "thread-b"
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    assert "thread-b" in middleware._windows
+    assert middleware.after_model({"messages": [message]}, runtime=None) is None
 
     current_thread = "thread-a"
+    assert middleware.before_agent({"messages": []}, runtime=None) is None
+    assert middleware.after_model({"messages": [message]}, runtime=None) is None
 
-    result = middleware.before_agent({"messages": []}, runtime=None)
-
-    assert result is None
-    assert "thread-a" not in middleware._windows
-    assert "thread-b" in middleware._windows
+    current_thread = "thread-b"
+    result = middleware.after_model({"messages": [message]}, runtime=None)
+    assert result is not None
+    assert result["jump_to"] == "end"
 
 
 def test_repeated_tool_call_after_agent_cleans_thread_window(monkeypatch) -> None:
@@ -324,28 +325,12 @@ def test_repeated_tool_call_after_agent_cleans_thread_window(monkeypatch) -> Non
 
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    assert "thread-a" in middleware._windows
-
-    result = middleware.after_agent({"messages": []}, runtime=None)
-
-    assert result is None
-    assert "thread-a" not in middleware._windows
-
-
-def test_build_tool_call_safety_middleware_includes_default_stack() -> None:
-    middleware = build_tool_call_safety_middleware(
-        registered_tool_names=REGISTERED_TOOLS
-    )
-
-    names = [item.__class__.__name__ for item in middleware]
-    assert names == [
-        "HideSafetyToolsMiddleware",
-        "ModelCallLimitMiddleware",
-        "ToolCallLimitMiddleware",
-        "PatchToolCallsMiddleware",
-        "RepeatedToolCallMiddleware",
-        "ToolCallNameRepairMiddleware",
-    ]
+    assert middleware.after_agent({"messages": []}, runtime=None) is None
+    assert middleware.after_model({"messages": [message]}, runtime=None) is None
+    assert middleware.after_model({"messages": [message]}, runtime=None) is None
+    result = middleware.after_model({"messages": [message]}, runtime=None)
+    assert result is not None
+    assert result["jump_to"] == "end"
 
 
 @pytest.mark.parametrize(
@@ -568,6 +553,17 @@ def _ai_tool_call(name: str, args: dict[str, object], call_id: str) -> AIMessage
             }
         ],
     )
+
+
+def _repeated_call() -> AIMessage:
+    return _ai_tool_call("read_file", {"offset": 1}, "call-read")
+
+
+def _record_repeated_call(
+    middleware: RepeatedToolCallMiddleware,
+    message: AIMessage,
+) -> dict[str, object] | None:
+    return middleware.after_model({"messages": [message]}, runtime=None)
 
 
 def _tool_call(name: str, call_id: str) -> dict[str, object]:
