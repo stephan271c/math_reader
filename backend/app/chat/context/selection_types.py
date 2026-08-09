@@ -35,7 +35,7 @@ MAX_SELECTION_TEXT_CHARS: Final = 50_000
 MAX_SELECTION_PAGES_BODY_CHARS: Final = 500
 MAX_SELECTION_STATEMENTS_BODY_CHARS: Final = 2_000
 
-StrictStatementIndex = Annotated[int, Field(strict=True)]
+StrictStatementIndex = Annotated[int, Field(strict=True, ge=0)]
 StrictString = Annotated[str, Field(strict=True)]
 
 type ChatSelectionMetadataV1 = dict[str, object]
@@ -138,6 +138,8 @@ class ChatSelectionStatement(BaseModel):
             isinstance(value, bool) or not isinstance(value, int | float)
         ):
             raise ValueError("selection statement coverage must be a number or null")
+        if value is not None and not math.isfinite(float(value)):
+            raise ValueError("selection statement coverage must be finite")
         return value
 
 
@@ -277,16 +279,29 @@ def _stored_int(value: object, *, path: tuple[str | int, ...]) -> int:
     return value
 
 
+def _stored_nonnegative_int(value: object, *, path: tuple[str | int, ...]) -> int:
+    stored = _stored_int(value, path=path)
+    if stored < 0:
+        raise _StoredSelectionStructureError(
+            "expected a non-negative integer",
+            path=path,
+        )
+    return stored
+
+
 def _stored_number(value: object, *, path: tuple[str | int, ...]) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise _StoredSelectionStructureError("expected a number", path=path)
     try:
-        return float(value)
+        stored = float(value)
     except OverflowError as exc:
         raise _StoredSelectionStructureError(
             "number is not representable",
             path=path,
         ) from exc
+    if not math.isfinite(stored):
+        raise _StoredSelectionStructureError("expected a finite number", path=path)
+    return stored
 
 
 def _stored_string(value: object, *, path: tuple[str | int, ...]) -> str:
@@ -345,10 +360,19 @@ def _stored_offset_range(
         required=frozenset({"start", "end"}),
         path=path,
     )
+    start = _stored_nullable_int(stored["start"], path=(*path, "start"))
+    end = _stored_nullable_int(stored["end"], path=(*path, "end"))
+    if start is None and end is None:
+        pass
+    elif start is None or end is None or start < 0 or end < 0 or end <= start:
+        raise _StoredSelectionStructureError(
+            "expected null offsets or a non-negative half-open range",
+            path=path,
+        )
     return SelectionOffsetRange.model_construct(
         _fields_set=keys,
-        start=_stored_nullable_int(stored["start"], path=(*path, "start")),
-        end=_stored_nullable_int(stored["end"], path=(*path, "end")),
+        start=start,
+        end=end,
     )
 
 
@@ -362,12 +386,23 @@ def _stored_rect(
         required=frozenset({"x0", "y0", "x1", "y1"}),
         path=path,
     )
+    x0 = _stored_number(stored["x0"], path=(*path, "x0"))
+    y0 = _stored_number(stored["y0"], path=(*path, "y0"))
+    x1 = _stored_number(stored["x1"], path=(*path, "x1"))
+    y1 = _stored_number(stored["y1"], path=(*path, "y1"))
+    width = x1 - x0
+    height = y1 - y0
+    if not math.isfinite(width) or not math.isfinite(height) or width <= 0 or height <= 0:
+        raise _StoredSelectionStructureError(
+            "expected a positive non-reversed rectangle",
+            path=path,
+        )
     return ChatSelectionRect.model_construct(
         _fields_set=keys,
-        x0=_stored_number(stored["x0"], path=(*path, "x0")),
-        y0=_stored_number(stored["y0"], path=(*path, "y0")),
-        x1=_stored_number(stored["x1"], path=(*path, "x1")),
-        y1=_stored_number(stored["y1"], path=(*path, "y1")),
+        x0=x0,
+        y0=y0,
+        x1=x1,
+        y1=y1,
     )
 
 
@@ -389,7 +424,9 @@ def _stored_page(
         )
     return ChatSelectionPage.model_construct(
         _fields_set=keys,
-        page_index=_stored_int(stored["page_index"], path=(*path, "page_index")),
+        page_index=_stored_nonnegative_int(
+            stored["page_index"], path=(*path, "page_index")
+        ),
         rects=rects,
     )
 
@@ -480,7 +517,7 @@ def _stored_statement(
     )
     return ChatSelectionStatement.model_construct(
         _fields_set=keys,
-        statement_index=_stored_int(
+        statement_index=_stored_nonnegative_int(
             stored["statement_index"], path=(*path, "statement_index")
         ),
         name=_stored_string(stored["name"], path=(*path, "name")),
@@ -500,8 +537,12 @@ def _stored_statement(
             else None
         ),
         labels=_stored_optional_tuple(stored, "labels", _stored_label, path=path),
-        references=_stored_optional_tuple(stored, "references", _stored_int, path=path),
-        used_by=_stored_optional_tuple(stored, "used_by", _stored_int, path=path),
+        references=_stored_optional_tuple(
+            stored, "references", _stored_nonnegative_int, path=path
+        ),
+        used_by=_stored_optional_tuple(
+            stored, "used_by", _stored_nonnegative_int, path=path
+        ),
         reference_names=_stored_optional_tuple(
             stored, "reference_names", _stored_string, path=path
         ),
@@ -559,7 +600,7 @@ def _stored_expansion(
         threshold=_stored_number(stored["threshold"], path=(*path, "threshold")),
         expanded_statement_indices=_stored_tuple(
             stored["expanded_statement_indices"],
-            _stored_int,
+            _stored_nonnegative_int,
             path=(*path, "expanded_statement_indices"),
         ),
         expanded_statement_names=_stored_optional_tuple(
@@ -632,7 +673,7 @@ def _chat_selection_from_storage_v1(
         sentence_indices=(
             _stored_tuple(
                 stored["sentence_indices"],
-                _stored_int,
+                _stored_nonnegative_int,
                 path=(*path, "sentence_indices"),
             )
             if "sentence_indices" in stored

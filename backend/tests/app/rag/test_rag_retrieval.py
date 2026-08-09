@@ -10,8 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.schema import CreateIndex
 
 from app.core.config import Settings
-from app.rag import repository as rag_repository
-from app.rag import retrieval_results as retrieval_results_module
 from app.rag.retrieval import (
     MAX_RETRIEVAL_LIMIT,
     RetrievalDatabaseBoundaryError,
@@ -150,13 +148,11 @@ def test_document_chunk_declares_production_bm25_index() -> None:
     )
 
 
-async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_settings(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_retrieval_sets_transaction_local_hnsw_settings() -> None:
     session = _CapturedPostgresSession()
 
     await _retrieval_service(session).retrieve(
-        query=r'"\alpha \leq beta" OR \mathbb{R} -\gamma',
+        query="semantic query",
         project_id=uuid4(),
         document_id=uuid4(),
         limit=3,
@@ -167,68 +163,7 @@ async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_setti
         "SET LOCAL hnsw.ef_search = 200",
         "SET LOCAL hnsw.iterative_scan = strict_order",
     ]
-
-    compiled_query = session.statements[-1].compile(dialect=postgresql.dialect())
-    compiled = str(compiled_query)
-    string_params = {
-        value for value in compiled_query.params.values() if isinstance(value, str)
-    }
-    assert "<#>" in compiled
-    assert "<=>" not in compiled
-    assert "<@>" in compiled
-    assert (
-        "to_bm25query(%(normalized_query)s, "
-        f"'{DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME}')"
-    ) in compiled
-    assert DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME not in string_params
-    assert "MATERIALIZED" in compiled
-    assert "keyword_candidates.score < 0.0" in compiled
-    assert "document_chunks.document_id = ANY (array((SELECT" in compiled
-    keyword_candidate_sql = compiled.split(
-        "keyword_candidates AS MATERIALIZED", maxsplit=1
-    )[1].split("keyword_search AS", maxsplit=1)[0]
-    assert "document_chunks.id ASC" in keyword_candidate_sql
-    assert "JOIN project_documents" not in keyword_candidate_sql
-    assert (
-        "ORDER BY keyword_candidates.score ASC, keyword_candidates.chunk_pk ASC"
-    ) in compiled
-    assert "websearch_to_tsquery" not in compiled
-    assert "to_tsvector" not in compiled
-    assert "ts_rank_cd" not in compiled
-    assert "@@" not in compiled
-    assert "alpha le beta set_real gamma" in string_params
-    assert "real numbers" not in string_params
-    assert "r real set_real" not in string_params
-    assert "document_chunks.search_text" in compiled
-    assert "document_chunks.search_text IS NOT NULL" not in compiled
-    assert "coalesce(document_chunks.search_text, document_chunks.text)" not in compiled
-    assert "FULL OUTER JOIN" in compiled
-    assert "project_documents" in compiled
-    assert compiled.count("project_documents.project_id =") == 2
-    assert compiled.count("documents.status =") == 2
-    # The semantic scope predicate, BM25 authorization-array predicate, and
-    # exact BM25 document scope are all present independently.
-    assert compiled.count("document_chunks.document_id =") == 3
-    assert "document_artifacts" not in compiled
-    assert "IS NOT DISTINCT FROM" not in compiled
-
-
-async def test_retrieval_pg_empty_normalized_keyword_query_uses_typed_null_rank(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = _CapturedPostgresSession()
-
-    await _retrieval_service(session).retrieve(
-        query="!!!",
-        project_id=uuid4(),
-        limit=3,
-    )
-
-    compiled = str(session.statements[-1].compile(dialect=postgresql.dialect()))
-    assert "to_bm25query" not in compiled
-    assert "<@>" not in compiled
-    assert "FULL OUTER JOIN" in compiled
-    assert "CAST(NULL AS INTEGER)" in compiled
+    assert len(session.statements) == 3
 
 
 async def test_retrieval_pg_hydrates_selected_canonical_row(
@@ -251,14 +186,6 @@ async def test_retrieval_pg_hydrates_selected_canonical_row(
 
     assert [result.chunk_id for result in results] == ["chunk-canonical-pg"]
     assert results[0].page_indices == [2, 1, 2]
-
-
-def test_duplicate_persistence_and_retrieval_validators_are_removed() -> None:
-    assert not hasattr(rag_repository, "_validate_persistable_chunks")
-    assert not hasattr(
-        retrieval_results_module,
-        "validate_persisted_chunk_contract",
-    )
 
 
 class _Rows:

@@ -126,57 +126,6 @@ def test_chat_selection_snapshot_metadata_round_trip_preserves_complete_shape() 
     }
 
 
-def test_v1_hydration_does_not_readmit_valid_application_written_values(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stored = {
-        "document_id": str(uuid4()),
-        "text": "application-written selection",
-        "pages": _valid_pages(),
-        "source_offsets": {"start": 10, "end": 20},
-        "sentence_indices": [1],
-        "statements": [
-            {
-                "statement_index": 1,
-                "name": "Theorem 1",
-                "labels": [{"kind": "author_label", "type": "theorem", "label": "1"}],
-                "coverage": 0.75,
-                "markdown_location": {
-                    "start_line": 1,
-                    "end_line": 2,
-                    "start_offset": 10,
-                    "end_offset": 20,
-                },
-            }
-        ],
-        "selection_expansion": {
-            "original_offsets": {"start": 10, "end": 20},
-            "expanded_offsets": {"start": 10, "end": 30},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1],
-        },
-    }
-
-    def fail_validation(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("stored selections must not re-enter model validation")
-
-    for model in (
-        selection_types.ChatSelection,
-        selection_types.ChatSelectionPage,
-        selection_types.ChatSelectionRect,
-        selection_types.ChatSelectionStatement,
-        selection_types.ChatSelectionMarkdownLocation,
-        selection_types.ChatSelectionExpansion,
-        selection_types.SelectionOffsetRange,
-        selection_types.SelectionStatementLabelInput,
-    ):
-        monkeypatch.setattr(model, "model_validate", classmethod(fail_validation))
-
-    hydrated = chat_selection_from_storage_v1(stored)
-
-    assert chat_selection_to_storage_v1(hydrated) == stored
-
-
 def test_chat_selection_snapshot_preserves_null_only_source_offsets() -> None:
     document_id = uuid4()
     snapshot = admitted_chat_selection(
@@ -503,9 +452,48 @@ def test_snapshot_hydration_fails_loudly_for_impossible_stored_shape(
         chat_selections_from_storage_v1([stored], require_non_empty=True)
 
 
-def test_manual_selection_parser_family_is_deleted() -> None:
-    assert "SelectionInput" not in selection_types.__dict__
-    assert "SelectionInputs" not in selection_types.__dict__
-    assert "selection_input_from_metadata" not in selection_types.__dict__
-    assert "selection_inputs_from_metadata" not in selection_types.__dict__
-    assert "selections_without_debug_metrics" not in selection_types.__dict__
+@pytest.mark.parametrize(
+    ("corruption", "expected_path"),
+    [
+        ("negative_page", ("pages", 0, "page_index")),
+        ("inverted_offsets", ("source_offsets",)),
+        ("inverted_rectangle", ("pages", 0, "rects", 0)),
+        ("nonfinite_rectangle", ("pages", 0, "rects", 0, "x1")),
+        ("nonfinite_threshold", ("selection_expansion", "threshold")),
+        ("negative_sentence_index", ("sentence_indices", 0)),
+    ],
+)
+def test_public_storage_decoder_rejects_semantic_corruption(
+    corruption: str,
+    expected_path: tuple[str | int, ...],
+) -> None:
+    metadata: dict[str, object] = {
+        "document_id": str(uuid4()),
+        "text": "selected",
+        "pages": _valid_pages(),
+        "source_offsets": {"start": 1, "end": 2},
+        "sentence_indices": [0],
+        "selection_expansion": {
+            "original_offsets": {"start": 1, "end": 2},
+            "expanded_offsets": {"start": 1, "end": 3},
+            "threshold": 0.5,
+            "expanded_statement_indices": [0],
+        },
+    }
+    if corruption == "negative_page":
+        metadata["pages"][0]["page_index"] = -1
+    elif corruption == "inverted_offsets":
+        metadata["source_offsets"] = {"start": 3, "end": 2}
+    elif corruption == "inverted_rectangle":
+        metadata["pages"][0]["rects"][0]["x1"] = 0
+    elif corruption == "nonfinite_rectangle":
+        metadata["pages"][0]["rects"][0]["x1"] = float("inf")
+    elif corruption == "nonfinite_threshold":
+        metadata["selection_expansion"]["threshold"] = float("nan")
+    elif corruption == "negative_sentence_index":
+        metadata["sentence_indices"] = [-1]
+
+    with pytest.raises(ChatSelectionDecodeError) as exc_info:
+        chat_selection_from_storage_v1(metadata)
+
+    assert exc_info.value.path == expected_path

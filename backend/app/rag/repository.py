@@ -207,19 +207,20 @@ class RAGRepository:
         *,
         result: RagEmbeddedIndexingResult,
     ) -> None:
-        """Require final publication to use the checkpoint rows in place."""
+        """Require final publication to match every durable checkpoint field."""
 
-        rows = (
-            await self.session.execute(
-                select(DocumentChunk.chunk_id, DocumentChunk.embedding).where(
+        rows = list(
+            await self.session.scalars(
+                select(DocumentChunk).where(
                     DocumentChunk.document_id == result.document_id
                 )
             )
-        ).all()
-        persisted = {chunk_id: embedding for chunk_id, embedding in rows}
-        expected = {chunk.chunk_id for chunk in result.chunks}
-        if persisted.keys() != expected or any(
-            value is None for value in persisted.values()
+        )
+        persisted = {row.chunk_id: row for row in rows}
+        expected = {chunk.chunk_id: chunk for chunk in result.chunks}
+        if persisted.keys() != expected.keys() or any(
+            not _checkpoint_row_matches_chunk(persisted[chunk_id], chunk)
+            for chunk_id, chunk in expected.items()
         ):
             raise RAGIndexingCheckpointMismatchError(
                 f"Completed checkpoint rows for document {result.document_id} do not "
@@ -359,4 +360,57 @@ def _document_chunk_from_draft(
         ),
         is_oversized=chunk.oversized,
         embedding=embedding,
+    )
+
+
+def _checkpoint_row_matches_chunk(
+    row: DocumentChunk,
+    chunk: RagChunkDraft,
+) -> bool:
+    """Compare one canonical checkpoint row with the final immutable chunk."""
+
+    expected_source_offsets = (
+        rag_source_offsets_to_payload(chunk.source_offsets)
+        if chunk.source_offsets is not None
+        else None
+    )
+    expected_embedding = getattr(chunk, "embedding", None)
+    return (
+        row.text == chunk.text
+        and row.search_text == chunk.search_text
+        and row.source_offsets == expected_source_offsets
+        and row.markdown_start_offset == chunk.markdown_start_offset
+        and row.markdown_end_offset == chunk.markdown_end_offset
+        and row.markdown_start_line == chunk.markdown_start_line
+        and row.markdown_end_line == chunk.markdown_end_line
+        and row.page_start_index == chunk.page_start_index
+        and row.page_end_index == chunk.page_end_index
+        and row.page_indices_json
+        == (list(chunk.page_indices) if chunk.page_indices is not None else None)
+        and row.pdf_regions_json == rag_pdf_regions_to_payload(chunk.pdf_regions)
+        and row.line_regions_json == rag_line_regions_to_payload(chunk.line_regions)
+        and row.statement_indices_json
+        == (
+            list(chunk.statement_indices)
+            if chunk.statement_indices is not None
+            else None
+        )
+        and row.math_spans_json
+        == (list(chunk.math_spans) if chunk.math_spans is not None else None)
+        and row.is_oversized is chunk.oversized
+        and expected_embedding is not None
+        and _checkpoint_embedding_matches(row.embedding, expected_embedding)
+    )
+
+
+def _checkpoint_embedding_matches(
+    stored: object | None,
+    expected: object,
+) -> bool:
+    stored_values = _checkpoint_embedding_to_list(stored)
+    if stored_values is None or not isinstance(expected, (list, tuple)):
+        return False
+    return len(stored_values) == len(expected) and all(
+        math.isclose(stored_value, float(expected_value), rel_tol=1e-6, abs_tol=1e-7)
+        for stored_value, expected_value in zip(stored_values, expected, strict=True)
     )

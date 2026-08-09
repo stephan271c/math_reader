@@ -67,8 +67,10 @@ package-level facade.
   pipeline generation, run token, and active indexing state; delayed or duplicate
   workers cannot mutate a newer run.
 - Checkpoints belong to one deterministic chunk and embedding plan. A changed plan
-  discards checkpoint rows, while mismatched stored chunk IDs are rejected rather
-  than combined with the current run.
+  discards checkpoint rows. Final publication requires every stored chunk ID,
+  canonical text/search text, location field, oversized flag, and embedding to
+  equal the final immutable result; same-ID stale rows are rejected rather than
+  paired with a different manifest.
 - Final manifest publication is accepted only while the result's OCR revision is
   still current and the required OCR Markdown, OCR blocks, and source PDF remain
   available.

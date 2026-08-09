@@ -1,0 +1,30 @@
+name	status	target_id	method	label_tier	label_kind	canonical_type	matched_alias	type_edit_distance	type_match_method	candidate_count	tied_candidate_count	ambiguous	tie_breaker	alternatives
+exact canonical author label	resolved	theorem-45	exact	exact	author_label	theorem	-	-	exact	1	1	false	none	-
+declared type alias	resolved	theorem-45	exact_alias	exact	author_label	theorem	thm	-	exact_alias	1	1	false	none	-
+canonical plural	resolved	theorem-45	exact_plural	exact	author_label	theorem	theorems	-	exact_plural	1	1	false	none	-
+one edit full canonical repair	resolved	theorem-45	type_typo	exact	author_label	theorem	-	1	type_typo	1	1	false	none	-
+two edit long canonical repair	resolved	proposition-7	type_typo	exact	author_label	proposition	-	2	type_typo	1	1	false	none	-
+first character full canonical repair	resolved	theorem-45	type_typo	exact	author_label	theorem	-	1	type_typo	1	1	false	none	-
+adjacent transposition remains two edits	resolved	theorem-45	unique_label_fallback	exact	author_label	theorem	-	-	-	1	1	false	none	-
+short pro alias collision abstains	unresolved	-	-	-	-	-	-	-	-	-	-	-	-	-
+exact prob alias selects problem	resolved	problem-9	exact_alias	exact	author_label	problem	prob	-	exact_alias	2	1	false	none	-
+short con alias collision abstains	unresolved	-	-	-	-	-	-	-	-	-	-	-	-	-
+exact prop alias selects proposition	resolved	proposition-20	exact_alias	exact	author_label	proposition	prop	-	exact_alias	1	1	false	none	-
+exact cor alias selects corollary	resolved	corollary-21	exact_alias	exact	author_label	corollary	cor	-	exact_alias	1	1	false	none	-
+exact conj alias selects conjecture	resolved	conjecture-22	exact_alias	exact	author_label	conjecture	conj	-	exact_alias	1	1	false	none	-
+label conditioned short collision uses unique fallback	resolved	proposition-10	unique_label_fallback	exact	author_label	proposition	-	-	-	1	1	false	none	-
+unique exact label with malformed type	resolved	theorem-12	unique_label_fallback	exact	author_label	theorem	-	-	-	1	1	false	none	-
+recognized conflicting type does not use unique label fallback	unresolved	-	-	-	-	-	-	-	-	-	-	-	-	-
+system number identity	resolved	system-45	exact	exact	system_number	theorem	-	-	exact	1	1	false	none	-
+prefixed system number ignores internal whitespace	resolved	system-45	exact	exact	system_number	theorem	-	-	exact	1	1	false	none	-
+declared alias plural	resolved	theorem-45	exact_plural	exact	author_label	theorem	thms	-	exact_plural	1	1	false	none	-
+declared alias identity	resolved	lemma-main	exact	exact	declared_alias	lemma	-	-	exact	1	1	false	none	-
+duplicate exact identity is explicit	resolved	theorem-2-first	duplicate_fallback	exact	author_label	theorem	-	-	exact	2	2	true	statement_index	2,5
+Roman label	resolved	claim-iv	exact	exact	author_label	claim	-	-	exact	1	1	false	none	-
+hyphenated and colon label	resolved	proposition-structured	exact	exact	author_label	proposition	-	-	exact	1	1	false	none	-
+exact child wins before parent	resolved	lemma-child	exact	exact	author_label	lemma	-	-	exact	1	1	false	none	-
+numeric child falls back to parent	resolved	lemma-parent	parent_label_fallback	parent_subitem	author_label	lemma	-	-	exact	1	1	false	none	-
+terminal period fallback	resolved	lemma-51	exact	terminal_punctuation	author_label	lemma	-	-	exact	1	1	false	none	-
+exact untyped display name	resolved	untyped-4	exact_untyped_name	exact	name	-	-	-	-	1	1	false	none	-
+typed display name without identifiers is not inferred	unresolved	-	-	-	-	-	-	-	-	-	-	-	-	-
+nearby numeric labels are not repaired	unresolved	-	-	-	-	-	-	-	-	-	-	-	-	-

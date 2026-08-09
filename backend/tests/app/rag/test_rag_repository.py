@@ -97,6 +97,7 @@ def _indexing_result(
     *,
     chunks: list[RagChunkDraft] | None = None,
     ocr_revision: int = 1,
+    embeddings: list[list[float]] | None = None,
 ) -> RagEmbeddedIndexingResult:
     resolved_chunks = [_chunk()] if chunks is None else chunks
     result = RagIndexingResult(
@@ -107,7 +108,8 @@ def _indexing_result(
         chunks=resolved_chunks,
     )
     return result.with_embeddings(
-        [[0.1] * _EMBEDDING_DIMENSIONS for _ in resolved_chunks],
+        embeddings
+        or [[0.1] * _EMBEDDING_DIMENSIONS for _ in resolved_chunks],
         expected_dimensions=_EMBEDDING_DIMENSIONS,
     )
 
@@ -355,6 +357,60 @@ async def test_store_rag_result_rejects_checkpoint_plan_mismatch(
     assert artifact is not None
     assert artifact.rag_manifest_json == {"chunk_count": 99}
     assert [chunk.chunk_id for chunk in chunks] == ["old"]
+
+
+@pytest.mark.parametrize("mismatch", ["text", "search_text", "location", "embedding"])
+async def test_store_rag_result_rejects_same_id_stale_checkpoint_content(
+    session_factory,
+    mismatch: str,
+) -> None:
+    document_id = uuid4()
+    checkpoint_overrides: dict[str, object] = {}
+    final_overrides: dict[str, object] = {}
+    if mismatch == "text":
+        checkpoint_overrides["text"] = "Checkpoint text."
+        final_overrides["text"] = "Different final text."
+    elif mismatch == "search_text":
+        checkpoint_overrides["search_text"] = "checkpoint search"
+        final_overrides["search_text"] = "different final search"
+    elif mismatch == "location":
+        checkpoint_overrides["page_indices"] = [0]
+        final_overrides["page_indices"] = [1]
+
+    checkpoint_result = _indexing_result(
+        document_id,
+        chunks=[_chunk(**checkpoint_overrides)],
+    )
+    final_result = _indexing_result(
+        document_id,
+        chunks=[_chunk(**final_overrides)],
+        embeddings=(
+            [[0.9] * _EMBEDDING_DIMENSIONS]
+            if mismatch == "embedding"
+            else None
+        ),
+    )
+
+    async with session_factory() as session:
+        session.add(_document(document_id))
+        session.add(
+            _ocr_artifact(document_id, rag_manifest_json={"chunk_count": 99})
+        )
+        _seed_completed_checkpoints(session, checkpoint_result)
+        await session.flush()
+
+        with pytest.raises(RAGIndexingCheckpointMismatchError):
+            await RAGRepository(session).store_rag_result(result=final_result)
+
+        artifact = await session.get(DocumentArtifact, document_id)
+        checkpoint = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+
+    assert artifact is not None
+    assert artifact.rag_manifest_json == {"chunk_count": 99}
+    assert checkpoint is not None
+    assert checkpoint.text == checkpoint_result.chunks[0].text
 
 
 @pytest.mark.parametrize(

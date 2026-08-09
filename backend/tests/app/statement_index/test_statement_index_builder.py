@@ -1,9 +1,10 @@
-from uuid import uuid4
+import json
+from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
-import app.statement_index.location_evidence as location_evidence_module
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.builder import (
     StatementIndexInput,
@@ -29,14 +30,21 @@ from doc_processing.extraction.location_evidence import (
 )
 from doc_processing.extraction.statement_location import LocatedSpan
 from doc_processing.statement_location_contracts import (
-    BOUNDARY_EVIDENCE_VALUES,
     MAX_LOCATION_EVIDENCE_ATOMS,
     SHORT_MISMATCH_UNBOUNDED_ANOMALY,
-    STATEMENT_LOCATION_METHODS,
     STRUCTURAL_PAGE_GAP_ANOMALY,
 )
 from doc_processing.statement_span_validation import classify_statement_span_text
 from doc_processing.text_spans import TextSpan
+
+
+VOCABULARY_FIXTURE = json.loads(
+    (
+        Path(__file__).resolve().parents[2]
+        / "fixtures"
+        / "statement_index_vocabularies.json"
+    ).read_text(encoding="utf-8")
+)
 
 
 def _statement_input(
@@ -181,7 +189,7 @@ def test_statement_location_evidence_rejects_malformed_or_inconsistent_payload()
 
 @pytest.mark.parametrize(
     "method",
-    sorted(STATEMENT_LOCATION_METHODS - {"unlocated"}),
+    VOCABULARY_FIXTURE["location_methods"],
 )
 def test_every_located_method_survives_v4_admission_and_hydration(
     method: str,
@@ -216,7 +224,7 @@ def test_every_located_method_survives_v4_admission_and_hydration(
     )
 
 
-@pytest.mark.parametrize("boundary", sorted(BOUNDARY_EVIDENCE_VALUES))
+@pytest.mark.parametrize("boundary", VOCABULARY_FIXTURE["boundary_evidence"])
 def test_every_boundary_evidence_survives_v4_admission_and_hydration(
     boundary: str,
 ) -> None:
@@ -695,9 +703,7 @@ def test_repository_rejects_old_compact_schema() -> None:
     )
 
 
-def test_repository_mechanically_hydrates_admitted_compact_v4(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_repository_hydrates_canonical_compact_v4_idempotently() -> None:
     canonical = LocationEvidenceAtom(
         source_kind="statement",
         span=TextSpan(0, 8),
@@ -746,19 +752,19 @@ def test_repository_mechanically_hydrates_admitted_compact_v4(
         used_by=[],
     )
 
-    def reject_semantic_readmission(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("compact SQL rows must not be semantically readmitted")
-
-    monkeypatch.setattr(
-        location_evidence_module,
-        "_normalize_atoms",
-        reject_semantic_readmission,
-    )
-
     record = serialize_statement_index_record(row)
 
     assert record.statement_location is not None
     assert record.statement_location.atoms == (canonical,)
+    assert (
+        validate_statement_location_payload(
+            record.statement_location.to_payload(),
+            statement_index=record.statement_index,
+            field_name="statement_location",
+            canonical_offsets=(0, 8),
+        )
+        == record.statement_location
+    )
 
 
 def test_build_statement_row_draft_accepts_proof_before_statement() -> None:

@@ -21,7 +21,6 @@ from app.statement_index.contracts import (
 )
 from app.statement_index.mentions import resolve_mentioned_statement_context
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
-from app.statement_index import repository as statement_index_repository
 from app.statement_index.repository import (
     StatementIndexRepository,
     serialize_statement_index_record,
@@ -755,11 +754,6 @@ def test_statement_index_hydration_does_not_revalidate_or_repair_pointer_members
     assert record.equations is not equations
     assert record.references is not references
     assert record.used_by is not used_by
-
-
-def test_statement_index_read_hydration_has_no_pointer_repair_helpers() -> None:
-    assert "ordered_unique_ints" not in statement_index_repository.__dict__
-    assert "_stored_pointer_indices" not in statement_index_repository.__dict__
 
 
 async def test_statement_index_round_trips_valid_pointer_payload(

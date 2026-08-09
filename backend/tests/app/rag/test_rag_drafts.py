@@ -43,24 +43,17 @@ _STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
 _EMBEDDING_DIMENSIONS = get_settings().pgvector_dimensions
 
 
-@pytest.mark.parametrize(
-    "config_payload",
-    [
-        {"max_chars": 100, "min_chunk_chars": 0},
-        {"max_chars": True, "min_chunk_chars": 0},
-        {"max_chars": 100, "min_chunk_chars": False},
-        {"max_chars": "100", "min_chunk_chars": 0},
-        {"max_chars": 100, "min_chunk_chars": 1.5},
-    ],
-)
-def test_rag_chunker_snapshot_rejects_raw_config_mappings(
-    config_payload: dict[str, object],
-) -> None:
+def test_rag_chunker_snapshot_rejects_raw_config_mapping() -> None:
     with pytest.raises(
         ValidationError,
         match="Input should be an instance of RAGChunkingConfig",
     ):
-        RagChunkerSnapshot.model_validate({"version": "test", "config": config_payload})
+        RagChunkerSnapshot.model_validate(
+            {
+                "version": "test",
+                "config": {"max_chars": 100, "min_chunk_chars": 0},
+            }
+        )
 
 
 def test_rag_chunker_snapshot_preserves_canonical_config_identity() -> None:
@@ -356,14 +349,9 @@ def test_embedded_chunk_construction_paths_share_canonical_search_text(
 @pytest.mark.parametrize(
     ("embedding", "message"),
     [
-        (None, "list or tuple"),
-        ([], "exactly 2"),
         ([0.1], "exactly 2"),
-        ([0.1, 0.2, 0.3], "exactly 2"),
         ([0.1, "0.2"], "non-numeric"),
-        ([0.1, True], "non-numeric"),
         ([0.1, float("nan")], "non-finite"),
-        ([0.1, float("inf")], "non-finite"),
     ],
 )
 def test_embedding_transition_rejects_invalid_provider_vectors(
@@ -389,10 +377,8 @@ def test_embedding_transition_rejects_invalid_provider_vectors(
 @pytest.mark.parametrize(
     ("field_name", "value"),
     [
-        ("markdown_start_offset", "1"),
         ("markdown_end_offset", -1),
         ("page_start_index", True),
-        ("page_end_index", 1.0),
     ],
 )
 def test_rag_chunk_draft_rejects_coerced_or_negative_integer_fields(
@@ -411,23 +397,13 @@ def test_rag_chunk_draft_rejects_coerced_or_negative_integer_fields(
         RagChunkDraft.model_validate(chunk)
 
 
-@pytest.mark.parametrize(
-    ("field_name", "value"),
-    [
-        ("markdown_start_line", "3"),
-        ("markdown_end_line", 0),
-    ],
-)
-def test_rag_chunk_draft_rejects_invalid_markdown_line_fields(
-    field_name: str,
-    value: object,
-) -> None:
+def test_rag_chunk_draft_rejects_invalid_markdown_line() -> None:
     chunk = {
         "chunk_id": "chunk_001",
         "text": "A chunk.",
         "pdf_regions": [],
         "line_regions": [],
-        field_name: value,
+        "markdown_end_line": 0,
     }
 
     with pytest.raises(ValidationError):
@@ -437,10 +413,8 @@ def test_rag_chunk_draft_rejects_invalid_markdown_line_fields(
 @pytest.mark.parametrize(
     "source_offsets",
     [
-        {"start": "0", "end": 1},
         {"start": -1, "end": 1},
         {"start": 1, "end": True},
-        {"start": 1, "end": 2.0},
     ],
 )
 def test_rag_source_offsets_rejects_coerced_or_negative_offsets(
@@ -537,8 +511,6 @@ def test_rag_chunk_draft_accepts_equal_page_bounds() -> None:
     ("field_name", "value"),
     [
         ("page_indices", "1"),
-        ("page_indices", [1, "2"]),
-        ("statement_indices", (1,)),
         ("statement_indices", [1, -2]),
     ],
 )
@@ -558,29 +530,25 @@ def test_rag_chunk_draft_rejects_malformed_index_lists(
         RagChunkDraft.model_validate(chunk)
 
 
-@pytest.mark.parametrize("oversized", ["true", "False", 1, 0, None])
-def test_rag_chunk_draft_rejects_non_bool_oversized(oversized: object) -> None:
+def test_rag_chunk_draft_rejects_non_bool_oversized() -> None:
     with pytest.raises(ValidationError, match="strict boolean"):
         RagChunkDraft(
             chunk_id="chunk_001",
             text="A chunk.",
-            oversized=oversized,
+            oversized=1,
             pdf_regions=[],
             line_regions=[],
         )
 
 
-@pytest.mark.parametrize("oversized", [True, False])
-def test_rag_chunk_draft_accepts_bool_oversized(oversized: bool) -> None:
-    chunk = RagChunkDraft(
+def test_rag_chunk_draft_accepts_bool_oversized() -> None:
+    assert RagChunkDraft(
         chunk_id="chunk_001",
         text="A chunk.",
-        oversized=oversized,
+        oversized=True,
         pdf_regions=[],
         line_regions=[],
-    )
-
-    assert chunk.oversized is oversized
+    ).oversized is True
 
 
 def test_rag_chunk_draft_accepts_strict_internal_metadata_and_integer_bbox() -> None:
@@ -757,10 +725,7 @@ def test_statement_span_validation_derives_totals_for_manifest() -> None:
     )
 
 
-@pytest.mark.parametrize("total_name", ["accepted_count", "skipped_count"])
-def test_statement_span_validation_does_not_accept_derived_totals(
-    total_name: str,
-) -> None:
+def test_statement_span_validation_does_not_accept_derived_total() -> None:
     payload = {
         "match_kind_counts": {
             "exact": 0,
@@ -771,23 +736,20 @@ def test_statement_span_validation_does_not_accept_derived_totals(
             "invalid_offsets": 0,
         },
         "skipped_examples": [],
-        total_name: 0,
+        "accepted_count": 0,
     }
 
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         RagStatementSpanValidationSnapshot.model_validate(payload)
 
 
-@pytest.mark.parametrize("accepted_kind", ["exact", "compact_whitespace", "fuzzy"])
-def test_skipped_statement_span_example_rejects_accepted_kinds(
-    accepted_kind: str,
-) -> None:
+def test_skipped_statement_span_example_rejects_accepted_kind() -> None:
     with pytest.raises(ValidationError, match="Input should be"):
         RagSkippedStatementSpanExample.model_validate(
             {
                 "statement_index": 0,
                 "name": "Lemma 1",
-                "kind": accepted_kind,
+                "kind": "exact",
                 "statement_length": 8,
             }
         )

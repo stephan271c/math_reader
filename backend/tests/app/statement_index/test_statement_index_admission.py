@@ -359,7 +359,6 @@ def test_app_resolved_statements_exports_do_not_mutate_boundary() -> None:
         }
     )
 
-    assert not hasattr(resolved, "payload")
     assert resolved.as_dict()["statements"][0]["statement"] == "Lemma 1."
     assert resolved.as_dict()["statements"][0]["references"] == [1]
     assert len(resolved.as_dict()["statements"]) == 2
@@ -822,9 +821,8 @@ def test_app_resolved_statements_strips_supplied_used_by() -> None:
     assert "used_by" not in sanitized["statements"][0]
 
 
-async def test_statement_index_persists_sanitized_payload_without_exporting_it(
+async def test_statement_index_persists_canonical_sanitized_values(
     session_factory,
-    monkeypatch,
 ) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id=document_id)
@@ -850,12 +848,6 @@ async def test_statement_index_persists_sanitized_payload_without_exporting_it(
         "summary": {"note": "bad\x00char"},
     }
     app_resolved_statements = _app_resolved(payload)
-
-    def reject_mutable_export(self):
-        del self
-        raise AssertionError("row persistence must not export the canonical projection")
-
-    monkeypatch.setattr(AppResolvedStatements, "as_dict", reject_mutable_export)
 
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(

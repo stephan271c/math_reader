@@ -1,0 +1,29 @@
+{
+  "location_methods": [
+    "aligned_two_sided",
+    "bounded_one_sided",
+    "exact_normalized",
+    "exact_raw",
+    "weak_interval"
+  ],
+  "boundary_evidence": [
+    "case_insensitive_exact",
+    "matched_interval",
+    "next_statement",
+    "none",
+    "normalized_token",
+    "ordered_alignment",
+    "paragraph_boundary",
+    "part_boundary",
+    "prefix_anchor",
+    "previous_statement",
+    "proof_boundary",
+    "raw_exact",
+    "suffix_anchor",
+    "whitespace_exact"
+  ],
+  "prose_alias_cases": [
+    {"raw_type": "assump", "canonical_type": "assumption"},
+    {"raw_type": "coro", "canonical_type": "corollary"}
+  ]
+}

@@ -61,8 +61,6 @@ def test_statement_index_record_owns_typed_location_values() -> None:
     assert record.page_coverage.end_index == 3
     assert record.proof_source_span is None
     assert record.proof_page_coverage is None
-    assert not hasattr(record, "markdown_start_offset")
-    assert not hasattr(record, "page_indices")
 
 
 def test_statement_index_record_supports_line_only_and_unlocated_states() -> None:

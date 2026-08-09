@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+from uuid import uuid4
+
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
@@ -22,6 +26,7 @@ from doc_processing.retrieval.contracts import (
     RagStatementSpanMatchCounts,
     RagStatementSpanValidationSnapshot,
 )
+from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 from tests.app.factories import AppTestFactory
 
 
@@ -324,6 +329,133 @@ async def test_claim_allows_only_explicit_broker_redelivery_of_active_token(
             expected_generation_id=admission.pipeline_generation_id,
             redelivered=True,
         )
+
+
+@pytest.mark.postgres
+async def test_two_postgres_sessions_converge_on_one_rag_owner(
+    postgres_database,
+) -> None:
+    """Real row locks serialize admit/resume; only the durable token can claim."""
+
+    document_id = uuid4()
+    factory = async_sessionmaker(
+        postgres_database.engine,
+        expire_on_commit=False,
+    )
+    async with factory() as session:
+        document = Document(
+            id=document_id,
+            title="Concurrent RAG",
+            original_filename="concurrent.pdf",
+            file_size=10,
+            checksum_sha256="c" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        session.add(document)
+        await session.flush()
+        generation_id = document.pipeline_generation_id
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                source_pdf=b"%PDF-1.4 concurrent",
+                ocr_markdown="Theorem 1.",
+                ocr_blocks_json=[],
+                pdf_line_index_json={},
+                pdf_line_index_version=PDF_LINE_INDEX_VERSION,
+            )
+        )
+        await session.commit()
+
+    async def admit(barrier: asyncio.Barrier):
+        async with factory() as session:
+            await barrier.wait()
+            admission = await RAGWorkRepository(session).admit_prepared_handoff(
+                document_id,
+                expected_generation_id=generation_id,
+            )
+            await session.commit()
+            assert admission is not None
+            return admission
+
+    admit_barrier = asyncio.Barrier(2)
+    first_admit, second_admit = await asyncio.gather(
+        admit(admit_barrier),
+        admit(admit_barrier),
+    )
+    assert {first_admit.outcome, second_admit.outcome} == {
+        RAGAdmissionOutcome.admitted,
+        RAGAdmissionOutcome.joined,
+    }
+    assert first_admit.run_token == second_admit.run_token
+
+    async def claim(run_token, barrier: asyncio.Barrier) -> bool:
+        async with factory() as session:
+            await barrier.wait()
+            claimed = await RAGWorkRepository(session).claim(
+                document_id,
+                run_token=run_token,
+                expected_generation_id=generation_id,
+            )
+            await session.commit()
+            return claimed
+
+    shared_token = first_admit.run_token
+    claim_barrier = asyncio.Barrier(2)
+    initial_claims = await asyncio.gather(
+        claim(shared_token, claim_barrier),
+        claim(shared_token, claim_barrier),
+    )
+    assert sorted(initial_claims) == [False, True]
+
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.indexing_failed
+        document.rag_indexing_state = RAGIndexingState.interrupted
+        await session.commit()
+
+    async def resume(barrier: asyncio.Barrier):
+        async with factory() as session:
+            await barrier.wait()
+            admission = await RAGWorkRepository(session).resume(document_id)
+            await session.commit()
+            assert admission is not None
+            return admission
+
+    resume_barrier = asyncio.Barrier(2)
+    resumed = await asyncio.gather(
+        resume(resume_barrier),
+        resume(resume_barrier),
+    )
+    assert all(item.outcome is RAGAdmissionOutcome.resumed for item in resumed)
+    assert len({item.run_token for item in resumed}) == 2
+
+    claim_barrier = asyncio.Barrier(2)
+    resumed_claims = await asyncio.gather(
+        claim(resumed[0].run_token, claim_barrier),
+        claim(resumed[1].run_token, claim_barrier),
+    )
+    assert sorted(resumed_claims) == [False, True]
+    winner = resumed[resumed_claims.index(True)]
+    loser = resumed[resumed_claims.index(False)]
+
+    async with factory() as session:
+        loser_mutated = await RAGWorkRepository(session).fail_if_owned(
+            fence=RAGExecutionFence(
+                document_id=document_id,
+                pipeline_generation_id=generation_id,
+                run_token=loser.run_token,
+            )
+        )
+        await session.commit()
+    assert loser_mutated is False
+
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+    assert document is not None
+    assert document.rag_indexing_run_token == winner.run_token
+    assert document.rag_indexing_state is RAGIndexingState.active
+    assert document.status is DocumentStatus.indexing_pending
 
 
 async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import csv
 import json
+from collections import Counter
 from pathlib import Path
-import re
 from typing import Any, cast
 
 import pytest
@@ -22,14 +23,20 @@ from app.statement_index.resolution import (
     statement_name_registry_entry,
 )
 from app.statement_index.normalization import normalize_statement_label_variants
-from doc_processing.latex_utils.statements.types import (
-    STATEMENT_ENVIRONMENTS,
-    TYPE_ALIASES,
-)
 
 
 FIXTURE_PATH = (
     Path(__file__).resolve().parents[2] / "fixtures" / "statement_name_resolution.json"
+)
+EXPECTED_SUMMARIES_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "fixtures"
+    / "statement_name_resolution_expected.tsv"
+)
+VOCABULARY_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "fixtures"
+    / "statement_index_vocabularies.json"
 )
 
 
@@ -85,54 +92,125 @@ def _summary(case: dict[str, Any], *, reverse: bool) -> dict[str, Any] | None:
 
 
 FIXTURES = json.loads(FIXTURE_PATH.read_text())
+VOCABULARIES = json.loads(VOCABULARY_PATH.read_text())
 
 
-def _expected_summary(case: dict[str, Any], expected: dict[str, Any]) -> dict[str, Any]:
-    target = next(
-        target for target in case["targets"] if target["id"] == expected["target_id"]
-    )
-    method = expected["method"]
-    direct_type_methods = {"exact", "exact_alias", "exact_plural", "type_typo"}
-    if method in direct_type_methods:
-        type_match_method = method
-    elif method in {"parent_label_fallback", "duplicate_fallback"}:
-        type_match_method = "exact"
+def _duplicate_names(names: list[str]) -> list[str]:
+    return sorted(name for name, count in Counter(names).items() if count > 1)
+
+
+def _load_expected_summaries(
+    path: Path = EXPECTED_SUMMARIES_PATH,
+    *,
+    cases: list[dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any] | None]:
+    fixture_cases = FIXTURES["cases"] if cases is None else cases
+    json_names = [case["name"] for case in fixture_cases]
+    duplicate_json_names = _duplicate_names(json_names)
+    if duplicate_json_names:
+        raise ValueError(
+            f"duplicate JSON statement-name case names: {duplicate_json_names}"
+        )
+
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle, delimiter="\t"))
+    tsv_names = [row["name"] for row in rows]
+    duplicate_tsv_names = _duplicate_names(tsv_names)
+    if duplicate_tsv_names:
+        raise ValueError(
+            f"duplicate TSV statement-name case names: {duplicate_tsv_names}"
+        )
+    missing_names = sorted(set(json_names) - set(tsv_names))
+    extra_names = sorted(set(tsv_names) - set(json_names))
+    if missing_names or extra_names:
+        raise ValueError(
+            "statement-name TSV names must exactly match JSON cases: "
+            f"missing={missing_names}, extra={extra_names}"
+        )
+
+    expected: dict[str, dict[str, Any] | None] = {}
+    for row in rows:
+        if row["status"] == "unresolved":
+            expected[row["name"]] = None
+            continue
+        expected[row["name"]] = {
+            "target_id": row["target_id"],
+            "method": row["method"],
+            "label_tier": row["label_tier"],
+            "label_kind": row["label_kind"],
+            "canonical_type": None
+            if row["canonical_type"] == "-"
+            else row["canonical_type"],
+            "matched_alias": None
+            if row["matched_alias"] == "-"
+            else row["matched_alias"],
+            "type_edit_distance": None
+            if row["type_edit_distance"] == "-"
+            else int(row["type_edit_distance"]),
+            "type_match_method": None
+            if row["type_match_method"] == "-"
+            else row["type_match_method"],
+            "candidate_count": int(row["candidate_count"]),
+            "tied_candidate_count": int(row["tied_candidate_count"]),
+            "ambiguous": row["ambiguous"] == "true",
+            "tie_breaker": row["tie_breaker"],
+            "alternatives": (
+                []
+                if row["alternatives"] == "-"
+                else [int(value) for value in row["alternatives"].split(",")]
+            ),
+        }
+    return expected
+
+
+EXPECTED_SUMMARIES = _load_expected_summaries()
+
+
+def test_expected_summary_loader_rejects_duplicate_json_case_names() -> None:
+    duplicate_cases = [*FIXTURES["cases"], FIXTURES["cases"][0]]
+
+    with pytest.raises(ValueError, match="duplicate JSON statement-name case names"):
+        _load_expected_summaries(cases=duplicate_cases)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("duplicate", "duplicate TSV statement-name case names"),
+        ("extra", "extra=\\['unexpected TSV case'\\]"),
+        ("missing", "missing=\\['nearby numeric labels are not repaired'\\]"),
+    ],
+)
+def test_expected_summary_loader_rejects_non_exact_tsv_case_sets(
+    tmp_path: Path,
+    mutation: str,
+    message: str,
+) -> None:
+    lines = EXPECTED_SUMMARIES_PATH.read_text(encoding="utf-8").splitlines()
+    if mutation == "duplicate":
+        lines.append(lines[1])
+    elif mutation == "extra":
+        extra = lines[1].split("\t")
+        extra[0] = "unexpected TSV case"
+        lines.append("\t".join(extra))
     else:
-        type_match_method = None
-    matched_alias = (
-        re.sub(r"[^a-z]", "", case["raw_type"].lower())
-        if method in {"exact_alias", "exact_plural"}
-        else None
-    )
-    tied_candidate_count = (
-        len(expected.get("alternatives", [])) if expected["ambiguous"] else 1
-    )
-    return {
-        "target_id": expected["target_id"],
-        "method": method,
-        "label_tier": expected["label_tier"],
-        "label_kind": expected["label_kind"],
-        "canonical_type": target["canonical_type"],
-        "matched_alias": matched_alias,
-        "type_edit_distance": expected.get("type_edit_distance"),
-        "type_match_method": type_match_method,
-        "candidate_count": expected.get("candidate_count", 1),
-        "tied_candidate_count": tied_candidate_count,
-        "ambiguous": expected["ambiguous"],
-        "tie_breaker": expected["tie_breaker"],
-        "alternatives": expected.get("alternatives", []),
-    }
+        lines.pop()
+    path = tmp_path / "expected.tsv"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        _load_expected_summaries(path)
 
 
 @pytest.mark.parametrize("case", FIXTURES["cases"], ids=lambda case: case["name"])
 def test_shared_statement_name_resolution_fixture(case: dict[str, Any]) -> None:
-    expected = case["expected"]
+    expected = EXPECTED_SUMMARIES[case["name"]]
     for reverse in (False, True):
         actual = _summary(case, reverse=reverse)
         if expected is None:
             assert actual is None
             continue
-        assert actual == _expected_summary(case, expected)
+        assert actual == expected
 
 
 @pytest.mark.parametrize("case", FIXTURES["label_normalization_cases"])
@@ -549,8 +627,30 @@ def test_legacy_flat_alias_adapter_retains_discoverable_identifiers() -> None:
     }
 
 
-def test_shared_prose_aliases_do_not_expand_latex_environment_vocabulary() -> None:
-    assert TYPE_ALIASES["assump"] == "assumption"
-    assert TYPE_ALIASES["coro"] == "corollary"
-    assert "assump" not in STATEMENT_ENVIRONMENTS["assumption"]
-    assert "coro" not in STATEMENT_ENVIRONMENTS["corollary"]
+@pytest.mark.parametrize("case", VOCABULARIES["prose_alias_cases"])
+def test_external_prose_alias_vocabulary_resolves_publicly(
+    case: dict[str, str],
+) -> None:
+    registry = (
+        statement_name_registry_entry(
+            target="target",
+            statement_index=0,
+            statement_type=case["canonical_type"],
+            display_name=f"{case['canonical_type'].title()} 1",
+            author_label="1",
+            system_number=None,
+        ),
+    )
+
+    resolution = resolve_statement_name(
+        ParsedStatementName(
+            raw_type=case["raw_type"],
+            raw_label="1",
+            raw_name=f"{case['raw_type']} 1",
+        ),
+        registry,
+    )
+
+    assert resolution is not None
+    assert resolution.canonical_type == case["canonical_type"]
+    assert resolution.method == "exact_alias"

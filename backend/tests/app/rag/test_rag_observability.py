@@ -7,17 +7,20 @@ import pytest
 from sqlalchemy import null, select, update
 
 from app.core.config import PipelineDiagnosticDetail, Settings
+from app.document_pipeline.tasks import _process_document_rag
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
-from app.documents.enums import DocumentStatus
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.artifacts import DocumentPdfLineIndexUnavailableError
 from app.observability.models import ObservabilityEvent
+from app.observability.pipeline import PipelineTaskOutcome
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.diagnostics import DiagnosticRecorder
 from app.observability.stage_recorder import PipelineStageRecorder
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.ownership import (
+    RAGAdmissionOutcome,
     RAGExecutionFence,
     RAGWorkRepository,
 )
@@ -49,11 +52,13 @@ def _rag_service(
     *,
     embedding_model_name: str,
     embed_texts=None,
+    embedding_batch_size: int = 32,
     diagnostic_detail: PipelineDiagnosticDetail = PipelineDiagnosticDetail.VERBOSE,
 ) -> RAGIndexingService:
     settings = Settings(
         _env_file=None,
         embedding_model_name=embedding_model_name,
+        embedding_batch_size=embedding_batch_size,
         pipeline_diagnostic_detail=diagnostic_detail,
         diagnostic_event_persistence_enabled=True,
     )
@@ -321,6 +326,128 @@ async def test_off_rag_observability_preserves_progress_cache_and_publication(
     assert document is not None
     assert document.status == DocumentStatus.indexed
     assert len(chunks) == 2
+
+
+async def test_mid_batch_embedding_failure_resumes_missing_chunks_and_publishes_once(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    fence = await _seed_document(
+        session_factory,
+        document_id=document_id,
+        claim_work=False,
+    )
+    monkeypatch.setattr(
+        "app.rag.indexing.run_rag_chunking",
+        lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
+    )
+    embedded_batches: list[tuple[str, ...]] = []
+
+    def fail_second_batch_once(texts, **_kwargs):
+        embedded_batches.append(tuple(texts))
+        if len(embedded_batches) == 2:
+            raise RuntimeError("second embedding batch failed")
+        value = 0.1 if texts == ["First persisted chunk."] else 0.2
+        return [[value] * 1024 for _ in texts]
+
+    settings = Settings(
+        _env_file=None,
+        embedding_model_name="test-embedding-model",
+        embedding_batch_size=1,
+        pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
+        diagnostic_event_persistence_enabled=True,
+    )
+    embedding_runtime = StubEmbeddingRuntime(embed_texts=fail_second_batch_once)
+
+    with pytest.raises(RuntimeError, match="second embedding batch failed"):
+        await _process_document_rag(
+            document_id,
+            settings=settings,
+            session_factory=session_factory,
+            embedding_runtime=embedding_runtime,
+            expected_generation_id=fence.pipeline_generation_id,
+            run_token=fence.run_token,
+        )
+
+    async with session_factory() as session:
+        failed_document = await session.get(Document, document_id)
+        first_attempt_chunks = list(
+            await session.scalars(
+                select(DocumentChunk)
+                .where(DocumentChunk.document_id == document_id)
+                .order_by(DocumentChunk.chunk_id)
+            )
+        )
+        artifact = await session.get(DocumentArtifact, document_id)
+    assert failed_document is not None
+    assert failed_document.status is DocumentStatus.indexing_failed
+    assert failed_document.rag_indexing_state is RAGIndexingState.interrupted
+    assert failed_document.rag_indexing_run_token == fence.run_token
+    assert artifact is not None
+    assert artifact.rag_manifest_json is None
+    assert [chunk.embedding is not None for chunk in first_attempt_chunks] == [
+        True,
+        False,
+    ]
+
+    async with session_factory() as session:
+        replacement = await RAGWorkRepository(session).resume(document_id)
+        assert replacement is not None
+        assert replacement.outcome is RAGAdmissionOutcome.resumed
+        assert replacement.pipeline_generation_id == fence.pipeline_generation_id
+        assert replacement.run_token != fence.run_token
+        assert replacement.document.rag_indexing_state is RAGIndexingState.queued
+        await session.commit()
+
+    outcome = await _process_document_rag(
+        document_id,
+        settings=settings,
+        session_factory=session_factory,
+        embedding_runtime=embedding_runtime,
+        expected_generation_id=replacement.pipeline_generation_id,
+        run_token=replacement.run_token,
+    )
+
+    assert outcome is PipelineTaskOutcome.COMPLETED
+    assert embedded_batches == [
+        ("First persisted chunk.",),
+        ("Second persisted chunk.",),
+        ("Second persisted chunk.",),
+    ]
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        completed_chunks = list(
+            await session.scalars(
+                select(DocumentChunk)
+                .where(DocumentChunk.document_id == document_id)
+                .order_by(DocumentChunk.chunk_id)
+            )
+        )
+    assert document is not None
+    assert document.status == DocumentStatus.indexed
+    assert document.rag_indexing_state is RAGIndexingState.completed
+    assert document.rag_indexing_run_token == replacement.run_token
+    assert document.processing_progress_json is None
+    assert artifact is not None
+    assert artifact.rag_manifest_json is not None
+    assert artifact.rag_manifest_json["document_id"] == str(document_id)
+    assert artifact.rag_manifest_json["ocr_revision"] == 1
+    assert artifact.rag_manifest_json["chunk_count"] == 2
+    assert [chunk.chunk_id for chunk in completed_chunks] == [
+        "chunk_001",
+        "chunk_002",
+    ]
+    assert [list(chunk.embedding)[0] for chunk in completed_chunks] == [0.1, 0.2]
+    events = await _events_for_document(session_factory, document_id)
+    assert (
+        sum(
+            event.event_type == "document_pipeline.rag.vector_write.completed"
+            for event in events
+        )
+        == 1
+    )
 
 
 @pytest.mark.parametrize(
@@ -662,6 +789,7 @@ async def _seed_document(
     index_statements: bool = True,
     source_pdf: bytes | None = None,
     include_pdf_line_index: bool = True,
+    claim_work: bool = True,
 ) -> RAGExecutionFence:
     if blocks is _DEFAULT_BLOCKS:
         blocks = canonical_ocr_payload(markdown or "Theorem 1.")
@@ -736,11 +864,12 @@ async def _seed_document(
                     pdf_line_index_version=None,
                 )
             )
-        assert await repository.claim(
-            document_id,
-            run_token=admission.run_token,
-            expected_generation_id=admission.pipeline_generation_id,
-        )
+        if claim_work:
+            assert await repository.claim(
+                document_id,
+                run_token=admission.run_token,
+                expected_generation_id=admission.pipeline_generation_id,
+            )
         await session.commit()
     return RAGExecutionFence(
         document_id=document_id,
