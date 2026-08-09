@@ -1,9 +1,9 @@
 # Historical AUX posture fixtures
 
-These compact, synthetic source trees preserve root-selection and engine-fallback
-shapes that the compiler has encountered. The documents contain invented prose,
-authors, citations, and identifiers; `expected.json` records only the terminal AUX
-summary required by each scenario.
+This compact, synthetic source tree preserves the bibliography engine-fallback
+shape exercised by the compiler-session integration test. The document contains
+invented prose, authors, citations, and identifiers. Stable behavior is asserted
+directly; this directory intentionally contains no extraction-result golden.
 
 The `bibliography-fallback/source` tree is a fully synthetic LuaLaTeX fallback case. Its
 `fontspec` dependency makes the first pdfLaTeX attempt fail while LuaLaTeX can
@@ -20,5 +20,3 @@ LuaLaTeX, then compares direct extraction with the application archive adapter
 and the retained legacy payload. The final oracle dereferences each critical
 citation's actual `target_index`, requires the matching unique bibliography
 object and `bib_key`, and compares both endpoints without removing index fields.
-
-The fixture directories are named for the behavior each synthetic scenario covers.

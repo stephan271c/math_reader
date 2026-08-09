@@ -85,7 +85,7 @@ def test_document_layout_context_accepts_prebuilt_pdf_line_index() -> None:
     assert context.region_resolver.pdf_line_index is pdf_line_index
 
 
-def test_text_layout_context_exposes_only_ocr_span_regions() -> None:
+def test_text_layout_context_resolves_ocr_span_regions() -> None:
     markdown = "Text only theorem."
     context = build_text_document_layout_context(
         document_id="doc-1",
@@ -94,18 +94,7 @@ def test_text_layout_context_exposes_only_ocr_span_regions() -> None:
     )
 
     assert isinstance(context, TextDocumentLayoutContext)
-    assert not hasattr(context.region_resolver, "pdf_line_index")
-    assert not hasattr(context.region_resolver, "pdf_page_meta")
-    assert not hasattr(context.region_resolver, "regions_for_text")
-    assert not hasattr(context.region_resolver, "regions_for_span")
-    assert not hasattr(context.region_resolver, "line_regions_for_span")
     assert context.region_resolver.document_fragment_spans
-    assert not hasattr(
-        context.region_resolver.document_fragment_spans[0], "pdf_block_region"
-    )
-    assert not hasattr(
-        context.region_resolver.document_fragment_spans[0], "line_regions"
-    )
     assert (
         context.region_resolver.document_fragment_spans[0].ocr_block_region[
             "coordinate_space"

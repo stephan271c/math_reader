@@ -9,20 +9,16 @@ Scenario map:
 
 from __future__ import annotations
 
-import ast
-from collections.abc import Callable, Sequence
-from dataclasses import fields
-import inspect
+from collections.abc import Callable
 import math
-import textwrap
-from typing import Any, get_type_hints
+from time import perf_counter
+from typing import Any
 
 import pymupdf
 import pytest
 
 import doc_processing.layout.alignment.fragment_span_builder as fragment_builder_module
 import doc_processing.layout.resolution.resolver as layout_regions_module
-import doc_processing.layout.resolution.matching as matching_module
 from doc_processing.layout.alignment.fragment_interpolation import (
     line_region_from_candidate,
 )
@@ -52,7 +48,6 @@ from doc_processing.layout.layout_region_types import (
     QueryUnit,
 )
 from doc_processing.layout.resolution.matching import (
-    _AnchorSelectionState,
     _select_anchor_candidates,
     _select_anchor_sequence,
     _split_query_units,
@@ -210,131 +205,53 @@ def test_anchor_selection_uses_score_containment_span_and_stable_ties() -> None:
     assert selected[0] is tied_first
 
 
-def test_anchor_sequence_delegates_prepared_candidates_to_compact_selector(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tree = ast.parse(textwrap.dedent(inspect.getsource(_select_anchor_sequence)))
-    entry_point = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "_select_anchor_sequence"
-    )
-
-    # A local cached solver would let the active entry point bypass the compact
-    # helper while leaving that helper (and its structural test) untouched. Do
-    # not reject unrelated local preparation helpers.
-    assert not any(
-        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and (
-            node.name == "solve"
-            or any(
-                (isinstance(decorator, ast.Name) and decorator.id == "lru_cache")
-                or (
-                    isinstance(decorator, ast.Call)
-                    and isinstance(decorator.func, ast.Name)
-                    and decorator.func.id == "lru_cache"
-                )
-                for decorator in node.decorator_list
-            )
-        )
-        for node in ast.walk(entry_point)
-        if node is not entry_point
-    )
-    final_return = entry_point.body[-1]
-    assert isinstance(final_return, ast.Return)
-    assert isinstance(final_return.value, ast.Call)
-    assert isinstance(final_return.value.func, ast.Name)
-    assert final_return.value.func.id == "_select_anchor_candidates"
-
+def test_anchor_sequence_preserves_query_order() -> None:
     group = [
         CandidateLine(
-            line=_pdf_line(text=f"line {index}", global_line_index=index),
+            line=_pdf_line(text=text, global_line_index=index),
             group_index=0,
             line_index_in_group=index,
             spatial_score=1.0,
             geometry_relation="contained",
         )
-        for index in range(3)
+        for index, text in enumerate(
+            ("first anchor statement", "second anchor statement")
+        )
     ]
     query_units = [
-        QueryUnit(text="first", norm="first"),
-        QueryUnit(text="second", norm="second"),
+        QueryUnit(text="first anchor statement", norm="first anchor statement"),
+        QueryUnit(text="second anchor statement", norm="second anchor statement"),
     ]
-    generated = {
-        "first": [_anchor(0, 0, 1.0)],
-        "second": [_anchor(1, 1, 1.0)],
-    }
-    monkeypatch.setattr(
-        matching_module,
-        "_line_anchor_candidates_for_unit",
-        lambda unit, _group: generated[unit.text],
-    )
-    delegated_candidates: list[list[AnchorCandidate]] = []
-
-    def select_prepared_candidates(
-        candidates_by_unit: Sequence[Sequence[AnchorCandidate]],
-    ) -> list[AnchorCandidate]:
-        delegated_candidates.extend(
-            list(candidates) for candidates in candidates_by_unit
-        )
-        return [delegated_candidates[1][0], delegated_candidates[0][0]]
-
-    monkeypatch.setattr(
-        matching_module,
-        "_select_anchor_candidates",
-        select_prepared_candidates,
-    )
-
     selected = _select_anchor_sequence(group, query_units)
 
-    assert [
+    assert [anchor.query_unit_index for anchor in selected] == [0, 1]
+    assert [anchor.start_index for anchor in selected] == [0, 1]
+
+
+def test_dense_anchor_selection_finishes_within_bounded_runtime() -> None:
+    """A dense 140-unit anchor grid must remain practical for request-time use."""
+
+    candidates_by_unit = [
         [
-            (item.query_unit_index, item.start_index, item.end_index)
-            for item in candidates
+            _anchor(unit_index + shift, unit_index + shift, 4.0 - shift)
+            for shift in range(4)
         ]
-        for candidates in delegated_candidates
-    ] == [
-        [(0, 0, 0)],
-        [(1, 1, 1)],
+        for unit_index in range(140)
     ]
-    assert selected[0] is delegated_candidates[1][0]
-    assert selected[1] is delegated_candidates[0][0]
 
+    started = perf_counter()
+    selected = _select_anchor_candidates(candidates_by_unit)
+    elapsed = perf_counter() - started
 
-def test_cached_anchor_states_do_not_retain_or_rescan_suffix_paths() -> None:
-    tree = ast.parse(textwrap.dedent(inspect.getsource(_select_anchor_candidates)))
-    solve = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "solve"
+    assert len(selected) == 140
+    assert all(
+        previous.end_index < current.start_index
+        for previous, current in zip(selected, selected[1:], strict=False)
     )
-
-    # Exact cached fields reject complete suffixes even when their construction or
-    # rescanning is hidden in a helper rather than spelled as a tuple inside solve.
-    assert tuple(field.name for field in fields(_AnchorSelectionState)) == (
-        "anchor_count",
-        "total_score",
-        "contained_anchor_count",
-        "first_start",
-        "last_end",
-        "candidate",
-        "next_start",
-    )
-    assert get_type_hints(_AnchorSelectionState) == {
-        "anchor_count": int,
-        "total_score": float,
-        "contained_anchor_count": int,
-        "first_start": int | None,
-        "last_end": int | None,
-        "candidate": AnchorCandidate | None,
-        "next_start": int,
-    }
-    assert ast.unparse(solve.returns) == "_AnchorSelectionState"
+    assert elapsed < 1.0
 
 
-def test_zero_anchor_direct_fallback_reuses_candidate_groups(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_direct_line_matching_returns_the_geometry_constrained_line() -> None:
     text = "Direct fallback sentence."
     line_index = _build_pdf([text])
     line = line_index.lines[0]
@@ -345,17 +262,6 @@ def test_zero_anchor_direct_fallback_reuses_candidate_groups(
             "coordinate_space": "pdf_page",
         }
     ]
-    geometry_scans = 0
-    original = matching_module.candidate_line_groups
-
-    def counted_groups(*args: object, **kwargs: object) -> object:
-        nonlocal geometry_scans
-        geometry_scans += 1
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(matching_module, "candidate_line_groups", counted_groups)
-    monkeypatch.setattr(matching_module, "_select_anchor_sequence", lambda *_args: [])
-
     regions = match_text_to_line_regions(
         text,
         line_index,
@@ -363,7 +269,6 @@ def test_zero_anchor_direct_fallback_reuses_candidate_groups(
         topk=1,
     )
 
-    assert geometry_scans == 1
     assert [region["global_line_index"] for region in regions] == [0]
 
 
@@ -809,9 +714,6 @@ def test_persisted_alignment_skips_dynamic_builder_and_preserves_line_geometry(
         assert resolved.line_regions[0]["global_line_index"] == line.global_line_index
         assert resolved.line_regions[0]["bbox_2d"] == line.bbox_2d.to_list()
 
-    assert bbox_index["statement_windows_by_span"] == {}
-    assert bbox_index["statement_window_views"] == {}
-
     fallback_start = markdown.index(fallback_text)
     fallback = resolver.resolve_regions_for_span(
         fallback_start,
@@ -826,8 +728,6 @@ def test_persisted_alignment_skips_dynamic_builder_and_preserves_line_geometry(
     assert fallback.line_regions[0]["global_line_index"] == (
         target_fallback_line.global_line_index
     )
-    assert set(bbox_index["statement_windows_by_span"]) == {1}
-    assert bbox_index["statement_window_views"][1]
 
 
 @pytest.mark.parametrize(

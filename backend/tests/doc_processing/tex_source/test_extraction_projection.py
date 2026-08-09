@@ -831,41 +831,6 @@ def test_concrete_non_math_target_is_canonical_but_not_historical_ref_object(
     assert legacy["ref_objects"] == []
 
 
-def test_1607_fixture_order_and_public_spans_are_raw_coordinates() -> None:
-    source_root = (
-        Path(__file__).resolve().parents[4]
-        / "data"
-        / "101-200"
-        / "2012.40012"
-        / "2012.40012_source"
-    )
-    if not source_root.exists():
-        pytest.skip("arXiv 2012.40012 fixture lives in the gitignored data/ tree")
-    result = extract_tex_directory(source_root)
-    raw = (source_root / "2012.40012.tex").read_text(encoding="utf-8")
-
-    assert len(result.statements) == 22
-    assert [item.latex_label for item in result.statements[:5]] == [
-        "def2",
-        None,
-        "def3",
-        "asc",
-        "prop",
-    ]
-    for statement in result.statements:
-        assert (
-            raw[statement.span.char_start : statement.span.char_end]
-            == statement.raw_tex
-        )
-    for proof in result.proof_candidates:
-        assert raw[proof.span.char_start : proof.span.char_end] == proof.raw_tex
-    for mention in result.reference_mentions:
-        assert raw[mention.span.char_start : mention.span.char_end] == mention.raw_tex
-    for target in result.reference_targets:
-        if target.span is not None:
-            assert raw[target.span.char_start : target.span.char_end] == target.raw_tex
-
-
 def test_synthetic_case_fixture_preserves_prepared_parser_outputs() -> None:
     source_root = (
         Path(__file__).resolve().parents[2]

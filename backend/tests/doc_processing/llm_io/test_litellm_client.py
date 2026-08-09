@@ -5,6 +5,9 @@ from decimal import Decimal
 import logging
 from typing import Any
 
+import httpx
+from litellm import ModelResponse
+from litellm.exceptions import APIConnectionError, APIError, RateLimitError
 import pytest
 
 from app.observability.contracts import LlmUsageTelemetry
@@ -23,6 +26,120 @@ class _UsageObserver:
 
     async def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None:
         self.records.append(telemetry)
+
+
+def _installed_model_response() -> ModelResponse:
+    return ModelResponse(
+        id="network-free-contract",
+        model="provider/model",
+        choices=[
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "contract response"},
+                "finish_reason": "stop",
+            }
+        ],
+        usage={
+            "prompt_tokens": 3,
+            "completion_tokens": 2,
+            "total_tokens": 5,
+        },
+    )
+
+
+async def test_installed_litellm_response_shape_crosses_the_adapter_without_network(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_acompletion(**_kwargs: Any) -> ModelResponse:
+        return _installed_model_response()
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            APIConnectionError,
+            APIError,
+            RateLimitError,
+        ),
+    )
+
+    completion = await send_llm_request(
+        get_client(api_key="key"),
+        "content",
+        "system",
+        "provider/model",
+    )
+
+    assert completion["id"] == "network-free-contract"
+    assert completion["choices"][0]["message"]["content"] == "contract response"
+    assert completion["usage"]["total_tokens"] == 5
+
+
+@pytest.mark.parametrize("error_kind", ["connection", "api", "rate-limit"])
+async def test_installed_litellm_retryable_error_shapes_cross_the_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+    error_kind: str,
+) -> None:
+    request = httpx.Request("POST", "https://example.invalid/completions")
+    if error_kind == "connection":
+        provider_error: Exception = APIConnectionError(
+            message="offline contract",
+            llm_provider="openai",
+            model="provider/model",
+            request=request,
+        )
+    elif error_kind == "api":
+        provider_error = APIError(
+            status_code=503,
+            message="unavailable contract",
+            llm_provider="openai",
+            model="provider/model",
+            request=request,
+        )
+    else:
+        provider_error = RateLimitError(
+            message="limited contract",
+            llm_provider="openai",
+            model="provider/model",
+            response=httpx.Response(
+                429,
+                headers={"retry-after": "0"},
+                request=request,
+            ),
+        )
+    attempts = 0
+
+    async def fake_acompletion(**_kwargs: Any) -> ModelResponse:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise provider_error
+        return _installed_model_response()
+
+    async def fake_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            APIConnectionError,
+            APIError,
+            RateLimitError,
+        ),
+    )
+    monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 2)
+    monkeypatch.setattr("doc_processing.llm_io.litellm_client.asyncio.sleep", fake_sleep)
+
+    completion = await send_llm_request(
+        get_client(api_key="key"),
+        "content",
+        "system",
+        "provider/model",
+    )
+
+    assert attempts == 2
+    assert completion["id"] == "network-free-contract"
 
 
 @pytest.mark.parametrize("api_key", [None, ""])

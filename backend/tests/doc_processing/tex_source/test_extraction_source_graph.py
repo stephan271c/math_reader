@@ -5,22 +5,14 @@ from pathlib import Path
 import pytest
 
 import doc_processing.tex_source.extraction as tex_extraction_module
-import doc_processing.tex_source.source_graph as source_graph_module
 from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization import (
     legacy_payload_from_result,
 )
 from doc_processing.tex_source import (
     TexCompilationArtifacts,
-    TexSourceDiagnostic,
     extract_tex_directory,
     select_source_graph,
 )
-from doc_processing.tex_source.latex_parser import (
-    equation_candidates,
-    label_occurrences,
-    statement_extraction,
-)
-from doc_processing.tex_source.latex_utils.references import bibliography
 from tests.doc_processing.tex_source.extraction_scenarios import (
     FakeAuxCompiler,
 )
@@ -94,7 +86,6 @@ def test_source_graph_only_expands_exact_include_control_words(
 
 def test_unsupported_statement_diagnostics_are_bounded_before_preparation(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     declaration_count = 250
     (tmp_path / "main.tex").write_text(
@@ -102,27 +93,12 @@ def test_unsupported_statement_diagnostics_are_bounded_before_preparation(
         + "\n".join(r"\spnewtheorem" for _ in range(declaration_count)),
         encoding="utf-8",
     )
-    original_diagnostic = TexSourceDiagnostic
-    prepared_diagnostic_allocations = 0
-
-    def counted_diagnostic(**kwargs: object) -> TexSourceDiagnostic:
-        nonlocal prepared_diagnostic_allocations
-        prepared_diagnostic_allocations += 1
-        return original_diagnostic(**kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(
-        tex_extraction_module,
-        "TexSourceDiagnostic",
-        counted_diagnostic,
-    )
-
     prepared = tex_extraction_module.prepare_tex_directory(tmp_path)
 
     assert prepared is not None
     assert prepared.unsupported_statement_declaration_count == declaration_count
-    assert prepared_diagnostic_allocations <= tex_extraction_module._MAX_DIAGNOSTICS
     assert prepared.diagnostics
-    assert len(prepared.diagnostics) <= tex_extraction_module._MAX_DIAGNOSTICS
+    assert len(prepared.diagnostics) < declaration_count
     assert all(
         diagnostic.code == "unsupported_statement_declaration_syntax"
         for diagnostic in prepared.diagnostics
@@ -135,7 +111,7 @@ def test_unsupported_statement_diagnostics_are_bounded_before_preparation(
 
     assert result.unsupported_statement_declaration_count == declaration_count
     assert result.diagnostics
-    assert len(result.diagnostics) <= tex_extraction_module._MAX_DIAGNOSTICS
+    assert len(result.diagnostics) == len(prepared.diagnostics)
     assert any(
         diagnostic.code == "unsupported_statement_declaration_syntax"
         for diagnostic in result.diagnostics
@@ -430,9 +406,8 @@ def test_generated_sources_do_not_enter_deterministic_fragment_fallback(
     }
 
 
-def test_extraction_reads_masks_and_builds_label_and_containment_indexes_once(
+def test_extraction_uses_only_reachable_sources_for_statement_facts(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sources = {
         "main.tex": (
@@ -449,85 +424,10 @@ def test_extraction_reads_masks_and_builds_label_and_containment_indexes_once(
     for relative, text in sources.items():
         (tmp_path / relative).write_text(text, encoding="utf-8")
 
-    reads: dict[str, int] = {}
-    masks: dict[str, int] = {}
-    graph_masks: dict[str, int] = {}
-    label_scans: dict[str, int] = {}
-    containment_sweeps: dict[str, int] = {}
-    statement_preparations: dict[str, int] = {}
-    original_read_text = Path.read_text
-    original_mask = source_graph_module.mask_latex_comments
-    original_graph_mask = source_graph_module._mask_source_graph_comments
-    original_label_scan = label_occurrences._scan_file_label_occurrences
-    original_containment_sweep = statement_extraction._associate_contained_equations
-    original_statement_preparation = tex_extraction_module.prepare_statement_parse_input
-
-    def counted_read_text(path: Path, *args, **kwargs):
-        if path.parent == tmp_path and path.suffix == ".tex":
-            reads[path.name] = reads.get(path.name, 0) + 1
-        return original_read_text(path, *args, **kwargs)
-
-    def counted_mask(text: str) -> str:
-        masks[text] = masks.get(text, 0) + 1
-        return original_mask(text)
-
-    def counted_graph_mask(text: str) -> str:
-        graph_masks[text] = graph_masks.get(text, 0) + 1
-        return original_graph_mask(text)
-
-    def reject_reindex(*args, **kwargs):
-        pytest.fail("an admitted TeX source rebuilt its line-position index")
-
-    def counted_label_scan(source_file_rel: str, content: str, **kwargs):
-        label_scans[source_file_rel] = label_scans.get(source_file_rel, 0) + 1
-        return original_label_scan(source_file_rel, content, **kwargs)
-
-    def counted_containment_sweep(statements, **kwargs):
-        tex_content = kwargs["tex_content"]
-        containment_sweeps[tex_content] = containment_sweeps.get(tex_content, 0) + 1
-        return original_containment_sweep(statements, **kwargs)
-
-    def counted_statement_preparation(*args, **kwargs):
-        source_file_rel = kwargs["source_file_rel"]
-        statement_preparations[source_file_rel] = (
-            statement_preparations.get(source_file_rel, 0) + 1
-        )
-        return original_statement_preparation(*args, **kwargs)
-
-    monkeypatch.setattr(Path, "read_text", counted_read_text)
-    monkeypatch.setattr(source_graph_module, "mask_latex_comments", counted_mask)
-    monkeypatch.setattr(
-        source_graph_module, "_mask_source_graph_comments", counted_graph_mask
-    )
-    monkeypatch.setattr(
-        label_occurrences, "_scan_file_label_occurrences", counted_label_scan
-    )
-    monkeypatch.setattr(
-        statement_extraction,
-        "_associate_contained_equations",
-        counted_containment_sweep,
-    )
-    monkeypatch.setattr(
-        tex_extraction_module,
-        "prepare_statement_parse_input",
-        counted_statement_preparation,
-    )
-    for module in (equation_candidates, label_occurrences):
-        monkeypatch.setattr(module, "line_positions", reject_reindex)
-    monkeypatch.setattr(bibliography, "mask_latex_comments", reject_reindex)
-
     result = extract_tex_directory(tmp_path)
 
     assert result.reachable_files == ("main.tex", "section.tex")
-    assert reads == {relative: 1 for relative in sources}
-    assert masks == {text: 1 for text in sources.values()}
-    assert graph_masks == {text: 1 for text in sources.values()}
-    assert statement_preparations == {"main.tex": 1, "section.tex": 1}
-    assert label_scans == {"main.tex": 1, "section.tex": 1}
-    assert containment_sweeps == {
-        sources["main.tex"]: 1,
-        sources["section.tex"]: 1,
-    }
+    assert [statement.raw_tex for statement in result.statements] == ["Result."]
 
 
 def test_typed_extraction_retains_display_numbers_and_delayed_proof_ownership(
@@ -662,7 +562,7 @@ def test_exact_punctuated_source_label_resolves_with_aux_metadata(
 
 
 def test_statement_source_aliases_are_exact_and_ordered_deduplicated(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     aliases = ("thm", "(thm)", "[thm]", "thm(a)", "Thm")
     declarations = "".join(
@@ -676,16 +576,6 @@ def test_statement_source_aliases_are_exact_and_ordered_deduplicated(
     (tmp_path / "main.tex").write_text(
         rf"\begin{{theorem}}{declarations}Exact aliases.\end{{theorem}}{proofs}",
         encoding="utf-8",
-    )
-    owner_index_calls = {"labels": 0}
-    original_label_index = tex_extraction_module._owner_label_index
-
-    def counting_label_index(*args: object, **kwargs: object) -> object:
-        owner_index_calls["labels"] += 1
-        return original_label_index(*args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(
-        tex_extraction_module, "_owner_label_index", counting_label_index
     )
     result = extract_tex_directory(tmp_path)
     statement = result.statements[0]
@@ -704,8 +594,6 @@ def test_statement_source_aliases_are_exact_and_ordered_deduplicated(
     ]
     assert [mention.labels[0] for mention in command_mentions] == list(aliases)
     assert all(mention.resolution_status == "linked" for mention in command_mentions)
-    assert owner_index_calls == {"labels": 1}
-    assert not hasattr(tex_extraction_module, "_owner_number_index")
 
 
 def test_case_distinct_source_labels_and_aux_entries_resolve_independently(

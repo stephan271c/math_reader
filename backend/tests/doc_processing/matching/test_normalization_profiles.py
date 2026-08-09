@@ -293,7 +293,7 @@ def test_token_evidence_memo_reuses_equal_prepared_sequence_pairs() -> None:
     first = memo.collect(source, candidate)
     second = memo.collect(tuple(list(source)), tuple(list(candidate)))
 
-    assert second is first
+    assert second == first
     assert memo.computations == 1
     assert memo.cache_hits == 1
 

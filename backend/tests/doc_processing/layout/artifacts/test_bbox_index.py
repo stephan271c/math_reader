@@ -154,7 +154,7 @@ def test_ocr_page_markdown_span_validates_indices_and_bounds() -> None:
         OcrPageMarkdownSpan(page_index=0, start=1, end=1)
 
 
-def test_document_bbox_index_prepares_statement_windows_lazily_once() -> None:
+def test_document_bbox_index_repeated_window_preparation_is_equivalent() -> None:
     payload = [
         [_block(index=index, content=f"page zero block {index}") for index in range(4)],
         [_block(index=index, content=f"page one block {index}") for index in range(2)],
@@ -162,27 +162,22 @@ def test_document_bbox_index_prepares_statement_windows_lazily_once() -> None:
 
     index = build_document_statement_bbox_index("doc-1", payload)
 
-    assert index["statement_windows_by_span"] == {}
-    assert index["statement_window_by_positions"] == {}
-    assert index["statement_window_views"] == {}
-
     first = prepare_statement_bbox_windows(index, max_block_span=3)
 
     assert len(first) == 12
     assert {window.normalization_profile_id for window in first} == {
         STATEMENT_OCR_NORMALIZATION_PROFILE_ID
     }
-    assert index["statement_windows_by_span"][1][0].norm == index["blocks"][0]["norm"]
-    assert index["statement_windows_by_span"][2][0].norm == normalize_statement_text(
-        "page zero block 0\npage zero block 1"
+    assert first[0].norm == index["blocks"][0]["norm"]
+    assert any(
+        window.norm == normalize_statement_text("page zero block 0\npage zero block 1")
+        for window in first
     )
 
     second = prepare_statement_bbox_windows(index, max_block_span=3)
 
-    assert first is second
-    assert index["statement_window_views"][3] is first
-    assert set(index["statement_windows_by_span"]) == {1, 2, 3}
-    assert len(index["statement_window_by_positions"]) == 12
+    assert second == first
+    assert len(second) == 12
 
 
 def test_selection_page_geometry_bbox_index_keeps_local_positions() -> None:

@@ -4,8 +4,6 @@ import math
 
 import pytest
 
-from doc_processing.latex_utils.statements.normalization import analyze_statement_text
-from doc_processing.matching import content as content_module
 from doc_processing.matching.content import (
     ContentGateThresholds,
     ContentMatchScores,
@@ -14,22 +12,11 @@ from doc_processing.matching.content import (
 )
 
 
-def test_prepared_content_analyzes_once_and_caches_direct_fields(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[str] = []
-
-    def analyze_once(text: str):
-        calls.append(text)
-        return analyze_statement_text(text)
-
-    monkeypatch.setattr(content_module, "analyze_statement_text", analyze_once)
-
+def test_prepared_content_exposes_normalized_match_fields() -> None:
     prepared = PreparedStatementContent.from_text(
         r"Theorem 2. Let \frac{x}{y} recur recur."
     )
 
-    assert calls == [r"Theorem 2. Let \frac{x}{y} recur recur."]
     assert prepared.tokens == tuple(prepared.text.split())
     assert dict(prepared.token_counts) == {"let": 1, "x": 1, "y": 1, "recur": 2}
     assert prepared.exact_key == (

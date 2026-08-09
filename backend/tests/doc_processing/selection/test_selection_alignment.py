@@ -16,8 +16,6 @@ from uuid import UUID
 import pymupdf
 import pytest
 
-import doc_processing.layout.alignment.fragment_span_builder as fragment_builder_module
-import doc_processing.selection.alignment as alignment_module
 from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_NORMALIZATION_PROFILE_ID,
     ALIGNMENT_POLICY_ID,
@@ -768,40 +766,6 @@ class TestIterAlignmentPageShards:
             "unanchored_interpolation": False,
         }
 
-    def test_candidate_generation_has_no_runtime_policy_switch(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        source_fixture = alignment_source_fixture("Alpha beta gamma.")
-        observed: list[dict[str, object]] = []
-        original = fragment_builder_module.line_span_candidates_for_lines
-
-        def recording_candidates(*args: object, **kwargs: object) -> object:
-            observed.append(kwargs)
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(
-            fragment_builder_module,
-            "line_span_candidates_for_lines",
-            recording_candidates,
-        )
-
-        list(
-            iter_alignment_page_shards(
-                document_id="test-doc",
-                source=AlignmentSourceSnapshot(
-                    pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
-                    content=CanonicalOcrContent(
-                        markdown=source_fixture.markdown_text,
-                        blocks=source_fixture.ocr_blocks,
-                    ),
-                ),
-                pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
-            )
-        )
-
-        assert observed
-        assert all("policy_id" not in kwargs for kwargs in observed)
-
     def test_canonical_strategy_expands_only_the_envelope(self) -> None:
         selected = "selected core"
         markdown = f"Prefix {selected} suffix."
@@ -824,29 +788,12 @@ class TestIterAlignmentPageShards:
         assert markdown[core_offsets["start"] : core_offsets["end"]] == selected
         assert fragment["context"]["envelope_kind"] == "containing_sentence"
 
-    def test_canonical_strategy_reaches_final_multiline_split(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        observed: list[dict[str, object]] = []
-        original = alignment_module.line_span_candidates_for_lines
-
-        def recording_candidates(*args: object, **kwargs: object) -> object:
-            observed.append(kwargs)
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(
-            alignment_module,
-            "line_span_candidates_for_lines",
-            recording_candidates,
-        )
-
+    def test_canonical_strategy_reaches_final_multiline_split(self) -> None:
         payload = _build_page_alignment_for_fragment_lines(
             markdown_text="Alpha $x + y$\nBeta $z$ conclusion.",
             line_texts=["Alpha x + y", "Beta z conclusion."],
         )
 
-        assert observed
-        assert all("policy_id" not in kwargs for kwargs in observed)
         assert payload["alignment_policy_id"] == ALIGNMENT_POLICY_ID
         assert all(
             "final_multiline_split" in fragment["provenance"]["stages"]
@@ -1016,9 +963,7 @@ class TestIterAlignmentPageShards:
             "unanchored_interpolation": False,
         }
 
-    def test_production_interpolation_reaches_serializer_as_authoritative_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_production_interpolation_provenance_survives_public_shard(self) -> None:
         line_texts = [
             "Leading outside.",
             "Start anchor.",
@@ -1042,35 +987,6 @@ class TestIterAlignmentPageShards:
                 )
             ]
         ]
-        produced_fragments: list[DocumentFragmentSpan] = []
-        original_builder = alignment_module.build_pdf_backed_page_fragment_spans
-
-        def recording_builder(*args: object, **kwargs: object) -> object:
-            fragments, next_cursor = original_builder(*args, **kwargs)
-            produced_fragments.extend(fragments)
-            return fragments, next_cursor
-
-        monkeypatch.setattr(
-            alignment_module,
-            "build_pdf_backed_page_fragment_spans",
-            recording_builder,
-        )
-        monkeypatch.setattr(
-            alignment_module,
-            "line_span_candidates_for_lines",
-            lambda *_args, **_kwargs: pytest.fail(
-                "authoritative production fragment was rematched"
-            ),
-        )
-        monkeypatch.setattr(
-            alignment_module,
-            "_split_multiline_fragment_by_pdf_lines",
-            lambda *_args, **_kwargs: pytest.fail(
-                "authoritative production fragment reached the final multiline "
-                "rematcher"
-            ),
-        )
-
         [shard] = list(
             iter_alignment_page_shards(
                 document_id="test-doc",
@@ -1080,36 +996,6 @@ class TestIterAlignmentPageShards:
                 ),
                 pdf_line_index=pdf_line_index,
             )
-        )
-
-        authoritative = [
-            fragment
-            for fragment in produced_fragments
-            if fragment.evidence_kind == "authoritative_line_slices"
-        ]
-        assert len(authoritative) == 1
-        [middle_fragment] = authoritative
-        [assignment] = middle_fragment.line_assignments
-        assert (
-            assignment.global_line_index,
-            assignment.start,
-            assignment.end,
-            assignment.core_start,
-            assignment.core_end,
-        ) == (2, 17, 32, 17, 32)
-        assert middle_fragment.line_regions == (
-            {
-                "page_index": 0,
-                "block_index": covered_lines[1].block_index,
-                "line_index": covered_lines[1].line_index,
-                "global_line_index": 2,
-                "bbox_2d": covered_lines[1].bbox_2d.to_list(),
-                "text_excerpt": "@@@@",
-                "match_mode": "inferred",
-                "inference_reason": "anchor_interpolation",
-                "geometry_relation": "contained",
-                "interpolation_anchor_status": "anchored",
-            },
         )
 
         expected_fragments = [

@@ -1,15 +1,12 @@
 import unittest
-from dataclasses import asdict, fields
+from dataclasses import asdict
 from unittest.mock import patch
 
 import doc_processing.markdown.planning as markdown_planning
-import doc_processing.markdown.structure as markdown_structure
-from doc_processing.latex_utils.statements.types import CANONICAL_STATEMENT_TYPES
 from doc_processing.markdown.splitting import parse_markdown_text
 from doc_processing.markdown.planning import (
     ChunkSpan,
     ProtectedSpan,
-    PROTECTED_BLOCK_KEYWORDS,
     build_chunk_plan,
     build_logical_block_spans,
     classify_protected_paragraph,
@@ -26,11 +23,23 @@ from doc_processing.markdown.planning import (
 
 
 class MarkdownPlanningTests(unittest.TestCase):
-    def test_protected_keywords_cover_canonical_types_plus_proof_and_case(self) -> None:
+    def test_protected_paragraph_classification_uses_public_markdown_vocabulary(
+        self,
+    ) -> None:
+        examples = {
+            "Theorem 2. Every compact set is closed.": "theorem",
+            "Lemma. A fixed representative case.": "lemma",
+            "Proof. Apply the preceding lemma.": "proof",
+            "Case 3: the boundary is empty.": "case",
+            "An ordinary explanatory paragraph.": None,
+        }
+
         self.assertEqual(
-            PROTECTED_BLOCK_KEYWORDS,
-            tuple(name.title() for name in CANONICAL_STATEMENT_TYPES)
-            + ("Proof", "Case"),
+            {
+                paragraph: classify_protected_paragraph(paragraph).keyword
+                for paragraph in examples
+            },
+            examples,
         )
 
     def test_structure_collects_headings_blocks_and_boundaries_outside_fences(
@@ -130,14 +139,13 @@ class MarkdownPlanningTests(unittest.TestCase):
         self.assertIn("aaaaaaaaaa", markdown[plan.spans[0].start : plan.spans[0].end])
         self.assertIn("bbbbbbbbbb", markdown[plan.spans[1].start : plan.spans[1].end])
 
-    def test_section_dataclass_asdict_has_no_structure_back_reference(self) -> None:
+    def test_section_dataclass_serializes_without_cycles(self) -> None:
         section = parse_markdown_text("# H\nBody\n")[0]
 
         serialized = asdict(section)
 
-        self.assertNotIn("_structure", serialized)
-        self.assertNotIn("_structure", {field.name for field in fields(section)})
         self.assertEqual(serialized["heading"], "H")
+        self.assertEqual(serialized["text"], "Body")
 
     def test_math_spans_skip_escaped_dollars_and_fenced_blocks(self) -> None:
         markdown = "\n".join(
@@ -635,16 +643,6 @@ class MarkdownPlanningTests(unittest.TestCase):
                 for block in logical_blocks
             )
         )
-
-    def test_structure_module_does_not_export_section_context_registry(self) -> None:
-        section = parse_markdown_text("# H\nBody\n")[0]
-
-        self.assertFalse(hasattr(markdown_structure, "get_section_structure_context"))
-        self.assertFalse(
-            hasattr(markdown_structure, "register_section_structure_context")
-        )
-        self.assertNotIn("_structure", asdict(section))
-
 
 if __name__ == "__main__":
     unittest.main()

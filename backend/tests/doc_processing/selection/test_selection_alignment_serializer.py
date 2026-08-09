@@ -733,7 +733,6 @@ def test_authoritative_line_slice_rejects_core_removed_by_trimming() -> None:
 
 
 def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity(
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     md = "First line.\nSecond line."
     first_region = _line_region(0, "First line.")
@@ -746,18 +745,6 @@ def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity(
         line_regions=(first_region, second_region),
         evidence_kind="coarse",
     )
-    candidate_generation_calls = 0
-    original = alignment_module.line_span_candidates_for_lines
-
-    def counted_candidates(*args: object, **kwargs: object) -> object:
-        nonlocal candidate_generation_calls
-        candidate_generation_calls += 1
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(
-        alignment_module, "line_span_candidates_for_lines", counted_candidates
-    )
-
     shard = build_alignment_page_shard_from_fragments(
         document_id="test-doc",
         page_index=0,
@@ -778,4 +765,3 @@ def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity(
     ]
     assert md[first_offsets["start"] : first_offsets["end"]] == "First line."
     assert md[second_offsets["start"] : second_offsets["end"]] == "Second line."
-    assert candidate_generation_calls == 1

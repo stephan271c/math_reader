@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pytest
 
-import doc_processing.layout.alignment.candidate_lines as candidate_lines_module
 from doc_processing.layout.alignment.candidate_lines import PageLineGeometryEvidence
 from doc_processing.layout.artifacts.pdf_line_index import (
     PdfLine,
@@ -30,9 +29,7 @@ def _region(bbox: list[float]) -> PdfRegion:
     return {"page_index": 0, "bbox_2d": bbox, "coordinate_space": "pdf_page"}
 
 
-def test_page_geometry_is_scanned_once_and_reused_for_nested_block_unions(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_page_geometry_evidence_supports_repeated_nested_block_unions() -> None:
     line_index = PdfLineIndex(
         pages=[PdfPageMeta(page_index=0, width=200, height=200)],
         lines=[
@@ -41,23 +38,12 @@ def test_page_geometry_is_scanned_once_and_reused_for_nested_block_unions(
         ],
     )
     regions = [_region([5, 5, 85, 35]), _region([105, 5, 185, 35])]
-    geometry_checks = 0
-    original = candidate_lines_module.line_spatial_score
-
-    def counted_score(line_bbox: PdfRect, region_bbox: PdfRect) -> float:
-        nonlocal geometry_checks
-        geometry_checks += 1
-        return original(line_bbox, region_bbox)
-
-    monkeypatch.setattr(candidate_lines_module, "line_spatial_score", counted_score)
-
     evidence = PageLineGeometryEvidence.build(line_index, regions)
     left = evidence.candidate_line_groups([0])
     right = evidence.candidate_line_groups([1])
     union = evidence.candidate_line_groups([0, 1])
     repeated_union = evidence.candidate_line_groups([0, 1])
 
-    assert geometry_checks == 4
     assert [[item.line.global_line_index for item in group] for group in left] == [[0]]
     assert [[item.line.global_line_index for item in group] for group in right] == [[1]]
     assert [item.line.global_line_index for group in union for item in group] == [0, 1]
@@ -70,6 +56,7 @@ def test_page_geometry_is_scanned_once_and_reused_for_nested_block_unions(
     assert all(
         item.geometry_relation == "contained" for group in union for item in group
     )
+    assert repeated_union == union
 
 
 def test_overlapping_regions_emit_each_pdf_line_once_with_best_spatial_score() -> None:

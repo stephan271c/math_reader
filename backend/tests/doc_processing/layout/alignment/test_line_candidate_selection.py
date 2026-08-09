@@ -1,13 +1,8 @@
 from __future__ import annotations
 
-import ast
-from dataclasses import fields
-import inspect
-import textwrap
-from typing import get_type_hints
+from time import perf_counter
 
 from doc_processing.layout.alignment.line_candidate_selection import (
-    _SelectionState,
     select_monotonic_line_candidates,
 )
 from doc_processing.layout.layout_region_types import (
@@ -89,28 +84,30 @@ def test_empty_inputs_preserve_one_slot_per_line() -> None:
     assert select_monotonic_line_candidates([[], []]) == [None, None]
 
 
-def test_cached_line_states_do_not_retain_or_rescan_suffix_paths() -> None:
-    tree = ast.parse(
-        textwrap.dedent(inspect.getsource(select_monotonic_line_candidates))
-    )
-    solve = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "solve"
-    )
+def test_dense_monotonic_selection_finishes_within_bounded_runtime() -> None:
+    """A dense 180-line selector input must remain practical for request-time use."""
 
-    # Exact cached fields reject complete suffixes even when their construction uses
-    # list(), tuple(), or a helper instead of a tuple literal inside solve.
-    assert tuple(field.name for field in fields(_SelectionState)) == (
-        "mapped_count",
-        "total_score",
-        "candidate",
-        "next_token",
+    candidates_by_line = [
+        [
+            _candidate(
+                line_index + shift,
+                line_index + shift + 1,
+                4.0 - shift,
+                line_offset=line_index,
+            )
+            for shift in range(4)
+        ]
+        for line_index in range(180)
+    ]
+
+    started = perf_counter()
+    selected = select_monotonic_line_candidates(candidates_by_line)
+    elapsed = perf_counter() - started
+
+    chosen = [candidate for candidate in selected if candidate is not None]
+    assert len(chosen) == 180
+    assert all(
+        previous.token_end <= current.token_start
+        for previous, current in zip(chosen, chosen[1:], strict=False)
     )
-    assert get_type_hints(_SelectionState) == {
-        "mapped_count": int,
-        "total_score": float,
-        "candidate": LineSpanCandidate | None,
-        "next_token": int,
-    }
-    assert ast.unparse(solve.returns) == "_SelectionState"
+    assert elapsed < 1.0

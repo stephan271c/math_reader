@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import fields, replace
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,7 +11,6 @@ from doc_processing.latex_utils.statements.types import (
 )
 from doc_processing.tex_source import (
     TexCompilationArtifacts,
-    TexExtractionResult,
     TexSourceDiagnostic,
     extract_tex_directory,
 )
@@ -116,13 +115,6 @@ def test_extraction_result_rejects_unsupported_schema(schema_version: object) ->
 def test_extraction_result_rejects_unknown_status(status: object) -> None:
     with pytest.raises(ValueError, match="unknown TeX extraction status"):
         _tex_result(status=status)
-
-
-def test_extraction_result_does_not_expose_source_occurrences() -> None:
-    assert "source_occurrences" not in {
-        field.name for field in fields(TexExtractionResult)
-    }
-
 
 @pytest.mark.parametrize(
     "count",

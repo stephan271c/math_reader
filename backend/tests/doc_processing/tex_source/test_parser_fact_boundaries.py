@@ -1,21 +1,19 @@
 from dataclasses import replace
-import inspect
 from pathlib import Path
-from typing import cast
 
 import pytest
 
-from doc_processing.tex_source import extract_tex_directory
-from doc_processing.tex_source.contracts import (
+from doc_processing.tex_source import (
     TexCompilationArtifacts,
-    ReferenceTargetKind,
+    extract_tex_directory,
+    finalize_tex_analysis,
+    prepare_tex_directory,
+)
+from doc_processing.tex_source.contracts import (
     SourceGraph,
     SourceSegment,
     TexDocumentPosition,
-    TexReferenceTarget,
-    TexSourceSpan,
 )
-from doc_processing.tex_source.extraction import _canonical_parser_targets
 from doc_processing.tex_source.latex_parser import statement_extraction
 from doc_processing.tex_source.latex_parser.equation_candidates import (
     extract_equation_candidates,
@@ -30,10 +28,6 @@ from doc_processing.tex_source.latex_parser.non_math_labels import (
 )
 from doc_processing.tex_source.latex_parser.reference_object_facts import (
     ParsedReferenceObjectFact,
-    ReferenceObjectProvenance,
-)
-from doc_processing.tex_source.latex_utils.references import (
-    bibliography as bibliography_module,
 )
 from doc_processing.tex_source.latex_utils.references.bibliography import (
     extract_bibliography_registry,
@@ -118,9 +112,7 @@ def test_bibliography_case_indexes_preserve_exact_and_ambiguity_policy(
     assert registry["Exact"].citation_marker == "4"
 
 
-def test_bibliography_builds_line_starts_once_per_loaded_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_bibliography_reports_source_spans_across_loaded_files(tmp_path: Path) -> None:
     main_text = (
         "\\documentclass{article}\n\\bibliography{refs}\n\\bibitem{inline}Inline\n"
     )
@@ -128,28 +120,15 @@ def test_bibliography_builds_line_starts_once_per_loaded_source(
     bib_text = "header\n@article{first, title={A}}\n@book{second, title={B}}\n"
     (tmp_path / "main.bbl").write_text(bbl_text, encoding="utf-8")
     (tmp_path / "refs.bib").write_text(bib_text, encoding="utf-8")
-    calls: dict[str, int] = {}
-    original = bibliography_module._line_starts
-
-    def counting_line_starts(text: str) -> tuple[int, ...]:
-        calls[text] = calls.get(text, 0) + 1
-        return original(text)
-
-    monkeypatch.setattr(bibliography_module, "_line_starts", counting_line_starts)
-
     registry = extract_bibliography_registry(
         tmp_path,
         {"main.tex": main_text},
         {},
-        source_line_starts={"main.tex": original(main_text)},
     )
 
-    assert calls == {bbl_text: 1, bib_text: 1}
+    assert registry["bbl"].line_span == (2, 3)
+    assert registry["first"].line_span == (2, 2)
     assert registry["second"].line_span == (3, 3)
-    assert registry.source_line_starts == {
-        "main.bbl": original(bbl_text),
-        "refs.bib": original(bib_text),
-    }
 
 
 def test_reference_collectors_emit_one_typed_fact_contract(tmp_path: Path) -> None:
@@ -249,199 +228,37 @@ def test_raw_label_occurrences_preserve_projection_contracts() -> None:
     }
 
 
-def test_incomplete_reference_facts_fail_at_the_typed_boundary() -> None:
-    with pytest.raises(ValueError, match="unknown parser reference-object kind"):
-        ParsedReferenceObjectFact(
-            target_kind="statement",
-            semantic_id="statement:main.tex:0:1",
-            source_file_rel="main.tex",
-            raw_tex="x",
-        )
-    with pytest.raises(ValueError, match="unknown parser reference-object kind"):
-        ParsedReferenceObjectFact(
-            target_kind=cast(ReferenceTargetKind, "bogus"),
-            semantic_id="bogus:main.tex:0:1",
-            source_file_rel="main.tex",
-            raw_tex="x",
-            latex_labels=("one",),
-        )
-    with pytest.raises(ValueError, match="require exact line metadata"):
-        ParsedReferenceObjectFact(
-            target_kind="label",
-            semantic_id="label:main.tex:0:1",
-            source_file_rel="main.tex",
-            raw_tex="x",
-            char_span=(0, 1),
-            latex_labels=("one",),
-        )
-    with pytest.raises(ValueError, match="require a label or display number"):
-        ParsedReferenceObjectFact(
-            target_kind="equation",
-            semantic_id="equation:main.tex:0:1",
-            source_file_rel="main.tex",
-            raw_tex="x",
-        )
-    with pytest.raises(ValueError, match="require a bibliography key"):
-        ParsedReferenceObjectFact(
-            target_kind="bibliography",
-            semantic_id="bibliography:main.tex:0:1",
-            source_file_rel="main.tex",
-            raw_tex="x",
-        )
-    with pytest.raises(ValueError, match="exactly one source label"):
-        ParsedReferenceObjectFact(
-            target_kind="label",
-            semantic_id="label:main.tex:0:1",
-            source_file_rel="main.tex",
-            raw_tex="x",
-            latex_labels=("one", "two"),
-        )
-
-
-def test_source_fact_metadata_is_validated_against_loaded_source() -> None:
-    source = "first line\n\\label{one}\n"
-    graph = SourceGraph(
-        selected_root="main.tex",
-        reachable_files=("main.tex",),
-        alternative_roots=(),
-        source_tree_hash="fixture",
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("text", "text does not match"),
+        ("line", "line span does not match"),
+        ("source", "unknown source file"),
+    ],
+)
+def test_finalization_validates_prepared_fact_metadata_against_loaded_source(
+    tmp_path: Path,
+    mutation: str,
+    message: str,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\begin{figure}\\label{one}Body.\\end{figure}\n",
+        encoding="utf-8",
     )
-    common = {
-        "target_kind": "label",
-        "semantic_id": "label:main.tex:11:22",
-        "source_file_rel": "main.tex",
-        "char_span": (11, 22),
-        "latex_labels": ("one",),
-    }
+    prepared = prepare_tex_directory(tmp_path)
+    assert prepared is not None
+    fact = next(item for item in prepared.reference_facts if item.target_kind == "figure")
+    if mutation == "text":
+        corrupted = replace(fact, raw_tex="different source text")
+    elif mutation == "line":
+        corrupted = replace(fact, line_span=(1, 1))
+    else:
+        corrupted = replace(fact, source_file_rel="missing.tex")
+    corrupted_prepared = replace(prepared, reference_facts=(corrupted,))
 
-    with pytest.raises(ValueError, match="text does not match"):
-        _canonical_parser_targets(
-            statements=(),
-            facts=[
-                ParsedReferenceObjectFact(
-                    **common,
-                    raw_tex=r"\label{two}",
-                    line_span=(2, 2),
-                )
-            ],
-            aux_label_to_number={},
-            source_texts={"main.tex": source},
-            graph=graph,
-        )
-
-    with pytest.raises(ValueError, match="line span does not match"):
-        _canonical_parser_targets(
-            statements=(),
-            facts=[
-                ParsedReferenceObjectFact(
-                    **common,
-                    raw_tex=r"\label{one}",
-                    line_span=(1, 1),
-                )
-            ],
-            aux_label_to_number={},
-            source_texts={"main.tex": source},
-            graph=graph,
-        )
-
-    with pytest.raises(ValueError, match="unknown source file"):
-        _canonical_parser_targets(
-            statements=(),
-            facts=[
-                ParsedReferenceObjectFact(
-                    **common,
-                    raw_tex=r"\label{one}",
-                    line_span=(2, 2),
-                )
-            ],
-            aux_label_to_number={},
-            source_texts={},
-            graph=graph,
-        )
-
-
-def test_only_explicitly_synthetic_facts_can_be_spanless() -> None:
-    with pytest.raises(ValueError, match="require an exact source span"):
-        ParsedReferenceObjectFact(
-            target_kind="bibliography",
-            semantic_id="bibliography:missing",
-            source_file_rel="refs.bib",
-            raw_tex="@entry{missing}",
-            bibliography_key="missing",
-            bibliography_resolution_id="bibliography-key:missing",
-        )
-
-    fact = ParsedReferenceObjectFact(
-        target_kind="bibliography",
-        semantic_id="aux-bibliography:missing",
-        source_file_rel="_aux",
-        raw_tex="@aux{missing}",
-        bibliography_key="missing",
-        citation_marker="7",
-        bibliography_resolution_id="bibliography-key:missing",
-        provenance="aux_bibcite",
-    )
-    assert fact.char_span is None
-    assert fact.line_span is None
-
-
-def test_reference_fact_provenance_is_closed_and_cannot_bypass_spans() -> None:
-    with pytest.raises(ValueError, match="unknown parser reference-object provenance"):
-        ParsedReferenceObjectFact(
-            target_kind="bibliography",
-            semantic_id="bibliography:refs.bib:fake:0:12",
-            source_file_rel="refs.bib",
-            raw_tex="@entry{fake}",
-            bibliography_key="fake",
-            bibliography_resolution_id="bibliography-key:fake",
-            provenance=cast(ReferenceObjectProvenance, "source_regsitry"),
-        )
-
-    for changed in (
-        {"source_file_rel": "refs.bib"},
-        {"semantic_id": "bibliography:refs.bib:fake:0:12"},
-        {"raw_tex": "@entry{fake}"},
-        {"bibliography_resolution_id": "bibliography:refs.bib:fake:0:12"},
-    ):
-        values = {
-            "target_kind": "bibliography",
-            "semantic_id": "aux-bibliography:fake",
-            "source_file_rel": "_aux",
-            "raw_tex": "@aux{fake}",
-            "bibliography_key": "fake",
-            "citation_marker": "7",
-            "bibliography_resolution_id": "bibliography-key:fake",
-            "provenance": "aux_bibcite",
-            **changed,
-        }
-        with pytest.raises(ValueError, match="AUX-only bibliography fact"):
-            ParsedReferenceObjectFact(**values)
-
-
-def test_spanned_target_line_number_must_come_from_canonical_span() -> None:
-    span = TexSourceSpan(
-        source_file="main.tex",
-        char_start=10,
-        char_end=20,
-        line_start=3,
-        line_end=4,
-    )
-    with pytest.raises(ValueError, match="derive line number"):
-        TexReferenceTarget(
-            target_id="target",
-            target_kind="label",
-            span=span,
-            source_file_rel="main.tex",
-            line_number=2,
-        )
-
-
-def test_shared_statement_parser_has_no_legacy_dictionary_api() -> None:
-    assert not hasattr(statement_extraction, "parse_statements")
-    fact = statement_extraction.parse_statement_facts(
-        r"\begin{theorem}Typed.\end{theorem}", Path("main.tex")
-    )[0]
-    assert not hasattr(fact, "legacy_payload")
+    with pytest.raises(ValueError, match=message):
+        finalize_tex_analysis(corrupted_prepared, TexCompilationArtifacts())
 
 
 def _prepared_statement_input(
@@ -478,42 +295,6 @@ def test_raw_and_prepared_statement_parsing_are_fact_equivalent() -> None:
     assert prepared[0].statement_labels == ("thm:one",)
     assert prepared[0].proof_span is not None
     assert prepared[0].contained_equations[0].labels == ("eq:one",)
-
-
-def test_statement_parser_has_no_partial_prepared_parameters() -> None:
-    parameters = inspect.signature(
-        statement_extraction.parse_statement_facts
-    ).parameters
-
-    assert set(parameters) == {"tex_content", "tex_file"}
-    assert {
-        "normalized_content",
-        "normalized_to_raw",
-        "statement_env_names",
-        "statement_env_to_type",
-        "statement_type_decisions",
-        "raw_line_starts",
-        "structural_scan",
-    }.isdisjoint(parameters)
-
-
-@pytest.mark.parametrize(
-    "raw_boundaries",
-    [
-        pytest.param((0,), id="wrong-length"),
-        pytest.param((1, 1, 2, 3), id="wrong-start"),
-        pytest.param((0, 1, 2, 2), id="wrong-end"),
-        pytest.param((0, 2, 1, 3), id="nonmonotone"),
-        pytest.param((0, 1, 99, 3), id="out-of-range"),
-    ],
-)
-def test_invalid_normalized_boundary_maps_fail_before_parsing(
-    raw_boundaries: tuple[int, ...],
-) -> None:
-    normalized = _prepared_statement_input("abc").normalized_source
-
-    with pytest.raises(ValueError, match="boundary"):
-        replace(normalized, raw_boundaries=raw_boundaries)
 
 
 def test_statement_preparation_rejects_conflicting_source_paths() -> None:

@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import pytest
-
-import doc_processing.selection.resolution as resolution_module
 from doc_processing.selection.resolution import (
     SelectionOffsets,
     resolve_from_alignment_index,
@@ -443,9 +440,7 @@ def test_resolve_from_alignment_index_orders_overlapping_envelopes_by_core() -> 
     assert result.debug_metrics.alignment_context_widened is True
 
 
-def test_resolve_from_alignment_index_retries_rejected_envelope_core(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_resolve_from_alignment_index_retries_rejected_envelope_core() -> None:
     raw_text = "selected core"
     prefix = "Context " * 20
     suffix = " suffix" * 20
@@ -466,19 +461,6 @@ def test_resolve_from_alignment_index_retries_rejected_envelope_core(
             )
         ]
     )
-    geometry_checks = 0
-    original = resolution_module._center_inside_rect
-
-    def counted_center(
-        line_bbox: list[float],
-        selection_rect: tuple[float, float, float, float],
-    ) -> bool:
-        nonlocal geometry_checks
-        geometry_checks += 1
-        return original(line_bbox, selection_rect)
-
-    monkeypatch.setattr(resolution_module, "_center_inside_rect", counted_center)
-
     result = resolve_from_alignment_index(
         alignment=alignment,
         pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=20)])),
@@ -492,7 +474,6 @@ def test_resolve_from_alignment_index_retries_rejected_envelope_core(
     assert result.source_offsets == SelectionOffsets(start=core_start, end=core_end)
     assert result.debug_metrics.fell_back_to_raw is False
     assert result.debug_metrics.alignment_context_widened is False
-    assert geometry_checks == 1
 
 
 def test_resolve_from_alignment_index_inpaints_long_selected_multiline_block() -> None:

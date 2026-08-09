@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import fields
 from difflib import SequenceMatcher
 
 import pytest
@@ -215,24 +214,12 @@ def test_directional_policy_is_deterministic() -> None:
     assert all(result == results[0] for result in results[1:])
 
 
-def test_raw_to_markdown_exact_metrics_are_derived_from_correspondences() -> None:
+def test_raw_to_markdown_exact_metrics_match_correspondences() -> None:
     evidence = compare_raw_to_markdown(
         raw_text="raw before mapped core raw after",
         candidate_text="mapped core",
     )
 
-    stored_fields = {field.name for field in fields(evidence)}
-    assert {
-        "raw_coverage",
-        "candidate_excess_token_count",
-        "candidate_excess_ratio",
-        "candidate_extra_token_budget",
-        "unmatched_raw_only_at_edges",
-        "raw_core_span",
-        "candidate_core_span",
-        "policy_id",
-        "normalization_profile_id",
-    }.isdisjoint(stored_fields)
     assert evidence.correspondence_count == len(evidence.correspondences) == 2
     assert evidence.raw_coverage == 2 / 6
     assert evidence.candidate_excess_token_count == 0

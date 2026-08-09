@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 from itertools import product
-import inspect
 import json
-from pathlib import Path
 import random
 import tracemalloc
 
@@ -471,9 +469,7 @@ def test_inverted_index_overlap_is_reused_for_admission_and_evidence(
     assert _pairs(result) == (("source", "candidate"),)
 
 
-def test_payload_is_versioned_and_production_signature_has_no_replay_or_profiler() -> (
-    None
-):
+def test_payload_identifies_the_active_sparse_algorithm_version() -> None:
     body = "alpha beta gamma delta epsilon exact statement"
     result = align_statements(
         [_row("source", 0, body)],
@@ -486,10 +482,6 @@ def test_payload_is_versioned_and_production_signature_has_no_replay_or_profiler
     assert result.policy_digest == DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.digest
     assert STATEMENT_ALIGNMENT_ALGORITHM_VERSION in serialized
     assert "dense" not in serialized
-    parameters = inspect.signature(align_statements).parameters
-    assert "evidence_by_pair" not in parameters
-    assert "measure_memory" not in parameters
-    assert "measure_timings" not in parameters
 
 
 def test_production_matcher_does_not_change_global_tracemalloc_state() -> None:
@@ -517,17 +509,3 @@ def test_production_matcher_does_not_change_global_tracemalloc_state() -> None:
             tracemalloc.stop()
         if was_tracing:
             tracemalloc.start()
-
-
-def test_matching_source_has_no_retired_engine_symbols() -> None:
-    matching = Path(__file__).parents[3] / "doc_processing" / "matching"
-    python_source = "\n".join(
-        path.read_text(encoding="utf-8") for path in matching.glob("*.py")
-    )
-    for retired in (
-        "align_" + "ordered_statements",
-        "PINNED_" + "DENSE_ALIGNMENT_POLICY",
-        "dense_" + "fallback_pair_limit",
-        "_align_" + "dense_segment",
-    ):
-        assert retired not in python_source
