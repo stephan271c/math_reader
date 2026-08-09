@@ -25,6 +25,13 @@ from doc_processing.tex_source import (
 from ..workspace import DEFAULT_DATA_ROOT
 from .source_archive_utils import extract_source, get_paper_directory
 from .legacy_serialization import LegacyPayload, legacy_payload_from_result
+from .gold_publication import (
+    assess_gold_eligibility,
+    compare_gold_membership,
+    is_usable_gold_payload,
+    publish_staged_gold,
+    stage_gold_payload,
+)
 
 
 def process_paper(
@@ -63,8 +70,35 @@ def process_paper(
     result = legacy_payload_from_result(typed_result, paper_id=paper_id)
 
     output_file = paper_dir / "statements.json"
-    with open(output_file, "w", encoding="utf-8") as f:
-        json.dump(result, f, indent=2, ensure_ascii=False)
+    previous: object | None = None
+    previous_is_usable = True
+    if output_file.is_file():
+        try:
+            previous = json.loads(output_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            previous_is_usable = False
+        else:
+            previous_is_usable = is_usable_gold_payload(previous)
+    staged_file = stage_gold_payload(output_file, result)
+    comparison = compare_gold_membership(previous, result)
+    if comparison is not None:
+        print(
+            "  Gold membership: "
+            f"old={comparison.old_count}, new={comparison.new_count}, "
+            f"shared={comparison.shared_count}, old_only={comparison.old_only_count}, "
+            f"new_only={comparison.new_only_count}"
+        )
+    eligibility = assess_gold_eligibility(typed_result)
+    if not eligibility.eligible:
+        print(
+            f"  Staged without replacing gold: {staged_file} "
+            f"({', '.join(eligibility.reasons)})"
+        )
+        return None
+    if not previous_is_usable:
+        print(f"  Staged without replacing malformed existing gold: {staged_file}")
+        return None
+    publish_staged_gold(staged_file, output_file)
     print(f"  Saved: {output_file}")
 
     if cleanup:

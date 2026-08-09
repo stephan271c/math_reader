@@ -12,12 +12,7 @@ from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
 )
 from doc_processing.references.tex_overlay import TexReferenceProjectionTotals
-from doc_processing.tex_source import (
-    HISTORICAL_AUX_COMPILATION_PROFILE,
-    TRUSTED_ARXIV_LOCAL_PROFILE,
-    AuxCompilationResult,
-    TexExtractionResult,
-)
+from doc_processing.tex_source import TexCompilationArtifacts, TexExtractionResult
 
 
 def _reconciliation_summary(
@@ -46,18 +41,12 @@ def _tex_result() -> TexExtractionResult:
         proof_candidates=(),
         reference_mentions=(),
         reference_targets=(),
-        aux=AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="pdflatex",
+        compilation=TexCompilationArtifacts(
             label_to_display_number={"fixture": "1"},
-            metadata={
-                "compilation_profile": HISTORICAL_AUX_COMPILATION_PROFILE,
-                "runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
-                "runner_policy_version": "trusted-arxiv-local-v4",
-                "aux_parser_version": "aux-parser-v4",
-            },
+            traced_root="paper.tex",
+            traced_inputs=("paper.tex",),
         ),
+        source_occurrences=("paper.tex",),
     )
 
 

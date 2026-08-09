@@ -9,7 +9,7 @@ from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization import (
     legacy_payload_from_result,
 )
-from doc_processing.tex_source import AuxCompilationResult, extract_tex_directory
+from doc_processing.tex_source import TexCompilationArtifacts, extract_tex_directory
 from doc_processing.tex_source.latex_utils.syntax.math_spans import (
     collect_latex_nonexecuted_spans,
 )
@@ -158,10 +158,7 @@ def test_common_label_commands_publish_exact_spans_and_targets(tmp_path: Path) -
     (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
 
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={"first": "1", "last": "2"},
         )
     )
@@ -213,10 +210,7 @@ def test_extraction_ignores_nonexecuted_commands_and_keeps_adjacent_live_offsets
     )
     (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={"first": "1", "last": "2"},
         )
     )
@@ -263,10 +257,7 @@ def test_extraction_suppresses_comment_separated_definition_mentions(
     )
     (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={"live": "1"},
         )
     )
@@ -295,10 +286,7 @@ def test_range_with_one_missing_endpoint_publishes_no_partial_edge(
     )
     (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={"first": "1"},
         )
     )
@@ -336,10 +324,7 @@ def test_range_with_unsafe_aux_display_rejects_both_edges_before_rendering(
     )
     (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={"first": "1", "last": r"\evil{payload}"},
         )
     )
@@ -378,10 +363,7 @@ def test_range_with_ambiguous_second_endpoint_publishes_no_partial_edge(
     )
     (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={"first": "1", "last": "2"},
         )
     )
@@ -410,10 +392,7 @@ def test_fully_linked_range_keeps_tex_proof_projection_safe(tmp_path: Path) -> N
     )
     (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={"first": "1", "last": "2"},
         )
     )
@@ -448,10 +427,7 @@ def test_range_endpoint_order_is_stable_across_two_digit_mention_ids(
     )
     (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={"first": "1", "last": "2"},
         )
     )
@@ -804,28 +780,24 @@ def test_generic_label_ref_object_is_interned_once_in_source_order(
     assert len(references) == 1
     assert references[0]["target_collection"] == "ref_objects"
     assert references[0]["target_index"] == 0
-    assert payload["ref_objects"] == [
-        {
-            "index": 0,
-            "object_type": "label",
-            "provenance": "source_registry",
-            "latex_label": "generic:key",
-            "source_file": "main.tex",
-            "source_file_rel": "main.tex",
-            "line_number": 2,
-            "line_context": {
-                "prev": "\\documentclass{article}",
-                "line": "\\label{generic:key}",
-                "next": "",
-            },
-            "content_excerpt": (
-                "\\documentclass{article}\n"
-                "\\label{generic:key}\n"
-                "\\begin{remark}Use \\ref{generic:key} twice: "
-                "\\ref{generic:key}.\\end{remark}"
-            ),
-        }
-    ]
+    [ref_object] = payload["ref_objects"]
+    assert ref_object["index"] == 0
+    assert ref_object["object_type"] == "label"
+    assert ref_object["latex_label"] == "generic:key"
+    assert ref_object["source_file"] == "main.tex"
+    assert ref_object["source_file_rel"] == "main.tex"
+    assert ref_object["line_number"] == 2
+    assert ref_object["line_context"] == {
+        "prev": "\\documentclass{article}",
+        "line": "\\label{generic:key}",
+        "next": "",
+    }
+    assert ref_object["content_excerpt"] == (
+        "\\documentclass{article}\n"
+        "\\label{generic:key}\n"
+        "\\begin{remark}Use \\ref{generic:key} twice: "
+        "\\ref{generic:key}.\\end{remark}"
+    )
 
 
 def test_concrete_non_math_target_is_canonical_but_not_historical_ref_object(
@@ -846,7 +818,6 @@ def test_concrete_non_math_target_is_canonical_but_not_historical_ref_object(
     )
     legacy = legacy_payload_from_result(result, paper_id="test")
 
-    assert target.provenance == "source_registry"
     assert target.source_file_rel == "main.tex"
     assert target.line_context is not None
     assert target.content_excerpt
@@ -951,10 +922,7 @@ y &= 2 \tag{1.2}\label{eq:b}
         encoding="utf-8",
     )
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={"eq:a": "1.1", "eq:b": "1.2"},
         )
     )
@@ -990,10 +958,7 @@ def test_aux_labels_containing_occurrence_text_keep_distinct_identity(
         encoding="utf-8",
     )
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={
                 "x-occurrence-a": "1",
                 "x-occurrence-b": "2",

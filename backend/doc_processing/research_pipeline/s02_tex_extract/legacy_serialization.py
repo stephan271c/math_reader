@@ -6,13 +6,12 @@ from pathlib import Path
 import re
 from typing import Literal, NotRequired, TypedDict
 
-from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
     normalize_source_label_key,
 )
 from doc_processing.tex_source.contracts import (
-    AuxCompilationSummary,
+    TexCompilationArtifacts,
     TexExtractionResult,
     TexReferenceMention,
     TexReferenceTarget,
@@ -302,12 +301,13 @@ def _ordered_unique_references(
     return sorted(unique, key=phase)
 
 
-def _legacy_aux_payload(summary: AuxCompilationSummary) -> LegacyAuxPayload:
+def _legacy_aux_payload(compilation: TexCompilationArtifacts) -> LegacyAuxPayload:
+    available = compilation.mappings_available
     return {
-        "available": summary.available,
-        "engine": summary.engine,
-        "attempts": summary.attempts,
-        "had_errors": summary.had_errors,
+        "available": available,
+        "engine": None,
+        "attempts": 1 if available else 0,
+        "had_errors": False,
     }
 
 
@@ -315,7 +315,7 @@ def legacy_payload_from_result(
     result: TexExtractionResult,
     *,
     paper_id: str,
-    aux_summary: AuxCompilationSummary | None = None,
+    aux_summary: LegacyAuxPayload | None = None,
 ) -> LegacyPayload:
     proof_owner = {
         proof.proof_id: proof.ownership.owner_statement_id
@@ -326,19 +326,9 @@ def legacy_payload_from_result(
     statement_position = {
         statement.tex_id: index for index, statement in enumerate(result.statements)
     }
-    aux_labels = {
-        normalized: str(number)
-        for label, number in result.aux.label_to_display_number.items()
-        if (normalized := normalize_source_label_key(label))
+    legacy_statement_number = {
+        statement.tex_id: statement.display_number for statement in result.statements
     }
-    legacy_statement_number: dict[str, str | None] = {}
-    for statement in result.statements:
-        number = statement.display_number
-        for raw_label in LABEL_RE.findall(statement.raw_tex):
-            normalized = normalize_source_label_key(raw_label)
-            if normalized in aux_labels:
-                number = aux_labels[normalized]
-        legacy_statement_number[statement.tex_id] = number
     target_by_id = {target.target_id: target for target in result.reference_targets}
     ref_objects: list[LegacyRefObject] = []
     ref_object_index_by_identity: dict[tuple[object, ...], int] = {}
@@ -425,9 +415,7 @@ def legacy_payload_from_result(
         "source_files_rel": list(result.reachable_files),
         "statements": statements,
         "ref_objects": ref_objects,
-        "aux_compile": _legacy_aux_payload(
-            aux_summary or AuxCompilationSummary.from_result(result.aux)
-        ),
+        "aux_compile": aux_summary or _legacy_aux_payload(result.compilation),
     }
 
 

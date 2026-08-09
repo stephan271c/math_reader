@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from functools import partial
-import json
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -14,9 +13,8 @@ from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization impor
     legacy_payload_from_result,
 )
 from doc_processing.tex_source import (
-    AuxCompilationResult,
-    AuxCompilationSummary,
     AuxProcessOutcome,
+    TexCompilationArtifacts,
     compile_aux,
     extract_tex_directory,
 )
@@ -72,17 +70,12 @@ class _BibliographyFallbackRunner:
             )
         if call[0] == "lualatex" and len(self.calls) == 2:
             (cwd / Path(call[1]).with_suffix(".aux").name).write_bytes(_FALLBACK_AUX)
+            (cwd / Path(call[1]).with_suffix(".fls").name).write_text(
+                f"PWD {cwd}\nINPUT {call[1]}\n",
+                encoding="utf-8",
+            )
             return AuxProcessOutcome(return_code=0, timed_out=False)
         raise AssertionError(f"unexpected AUX compiler attempt: {call!r}")
-
-
-def _aux_posture(summary: AuxCompilationSummary) -> dict[str, object]:
-    return {
-        "available": summary.available,
-        "engine": summary.engine,
-        "attempts": summary.attempts,
-        "had_errors": summary.had_errors,
-    }
 
 
 def _bibliography_target(
@@ -118,7 +111,7 @@ def test_lualatex_fallback_survives_direct_archive_and_legacy_boundaries(
         *,
         timeout_seconds: float,
         cancellation_event: Event | None,
-    ) -> AuxCompilationResult:
+    ) -> TexCompilationArtifacts:
         return compile_aux(
             source_root,
             timeout_seconds=timeout_seconds,
@@ -142,29 +135,29 @@ def test_lualatex_fallback_survives_direct_archive_and_legacy_boundaries(
         ("lualatex", "synthetic-lualatex-fallback.tex"),
     ]
     assert direct_runner.calls == archive_runner.calls == expected_calls
-    expected_posture = json.loads(
-        (FIXTURE_ROOT / "expected.json").read_text(encoding="utf-8")
-    )
     for result in (direct, archived):
-        assert _aux_posture(AuxCompilationSummary.from_result(result.aux)) == (
-            expected_posture
-        )
-        assert result.aux.label_to_display_number == {}
-        assert result.aux.label_mapping_evidence == {}
-        assert result.aux.bibliography_key_to_marker == {
+        assert result.compilation.label_to_display_number == {}
+        assert result.compilation.bibliography_key_to_marker == {
             "ATLAS": "ATLAS",
             "BEACON": "BEACON",
         }
     assert direct.statements == archived.statements
     assert direct.reference_mentions == archived.reference_mentions
     assert direct.reference_targets == archived.reference_targets
+    assert direct.compilation == archived.compilation
+    assert direct.selected_root == archived.selected_root
+    assert direct.reachable_files == archived.reachable_files
+    assert direct.source_occurrences == archived.source_occurrences
 
     direct_legacy = legacy_payload_from_result(direct, paper_id=PAPER_ID)
     archived_legacy = legacy_payload_from_result(archived, paper_id=PAPER_ID)
-    expected_legacy = json.loads(
-        (FIXTURE_ROOT / "expected_legacy.json").read_text(encoding="utf-8")
-    )
-    assert direct_legacy == archived_legacy == expected_legacy
+    assert direct_legacy == archived_legacy
+    assert direct_legacy["aux_compile"] == {
+        "available": True,
+        "engine": None,
+        "attempts": 1,
+        "had_errors": False,
+    }
 
     for payload in (direct_legacy, archived_legacy):
         atlas = _bibliography_target(payload, "ATLAS")

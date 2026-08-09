@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from doc_processing.tex_source import AuxCompilationResult, extract_tex_directory
+from doc_processing.tex_source import TexCompilationArtifacts, extract_tex_directory
 from doc_processing.tex_source.latex_parser.equation_candidates import (
     extract_equation_candidates,
 )
@@ -72,11 +72,8 @@ def test_eqref_can_use_aux_only_equation_but_plain_ref_cannot(tmp_path: Path) ->
         encoding="utf-8",
     )
 
-    def compiler(_root: Path) -> AuxCompilationResult:
-        return AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+    def compiler(_root: Path) -> TexCompilationArtifacts:
+        return TexCompilationArtifacts(
             label_to_display_number={"eq:aux": "3"},
         )
 
@@ -145,11 +142,8 @@ def test_equation_number_uses_aux_reverse_label_mapping(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    def compiler(_root: Path) -> AuxCompilationResult:
-        return AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+    def compiler(_root: Path) -> TexCompilationArtifacts:
+        return TexCompilationArtifacts(
             label_to_display_number={"eq:sys": "3.1"},
         )
 

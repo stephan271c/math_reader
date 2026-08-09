@@ -22,7 +22,9 @@ owns materialization, source traversal, extraction, and contract validation.
   from optional AUX-dependent finalization and assembles the canonical
   `TexExtractionResult`.
 - `aux_compiler.py` runs the bounded local `pdflatex`/`lualatex` fallback
-  workflow and parses label-number and bibliography-marker evidence.
+  workflow. Its immutable result binds execution, the selected attempt,
+  recorder inputs, optional SyncTeX availability, label-number evidence, and
+  bibliography markers.
 - `display_projection.py` builds one `rendered`, `best_effort`, or `abstained`
   projection per statement. `rendered_text.py` separately derives conservative
   reference-substituted text for downstream identity matching.
@@ -37,19 +39,24 @@ The archive entry point follows this flow:
 ```text
 source payload
   -> bounded materialization
-  -> root selection and include traversal
+  -> optional bounded compilation with recorder output
+  -> compiler-guided root/occurrence graph or static fallback
   -> stable structural preparation
-  -> optional AUX compilation
   -> canonical statements, proofs, references, and display projections
   -> TexExtractionResult
 ```
 
+A valid bounded recorder trace supplies the root and archive-local input
+occurrences. The source parser still owns theorem discovery, spans, proof
+ownership, references, and display semantics. If compilation or recorder
+validation fails, extraction keeps a useful deterministic static graph.
+
 `prepare_tex_directory()` reads each admitted source, builds the source graph,
 normalizes only the structure needed for recognition, and records parser facts
 with raw-source coordinates. Its `PreparedTexAnalysis` is independent of the
-temporary workspace and can be reused when only the AUX outcome changes.
+temporary workspace.
 
-`finalize_tex_analysis()` applies one typed `AuxCompilationResult`, resolves
+`finalize_tex_analysis()` applies one typed `TexCompilationArtifacts`, resolves
 proof ownership and references, validates the semantic graph, and attaches
 display projections before source text is discarded. Missing or failed AUX
 enrichment does not discard structural TeX facts.
@@ -86,7 +93,16 @@ for persisted arXiv source. Downstream reconciliation consumes
   remain archive-local and cycle-safe. Missing, unsafe, macro-computed,
   symlinked, malformed, and recognized-but-unsupported dependencies are
   diagnosed without path expansion, host TeX lookup, or macro evaluation.
-  Generated/editor backup sources remain excluded.
+  Generated/editor backup sources remain excluded unless the selected compiler
+  attempt actually opened one.
+- Recorder events are bounded by file size, event count, line size, path length,
+  and depth. Only regular files present in the copied source snapshot can enter
+  the public graph; system inputs and non-source compiler artifacts are filtered.
+  Recorder and SyncTeX provenance is bound to the exact root, engine, and attempt.
+- Static conditional analysis prunes only literal branches proven inactive.
+  Dynamic TeX primitives and `\newif` declarations produce uncertainty without
+  deleting the rest of a file; unrelated commands merely beginning with `if`
+  are ordinary control words.
 - Archive materialization requires an empty destination and enforces compressed,
   expanded, per-file, count, depth, path, and ratio limits. Traversal paths,
   links, and non-regular members fail closed and partial output is cleaned up.
@@ -96,9 +112,10 @@ for persisted arXiv source. Downstream reconciliation consumes
 - Statement, proof, mention, and target IDs are unique. Proof owners and
   reference edges must name objects in the same result; each linked mention has
   exactly one canonical target.
-- AUX is optional evidence, not structural authority. Compilation failure,
-  timeout, cancellation, or unavailable tools remain typed outcomes so parsing
-  can continue without recovered numbering.
+- Compilation is optional evidence. A valid successful recorder trace is source
+  graph authority; AUX mappings remain separately qualified evidence.
+  Compilation failure, timeout, cancellation, invalid trace, or unavailable
+  tools remain typed outcomes so static parsing can continue.
 - The local AUX runner is for caller-authorized trusted source. Its limits,
   environment scrubbing, and `-no-shell-escape` posture are not a hostile-code
   sandbox and do not isolate host filesystem or network access.

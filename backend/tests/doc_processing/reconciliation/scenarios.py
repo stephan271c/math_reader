@@ -10,14 +10,10 @@ from doc_processing.extraction.prepared_statement_search import (
     extraction_part_source_scope,
 )
 from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
-from doc_processing.latex_utils.references.normalization import (
-    SourceLabelKey,
-    normalize_label_canonical,
-)
+from doc_processing.latex_utils.references.normalization import SourceLabelKey
 from doc_processing.tex_source.contracts import (
-    AuxLabelMappingEvidence,
-    AuxCompilationResult,
     ProofOwnershipResolution,
+    TexCompilationArtifacts,
     TexDocumentPosition,
     TexExtractionResult,
     TexProofCandidate,
@@ -25,7 +21,6 @@ from doc_processing.tex_source.contracts import (
     TexReferenceTarget,
     TexSourceSpan,
     TexStatement,
-    TexStatementNumberAuthority,
     TexStatementDisplayProjection,
 )
 from doc_processing.tex_source.extraction import extract_tex_directory
@@ -137,14 +132,6 @@ def tex_statement(
     if type_decision.canonical_type != statement_type:
         raise ValueError("fixture canonical type disagrees with source declaration")
     label = SourceLabelKey(f"thm:{index}")
-    canonical_display = normalize_label_canonical(display_number)
-    canonical_display = (
-        canonical_display
-        if canonical_display is not None
-        and "{" not in canonical_display
-        and "}" not in canonical_display
-        else None
-    )
     return TexStatement(
         tex_id=f"s{index}",
         canonical_type=statement_type,
@@ -156,6 +143,7 @@ def tex_statement(
         source_order=index * 2,
         document_position=document_position or TexDocumentPosition(index * 2 + 1, 0),
         environment_span=span,
+        source_labels=(label,),
         type_declaration_span=span,
         type_declaration_position=TexDocumentPosition(index * 2, 0),
         type_declaration_origin="explicit",
@@ -164,34 +152,6 @@ def tex_statement(
         display_type=type_decision.display_type,
         type_mapping=type_decision.mapping,
         source_numbering=source_numbering,
-        number_authority=(
-            TexStatementNumberAuthority(
-                authoritative=canonical_display is not None,
-                reason=(
-                    "authoritative"
-                    if canonical_display is not None
-                    else "noncanonical_number"
-                ),
-                label_role="primary",
-                source_label=label,
-                source_span=span,
-                display_number=display_number,
-                canonical_display_number=canonical_display,
-                active_definition_count=1,
-                mapping_origin="fresh_success",
-                aux_file="paper.aux",
-                compile_target="paper.tex",
-                engine="fixture",
-                attempt_ordinal=1,
-                selected_root="paper.tex",
-            )
-            if display_number is not None
-            else TexStatementNumberAuthority(
-                authoritative=False,
-                reason="unlabeled",
-                label_role="none",
-            )
-        ),
     )
 
 
@@ -248,7 +208,11 @@ def tex_result(
         proof_candidates=proofs,
         reference_mentions=(),
         reference_targets=(),
-        aux=AuxCompilationResult(),
+        compilation=TexCompilationArtifacts(
+            traced_root="paper.tex",
+            traced_inputs=("paper.tex",),
+        ),
+        source_occurrences=("paper.tex",),
         statement_display_projections={
             statement.tex_id: TexStatementDisplayProjection(
                 status="rendered",
@@ -297,22 +261,10 @@ def tex_result_with_statement_reference(
         tex_result((source, target)),
         reference_mentions=(mention,),
         reference_targets=(reference_target,),
-        aux=AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        compilation=TexCompilationArtifacts(
             label_to_display_number={target_label: display_number},
-            label_mapping_evidence={
-                target_label: AuxLabelMappingEvidence(
-                    source_label=target_label,
-                    display_number=display_number,
-                    origin="fresh_success",
-                    aux_file="paper.aux",
-                    compile_target="paper.tex",
-                    engine="fixture",
-                    attempt_ordinal=1,
-                )
-            },
+            traced_root="paper.tex",
+            traced_inputs=("paper.tex",),
         ),
     )
 
@@ -336,11 +288,8 @@ def extract_with_aux(
     source_root: Path,
     labels: dict[SourceLabelKey, str],
 ) -> TexExtractionResult:
-    def compile_aux(_source_root: Path) -> AuxCompilationResult:
-        return AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+    def compile_aux(_source_root: Path) -> TexCompilationArtifacts:
+        return TexCompilationArtifacts(
             label_to_display_number=labels,
         )
 

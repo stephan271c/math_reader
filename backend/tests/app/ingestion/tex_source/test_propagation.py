@@ -24,8 +24,7 @@ from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statements
 from doc_processing.tex_source import (
     TRUSTED_ARXIV_LOCAL_PROFILE,
-    AuxCompilationResult,
-    AuxLabelMappingEvidence,
+    TexCompilationArtifacts,
     TexExtractionResult,
     extract_tex_directory,
 )
@@ -296,9 +295,9 @@ async def test_supported_persisted_source_hydration_uses_archive_without_rehashi
         )
         == expected
     )
-    assert received == [b"archive-bytes", b"archive-bytes", b"archive-bytes"]
-    assert aux_modes == [True, True, False]
-    assert aux_timeouts == [45.0, 8.0, 8.0]
+    assert received == [b"archive-bytes"] * 5
+    assert aux_modes == [True, True, True, False, False]
+    assert aux_timeouts == [45.0, 8.0, 8.0, 8.0, 99.0]
 
 
 @pytest.mark.parametrize("tex_status", ["available", "partial"])
@@ -411,8 +410,9 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         }
         persisted_payloads = " ".join(str(event.payload_json) for event in events)
         assert "raw-tex-secret" not in persisted_payloads
-        assert TRUSTED_ARXIV_LOCAL_PROFILE in persisted_payloads
-        assert "pdflatex" in persisted_payloads
+        assert "compiler_trace" in persisted_payloads
+        assert TRUSTED_ARXIV_LOCAL_PROFILE not in persisted_payloads
+        assert "pdflatex" not in persisted_payloads
         events_by_type = {event.event_type: event for event in events}
         assert events_by_type[
             "document_pipeline.statement_extraction.tex_reconcile.completed"
@@ -462,25 +462,12 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
         encoding="utf-8",
     )
 
-    def compile_aux(_source_root: Path) -> AuxCompilationResult:
+    def compile_aux(_source_root: Path) -> TexCompilationArtifacts:
         mappings = {"[lemma]": "4.2", "owner": "4.3"}
-        return AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        return TexCompilationArtifacts(
             label_to_display_number=mappings,
-            label_mapping_evidence={
-                label: AuxLabelMappingEvidence(
-                    source_label=label,
-                    display_number=number,
-                    origin="fresh_success",
-                    aux_file="paper.aux",
-                    compile_target="paper.tex",
-                    engine="fixture",
-                    attempt_ordinal=1,
-                )
-                for label, number in mappings.items()
-            },
+            traced_root="paper.tex",
+            traced_inputs=("paper.tex",),
         )
 
     fallback = extract_tex_directory(tmp_path)

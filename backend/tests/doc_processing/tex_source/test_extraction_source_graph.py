@@ -10,7 +10,7 @@ from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization impor
     legacy_payload_from_result,
 )
 from doc_processing.tex_source import (
-    AuxCompilationResult,
+    TexCompilationArtifacts,
     TexSourceDiagnostic,
     extract_tex_directory,
     select_source_graph,
@@ -130,7 +130,7 @@ def test_unsupported_statement_diagnostics_are_bounded_before_preparation(
 
     result = tex_extraction_module.finalize_tex_analysis(
         prepared,
-        AuxCompilationResult(),
+        TexCompilationArtifacts(),
     )
 
     assert result.unsupported_statement_declaration_count == declaration_count
@@ -550,10 +550,7 @@ Apply Lemma~\ref{helper} and conclude.
     )
     labels = {"main": "4.2", "helper": "4.3"}
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number=labels,
         )
     )
@@ -647,10 +644,7 @@ def test_exact_punctuated_source_label_resolves_with_aux_metadata(
         encoding="utf-8",
     )
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={"Thm.A(a)": "4.2"},
         )
     )
@@ -724,10 +718,7 @@ def test_case_distinct_source_labels_and_aux_entries_resolve_independently(
         encoding="utf-8",
     )
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={"x": "1", "X": "2"},
         )
     )
@@ -823,15 +814,18 @@ def test_multiple_explicit_owner_clauses_preserve_conflicting_claims(
     assert ownership.owner_statement_id is None
 
 
-@pytest.mark.parametrize("aux_status", ["unavailable", "failed", "timed_out"])
+@pytest.mark.parametrize(
+    "warning_codes",
+    [(), ("latex_compile_failed",), ("latex_compile_timed_out",)],
+)
 def test_aux_failure_preserves_structural_statements(
     tmp_path: Path,
-    aux_status: str,
+    warning_codes: tuple[str, ...],
 ) -> None:
     (tmp_path / "paper.tex").write_text(
         r"\begin{theorem}Structural theorem.\end{theorem}", encoding="utf-8"
     )
-    compiler = FakeAuxCompiler(AuxCompilationResult(status=aux_status))  # type: ignore[arg-type]
+    compiler = FakeAuxCompiler(TexCompilationArtifacts(warning_codes=warning_codes))
 
     first = extract_tex_directory(tmp_path, aux_compiler=compiler)
     second = extract_tex_directory(tmp_path, aux_compiler=compiler)
@@ -841,29 +835,18 @@ def test_aux_failure_preserves_structural_statements(
     assert first.statements[0].display_number is None
 
 
-def test_unexpected_aux_adapter_failure_is_coarse_and_nonfatal(
+def test_unexpected_aux_adapter_failure_propagates(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "paper.tex").write_text(
         r"\begin{theorem}Structural theorem.\end{theorem}", encoding="utf-8"
     )
 
-    def crashing_compiler(_source_root: Path) -> AuxCompilationResult:
+    def crashing_compiler(_source_root: Path) -> TexCompilationArtifacts:
         raise RuntimeError("private compiler detail")
 
-    result = extract_tex_directory(tmp_path, aux_compiler=crashing_compiler)
-
-    assert len(result.statements) == 1
-    assert result.statements[0].raw_tex == "Structural theorem."
-    assert result.aux.status == "failed"
-    assert result.aux.attempt_count == 0
-    assert result.aux.had_errors is True
-    assert result.aux.diagnostics == (
-        TexSourceDiagnostic(
-            code="aux_compiler_contract_failure",
-            message="AUX compiler adapter failed: RuntimeError",
-        ),
-    )
+    with pytest.raises(RuntimeError, match="private compiler detail"):
+        extract_tex_directory(tmp_path, aux_compiler=crashing_compiler)
 
 
 def test_prepared_finalization_reuses_parsed_facts_and_matches_one_shot_enrichment(
@@ -878,14 +861,11 @@ def test_prepared_finalization_reuses_parsed_facts_and_matches_one_shot_enrichme
         r"\begin{thebibliography}{9}\bibitem{key}Reference\end{thebibliography}",
         encoding="utf-8",
     )
-    aux = AuxCompilationResult(
-        status="available",
-        attempt_count=1,
-        engine="fixture",
+    compilation = TexCompilationArtifacts(
         label_to_display_number={"owner": "4.2", "eq:one": "5.1"},
         bibliography_key_to_marker={"key": "7"},
     )
-    expected = extract_tex_directory(tmp_path, aux_compiler=lambda _root: aux)
+    expected = extract_tex_directory(tmp_path, aux_compiler=lambda _root: compilation)
     prepared = tex_extraction_module.prepare_tex_directory(tmp_path)
     assert prepared is not None
     assert prepared.coordinates is not None
@@ -911,7 +891,7 @@ def test_prepared_finalization_reuses_parsed_facts_and_matches_one_shot_enrichme
         reject_stable_reparse,
     )
 
-    result = tex_extraction_module.finalize_tex_analysis(prepared, aux)
+    result = tex_extraction_module.finalize_tex_analysis(prepared, compilation)
 
     assert result == expected
     assert result.statements[0].display_number == "4.2"
@@ -934,12 +914,9 @@ def test_root_fallback_invokes_aux_once_and_uses_partial_mappings(
         encoding="utf-8",
     )
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             label_to_display_number={"fragment": "7"},
-            had_errors=True,
+            warning_codes=("latex_compile_failed",),
         )
     )
 
@@ -948,8 +925,8 @@ def test_root_fallback_invokes_aux_once_and_uses_partial_mappings(
     assert len(result.statements) == 1
     assert result.statements[0].display_number == "7"
     assert compiler.calls == [tmp_path]
-    assert result.aux.status == "available"
-    assert result.aux.had_errors is True
+    assert result.compilation.mappings_available is True
+    assert result.compilation.warning_codes == ("latex_compile_failed",)
     assert {item.code for item in result.diagnostics} >= {"root_fallback"}
 
 

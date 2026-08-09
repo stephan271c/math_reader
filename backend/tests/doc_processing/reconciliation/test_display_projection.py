@@ -7,7 +7,7 @@ from doc_processing.tex_source.display_projection import (
     build_tex_statement_display_projections,
 )
 from doc_processing.tex_source.contracts import (
-    AuxCompilationResult,
+    TexCompilationArtifacts,
     SourceGraph,
     SourceSegment,
     TexDocumentPosition,
@@ -49,7 +49,7 @@ def _fixture(
         proof_candidates=(),
         reference_mentions=mentions,
         reference_targets=targets,
-        aux=AuxCompilationResult(),
+        compilation=TexCompilationArtifacts(),
     )
     source = f"{prefix}{raw_tex}"
     graph = SourceGraph(
@@ -207,7 +207,7 @@ def test_resolves_macro_definitions_in_include_expansion_order() -> None:
         proof_candidates=(),
         reference_mentions=(),
         reference_targets=(),
-        aux=AuxCompilationResult(),
+        compilation=TexCompilationArtifacts(),
     )
     definitions = r"\newcommand{\R}{\mathbb{R}}"
     graph = SourceGraph(
@@ -288,7 +288,7 @@ def test_include_ordered_definition_scope_projects_each_statement() -> None:
         proof_candidates=(),
         reference_mentions=(),
         reference_targets=(),
-        aux=AuxCompilationResult(),
+        compilation=TexCompilationArtifacts(),
     )
     graph = SourceGraph(
         selected_root="paper.tex",

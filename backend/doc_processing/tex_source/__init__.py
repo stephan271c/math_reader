@@ -9,9 +9,6 @@ from .archive import materialize_source_archive
 from .contracts import (
     ArchiveLimits,
     ArchiveMaterializationResult,
-    AuxCompilationResult,
-    AuxCompilationSummary,
-    AuxLabelMappingEvidence,
     AuxCompiler,
     ProofOwnershipClaimKind,
     ProofOwnershipFailure,
@@ -23,6 +20,7 @@ from .contracts import (
     SourceSegment,
     TEX_EXTRACTION_SCHEMA_VERSION,
     TexDisplayDiagnostic,
+    TexCompilationArtifacts,
     TexDocumentPosition,
     TexExtractionResult,
     TexProofCandidate,
@@ -31,7 +29,6 @@ from .contracts import (
     TexSourceDiagnostic,
     TexSourceSpan,
     TexStatement,
-    TexStatementNumberAuthority,
     TexStatementDisplayProjection,
 )
 from .aux_compiler import (
@@ -54,9 +51,7 @@ from .extraction import (
     extract_tex_directory,
     extract_tex_source,
     finalize_tex_analysis,
-    finalize_tex_directory,
     prepare_tex_directory,
-    prepare_tex_source,
 )
 from .source_graph import select_source_graph
 
@@ -64,9 +59,6 @@ __all__ = [
     "ArchiveLimits",
     "ArchiveMaterializationResult",
     "AuxCompilationLimits",
-    "AuxCompilationResult",
-    "AuxCompilationSummary",
-    "AuxLabelMappingEvidence",
     "AuxCompiler",
     "AuxOutputError",
     "AuxProcessOutcome",
@@ -84,6 +76,7 @@ __all__ = [
     "TEX_DISPLAY_PROJECTOR_VERSION",
     "TexDisplayProjectionContextError",
     "TexDisplayDiagnostic",
+    "TexCompilationArtifacts",
     "TexExtractionResult",
     "TexDocumentPosition",
     "TexProofCandidate",
@@ -92,7 +85,6 @@ __all__ = [
     "TexSourceDiagnostic",
     "TexSourceSpan",
     "TexStatement",
-    "TexStatementNumberAuthority",
     "TexStatementDisplayProjection",
     "TRUSTED_ARXIV_LOCAL_PROFILE",
     "compile_aux",
@@ -102,9 +94,7 @@ __all__ = [
     "extract_tex_directory",
     "extract_tex_source",
     "finalize_tex_analysis",
-    "finalize_tex_directory",
     "materialize_source_archive",
     "prepare_tex_directory",
-    "prepare_tex_source",
     "select_source_graph",
 ]

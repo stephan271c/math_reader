@@ -148,7 +148,7 @@
   "ref_objects": [],
   "aux_compile": {
     "available": true,
-    "engine": "pdflatex",
+    "engine": null,
     "attempts": 1,
     "had_errors": false
   }

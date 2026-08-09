@@ -8,23 +8,39 @@ import pytest
 from doc_processing.reconciliation import reconcile_statements
 from doc_processing.references.prepared_tex_references import prepare_tex_reference_view
 from doc_processing.tex_source.contracts import (
-    AuxCompilationResult,
-    AuxLabelMappingEvidence,
+    TexCompilationArtifacts,
     TexDisplayDiagnostic,
     TexSourceDiagnostic,
     TexStatementDisplayProjection,
-    TexStatementNumberAuthority,
 )
 from doc_processing.tex_source.extraction import extract_tex_directory
+from doc_processing.tex_source.source_graph import select_source_graph
 from tests.doc_processing.reconciliation.scenarios import (
     llm_statement,
-    source_span,
     tex_result,
     tex_statement,
 )
 
 
 BODY = "Every compact admissible source statement has enough distinct matching tokens."
+
+
+def _trusted_extract(
+    source_root: Path,
+    *,
+    compilation: TexCompilationArtifacts | None = None,
+):
+    static_graph = select_source_graph(source_root)
+    assert static_graph is not None
+    artifacts = replace(
+        compilation or TexCompilationArtifacts(),
+        traced_root=static_graph.selected_root,
+        traced_inputs=static_graph.source_occurrences,
+    )
+    return extract_tex_directory(
+        source_root,
+        aux_compiler=lambda _root: artifacts,
+    )
 
 
 @pytest.mark.parametrize(
@@ -114,74 +130,6 @@ def test_untrusted_or_inexact_tex_row_is_wholly_ignored(
     assert result.statements[0]["author_label"] == "L"
 
 
-def _unknown_number_authority(reason: str) -> TexStatementNumberAuthority:
-    label = "thm:0"
-    span = source_span(0)
-    common = {
-        "authoritative": False,
-        "reason": reason,
-        "label_role": "primary",
-        "source_label": label,
-        "source_span": span,
-        "active_definition_count": 1,
-    }
-    if reason == "duplicate_or_colliding_label":
-        return TexStatementNumberAuthority(**common | {"active_definition_count": 2})
-    if reason == "retained_source":
-        return TexStatementNumberAuthority(
-            **common,
-            mapping_origin="retained_source",
-            aux_file="paper.aux",
-        )
-    if reason == "degraded_compile":
-        return TexStatementNumberAuthority(
-            **common,
-            mapping_origin="degraded_attempt",
-            aux_file="paper.aux",
-            compile_target="paper.tex",
-            engine="fixture",
-            attempt_ordinal=1,
-        )
-    if reason in {"noncanonical_number", "inconsistent_mapping"}:
-        return TexStatementNumberAuthority(
-            **common,
-            display_number="1--2",
-            mapping_origin="fresh_success",
-            aux_file="paper.aux",
-            compile_target="paper.tex",
-            engine="fixture",
-            attempt_ordinal=1,
-        )
-    return TexStatementNumberAuthority(**common)
-
-
-@pytest.mark.parametrize(
-    "reason",
-    [
-        "missing_mapping",
-        "duplicate_or_colliding_label",
-        "retained_source",
-        "degraded_compile",
-        "noncanonical_number",
-        "inconsistent_mapping",
-    ],
-)
-def test_number_defects_preserve_render_usable_row_as_unknown(reason: str) -> None:
-    statement = replace(
-        tex_statement(0, BODY),
-        number_authority=_unknown_number_authority(reason),
-    )
-
-    result = reconcile_statements(
-        [], markdown_text=BODY, tex_result=tex_result((statement,))
-    )
-
-    [admission] = result.render_admission_decisions
-    assert admission.status == "usable"
-    assert admission.author_number.state == "unknown"
-    assert result.statements[0]["author_label"] is None
-
-
 def test_number_states_publish_known_unnumbered_and_unknown_mechanically() -> None:
     known = tex_statement(0, BODY, display_number="4.2")
     known_result = reconcile_statements(
@@ -193,14 +141,20 @@ def test_number_states_publish_known_unnumbered_and_unknown_mechanically() -> No
     assert known_result.render_admission_decisions[0].author_number.state == "known"
     assert known_result.statements[0]["author_label"] == "4.2"
 
+    unsafe = tex_statement(0, BODY, display_number=r"\evil{payload}")
+    unsafe_result = reconcile_statements(
+        [llm_statement(BODY, 0, author_label="LLM")],
+        markdown_text=BODY,
+        tex_result=tex_result((unsafe,)),
+        llm_spans={0: (0, len(BODY))},
+    )
+    assert unsafe_result.render_admission_decisions[0].author_number.state == "unknown"
+    assert unsafe_result.statements[0]["author_label"] == "LLM"
+
     unnumbered = replace(
         tex_statement(0, BODY, source_numbering="unnumbered"),
         latex_label=None,
-        number_authority=TexStatementNumberAuthority(
-            authoritative=False,
-            reason="unnumbered",
-            label_role="none",
-        ),
+        source_labels=(),
     )
     unnumbered_result = reconcile_statements(
         [llm_statement(BODY, 0, author_label="LLM")],
@@ -217,11 +171,7 @@ def test_number_states_publish_known_unnumbered_and_unknown_mechanically() -> No
     unknown = replace(
         tex_statement(0, BODY),
         latex_label=None,
-        number_authority=TexStatementNumberAuthority(
-            authoritative=False,
-            reason="unlabeled",
-            label_role="none",
-        ),
+        source_labels=(),
     )
     paired = reconcile_statements(
         [llm_statement(BODY, 0, author_label="LLM")],
@@ -263,12 +213,12 @@ def test_real_starred_declaration_is_positively_unnumbered(tmp_path: Path) -> No
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
     [statement] = extraction.statements
     result = reconcile_statements([], markdown_text=BODY, tex_result=extraction)
 
     assert statement.source_numbering == "unnumbered"
-    assert statement.number_authority.reason == "unnumbered"
+    assert statement.display_number is None
     assert result.render_admission_decisions[0].author_number.state == "unnumbered"
     assert result.statements[0]["author_label"] is None
 
@@ -283,12 +233,12 @@ def test_real_unlabeled_numbered_declaration_remains_unknown(tmp_path: Path) -> 
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
     [statement] = extraction.statements
     result = reconcile_statements([], markdown_text=BODY, tex_result=extraction)
 
     assert statement.source_numbering == "numbered"
-    assert statement.number_authority.reason == "unlabeled"
+    assert statement.display_number is None
     assert result.render_admission_decisions[0].author_number.state == "unknown"
 
 
@@ -303,7 +253,7 @@ def test_registry_name_without_executed_declaration_is_not_admissible(
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
     result = reconcile_statements([], markdown_text=BODY, tex_result=extraction)
 
     assert result.render_admission_decisions[0].status == "ignored"
@@ -325,7 +275,7 @@ def test_literal_true_and_false_branches_have_distinct_render_admission(
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
     assert len(extraction.statements) == 2
     result = reconcile_statements([], markdown_text=true_body, tex_result=extraction)
 
@@ -356,7 +306,7 @@ def test_unresolved_source_dependencies_reject_real_extraction(
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
     result = reconcile_statements([], markdown_text=BODY, tex_result=extraction)
 
     assert result.render_admission_decisions[0].status == "ignored"
@@ -377,7 +327,7 @@ def test_external_system_package_does_not_make_source_root_ambiguous(
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
     result = reconcile_statements([], markdown_text=BODY, tex_result=extraction)
 
     assert any(
@@ -387,7 +337,7 @@ def test_external_system_package_does_not_make_source_root_ambiguous(
     assert result.render_admission_decisions[0].status == "usable"
 
 
-def test_multiple_complete_document_roots_reject_real_extraction(
+def test_compiler_trace_resolves_multiple_complete_document_roots(
     tmp_path: Path,
 ) -> None:
     for name, body in (("alpha.tex", BODY), ("beta.tex", "A different theorem body.")):
@@ -398,15 +348,16 @@ def test_multiple_complete_document_roots_reject_real_extraction(
             encoding="utf-8",
         )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
     result = reconcile_statements([], markdown_text=BODY, tex_result=extraction)
 
-    assert any(
+    assert not any(
         diagnostic.code == "ambiguous_document_root"
         for diagnostic in extraction.diagnostics
     )
-    assert all(row.status == "ignored" for row in result.render_admission_decisions)
-    assert result.statements == ()
+    assert extraction.reachable_files == ("alpha.tex",)
+    assert result.render_admission_decisions[0].status == "usable"
+    assert len(result.statements) == 1
 
 
 def test_inactive_theorem_declaration_cannot_authorize_statement_type(
@@ -421,7 +372,7 @@ def test_inactive_theorem_declaration_cannot_authorize_statement_type(
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
 
     assert extraction.statements == ()
 
@@ -441,7 +392,7 @@ def test_inactive_conditional_include_cannot_authorize_statement_type(
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
 
     assert extraction.statements == ()
     assert any(
@@ -466,7 +417,7 @@ def test_inactive_conditional_include_does_not_poison_active_statement(
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
     result = reconcile_statements([], markdown_text=BODY, tex_result=extraction)
 
     assert result.render_admission_decisions[0].status == "usable"
@@ -484,7 +435,7 @@ def test_forward_theorem_declaration_cannot_authorize_prior_occurrence(
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
     result = reconcile_statements([], markdown_text=BODY, tex_result=extraction)
 
     assert result.render_admission_decisions[0].status == "ignored"
@@ -503,7 +454,7 @@ def test_malformed_theorem_declaration_rejects_real_extraction_row(
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
     result = reconcile_statements([], markdown_text=BODY, tex_result=extraction)
 
     assert extraction.unsupported_statement_declaration_count == 1
@@ -524,7 +475,7 @@ def test_dynamic_theorem_title_cannot_authorize_real_extraction_row(
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
     [statement] = extraction.statements
     result = reconcile_statements([], markdown_text="", tex_result=extraction)
 
@@ -551,24 +502,10 @@ def test_unsupported_declaration_does_not_poison_unrelated_exact_statement(
         r"\end{document}",
         encoding="utf-8",
     )
-    evidence = AuxLabelMappingEvidence(
-        source_label="lem:good",
-        display_number="1",
-        origin="fresh_success",
-        aux_file="paper.aux",
-        compile_target="paper.tex",
-        engine="fixture",
-        attempt_ordinal=1,
-    )
-
-    extraction = extract_tex_directory(
+    extraction = _trusted_extract(
         tmp_path,
-        aux_compiler=lambda _root: AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        compilation=TexCompilationArtifacts(
             label_to_display_number={"lem:good": "1"},
-            label_mapping_evidence={"lem:good": evidence},
         ),
     )
     good = next(
@@ -631,7 +568,7 @@ def test_unresolved_visible_occurrence_title_rejects_render_admission(
         encoding="utf-8",
     )
 
-    extraction = extract_tex_directory(tmp_path)
+    extraction = _trusted_extract(tmp_path)
     [statement] = extraction.statements
     result = reconcile_statements([], markdown_text=BODY, tex_result=extraction)
 
@@ -643,7 +580,7 @@ def test_unresolved_visible_occurrence_title_rejects_render_admission(
     assert result.render_admission_decisions[0].reason == "projection_not_exact"
 
 
-def test_retained_aux_reference_cannot_make_visible_projection_admissible(
+def test_compilation_mapping_makes_visible_reference_projection_admissible(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "paper.tex").write_text(
@@ -656,21 +593,12 @@ def test_retained_aux_reference_cannot_make_visible_projection_admissible(
         encoding="utf-8",
     )
 
-    def retained_aux(_source_root: Path) -> AuxCompilationResult:
-        evidence = AuxLabelMappingEvidence(
-            source_label="eq:key",
-            display_number="1",
-            origin="retained_source",
-            aux_file="paper.aux",
-        )
-        return AuxCompilationResult(
-            status="available",
-            attempt_count=1,
+    extraction = _trusted_extract(
+        tmp_path,
+        compilation=TexCompilationArtifacts(
             label_to_display_number={"eq:key": "1"},
-            label_mapping_evidence={"eq:key": evidence},
-        )
-
-    extraction = extract_tex_directory(tmp_path, aux_compiler=retained_aux)
+        ),
+    )
     [statement] = extraction.statements
     assert extraction.statement_display_projections[statement.tex_id].status == (
         "rendered"
@@ -682,5 +610,5 @@ def test_retained_aux_reference_cannot_make_visible_projection_admissible(
         tex_result=extraction,
     )
 
-    assert result.render_admission_decisions[0].status == "ignored"
-    assert result.render_admission_decisions[0].reason == "projection_not_exact"
+    assert result.render_admission_decisions[0].status == "usable"
+    assert result.statements[0]["statement"] == "Use 1 in this exact visible statement."

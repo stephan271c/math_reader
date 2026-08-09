@@ -14,8 +14,7 @@ from doc_processing.extraction.statement_pipeline import (
 )
 from doc_processing.reconciliation import ReconciliationPolicy
 from doc_processing.tex_source.contracts import (
-    AuxCompilationResult,
-    AuxLabelMappingEvidence,
+    TexCompilationArtifacts,
 )
 from doc_processing.tex_source.extraction import extract_tex_directory
 from tests.doc_processing.extraction.statement_pipeline_scenarios import (
@@ -553,25 +552,9 @@ async def test_statement_pipeline_matches_aux_rendered_reference_body(
         encoding="utf-8",
     )
 
-    def compile_aux(_source_root: Path) -> AuxCompilationResult:
-        evidence = {
-            label: AuxLabelMappingEvidence(
-                source_label=label,
-                display_number=number,
-                origin="fresh_success",
-                aux_file="paper.aux",
-                compile_target="paper.tex",
-                engine="fixture",
-                attempt_ordinal=1,
-            )
-            for label, number in {"[lemma]": "4.2", "owner": "4.3"}.items()
-        }
-        return AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+    def compile_aux(_source_root: Path) -> TexCompilationArtifacts:
+        return TexCompilationArtifacts(
             label_to_display_number={"[lemma]": "4.2", "owner": "4.3"},
-            label_mapping_evidence=evidence,
         )
 
     tex_result = extract_tex_directory(tmp_path, aux_compiler=compile_aux)

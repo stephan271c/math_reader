@@ -5,7 +5,7 @@ import shutil
 import pytest
 
 from doc_processing.tex_source import (
-    AuxCompilationResult,
+    TexCompilationArtifacts,
     extract_tex_directory,
 )
 from doc_processing.latex_utils.references.normalization import (
@@ -61,7 +61,7 @@ def _fixture_paths(fixture_name: str) -> tuple[Path, Path, Path]:
     return source_root, expected_path, aux_path
 
 
-def _deterministic_aux(aux_path: Path) -> AuxCompilationResult:
+def _deterministic_aux(aux_path: Path) -> TexCompilationArtifacts:
     raw = json.loads(aux_path.read_text(encoding="utf-8"))
     assert isinstance(raw, dict)
     engine = raw.get("engine")
@@ -76,10 +76,7 @@ def _deterministic_aux(aux_path: Path) -> AuxCompilationResult:
         if (normalized := normalize_source_label_key(label)) is not None
     }
     assert len(normalized_labels) == len(labels)
-    return AuxCompilationResult(
-        status="available",
-        attempt_count=1,
-        engine=engine,
+    return TexCompilationArtifacts(
         label_to_display_number=normalized_labels,
         bibliography_key_to_marker={
             str(key): str(marker) for key, marker in bibliography.items()
@@ -137,7 +134,12 @@ def test_stage02_writer_emits_complete_compatible_payload(
     def deterministic_compile(source: Path, **kwargs):
         assert source == source_root
         assert kwargs == {"timeout_seconds": 45.0}
-        return aux
+        return TexCompilationArtifacts(
+            label_to_display_number=aux.label_to_display_number,
+            bibliography_key_to_marker=aux.bibliography_key_to_marker,
+            traced_root="synthetic-proof-ownership.tex",
+            traced_inputs=("synthetic-proof-ownership.tex",),
+        )
 
     monkeypatch.setattr(research_module, "compile_aux_source", deterministic_compile)
 

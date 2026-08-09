@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections import Counter
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path, PurePosixPath
@@ -14,21 +15,23 @@ from doc_processing.latex_utils.syntax.text import mask_latex_comments
 from .contracts import (
     SourceGraph,
     SourceSegment,
+    TexCompilationArtifacts,
     TexDocumentPosition,
     TexSourceDiagnostic,
 )
 from .latex_utils.syntax.groups import balanced_group_span, skip_whitespace
-from .latex_utils.syntax.conditionals import unsafe_conditional_spans
+from .latex_utils.syntax.conditionals import scan_conditionals
 from .latex_utils.syntax.comments import CommentIndex
 from .latex_utils.syntax.definitions import collect_latex_definition_spans
 from .latex_utils.syntax.math_spans import collect_latex_protected_spans
 from .latex_utils.syntax.spans import is_position_in_spans, merge_spans
-from .source_file_policy import is_generated_tex_source
+from .source_file_policy import is_generated_tex_source, root_filename_score
 
 
 _DOCUMENTCLASS_RE = re.compile(r"\\documentclass(?:\[[^\]]*\])?\s*\{", re.I)
 _DEPENDENCY_COMMAND_RE = re.compile(r"\\(?P<command>[A-Za-z@]+)")
 _LITERAL_DEPENDENCY_COMMANDS = {
+    "documentclass",
     "include",
     "input",
     "requirepackage",
@@ -44,15 +47,7 @@ _UNSUPPORTED_DEPENDENCY_COMMANDS = {
     "inputiffileexists",
 }
 _ROOT_SOURCE_SUFFIXES = frozenset({".tex", ".ltx"})
-_STRUCTURAL_SOURCE_SUFFIXES = frozenset({".tex", ".ltx", ".sty"})
-_CONVENTIONAL_ROOTS = {
-    "main.tex": 35,
-    "paper.tex": 32,
-    "article.tex": 30,
-    "manuscript.tex": 28,
-    "submission.tex": 24,
-}
-_ROOT_PENALTIES = ("template", "sample", "example", "response", "coverletter")
+_STRUCTURAL_SOURCE_SUFFIXES = frozenset({".tex", ".ltx", ".sty", ".cls"})
 _MAX_SOURCE_FILE_BYTES = 64 * 1024 * 1024
 _MAX_DIAGNOSTICS = 100
 
@@ -85,7 +80,7 @@ class _DependencyOccurrence:
     start: int
     end: int
     raw_paths: tuple[str, ...]
-    kind: Literal["source", "package"]
+    kind: Literal["source", "package", "class"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,6 +197,7 @@ def _admit_source_file(
     files: dict[str, _SourceSnapshot],
     diagnostics: list[TexSourceDiagnostic],
     diagnosed_paths: set[tuple[str, str]],
+    compiler_confirmed: bool = False,
 ) -> _SourceSnapshot | None:
     """Read one named archive-local source without widening source discovery."""
 
@@ -230,7 +226,7 @@ def _admit_source_file(
             )
         )
 
-    if is_generated_tex_source(relative):
+    if is_generated_tex_source(relative) and not compiler_confirmed:
         diagnose(
             "generated_source_ignored",
             "editor/backup-generated TeX source was ignored",
@@ -348,13 +344,11 @@ def _root_score(source: _SourceSnapshot, *, readme_hint: bool) -> tuple[int, int
     score = 0
     if _DOCUMENTCLASS_RE.search(source.graph_comment_mask):
         score += 100
-    score += _CONVENTIONAL_ROOTS.get(name, 0)
+    score += root_filename_score(name)
     if readme_hint:
         score += 45
     if "\\begin{document}" in source.graph_comment_mask:
         score += 15
-    if any(token in name for token in _ROOT_PENALTIES):
-        score -= 80
     depth = len(PurePosixPath(source.relative_path).parts)
     return score, -depth, source.relative_path
 
@@ -423,7 +417,7 @@ def _dependency_occurrences(
         if pos < len(text) and text[pos] == "*":
             pos = skip_whitespace(text, pos + 1)
 
-        if command in {"usepackage", "requirepackage"}:
+        if command in {"documentclass", "usepackage", "requirepackage"}:
             optional = _group_argument(text, pos, "[", "]")
             if optional is not None:
                 pos = optional[0]
@@ -451,7 +445,13 @@ def _dependency_occurrences(
                 )
                 continue
             occurrences.append(
-                _DependencyOccurrence(command, match.start(), end, paths, "package")
+                _DependencyOccurrence(
+                    command,
+                    match.start(),
+                    end,
+                    paths,
+                    "class" if command == "documentclass" else "package",
+                )
             )
             continue
 
@@ -545,7 +545,7 @@ def _resolve_dependency(
     source_root: Path,
     current_file: str,
     raw_path: str,
-    kind: Literal["source", "package"],
+    kind: Literal["source", "package", "class"],
     available: dict[str, _SourceSnapshot],
     diagnostics: list[TexSourceDiagnostic],
     diagnosed_paths: set[tuple[str, str]],
@@ -563,6 +563,8 @@ def _resolve_dependency(
             variants = (
                 [candidate.with_suffix(".sty"), candidate]
                 if kind == "package"
+                else [candidate.with_suffix(".cls"), candidate]
+                if kind == "class"
                 else [
                     candidate.with_suffix(".tex"),
                     candidate.with_suffix(".ltx"),
@@ -593,12 +595,15 @@ def _traverse(
     files: dict[str, _SourceSnapshot],
     diagnostics: list[TexSourceDiagnostic],
     diagnosed_paths: set[tuple[str, str]],
-) -> tuple[list[str], list[SourceSegment]]:
+    compiler_occurrences: tuple[str, ...] | None = None,
+) -> tuple[list[str], list[SourceSegment], list[str]]:
     ordered: list[str] = []
     visited: set[str] = set()
     active: list[str] = []
     occurrences: dict[str, int] = {}
+    occurrence_order: list[str] = []
     segments: list[SourceSegment] = []
+    permitted_counts = Counter(compiler_occurrences or ())
 
     def visit(relative: str) -> None:
         if relative in active:
@@ -612,23 +617,26 @@ def _traverse(
             return
         occurrence = occurrences.get(relative, 0)
         occurrences[relative] = occurrence + 1
+        occurrence_order.append(relative)
         if relative not in visited:
             visited.add(relative)
             ordered.append(relative)
         active.append(relative)
         source = files[relative]
-        unsafe_dependencies = unsafe_conditional_spans(source.text)
+        conditional_scan = scan_conditionals(source.text)
+        if conditional_scan.uncertain_spans:
+            diagnostics.append(
+                TexSourceDiagnostic(
+                    code="dependency_conditional_uncertain",
+                    message="dynamic TeX conditional left dependency reachability uncertain",
+                    source_file=relative,
+                )
+            )
         cursor = 0
         for dependency in _dependency_occurrences(source, diagnostics):
-            if is_position_in_spans(unsafe_dependencies, dependency.start):
-                diagnostics.append(
-                    TexSourceDiagnostic(
-                        code="dependency_conditional_path",
-                        message="dependency command occurs in an inactive or unevaluated conditional branch",
-                        source_file=relative,
-                    )
-                )
-                continue
+            proven_inactive = is_position_in_spans(
+                conditional_scan.inactive_spans, dependency.start
+            )
             resolved_paths: list[str] = []
             for raw_path in dependency.raw_paths:
                 resolved, status = _resolve_dependency(
@@ -641,6 +649,10 @@ def _traverse(
                     diagnosed_paths=diagnosed_paths,
                 )
                 if resolved is None:
+                    if proven_inactive:
+                        continue
+                    if dependency.kind == "class" and status == "missing":
+                        continue
                     diagnostics.append(
                         TexSourceDiagnostic(
                             code=(
@@ -665,7 +677,37 @@ def _traverse(
                         )
                     )
                     continue
+                if compiler_occurrences is not None and (
+                    occurrences.get(resolved, 0) >= permitted_counts[resolved]
+                ):
+                    continue
                 resolved_paths.append(resolved)
+            if proven_inactive and not resolved_paths:
+                diagnostics.append(
+                    TexSourceDiagnostic(
+                        code="dependency_conditional_path",
+                        message="dependency command occurs in a branch proven inactive",
+                        source_file=relative,
+                    )
+                )
+                continue
+            if proven_inactive and compiler_occurrences is None:
+                diagnostics.append(
+                    TexSourceDiagnostic(
+                        code="dependency_conditional_path",
+                        message="dependency command occurs in a branch proven inactive",
+                        source_file=relative,
+                    )
+                )
+                continue
+            if proven_inactive:
+                diagnostics.append(
+                    TexSourceDiagnostic(
+                        code="compiler_overrode_inactive_dependency",
+                        message="compiler-confirmed input overrode static inactive-branch evidence",
+                        source_file=relative,
+                    )
+                )
             if not resolved_paths:
                 continue
             if cursor < dependency.start:
@@ -694,12 +736,61 @@ def _traverse(
         active.pop()
 
     visit(selected_root)
-    return ordered, segments
+    return ordered, segments, occurrence_order
 
 
-def _source_tree_hash(files: dict[str, _SourceSnapshot], ordered: list[str]) -> str:
+def reconcile_recorder_input_runs(
+    source_root: Path,
+    selected_root: str,
+    input_runs: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Recover literal execution multiplicity from lossless recorder access runs.
+
+    TeX recorder files contain lookup/open access rows rather than a portable
+    one-row-per-execution stream. Consecutive same-file accesses therefore form
+    one lossless run. When the existing literal traversal has the same run
+    sequence, its occurrence multiplicity is the bounded representable order;
+    otherwise the access runs remain unchanged and graph reconciliation later
+    withholds exact positions.
+    """
+
+    files: dict[str, _SourceSnapshot] = {}
+    diagnostics: list[TexSourceDiagnostic] = []
+    diagnosed_paths: set[tuple[str, str]] = set()
+    for relative in dict.fromkeys(input_runs):
+        _admit_source_file(
+            source_root,
+            relative,
+            files=files,
+            diagnostics=diagnostics,
+            diagnosed_paths=diagnosed_paths,
+            compiler_confirmed=True,
+        )
+    if selected_root not in files:
+        return input_runs
+    _, _, literal_occurrences = _traverse(
+        selected_root,
+        source_root,
+        files,
+        diagnostics,
+        diagnosed_paths,
+    )
+    literal_runs = tuple(
+        relative
+        for index, relative in enumerate(literal_occurrences)
+        if index == 0 or literal_occurrences[index - 1] != relative
+    )
+    return tuple(literal_occurrences) if literal_runs == input_runs else input_runs
+
+
+def _source_tree_hash(
+    files: dict[str, _SourceSnapshot],
+    selected_root: str,
+    occurrence_order: list[str] | tuple[str, ...],
+) -> str:
     digest = hashlib.sha256()
-    for relative in ordered:
+    digest.update(selected_root.encode("utf-8"))
+    for relative in occurrence_order:
         encoded_path = relative.encode("utf-8")
         encoded_text = files[relative].text.encode("utf-8")
         digest.update(len(encoded_path).to_bytes(4, "big"))
@@ -709,7 +800,10 @@ def _source_tree_hash(files: dict[str, _SourceSnapshot], ordered: list[str]) -> 
     return digest.hexdigest()
 
 
-def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
+def _analyze_source_tree(
+    source_root: Path,
+    compilation: TexCompilationArtifacts | None = None,
+) -> _SourceTreeAnalysis | None:
     """Admit and analyze each TeX source once for one extraction lifecycle.
 
     When no document root can be identified, the documented fallback chooses
@@ -718,7 +812,22 @@ def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
     unrelated files to contaminate a document with an identifiable root.
     """
 
-    files, diagnostics, diagnosed_paths = _read_source_files(source_root)
+    traced_occurrences = compilation.traced_inputs if compilation is not None else ()
+    if traced_occurrences:
+        files: dict[str, _SourceSnapshot] = {}
+        diagnostics: list[TexSourceDiagnostic] = []
+        diagnosed_paths: set[tuple[str, str]] = set()
+    else:
+        files, diagnostics, diagnosed_paths = _read_source_files(source_root)
+    for relative in dict.fromkeys(traced_occurrences):
+        _admit_source_file(
+            source_root,
+            relative,
+            files=files,
+            diagnostics=diagnostics,
+            diagnosed_paths=diagnosed_paths,
+            compiler_confirmed=True,
+        )
     root_files = {
         relative: source
         for relative, source in files.items()
@@ -738,7 +847,13 @@ def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
             key=lambda item: (-item[1][0], -item[1][1], item[1][2]),
         )
     ]
-    selected = ranked[0].relative_path
+    if traced_occurrences:
+        assert compilation is not None and compilation.traced_root is not None
+        selected = compilation.traced_root
+    else:
+        selected = ranked[0].relative_path
+    if selected not in files:
+        return None
     selected_source = files[selected]
     explicit_document_roots = tuple(
         source.relative_path
@@ -748,7 +863,11 @@ def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
     hinted_explicit_roots = tuple(
         path for path in explicit_document_roots if path in hints
     )
-    if len(explicit_document_roots) > 1 and len(hinted_explicit_roots) != 1:
+    if (
+        not traced_occurrences
+        and len(explicit_document_roots) > 1
+        and len(hinted_explicit_roots) != 1
+    ):
         diagnostics.append(
             TexSourceDiagnostic(
                 code="ambiguous_document_root",
@@ -758,17 +877,46 @@ def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
         )
     has_identifiable_root = bool(
         _DOCUMENTCLASS_RE.search(selected_source.graph_comment_mask)
-        or Path(selected).name.casefold() in _CONVENTIONAL_ROOTS
+        or root_filename_score(selected) > 0
         or selected in hints
     )
-    ordered, segments = _traverse(
+    ordered, segments, occurrence_order = _traverse(
         selected,
         source_root,
         files,
         diagnostics,
         diagnosed_paths,
+        compiler_occurrences=traced_occurrences or None,
     )
-    if not has_identifiable_root:
+    trace_positions_representable = bool(
+        traced_occurrences and tuple(occurrence_order) == traced_occurrences
+    )
+    if traced_occurrences:
+        reachable = list(dict.fromkeys(traced_occurrences))
+        missing_from_graph = [path for path in reachable if path not in files]
+        if missing_from_graph:
+            diagnostics.append(
+                TexSourceDiagnostic(
+                    code="compiler_trace_graph_omission",
+                    message="compiler trace named a source that structural admission omitted",
+                    severity="error",
+                )
+            )
+        if not trace_positions_representable:
+            diagnostics.append(
+                TexSourceDiagnostic(
+                    code="compiler_order_unrepresentable",
+                    message="literal include offsets could not represent recorder occurrence order",
+                )
+            )
+            # The trace still defines reachable files, but a sequence that cannot
+            # be reconciled with literal include offsets has no exact expanded-
+            # document coordinates. Preserve the semantic files and facts while
+            # deliberately withholding positions.
+            segments = []
+        ordered = [path for path in reachable if path in files]
+        occurrence_order = [path for path in traced_occurrences if path in files]
+    elif not has_identifiable_root:
         diagnostics.append(
             TexSourceDiagnostic(
                 code="root_fallback",
@@ -780,6 +928,7 @@ def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
         remaining = [path for path in sorted(root_files) if path not in ordered_set]
         for path in remaining:
             ordered.append(path)
+            occurrence_order.append(path)
             segments.append(
                 SourceSegment(
                     source_file=path,
@@ -789,7 +938,9 @@ def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
                     source_occurrence=0,
                 )
             )
-    alternatives = tuple(source.relative_path for source in ranked[1:])
+    alternatives = tuple(
+        source.relative_path for source in ranked if source.relative_path != selected
+    )
     if len(diagnostics) > _MAX_DIAGNOSTICS:
         omitted = len(diagnostics) - (_MAX_DIAGNOSTICS - 1)
         diagnostics = [
@@ -804,18 +955,23 @@ def _analyze_source_tree(source_root: Path) -> _SourceTreeAnalysis | None:
             selected_root=selected,
             reachable_files=tuple(ordered),
             alternative_roots=alternatives,
-            source_tree_hash=_source_tree_hash(files, ordered),
+            source_tree_hash=_source_tree_hash(files, selected, occurrence_order),
             source_segments=tuple(segments),
+            source_occurrences=tuple(occurrence_order),
             diagnostics=tuple(diagnostics),
         ),
         files=files,
     )
 
 
-def select_source_graph(source_root: Path) -> SourceGraph | None:
+def select_source_graph(
+    source_root: Path,
+    *,
+    compilation: TexCompilationArtifacts | None = None,
+) -> SourceGraph | None:
     """Select one document root and traverse reachable inputs deterministically."""
 
-    analysis = _analyze_source_tree(source_root)
+    analysis = _analyze_source_tree(source_root, compilation)
     return analysis.graph if analysis is not None else None
 
 

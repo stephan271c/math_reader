@@ -26,9 +26,7 @@ from app.ingestion.tex_source import (
 from app.observability.models import ObservabilityEvent
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.tex_source import (
-    HISTORICAL_AUX_COMPILATION_PROFILE,
-    TRUSTED_ARXIV_LOCAL_PROFILE,
-    AuxCompilationResult,
+    TexCompilationArtifacts,
     TexExtractionResult,
     TexSourceDiagnostic,
     extract_tex_directory,
@@ -81,16 +79,23 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
     await _seed_arxiv_source(session_factory, document_id, payload=source_payload)
 
     def stub_compile_aux(source_root, **kwargs):
-        assert any(
-            path.read_bytes() == source_payload for path in source_root.rglob("*.tex")
-        )
+        [source_file] = [
+            path
+            for path in source_root.rglob("*.tex")
+            if path.read_bytes() == source_payload
+        ]
         assert set(kwargs) == {
             "timeout_seconds",
             "cancellation_event",
         }
         assert kwargs["timeout_seconds"] == 12.5
         assert isinstance(kwargs["cancellation_event"], Event)
-        return _tex_result().aux
+        target = source_file.relative_to(source_root).as_posix()
+        return replace(
+            _tex_result().compilation,
+            traced_root=target,
+            traced_inputs=(target,),
+        )
 
     monkeypatch.setattr(
         "app.ingestion.tex_source.compile_aux",
@@ -102,7 +107,7 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
         aux_timeout_seconds=12.5,
     )
 
-    assert result.aux.metadata["runner_profile"] == TRUSTED_ARXIV_LOCAL_PROFILE
+    assert result.compilation.traced_root == "source-artifact.tex"
 
 
 async def test_internal_tex_contract_value_error_remains_fatal(
@@ -114,13 +119,21 @@ async def test_internal_tex_contract_value_error_remains_fatal(
         ocr_markdown="Statement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
-    await _seed_arxiv_source(session_factory, document_id)
+    await _seed_arxiv_source(
+        session_factory,
+        document_id,
+        payload=(
+            rb"\documentclass{article}\begin{document}"
+            rb"\begin{theorem}True.\end{theorem}\end{document}"
+        ),
+    )
 
     def fail_contract_validation(*args, **kwargs):
         raise ValueError("statement text does not match its raw source span")
 
     monkeypatch.setattr(
-        "app.ingestion.tex_source.prepare_tex_source", fail_contract_validation
+        "doc_processing.tex_source.extraction.prepare_tex_directory",
+        fail_contract_validation,
     )
 
     with pytest.raises(ValueError, match="raw source span"):
@@ -153,11 +166,7 @@ async def test_internal_tex_finalization_value_error_remains_fatal(
         raise ValueError("prepared transaction disagrees with the source graph")
 
     monkeypatch.setattr(
-        "app.ingestion.tex_source.prepare_tex_source",
-        lambda *args, **kwargs: object(),
-    )
-    monkeypatch.setattr(
-        "app.ingestion.tex_source.finalize_tex_directory",
+        "doc_processing.tex_source.extraction.finalize_tex_analysis",
         fail_contract_validation,
     )
 
@@ -190,7 +199,7 @@ async def test_typed_invalid_source_result_degrades_with_bounded_codes(
         proof_candidates=(),
         reference_mentions=(),
         reference_targets=(),
-        aux=AuxCompilationResult(),
+        compilation=TexCompilationArtifacts(),
         diagnostics=(
             TexSourceDiagnostic(
                 code="archive_invalid",
@@ -200,7 +209,7 @@ async def test_typed_invalid_source_result_degrades_with_bounded_codes(
         ),
     )
     monkeypatch.setattr(
-        "app.ingestion.tex_source.prepare_tex_source",
+        "app.ingestion.tex_source.extract_tex_source",
         lambda *args, **kwargs: invalid,
     )
 
@@ -231,7 +240,7 @@ async def test_source_processing_oserror_is_explicit_optional_degradation(
     def fail_source_io(*args, **kwargs):
         raise OSError("private workspace path")
 
-    monkeypatch.setattr("app.ingestion.tex_source.prepare_tex_source", fail_source_io)
+    monkeypatch.setattr("app.ingestion.tex_source.extract_tex_source", fail_source_io)
 
     with pytest.raises(OptionalTexSourceFailure) as raised:
         await load_document_tex_result(
@@ -264,7 +273,8 @@ def test_security_resource_and_invariant_archive_rejections_remain_fatal(
         selected_root=None,
         reachable_files=(),
         source_tree_hash=None,
-        aux=AuxCompilationResult(),
+        compilation=TexCompilationArtifacts(),
+        source_occurrences=(),
         diagnostics=(
             TexSourceDiagnostic(
                 code=diagnostic_code,
@@ -307,58 +317,20 @@ async def test_disabling_aux_preserves_structural_tex_extraction(
     )
 
     assert result.status == "available"
-    assert result.aux.status == "unavailable"
+    assert result.compilation.mappings_available is False
+    assert result.compilation.traced is False
     assert [statement.raw_tex for statement in result.statements] == ["True."]
 
 
-def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
+def test_public_aux_observability_exposes_only_useful_artifact_counts() -> None:
     result = _tex_result()
-    metadata = dict(result.aux.metadata)
-    metadata.update({"engine": "pdflatex", "host_path": "/private/source/main.tex"})
-    result = replace(result, aux=replace(result.aux, metadata=metadata))
 
     assert tex_aux_diagnostic_fields(result) == {
         "aux_status": "available",
         "aux_available": True,
-        "aux_attempt_count": 1,
-        "aux_successful_engine": "pdflatex",
-        "aux_had_errors": False,
         "aux_label_mapping_count": 1,
         "aux_bibliography_mapping_count": 0,
-        "aux_statement_number_authoritative_count": 0,
-        "aux_statement_number_non_primary_count": 0,
-        "aux_statement_number_duplicate_count": 0,
-        "aux_statement_number_retained_count": 0,
-        "aux_statement_number_degraded_count": 0,
-        "aux_statement_number_missing_mapping_count": 0,
-        "aux_statement_number_noncanonical_count": 0,
-        "aux_runner_profile": TRUSTED_ARXIV_LOCAL_PROFILE,
-        "aux_runner_policy_version": "trusted-arxiv-local-v4",
-        "aux_compilation_profile": HISTORICAL_AUX_COMPILATION_PROFILE,
-    }
-    metadata["runner_profile"] = "/private/runner"
-    metadata["runner_policy_version"] = "/private/policy"
-    assert tex_aux_diagnostic_fields(result)["aux_runner_profile"] == (
-        TRUSTED_ARXIV_LOCAL_PROFILE
-    )
-
-    unsafe_result = replace(result, aux=replace(result.aux, metadata=metadata))
-    assert tex_aux_diagnostic_fields(unsafe_result) == {
-        "aux_status": "available",
-        "aux_available": True,
-        "aux_attempt_count": 1,
-        "aux_successful_engine": "pdflatex",
-        "aux_had_errors": False,
-        "aux_label_mapping_count": 1,
-        "aux_bibliography_mapping_count": 0,
-        "aux_statement_number_authoritative_count": 0,
-        "aux_statement_number_non_primary_count": 0,
-        "aux_statement_number_duplicate_count": 0,
-        "aux_statement_number_retained_count": 0,
-        "aux_statement_number_degraded_count": 0,
-        "aux_statement_number_missing_mapping_count": 0,
-        "aux_statement_number_noncanonical_count": 0,
-        "aux_compilation_profile": HISTORICAL_AUX_COMPILATION_PROFILE,
+        "aux_warning_codes": [],
     }
 
 
@@ -374,6 +346,7 @@ def test_custom_environment_observability_does_not_require_a_title(
 
     assert fields["tex_custom_environment_count"] == 1
     assert fields["tex_neutral_type_decision_count"] == 1
+    assert fields["tex_source_order"] == "static_graph"
 
 
 def test_unsupported_syntax_observability_uses_exact_total_not_examples() -> None:
@@ -394,7 +367,7 @@ def test_unsupported_syntax_observability_uses_exact_total_not_examples() -> Non
     assert fields["tex_unsupported_syntax_count"] == 250
 
 
-async def test_cancelled_tex_load_retains_preparation_and_retries_aux(
+async def test_cancelled_tex_load_cleans_workspace_and_rerun_starts_fresh(
     session_factory,
     app_factory,
     monkeypatch,
@@ -436,16 +409,8 @@ async def test_cancelled_tex_load_retains_preparation_and_retries_aux(
             assert cancellation_event.wait(timeout=2)
             cancellation_observed.set()
             assert release_aux.wait(timeout=2)
-            return AuxCompilationResult(
-                status="cancelled",
-                attempt_count=1,
-                had_errors=True,
-            )
-        return AuxCompilationResult(
-            status="failed",
-            attempt_count=1,
-            had_errors=True,
-        )
+            return TexCompilationArtifacts(warning_codes=("latex_compile_failed",))
+        return TexCompilationArtifacts(warning_codes=("latex_compile_failed",))
 
     monkeypatch.setattr(tex_extraction_module, "_analyze_source_tree", counted_analyze)
     monkeypatch.setattr(tex_source_module, "compile_aux", cancelling_aux)
@@ -471,15 +436,15 @@ async def test_cancelled_tex_load_retains_preparation_and_retries_aux(
     )
 
     assert retried is not None
-    assert retried.aux.status == "failed"
+    assert retried.compilation.warning_codes == ("latex_compile_failed",)
     assert [statement.raw_tex for statement in retried.statements] == [
         "Stable theorem."
     ]
-    assert analysis_calls == 1
+    assert analysis_calls == 2
     assert aux_calls == 2
 
 
-async def test_cancelled_tex_load_without_preparation_does_not_create_cache(
+async def test_cancelled_tex_load_does_not_suppress_a_deliberate_rerun(
     session_factory,
     app_factory,
     monkeypatch,
@@ -496,15 +461,11 @@ async def test_cancelled_tex_load_without_preparation_does_not_create_cache(
         payload: bytes,
         *,
         cancellation_event: Event | None,
-        prepared,
-        prepared_capture,
         **kwargs,
     ) -> TexExtractionResult:
         nonlocal calls
         calls += 1
         assert cancellation_event is not None
-        assert prepared is None
-        assert prepared_capture == []
         if calls == 1:
             started.set()
             assert cancellation_event.wait(timeout=2)

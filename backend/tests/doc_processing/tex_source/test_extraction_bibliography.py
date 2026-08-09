@@ -7,7 +7,7 @@ import pytest
 from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization import (
     legacy_payload_from_result,
 )
-from doc_processing.tex_source import AuxCompilationResult, extract_tex_directory
+from doc_processing.tex_source import TexCompilationArtifacts, extract_tex_directory
 from tests.doc_processing.tex_source.extraction_scenarios import (
     FakeAuxCompiler,
 )
@@ -136,10 +136,7 @@ def test_compatible_bibliography_representations_share_one_resolution_identity(
     (tmp_path / "main.bbl").write_text(bbl_source, encoding="utf-8")
     (tmp_path / "refs.bib").write_text(bib_source, encoding="utf-8")
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        TexCompilationArtifacts(
             bibliography_key_to_marker={"SAME": "7"},
         )
     )
@@ -167,7 +164,6 @@ def test_compatible_bibliography_representations_share_one_resolution_identity(
         "bibliography-key:same"
     }
     assert {target.citation_marker for target in targets} == {"7"}
-    assert not any(target.provenance == "aux_bibcite" for target in targets)
     for target in targets:
         assert target.span is not None
         assert target.line_number == target.span.line_start

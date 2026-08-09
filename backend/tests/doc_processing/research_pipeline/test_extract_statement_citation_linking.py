@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from doc_processing.tex_source import AuxCompilationResult, extract_tex_directory
+from doc_processing.tex_source import TexCompilationArtifacts, extract_tex_directory
 
 
 def test_canonical_citation_linking_prefers_source_bibliography(tmp_path: Path) -> None:
@@ -34,10 +34,7 @@ def test_canonical_citation_linking_uses_aux_only_fallback(tmp_path: Path) -> No
 
     result = extract_tex_directory(
         tmp_path,
-        aux_compiler=lambda _root: AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+        aux_compiler=lambda _root: TexCompilationArtifacts(
             bibliography_key_to_marker={"key": "7"},
         ),
     )

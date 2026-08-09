@@ -7,7 +7,7 @@ import pytest
 
 from doc_processing.tex_source import extract_tex_directory
 from doc_processing.tex_source.contracts import (
-    AuxCompilationResult,
+    TexCompilationArtifacts,
     ReferenceTargetKind,
     SourceGraph,
     SourceSegment,
@@ -575,11 +575,8 @@ def test_statement_parser_preserves_ordered_statement_and_proof_facts() -> None:
 def test_aux_bibliography_identity_is_independent_of_unrelated_targets(
     tmp_path: Path,
 ) -> None:
-    def compiler(_source_root: Path) -> AuxCompilationResult:
-        return AuxCompilationResult(
-            status="available",
-            attempt_count=1,
-            engine="fixture",
+    def compiler(_source_root: Path) -> TexCompilationArtifacts:
+        return TexCompilationArtifacts(
             bibliography_key_to_marker={"source": "7"},
         )
 

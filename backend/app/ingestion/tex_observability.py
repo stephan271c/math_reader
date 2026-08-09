@@ -2,23 +2,14 @@
 
 from __future__ import annotations
 
-import re
-
 from app.observability.contracts import JsonValue
 from app.observability.stage_recorder import PipelineStageRecorder
 from app.ingestion.tex_source import OptionalTexSourceFailure
-from doc_processing.tex_source import (
-    HISTORICAL_AUX_COMPILATION_PROFILE,
-    TRUSTED_ARXIV_LOCAL_PROFILE,
-)
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
 )
 from doc_processing.tex_source.contracts import TexExtractionResult
 from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES
-
-
-_SAFE_VERSION_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
 def tex_extraction_diagnostic_fields(
@@ -31,6 +22,22 @@ def tex_extraction_diagnostic_fields(
     payload: dict[str, JsonValue] = {
         "tex_statement_count": len(result.statements),
         "tex_source_status": result.status,
+        "tex_proof_count": len(result.proof_candidates),
+        "tex_source_order": (
+            "compiler_trace" if result.compilation.traced else "static_graph"
+        ),
+        "tex_reference_linked_count": sum(
+            mention.resolution_status == "linked"
+            for mention in result.reference_mentions
+        ),
+        "tex_reference_unlinked_count": sum(
+            mention.resolution_status == "unlinked"
+            for mention in result.reference_mentions
+        ),
+        "tex_reference_ambiguous_count": sum(
+            mention.resolution_status == "ambiguous"
+            for mention in result.reference_mentions
+        ),
         "tex_custom_environment_count": sum(
             (statement.source_environment or "") not in ALL_ENV_NAMES
             for statement in result.statements
@@ -72,78 +79,30 @@ def tex_aux_diagnostic_fields(
         payload: dict[str, JsonValue] = {
             "aux_status": "unavailable",
             "aux_available": False,
-            "aux_had_errors": False,
         }
         if include_details:
             payload.update(
                 {
-                    "aux_attempt_count": 0,
-                    "aux_successful_engine": None,
                     "aux_label_mapping_count": 0,
                     "aux_bibliography_mapping_count": 0,
+                    "aux_warning_codes": [],
                 }
             )
         return payload
-    aux = result.aux
+    aux = result.compilation
     payload: dict[str, JsonValue] = {
-        "aux_status": aux.status,
+        "aux_status": "available" if aux.mappings_available else "unavailable",
         "aux_available": aux.mappings_available,
-        "aux_had_errors": aux.had_errors,
     }
     if not include_details:
         return payload
     payload.update(
         {
-            "aux_attempt_count": aux.attempt_count,
-            "aux_successful_engine": aux.engine,
             "aux_label_mapping_count": len(aux.label_to_display_number),
             "aux_bibliography_mapping_count": len(aux.bibliography_key_to_marker),
+            "aux_warning_codes": list(aux.warning_codes),
         }
     )
-    authority_reasons = [
-        statement.number_authority.reason for statement in result.statements
-    ]
-    payload.update(
-        {
-            "aux_statement_number_authoritative_count": authority_reasons.count(
-                "authoritative"
-            ),
-            "aux_statement_number_non_primary_count": sum(
-                authority_reasons.count(reason)
-                for reason in ("non_primary_label", "ambiguous_primary_labels")
-            ),
-            "aux_statement_number_duplicate_count": authority_reasons.count(
-                "duplicate_or_colliding_label"
-            ),
-            "aux_statement_number_retained_count": authority_reasons.count(
-                "retained_source"
-            ),
-            "aux_statement_number_degraded_count": authority_reasons.count(
-                "degraded_compile"
-            ),
-            "aux_statement_number_missing_mapping_count": authority_reasons.count(
-                "missing_mapping"
-            ),
-            "aux_statement_number_noncanonical_count": authority_reasons.count(
-                "noncanonical_number"
-            ),
-        }
-    )
-    runner_profile = aux.metadata.get("runner_profile")
-    compilation_profile = aux.metadata.get("compilation_profile")
-    policy_version = aux.metadata.get("runner_policy_version")
-    if runner_profile == TRUSTED_ARXIV_LOCAL_PROFILE:
-        payload["aux_runner_profile"] = TRUSTED_ARXIV_LOCAL_PROFILE
-        if isinstance(policy_version, str) and _SAFE_VERSION_TOKEN_RE.fullmatch(
-            policy_version
-        ):
-            payload["aux_runner_policy_version"] = policy_version
-    if (
-        isinstance(compilation_profile, str)
-        and compilation_profile.startswith(HISTORICAL_AUX_COMPILATION_PROFILE)
-        and _SAFE_VERSION_TOKEN_RE.fullmatch(compilation_profile)
-    ):
-        payload["aux_compilation_profile"] = compilation_profile
     return payload
 
 
@@ -191,7 +150,11 @@ async def record_tex_source_outcomes(
             ),
         )
 
-    aux_status = tex_result.aux.status if tex_result is not None else "unavailable"
+    aux_status = (
+        "available"
+        if tex_result is not None and tex_result.compilation.mappings_available
+        else "unavailable"
+    )
     await recorder.record(
         stage="tex_aux",
         status=aux_status,

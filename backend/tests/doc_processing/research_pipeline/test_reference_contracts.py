@@ -9,8 +9,8 @@ from doc_processing.tex_source.reference_linking.contracts import (
     ReferenceResolutionResult,
 )
 from doc_processing.tex_source.contracts import (
-    AuxCompilationResult,
     ProofOwnershipResolution,
+    TexCompilationArtifacts,
     TexExtractionResult,
     TexProofCandidate,
     TexReferenceMention,
@@ -96,7 +96,7 @@ def _result(
         proof_candidates=proofs,
         reference_mentions=mentions,
         reference_targets=targets,
-        aux=AuxCompilationResult(),
+        compilation=TexCompilationArtifacts(),
     )
 
 

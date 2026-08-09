@@ -15,7 +15,6 @@ from doc_processing.extraction.statement_location import (
     StatementRowLocationResult,
 )
 from doc_processing.latex_utils.references.normalization import (
-    SourceLabelKey,
     normalize_label_canonical,
 )
 from doc_processing.matching.content import PreparedStatementContent, score_content
@@ -26,6 +25,7 @@ from doc_processing.tex_source.contracts import (
     TexDocumentPosition,
     TexExtractionResult,
     TexStatement,
+    canonical_display_number,
 )
 
 from ._state import _AdmittedTexRow, _FinalRow, _LlmRow
@@ -70,27 +70,17 @@ _UNTRUSTED_SOURCE_CODES = frozenset(
 
 def _author_number(
     statement: TexStatement,
-    *,
-    selected_root: str | None,
 ) -> TexAuthorNumberDecision:
-    authority = statement.number_authority
-    exact_attempt = (
-        authority.authoritative
-        and authority.canonical_display_number is not None
-        and authority.mapping_origin == "fresh_success"
-        and authority.active_definition_count == 1
-        and authority.selected_root == selected_root
-        and authority.compile_target == selected_root
-    )
-    if exact_attempt:
+    display_number = canonical_display_number(statement.display_number)
+    if display_number is not None:
         return TexAuthorNumberDecision(
             "known",
-            authority.canonical_display_number,
-            "fresh_occurrence_compile",
+            display_number,
+            "source_display_number",
         )
-    if authority.reason == "unnumbered" and statement.source_numbering == "unnumbered":
+    if statement.source_numbering == "unnumbered":
         return TexAuthorNumberDecision("unnumbered", None, "source_declaration")
-    return TexAuthorNumberDecision("unknown", None, authority.reason)
+    return TexAuthorNumberDecision("unknown", None, "missing_display_number")
 
 
 def _environment_is_exact(statement: TexStatement) -> bool:
@@ -118,20 +108,6 @@ def _visible_references_are_fresh(
     for mention in mentions:
         if mention.resolution_status != "linked" or not mention.target_ids:
             return False
-        if mention.citation_items:
-            if tex_result.aux.engine is None or tex_result.aux.had_errors:
-                return False
-            continue
-        for label in mention.labels:
-            evidence = tex_result.aux.label_mapping_evidence.get(SourceLabelKey(label))
-            if (
-                evidence is None
-                or evidence.origin != "fresh_success"
-                or not evidence.internally_consistent
-                or evidence.definition_count != 1
-                or evidence.compile_target != tex_result.selected_root
-            ):
-                return False
     return True
 
 
@@ -183,7 +159,7 @@ def _admit_tex(
     admitted: list[_AdmittedTexRow] = []
     for tex_index, statement in enumerate(tex_result.statements):
         reason = _admission_reason(tex_result, statement)
-        number = _author_number(statement, selected_root=tex_result.selected_root)
+        number = _author_number(statement)
         decision = TexRenderAdmissionDecision(
             tex_index=tex_index,
             tex_id=statement.tex_id,

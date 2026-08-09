@@ -8,7 +8,7 @@ from doc_processing.tex_source.rendered_text import (
     build_rendered_tex_matching_projection,
 )
 from doc_processing.tex_source.contracts import (
-    AuxCompilationResult,
+    TexCompilationArtifacts,
     ProofOwnershipResolution,
     TexExtractionResult,
     TexProofCandidate,
@@ -77,7 +77,7 @@ def _result(
         proof_candidates=(),
         reference_mentions=mentions,
         reference_targets=targets,
-        aux=AuxCompilationResult(),
+        compilation=TexCompilationArtifacts(),
     )
 
 
@@ -130,10 +130,10 @@ def test_projection_renders_ref_star_eqref_and_repeated_commands_in_order() -> N
     statements_before = result.statements
     mentions_before = result.reference_mentions
     targets_before = result.reference_targets
-    aux_before = (
-        dict(result.aux.label_to_display_number),
-        dict(result.aux.bibliography_key_to_marker),
-        dict(result.aux.metadata),
+    compilation_before = (
+        dict(result.compilation.label_to_display_number),
+        dict(result.compilation.bibliography_key_to_marker),
+        result.compilation.warning_codes,
     )
     projection = build_rendered_tex_matching_projection(result)
 
@@ -145,10 +145,10 @@ def test_projection_renders_ref_star_eqref_and_repeated_commands_in_order() -> N
     assert result.reference_mentions == mentions_before == (first, equation, starred)
     assert result.reference_targets == targets_before
     assert (
-        dict(result.aux.label_to_display_number),
-        dict(result.aux.bibliography_key_to_marker),
-        dict(result.aux.metadata),
-    ) == aux_before
+        dict(result.compilation.label_to_display_number),
+        dict(result.compilation.bibliography_key_to_marker),
+        result.compilation.warning_codes,
+    ) == compilation_before
 
 
 def test_duplicate_rows_for_one_span_render_once_but_multi_label_abstains() -> None:

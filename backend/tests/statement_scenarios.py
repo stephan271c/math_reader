@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Literal
 
 from doc_processing.tex_source.contracts import (
-    AuxCompilationResult,
+    TexCompilationArtifacts,
     TexDocumentPosition,
     TexExtractionResult,
     TexSourceSpan,
@@ -54,7 +54,7 @@ def unusable_tex_result(
         proof_candidates=(),
         reference_mentions=(),
         reference_targets=(),
-        aux=AuxCompilationResult(),
+        compilation=TexCompilationArtifacts(),
     )
 
 
@@ -95,7 +95,7 @@ def available_tex_result(
             proof_candidates=(),
             reference_mentions=(),
             reference_targets=(),
-            aux=AuxCompilationResult(),
+            compilation=TexCompilationArtifacts(),
         ),
         statement_display_projections={
             statement.tex_id: TexStatementDisplayProjection(

@@ -31,7 +31,10 @@ from .contracts import (
     TexStatementDisplayProjection,
 )
 from .latex_utils.syntax.comments import CommentIndex
-from .latex_utils.syntax.conditionals import unsafe_conditional_spans
+from .latex_utils.syntax.conditionals import (
+    is_conditional_primitive,
+    unsafe_conditional_spans,
+)
 from .latex_utils.syntax.definitions import (
     LatexDefinition,
     collect_latex_definitions,
@@ -781,7 +784,7 @@ def _top_level_definition_starts(
                     continue
             elif name == "fi":
                 conditional_depth -= 1
-            elif name.startswith("if") and name not in {"iff", "ifthenelse"}:
+            elif is_conditional_primitive(name):
                 conditional_depth += 1
             if group_depth < 0 or conditional_depth < 0:
                 invalid_scope = True

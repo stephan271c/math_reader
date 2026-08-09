@@ -28,14 +28,13 @@ from doc_processing.latex_utils.statements.types import CANONICAL_STATEMENT_TYPE
 from .archive import materialize_source_archive
 from .contracts import (
     ArchiveLimits,
-    AuxCompilationResult,
     AuxCompiler,
     ProofOwnershipResolution,
     ReferenceOwnerKind,
     ReferenceResolutionStatus,
     SourceGraph,
-    StatementNumberAuthorityReason,
     TEX_EXTRACTION_SCHEMA_VERSION,
+    TexCompilationArtifacts,
     TexDocumentPosition,
     TexExtractionResult,
     TexProofCandidate,
@@ -44,7 +43,6 @@ from .contracts import (
     TexSourceDiagnostic,
     TexSourceSpan,
     TexStatement,
-    TexStatementNumberAuthority,
     canonical_display_number,
     proof_owner_type_is_compatible,
 )
@@ -212,22 +210,20 @@ def _expand_statement_rows(
 ) -> list[ParsedStatementFact]:
     expanded: list[ParsedStatementFact] = []
     for fact in facts:
-        for position in _positions_for_raw_offset(
+        positions = _positions_for_raw_offset(
             coordinates, fact.source_file_rel, fact.statement_span[0]
-        ):
+        )
+        for position in positions:
             expanded.append(replace(fact, document_position=position))
-    expanded.sort(key=lambda fact: cast(TexDocumentPosition, fact.document_position))
+        if not positions:
+            expanded.append(replace(fact, document_position=None))
+    expanded.sort(
+        key=lambda fact: (
+            fact.document_position is None,
+            fact.document_position or TexDocumentPosition(0, 0),
+        )
+    )
     return expanded
-
-
-def _display_number(
-    latex_label: str | None,
-    aux: AuxCompilationResult,
-) -> str | None:
-    normalized = normalize_source_label_key(latex_label)
-    if normalized is None:
-        return None
-    return aux.label_to_display_number.get(normalized)
 
 
 def _skip_tex_space_and_comments(text: str, cursor: int) -> int:
@@ -334,82 +330,32 @@ def _active_label_definition_counts(
     return counts
 
 
-def _statement_number_authority(
+def _statement_display_number(
     *,
     prepared_label: _PreparedStatementNumberLabel,
-    source_texts: Mapping[str, str],
-    source_line_starts: Mapping[str, tuple[int, ...]],
-    source_file: str,
-    selected_root: str,
     source_numbering: Literal["numbered", "unnumbered", "unknown"],
     definition_counts: Mapping[SourceLabelKey, int],
-    aux: AuxCompilationResult,
-) -> TexStatementNumberAuthority:
+    compilation: TexCompilationArtifacts,
+) -> str | None:
     label = prepared_label.source_label
-    span = (
-        _source_span(
-            source_file,
-            source_texts[source_file],
-            source_line_starts[source_file],
-            *prepared_label.raw_span,
-        )
-        if prepared_label.raw_span is not None
-        else None
-    )
-    multiplicity = definition_counts.get(label, 0) if label is not None else 0
-    display_number = (
-        aux.label_to_display_number.get(label) if label is not None else None
-    )
-    canonical = canonical_display_number(display_number)
-    evidence = aux.label_mapping_evidence.get(label) if label is not None else None
-    reason: StatementNumberAuthorityReason
-    if prepared_label.role == "none":
-        reason = "unnumbered" if source_numbering == "unnumbered" else "unlabeled"
-    elif prepared_label.role == "non_primary":
-        reason = "non_primary_label"
-    elif prepared_label.role == "ambiguous_leading":
-        reason = "ambiguous_primary_labels"
-    elif multiplicity != 1:
-        reason = "duplicate_or_colliding_label"
-    elif display_number is None or evidence is None:
-        reason = "missing_mapping"
-    elif canonical is None:
-        reason = "noncanonical_number"
-    elif not evidence.internally_consistent:
-        reason = "inconsistent_mapping"
-    elif evidence.origin == "retained_source":
-        reason = "retained_source"
-    elif evidence.origin == "degraded_attempt":
-        reason = "degraded_compile"
-    else:
-        reason = "authoritative"
-    return TexStatementNumberAuthority(
-        authoritative=reason == "authoritative",
-        reason=reason,
-        label_role=prepared_label.role,
-        source_label=label,
-        source_span=span,
-        display_number=display_number,
-        canonical_display_number=canonical,
-        active_definition_count=multiplicity,
-        mapping_origin=evidence.origin if evidence is not None else None,
-        aux_file=evidence.aux_file if evidence is not None else None,
-        compile_target=evidence.compile_target if evidence is not None else None,
-        engine=evidence.engine if evidence is not None else None,
-        attempt_ordinal=evidence.attempt_ordinal if evidence is not None else None,
-        selected_root=selected_root,
-    )
+    if (
+        source_numbering == "unnumbered"
+        or prepared_label.role != "primary"
+        or label is None
+        or definition_counts.get(label, 0) != 1
+    ):
+        return None
+    return compilation.label_to_display_number.get(label)
 
 
 def _canonical_statements(
     facts: list[ParsedStatementFact],
     source_texts: Mapping[str, str],
     source_line_starts: Mapping[str, tuple[int, ...]],
-    aux: AuxCompilationResult,
+    compilation: TexCompilationArtifacts,
     coordinates: SourceCoordinateIndex,
     number_labels: tuple[_PreparedStatementNumberLabel, ...] | None = None,
     active_label_definition_counts: Mapping[SourceLabelKey, int] | None = None,
-    selected_root: str | None = None,
 ) -> tuple[TexStatement, ...]:
     statements: list[TexStatement] = []
     for index, fact in enumerate(facts):
@@ -427,8 +373,6 @@ def _canonical_statements(
         if raw_tex != fact.statement:
             raise ValueError("statement text does not match its raw source span")
         document_position = fact.document_position
-        if document_position is None:
-            raise ValueError("parsed TeX statement is missing document order")
         declaration_span: TexSourceSpan | None = None
         declaration_position: TexDocumentPosition | None = None
         if (
@@ -450,7 +394,7 @@ def _canonical_statements(
             preceding_positions = [
                 position
                 for position in declaration_positions
-                if position < document_position
+                if document_position is not None and position < document_position
             ]
             if len(preceding_positions) == 1:
                 declaration_position = preceding_positions[0]
@@ -462,7 +406,16 @@ def _canonical_statements(
                 canonical_type=fact.canonical_type,
                 environment_name=fact.environment_name,
                 latex_label=fact.latex_label,
-                display_number=_display_number(fact.latex_label, aux),
+                display_number=(
+                    _statement_display_number(
+                        prepared_label=number_labels[index],
+                        source_numbering=fact.source_numbering,
+                        definition_counts=active_label_definition_counts or {},
+                        compilation=compilation,
+                    )
+                    if number_labels is not None
+                    else None
+                ),
                 raw_tex=raw_tex,
                 span=span,
                 source_order=index,
@@ -494,24 +447,6 @@ def _canonical_statements(
                 display_type=fact.display_type,
                 type_mapping=fact.type_mapping,
                 source_numbering=fact.source_numbering,
-                number_authority=(
-                    _statement_number_authority(
-                        prepared_label=number_labels[index],
-                        source_texts=source_texts,
-                        source_line_starts=source_line_starts,
-                        source_file=source_file,
-                        selected_root=selected_root,
-                        source_numbering=fact.source_numbering,
-                        definition_counts=active_label_definition_counts or {},
-                        aux=aux,
-                    )
-                    if number_labels is not None and selected_root is not None
-                    else TexStatementNumberAuthority(
-                        authoritative=False,
-                        reason="unlabeled",
-                        label_role="none",
-                    )
-                ),
             )
         )
     return tuple(statements)
@@ -576,7 +511,7 @@ def _owner_label_index(
 def _ownership_from_title(
     *,
     title: str | None,
-    proof_position: TexDocumentPosition,
+    proof_position: TexDocumentPosition | None,
     label_index: Mapping[SourceLabelKey, list[TexStatement]],
 ) -> ProofOwnershipResolution:
     del proof_position  # Exact title claims are authoritative in either orientation.
@@ -726,13 +661,26 @@ def _proof_contracts(
             discovered.setdefault(key, (fact.proof, None))
 
     ordered: list[
-        tuple[TexDocumentPosition, tuple[str, int, int], tuple[str, str | None]]
+        tuple[
+            TexDocumentPosition | None,
+            tuple[str, int, int],
+            tuple[str, str | None],
+        ]
     ] = []
     for key, payload in discovered.items():
         source_file, start, _ = key
-        for position in _positions_for_raw_offset(coordinates, source_file, start):
+        positions = _positions_for_raw_offset(coordinates, source_file, start)
+        for position in positions:
             ordered.append((position, key, payload))
-    ordered.sort(key=lambda item: (item[0], item[1][2]))
+        if not positions:
+            ordered.append((None, key, payload))
+    ordered.sort(
+        key=lambda item: (
+            item[0] is None,
+            item[0] or TexDocumentPosition(0, 0),
+            item[1][2],
+        )
+    )
     candidates: list[TexProofCandidate] = []
     for source_order, (position, key, (raw_tex, title)) in enumerate(ordered):
         source_file, start, end = key
@@ -746,7 +694,9 @@ def _proof_contracts(
         )
         if source_texts[source_file][start:end] != raw_tex:
             raise ValueError("proof text does not match its raw source span")
-        structural_owner = structural_owners.get((*key, position.source_occurrence))
+        structural_owner = structural_owners.get(
+            (*key, position.source_occurrence if position is not None else 0)
+        )
         explicit_ownership = _ownership_from_title(
             title=title,
             proof_position=position,
@@ -945,7 +895,7 @@ type _ReferenceOwner = tuple[
     str,
     str,
     TexSourceSpan,
-    TexDocumentPosition,
+    TexDocumentPosition | None,
 ]
 
 
@@ -968,8 +918,7 @@ def _reference_owners(
             statement.tex_id,
             statement.raw_tex,
             statement.span,
-            statement.document_position
-            or TexDocumentPosition(statement.source_order, statement.span.char_start),
+            statement.document_position,
         )
         for statement in statements
     )
@@ -979,12 +928,18 @@ def _reference_owners(
             proof.proof_id,
             proof.raw_tex,
             proof.span,
-            proof.document_position
-            or TexDocumentPosition(proof.source_order, proof.span.char_start),
+            proof.document_position,
         )
         for proof in proofs
     )
-    owners.sort(key=lambda item: (item[4], item[0], item[1]))
+    owners.sort(
+        key=lambda item: (
+            item[4] is None,
+            item[4] or TexDocumentPosition(0, 0),
+            item[0],
+            item[1],
+        )
+    )
     return owners
 
 
@@ -1080,11 +1035,15 @@ def _resolve_owner_mentions(
             chosen_target: TexReferenceTarget | None = None
             linked_target = resolution.target
             if resolution.status == "linked" and linked_target is not None:
-                chosen_target = target_index.target_for_occurrence(
-                    linked_target,
-                    source_file=owner_span.source_file,
-                    source_occurrence=owner_position.source_occurrence,
-                    owner_position=owner_position,
+                chosen_target = (
+                    target_index.target_for_occurrence(
+                        linked_target,
+                        source_file=owner_span.source_file,
+                        source_occurrence=owner_position.source_occurrence,
+                        owner_position=owner_position,
+                    )
+                    if owner_position is not None
+                    else linked_target
                 )
             prepared_rows.append(
                 _PreparedMentionResolution(mention, resolution, span, chosen_target)
@@ -1237,8 +1196,10 @@ def _resolve_owner_mentions(
 def _mention_document_position(
     coordinates: SourceCoordinateIndex,
     span: TexSourceSpan,
-    owner_position: TexDocumentPosition,
-) -> TexDocumentPosition:
+    owner_position: TexDocumentPosition | None,
+) -> TexDocumentPosition | None:
+    if owner_position is None:
+        return None
     candidates = _positions_for_raw_offset(
         coordinates, span.source_file, span.char_start
     )
@@ -1268,7 +1229,7 @@ def _unavailable_result(
         proof_candidates=(),
         reference_mentions=(),
         reference_targets=(),
-        aux=AuxCompilationResult(),
+        compilation=TexCompilationArtifacts(),
         diagnostics=_bounded_diagnostics(diagnostics),
     )
 
@@ -1277,10 +1238,11 @@ def prepare_tex_directory(
     source_root: Path,
     *,
     reference_policy: ReferencePolicy | None = None,
+    compilation: TexCompilationArtifacts | None = None,
 ) -> PreparedTexAnalysis | None:
     """Prepare deterministic source facts without retaining ``source_root``."""
 
-    analysis = _analyze_source_tree(source_root)
+    analysis = _analyze_source_tree(source_root, compilation)
     if analysis is None:
         return None
     graph = analysis.graph
@@ -1336,7 +1298,7 @@ def prepare_tex_directory(
         for fact in statement_facts
     )
     effective_policy = reference_policy or ReferencePolicy()
-    structural_aux = AuxCompilationResult()
+    structural_aux = TexCompilationArtifacts()
     structural_statements = _canonical_statements(
         statement_facts,
         source_texts,
@@ -1491,7 +1453,7 @@ def prepare_tex_directory(
     )
 
 
-def _aux_marker_by_casefold(aux: AuxCompilationResult) -> dict[str, str | None]:
+def _aux_marker_by_casefold(aux: TexCompilationArtifacts) -> dict[str, str | None]:
     markers: dict[str, str | None] = {}
     for key, marker in aux.bibliography_key_to_marker.items():
         folded = key.casefold()
@@ -1501,7 +1463,7 @@ def _aux_marker_by_casefold(aux: AuxCompilationResult) -> dict[str, str | None]:
 
 def _enriched_reference_facts(
     prepared: PreparedTexAnalysis,
-    aux: AuxCompilationResult,
+    aux: TexCompilationArtifacts,
 ) -> list[ParsedReferenceObjectFact]:
     marker_by_casefold = _aux_marker_by_casefold(aux)
     enriched: list[ParsedReferenceObjectFact] = []
@@ -1558,7 +1520,7 @@ def _enriched_reference_facts(
 def _finalized_statement_reference_facts(
     prepared: PreparedTexAnalysis,
     statements: tuple[TexStatement, ...],
-    aux: AuxCompilationResult,
+    aux: TexCompilationArtifacts,
 ) -> tuple[StatementReferenceFacts, ...]:
     result: list[StatementReferenceFacts] = []
     for base, statement, aux_labels in zip(
@@ -1584,7 +1546,7 @@ def _finalized_statement_reference_facts(
 
 def finalize_tex_analysis(
     prepared: PreparedTexAnalysis,
-    aux: AuxCompilationResult,
+    aux: TexCompilationArtifacts,
 ) -> TexExtractionResult:
     """Build one public result from stable facts and one typed AUX outcome."""
 
@@ -1599,7 +1561,6 @@ def finalize_tex_analysis(
         coordinates,
         number_labels=prepared.statement_number_labels,
         active_label_definition_counts=prepared.active_label_definition_counts,
-        selected_root=graph.selected_root,
     )
     proofs = prepared.proof_candidates
     parser_source_texts = {
@@ -1657,11 +1618,20 @@ def finalize_tex_analysis(
         proof_candidates=proofs,
         reference_mentions=mentions,
         reference_targets=targets,
-        aux=aux,
+        compilation=aux,
+        source_occurrences=graph.source_occurrences,
         unsupported_statement_declaration_count=(
             prepared.unsupported_statement_declaration_count
         ),
-        diagnostics=_bounded_diagnostics([*prepared.diagnostics, *aux.diagnostics]),
+        diagnostics=_bounded_diagnostics(
+            [
+                *prepared.diagnostics,
+                *(
+                    TexSourceDiagnostic(code=code, message=code)
+                    for code in aux.warning_codes
+                ),
+            ]
+        ),
     )
     # Display projection needs finalized graph references and extraction-local
     # source/include context at the same time. Keep the renderer outside the
@@ -1693,37 +1663,10 @@ def finalize_tex_analysis(
 def _run_optional_aux_compiler(
     source_root: Path,
     aux_compiler: AuxCompiler | None,
-) -> AuxCompilationResult:
+) -> TexCompilationArtifacts:
     if aux_compiler is None:
-        return AuxCompilationResult()
-    try:
-        return aux_compiler(source_root)
-    except Exception as exc:
-        # A raised adapter has no typed per-attempt state to preserve.
-        return AuxCompilationResult(
-            status="failed",
-            had_errors=True,
-            diagnostics=(
-                TexSourceDiagnostic(
-                    code="aux_compiler_contract_failure",
-                    message=f"AUX compiler adapter failed: {exc.__class__.__name__}",
-                ),
-            ),
-        )
-
-
-def finalize_tex_directory(
-    prepared: PreparedTexAnalysis,
-    source_root: Path,
-    *,
-    aux_compiler: AuxCompiler | None = None,
-) -> TexExtractionResult:
-    """Finalize prepared facts through the owned optional AUX boundary."""
-
-    return finalize_tex_analysis(
-        prepared,
-        _run_optional_aux_compiler(source_root, aux_compiler),
-    )
+        return TexCompilationArtifacts()
+    return aux_compiler(source_root)
 
 
 def extract_tex_directory(
@@ -1734,7 +1677,12 @@ def extract_tex_directory(
 ) -> TexExtractionResult:
     """Prepare and AUX-enrich one explicit source tree."""
 
-    prepared = prepare_tex_directory(source_root, reference_policy=reference_policy)
+    compilation = _run_optional_aux_compiler(source_root, aux_compiler)
+    prepared = prepare_tex_directory(
+        source_root,
+        reference_policy=reference_policy,
+        compilation=compilation,
+    )
     if prepared is None:
         return _unavailable_result(
             (
@@ -1744,54 +1692,7 @@ def extract_tex_directory(
                 ),
             )
         )
-    return finalize_tex_directory(
-        prepared,
-        source_root,
-        aux_compiler=aux_compiler,
-    )
-
-
-def prepare_tex_source(
-    archive_path: Path,
-    workspace: Path,
-    *,
-    limits: ArchiveLimits | None = None,
-    reference_policy: ReferencePolicy | None = None,
-    cached_analysis: PreparedTexAnalysis | None = None,
-) -> PreparedTexAnalysis | TexExtractionResult:
-    """Materialize one payload and return matched cached or freshly prepared facts."""
-
-    source_root = workspace / "source"
-    materialized = materialize_source_archive(
-        archive_path,
-        source_root,
-        limits=limits,
-    )
-    if not materialized.available:
-        return _unavailable_result(
-            materialized.diagnostics,
-            status="invalid" if materialized.status == "invalid" else "unavailable",
-        )
-    source_root = materialized.source_root
-    assert source_root is not None
-    if cached_analysis is not None:
-        if (
-            reference_policy is not None
-            and cached_analysis.reference_policy != reference_policy
-        ):
-            raise ValueError("cached TeX analysis uses a different reference policy")
-        return cached_analysis
-    prepared = prepare_tex_directory(source_root, reference_policy=reference_policy)
-    if prepared is None:
-        return _unavailable_result(
-            (
-                TexSourceDiagnostic(
-                    code="tex_source_missing",
-                    message="source tree contains no readable TeX files",
-                ),
-            )
-        )
-    return prepared
+    return finalize_tex_analysis(prepared, compilation)
 
 
 def extract_tex_source(
@@ -1804,19 +1705,33 @@ def extract_tex_source(
 ) -> TexExtractionResult:
     """Materialize, prepare, and AUX-enrich one source payload."""
 
-    prepared = prepare_tex_source(
-        archive_path,
-        workspace,
-        limits=limits,
+    source_root = workspace / "source"
+    materialized = materialize_source_archive(archive_path, source_root, limits=limits)
+    if not materialized.available:
+        return _unavailable_result(
+            materialized.diagnostics,
+            status="invalid" if materialized.status == "invalid" else "unavailable",
+        )
+    assert materialized.source_root is not None
+    compilation = _run_optional_aux_compiler(
+        materialized.source_root,
+        aux_compiler,
+    )
+    prepared = prepare_tex_directory(
+        materialized.source_root,
         reference_policy=reference_policy,
+        compilation=compilation,
     )
-    if isinstance(prepared, TexExtractionResult):
-        return prepared
-    return finalize_tex_directory(
-        prepared,
-        workspace / "source",
-        aux_compiler=aux_compiler,
-    )
+    if prepared is None:
+        return _unavailable_result(
+            (
+                TexSourceDiagnostic(
+                    code="tex_source_missing",
+                    message="source tree contains no readable TeX files",
+                ),
+            )
+        )
+    return finalize_tex_analysis(prepared, compilation)
 
 
 __all__ = [
@@ -1825,7 +1740,5 @@ __all__ = [
     "extract_tex_directory",
     "extract_tex_source",
     "finalize_tex_analysis",
-    "finalize_tex_directory",
     "prepare_tex_directory",
-    "prepare_tex_source",
 ]

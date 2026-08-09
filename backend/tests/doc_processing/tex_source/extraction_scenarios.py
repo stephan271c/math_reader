@@ -5,18 +5,18 @@ from pathlib import Path
 
 from doc_processing.tex_source import (
     TEX_EXTRACTION_SCHEMA_VERSION,
-    AuxCompilationResult,
+    TexCompilationArtifacts,
     TexExtractionResult,
 )
 
 
 @dataclass
 class FakeAuxCompiler:
-    result: AuxCompilationResult
+    result: TexCompilationArtifacts
     received: Path | None = None
     calls: list[Path] = field(default_factory=list)
 
-    def __call__(self, source_root: Path) -> AuxCompilationResult:
+    def __call__(self, source_root: Path) -> TexCompilationArtifacts:
         self.received = source_root
         self.calls.append(self.received)
         return self.result
@@ -34,7 +34,7 @@ def _tex_result(**overrides: object) -> TexExtractionResult:
         "proof_candidates": (),
         "reference_mentions": (),
         "reference_targets": (),
-        "aux": AuxCompilationResult(),
+        "compilation": TexCompilationArtifacts(),
         "diagnostics": (),
     }
     values.update(overrides)

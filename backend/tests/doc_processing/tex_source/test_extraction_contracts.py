@@ -10,7 +10,7 @@ from doc_processing.latex_utils.statements.types import (
     TYPE_ALIASES,
 )
 from doc_processing.tex_source import (
-    AuxCompilationResult,
+    TexCompilationArtifacts,
     TexSourceDiagnostic,
     extract_tex_directory,
 )
@@ -37,9 +37,7 @@ def test_visible_proof_titles_do_not_override_structural_owner_for_every_type(
         encoding="utf-8",
     )
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
+        TexCompilationArtifacts(
             label_to_display_number={"named": "4.2", "adjacent": "4.3"},
         )
     )
@@ -71,9 +69,7 @@ def test_visible_proof_title_aliases_have_no_owner_authority(
         encoding="utf-8",
     )
     compiler = FakeAuxCompiler(
-        AuxCompilationResult(
-            status="available",
-            attempt_count=1,
+        TexCompilationArtifacts(
             label_to_display_number={"named": "4.2", "adjacent": "4.3"},
         )
     )
@@ -199,22 +195,19 @@ def test_nonavailable_extraction_rejects_hidden_semantic_graph(
 
 
 @pytest.mark.parametrize("status", ["unavailable", "invalid"])
-def test_nonavailable_extraction_rejects_source_identity_and_aux_mappings(
+def test_nonavailable_extraction_rejects_source_identity_and_compiler_artifacts(
     status: str,
 ) -> None:
     with pytest.raises(ValueError, match="source identity"):
         _tex_result(status=status)
 
-    with pytest.raises(ValueError, match="AUX mappings"):
+    with pytest.raises(ValueError, match="compiler artifacts"):
         _tex_result(
             status=status,
             selected_root=None,
             reachable_files=(),
             source_tree_hash=None,
-            aux=AuxCompilationResult(
-                status="available",
-                attempt_count=1,
-                engine="fixture",
+            compilation=TexCompilationArtifacts(
                 label_to_display_number={"main": "1"},
             ),
         )
@@ -223,7 +216,7 @@ def test_nonavailable_extraction_rejects_source_identity_and_aux_mappings(
 def test_nonavailable_extraction_keeps_empty_aux_mapping_snapshots() -> None:
     labels: dict[str, str] = {}
     bibliography: dict[str, str] = {}
-    aux = AuxCompilationResult(
+    compilation = TexCompilationArtifacts(
         label_to_display_number=labels,
         bibliography_key_to_marker=bibliography,
     )
@@ -232,15 +225,15 @@ def test_nonavailable_extraction_keeps_empty_aux_mapping_snapshots() -> None:
         selected_root=None,
         reachable_files=(),
         source_tree_hash=None,
-        aux=aux,
+        compilation=compilation,
     )
 
     labels["late"] = "1"
     bibliography["late"] = "2"
 
-    assert result.aux.mappings_available is False
-    assert dict(result.aux.label_to_display_number) == {}
-    assert dict(result.aux.bibliography_key_to_marker) == {}
+    assert result.compilation.mappings_available is False
+    assert dict(result.compilation.label_to_display_number) == {}
+    assert dict(result.compilation.bibliography_key_to_marker) == {}
 
 
 def test_valid_extraction_variants_allow_empty_statements() -> None:

@@ -27,30 +27,9 @@ ArchiveStatus = Literal["available", "unavailable", "invalid"]
 TEX_EXTRACTION_SCHEMA_VERSION = 1
 _ARCHIVE_FORMAT_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
 _MAX_ARCHIVE_DIAGNOSTICS = 1
-AuxStatus = Literal[
-    "available",
-    "unavailable",
-    "failed",
-    "timed_out",
-    "cancelled",
-    "resource_limited",
-]
-AuxMappingOrigin = Literal["fresh_success", "degraded_attempt", "retained_source"]
-StatementLabelRole = Literal["none", "primary", "ambiguous_leading", "non_primary"]
-StatementNumberAuthorityReason = Literal[
-    "authoritative",
-    "unnumbered",
-    "unlabeled",
-    "non_primary_label",
-    "ambiguous_primary_labels",
-    "duplicate_or_colliding_label",
-    "retained_source",
-    "degraded_compile",
-    "missing_mapping",
-    "noncanonical_number",
-    "inconsistent_mapping",
-]
 _CANONICAL_STATEMENT_NUMBER_RE = re.compile(r"^(?:[A-Za-z]?\d+(?:\.\d+)*|[A-Za-z]+)$")
+_WARNING_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_MAX_COMPILATION_WARNING_CODES = 8
 DiagnosticSeverity = Literal["warning", "error"]
 ProofOwnershipStatus = Literal["none", "resolved", "failed"]
 ProofOwnershipClaimKind = Literal["none", "source_label", "structural"]
@@ -216,133 +195,27 @@ class SourceGraph:
     alternative_roots: tuple[str, ...]
     source_tree_hash: str
     source_segments: tuple[SourceSegment, ...] = ()
+    source_occurrences: tuple[str, ...] = ()
     diagnostics: tuple[TexSourceDiagnostic, ...] = ()
 
-
-@dataclass(frozen=True, slots=True)
-class AuxCompilationSummary:
-    """Historical AUX attempt posture without reconstructed live mappings."""
-
-    available: bool = False
-    engine: str | None = None
-    attempts: int = 0
-    had_errors: bool = False
-
     def __post_init__(self) -> None:
-        if not isinstance(self.available, bool) or not isinstance(
-            self.had_errors, bool
-        ):
-            raise TypeError("AUX summary flags must be booleans")
-        if isinstance(self.attempts, bool) or not isinstance(self.attempts, int):
-            raise TypeError("AUX summary attempt count must be a strict integer")
-        if self.attempts < 0:
-            raise ValueError("AUX summary attempt count must be non-negative")
-        if self.available and self.attempts == 0:
-            raise ValueError("historical AUX availability requires attempted work")
-        if self.engine is not None and not self.engine.strip():
-            raise ValueError("AUX summary engine must be a non-empty name")
-        if self.engine is not None and (not self.available or self.attempts == 0):
-            raise ValueError(
-                "a historical successful AUX engine requires available attempted work"
-            )
-
-    @property
-    def historical_status(self) -> Literal["available", "failed", "unavailable"]:
-        """Project the legacy four-field posture to its reporting cohort."""
-
-        if self.available:
-            return "available"
-        if self.attempts > 0:
-            return "failed"
-        return "unavailable"
-
-    @classmethod
-    def from_result(cls, result: AuxCompilationResult) -> AuxCompilationSummary:
-        """Project a mapping-bearing live result to its compact posture."""
-
-        return cls(
-            available=result.mappings_available,
-            engine=result.engine,
-            attempts=result.attempt_count,
-            had_errors=result.had_errors,
-        )
+        if not self.source_occurrences:
+            object.__setattr__(self, "source_occurrences", self.reachable_files)
+        if self.selected_root not in self.reachable_files:
+            raise ValueError("source graph root must be reachable")
+        if tuple(dict.fromkeys(self.source_occurrences)) != self.reachable_files:
+            raise ValueError("source graph occurrences must define reachable order")
 
 
 @dataclass(frozen=True, slots=True)
-class AuxLabelMappingEvidence:
-    """Bounded lineage for one first-win AUX label mapping."""
+class TexCompilationArtifacts:
+    """Useful bounded outputs recovered from optional TeX compilation."""
 
-    source_label: SourceLabelKey
-    display_number: str
-    origin: AuxMappingOrigin
-    aux_file: str
-    compile_target: str | None = None
-    engine: str | None = None
-    attempt_ordinal: int | None = None
-    definition_count: int = 1
-    internally_consistent: bool = True
-
-    def __post_init__(self) -> None:
-        if normalize_source_label_key(self.source_label) != self.source_label:
-            raise ValueError("AUX evidence requires an exact source-label key")
-        if not self.display_number.strip():
-            raise ValueError("AUX evidence requires a non-empty display number")
-        if self.origin not in {
-            "fresh_success",
-            "degraded_attempt",
-            "retained_source",
-        }:
-            raise ValueError("unknown AUX mapping origin")
-        if not _is_canonical_relative_posix_path(self.aux_file):
-            raise ValueError("AUX evidence file must be canonical and relative")
-        if self.compile_target is not None and not _is_canonical_relative_posix_path(
-            self.compile_target
-        ):
-            raise ValueError("AUX compile target must be canonical and relative")
-        if isinstance(self.attempt_ordinal, bool) or (
-            self.attempt_ordinal is not None
-            and (not isinstance(self.attempt_ordinal, int) or self.attempt_ordinal <= 0)
-        ):
-            raise ValueError("AUX evidence attempt ordinal must be positive")
-        if (
-            isinstance(self.definition_count, bool)
-            or not isinstance(self.definition_count, int)
-            or self.definition_count <= 0
-        ):
-            raise ValueError("AUX evidence definition count must be positive")
-        if not isinstance(self.internally_consistent, bool):
-            raise TypeError("AUX evidence consistency must be a boolean")
-        if self.engine is not None and not self.engine.strip():
-            raise ValueError("AUX evidence engine must be non-empty")
-        if self.origin == "retained_source":
-            if any(
-                value is not None
-                for value in (self.compile_target, self.engine, self.attempt_ordinal)
-            ):
-                raise ValueError("retained AUX evidence cannot name an attempt")
-        elif (
-            self.compile_target is None
-            or self.engine is None
-            or self.attempt_ordinal is None
-        ):
-            raise ValueError("current-attempt AUX evidence requires attempt details")
-
-
-@dataclass(frozen=True, slots=True)
-class AuxCompilationResult:
-    """Typed mapping evidence recovered by the current AUX compilation only."""
-
-    status: AuxStatus = "unavailable"
-    attempt_count: int = 0
-    engine: str | None = None
     label_to_display_number: Mapping[SourceLabelKey, str] = field(default_factory=dict)
-    label_mapping_evidence: Mapping[SourceLabelKey, AuxLabelMappingEvidence] = field(
-        default_factory=dict
-    )
     bibliography_key_to_marker: Mapping[str, str] = field(default_factory=dict)
-    had_errors: bool = False
-    diagnostics: tuple[TexSourceDiagnostic, ...] = ()
-    metadata: Mapping[str, object] = field(default_factory=dict)
+    traced_root: str | None = None
+    traced_inputs: tuple[str, ...] = ()
+    warning_codes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -355,37 +228,6 @@ class AuxCompilationResult:
             "bibliography_key_to_marker",
             MappingProxyType(dict(self.bibliography_key_to_marker)),
         )
-        object.__setattr__(
-            self,
-            "label_mapping_evidence",
-            MappingProxyType(dict(self.label_mapping_evidence)),
-        )
-        object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
-        if isinstance(self.attempt_count, bool) or not isinstance(
-            self.attempt_count, int
-        ):
-            raise TypeError("AUX attempt count must be a strict integer")
-        if self.attempt_count < 0:
-            raise ValueError("AUX attempt count must be non-negative")
-        mappings_present = bool(
-            self.label_to_display_number or self.bibliography_key_to_marker
-        )
-        if (self.status == "available") != mappings_present:
-            raise ValueError(
-                "available AUX status requires usable mappings and vice versa"
-            )
-        if self.engine is not None and not self.engine.strip():
-            raise ValueError("AUX engine must be a non-empty name")
-        if self.engine is not None and (
-            self.attempt_count == 0
-            or self.status != "available"
-            or not mappings_present
-        ):
-            raise ValueError(
-                "a successful AUX engine requires attempts and available mappings"
-            )
-        if self.status == "available" and self.attempt_count == 0:
-            raise ValueError("available AUX mappings require attempted work")
         if any(
             not isinstance(label, str) or normalize_source_label_key(label) != label
             for label in self.label_to_display_number
@@ -406,25 +248,38 @@ class AuxCompilationResult:
             raise ValueError(
                 "AUX bibliography mappings require non-empty keys and markers"
             )
-        if set(self.label_mapping_evidence) - set(self.label_to_display_number):
-            raise ValueError("AUX evidence must correspond to a usable label mapping")
-        for label, evidence in self.label_mapping_evidence.items():
-            if (
-                not isinstance(evidence, AuxLabelMappingEvidence)
-                or evidence.source_label != label
-                or evidence.display_number != self.label_to_display_number[label]
-            ):
-                raise ValueError("AUX label evidence disagrees with its mapping")
+        if (self.traced_root is None) != (not self.traced_inputs):
+            raise ValueError("traced root and traced inputs must occur together")
+        if self.traced_root is not None:
+            if not _is_canonical_relative_posix_path(self.traced_root):
+                raise ValueError("traced root must be canonical and relative")
+            if self.traced_root not in self.traced_inputs:
+                raise ValueError("traced inputs must contain the traced root")
+        if any(
+            not _is_canonical_relative_posix_path(path) for path in self.traced_inputs
+        ):
+            raise ValueError("traced inputs must be canonical and relative")
+        if len(self.warning_codes) > _MAX_COMPILATION_WARNING_CODES:
+            raise ValueError("compilation warning codes exceed the bounded policy")
+        if len(set(self.warning_codes)) != len(self.warning_codes) or any(
+            not isinstance(code, str) or _WARNING_CODE_RE.fullmatch(code) is None
+            for code in self.warning_codes
+        ):
+            raise ValueError("compilation warning codes must be unique machine tokens")
 
     @property
     def mappings_available(self) -> bool:
         return bool(self.label_to_display_number or self.bibliography_key_to_marker)
 
+    @property
+    def traced(self) -> bool:
+        return self.traced_root is not None
+
 
 class AuxCompiler(Protocol):
     """Run the shared bounded AUX workflow over one full source tree."""
 
-    def __call__(self, source_root: Path) -> AuxCompilationResult: ...
+    def __call__(self, source_root: Path) -> TexCompilationArtifacts: ...
 
 
 def proof_owner_type_is_compatible(*, claim_type: str, owner_type: str) -> bool:
@@ -545,151 +400,6 @@ class TexProofCandidate:
 
 
 @dataclass(frozen=True, slots=True)
-class TexStatementNumberAuthority:
-    """Qualified author-facing number evidence for one TeX statement."""
-
-    authoritative: bool
-    reason: StatementNumberAuthorityReason
-    label_role: StatementLabelRole
-    source_label: SourceLabelKey | None = None
-    source_span: TexSourceSpan | None = None
-    display_number: str | None = None
-    canonical_display_number: str | None = None
-    active_definition_count: int = 0
-    mapping_origin: AuxMappingOrigin | None = None
-    aux_file: str | None = None
-    compile_target: str | None = None
-    engine: str | None = None
-    attempt_ordinal: int | None = None
-    selected_root: str | None = None
-
-    def __post_init__(self) -> None:
-        if self.reason not in {
-            "authoritative",
-            "unnumbered",
-            "unlabeled",
-            "non_primary_label",
-            "ambiguous_primary_labels",
-            "duplicate_or_colliding_label",
-            "retained_source",
-            "degraded_compile",
-            "missing_mapping",
-            "noncanonical_number",
-            "inconsistent_mapping",
-        }:
-            raise ValueError("unknown statement-number authority reason")
-        if self.label_role not in {
-            "none",
-            "primary",
-            "ambiguous_leading",
-            "non_primary",
-        }:
-            raise ValueError("unknown statement label role")
-        has_label = self.source_label is not None
-        if has_label != (self.source_span is not None):
-            raise ValueError("statement number label and span must occur together")
-        if (
-            has_label
-            and normalize_source_label_key(self.source_label) != self.source_label
-        ):
-            raise ValueError("statement number source labels must remain exact")
-        if (self.label_role == "none") == has_label:
-            raise ValueError("statement label role disagrees with label evidence")
-        if isinstance(self.active_definition_count, bool) or (
-            not isinstance(self.active_definition_count, int)
-            or self.active_definition_count < 0
-        ):
-            raise ValueError("statement label multiplicity must be non-negative")
-        if self.authoritative != (self.reason == "authoritative"):
-            raise ValueError("statement authority flag and reason disagree")
-        if not has_label and self.active_definition_count != 0:
-            raise ValueError("unlabeled statements cannot have label definitions")
-        if self.display_number is not None and not self.display_number.strip():
-            raise ValueError("statement display numbers must be non-empty")
-        canonical = canonical_display_number(self.display_number)
-        if self.canonical_display_number != canonical:
-            raise ValueError("statement canonical display number is inconsistent")
-
-        attempt_fields = (self.compile_target, self.engine, self.attempt_ordinal)
-        if self.mapping_origin is None:
-            if self.aux_file is not None or any(
-                value is not None for value in attempt_fields
-            ):
-                raise ValueError("statement AUX details require a mapping origin")
-        else:
-            if self.aux_file is None or not _is_canonical_relative_posix_path(
-                self.aux_file
-            ):
-                raise ValueError("statement mapping origin requires an AUX file")
-            if self.mapping_origin == "retained_source":
-                if any(value is not None for value in attempt_fields):
-                    raise ValueError(
-                        "retained statement mappings cannot name an attempt"
-                    )
-            elif (
-                self.compile_target is None
-                or self.engine is None
-                or self.attempt_ordinal is None
-                or not _is_canonical_relative_posix_path(self.compile_target)
-                or not self.engine.strip()
-                or isinstance(self.attempt_ordinal, bool)
-                or self.attempt_ordinal <= 0
-            ):
-                raise ValueError(
-                    "current statement mappings require exact attempt evidence"
-                )
-
-        expected_role = {
-            "unnumbered": "none",
-            "unlabeled": "none",
-            "non_primary_label": "non_primary",
-            "ambiguous_primary_labels": "ambiguous_leading",
-        }.get(self.reason)
-        if expected_role is not None and self.label_role != expected_role:
-            raise ValueError("statement authority reason disagrees with label role")
-        if self.reason == "duplicate_or_colliding_label" and (
-            self.label_role != "primary" or self.active_definition_count == 1
-        ):
-            raise ValueError(
-                "duplicate statement authority requires a primary collision"
-            )
-        if (
-            self.reason == "retained_source"
-            and self.mapping_origin != "retained_source"
-        ):
-            raise ValueError("retained statement authority requires retained evidence")
-        if (
-            self.reason == "degraded_compile"
-            and self.mapping_origin != "degraded_attempt"
-        ):
-            raise ValueError("degraded statement authority requires degraded evidence")
-        if self.reason == "noncanonical_number" and (
-            self.display_number is None or self.mapping_origin is None
-        ):
-            raise ValueError("noncanonical authority requires mapped display evidence")
-        if self.reason == "inconsistent_mapping" and self.mapping_origin is None:
-            raise ValueError("inconsistent authority requires mapping evidence")
-        if self.authoritative and (
-            self.label_role != "primary"
-            or self.source_label is None
-            or self.display_number is None
-            or self.canonical_display_number is None
-            or self.mapping_origin != "fresh_success"
-            or self.active_definition_count != 1
-            or self.aux_file is None
-            or self.compile_target is None
-            or self.engine is None
-            or self.attempt_ordinal is None
-            or self.selected_root is None
-        ):
-            raise ValueError("authoritative statement number lacks trusted evidence")
-        if self.selected_root is not None and not _is_canonical_relative_posix_path(
-            self.selected_root
-        ):
-            raise ValueError("statement authority root must be canonical and relative")
-
-
-@dataclass(frozen=True, slots=True)
 class TexStatement:
     tex_id: str
     canonical_type: str
@@ -713,13 +423,6 @@ class TexStatement:
         "legacy_unknown"
     )
     source_numbering: Literal["numbered", "unnumbered", "unknown"] = "unknown"
-    number_authority: TexStatementNumberAuthority = field(
-        default_factory=lambda: TexStatementNumberAuthority(
-            authoritative=False,
-            reason="unlabeled",
-            label_role="none",
-        )
-    )
 
     def __post_init__(self) -> None:
         if self.canonical_type not in CANONICAL_STATEMENT_TYPES:
@@ -949,7 +652,8 @@ class TexExtractionResult:
     proof_candidates: tuple[TexProofCandidate, ...]
     reference_mentions: tuple[TexReferenceMention, ...]
     reference_targets: tuple[TexReferenceTarget, ...]
-    aux: AuxCompilationResult
+    compilation: TexCompilationArtifacts
+    source_occurrences: tuple[str, ...] = ()
     statement_display_projections: Mapping[str, TexStatementDisplayProjection] = field(
         default_factory=dict
     )
@@ -1003,6 +707,10 @@ class TexExtractionResult:
                 or not self.source_tree_hash.strip()
             ):
                 raise ValueError("available TeX extraction requires a source tree hash")
+            if not self.source_occurrences:
+                object.__setattr__(self, "source_occurrences", self.reachable_files)
+            if tuple(dict.fromkeys(self.source_occurrences)) != self.reachable_files:
+                raise ValueError("TeX source occurrences disagree with reachable files")
         else:
             if self.selected_root is not None or self.source_tree_hash is not None:
                 raise ValueError(
@@ -1012,6 +720,8 @@ class TexExtractionResult:
                 raise ValueError(
                     "unavailable TeX extraction cannot carry source graph paths"
                 )
+            if self.source_occurrences:
+                raise ValueError("unavailable TeX extraction cannot carry occurrences")
             if (
                 self.statements
                 or self.proof_candidates
@@ -1021,8 +731,10 @@ class TexExtractionResult:
                 raise ValueError(
                     "unavailable TeX extraction cannot carry a semantic graph"
                 )
-            if self.aux.mappings_available:
-                raise ValueError("unavailable TeX extraction cannot carry AUX mappings")
+            if self.compilation.mappings_available or self.compilation.traced:
+                raise ValueError(
+                    "unavailable TeX extraction cannot carry compiler artifacts"
+                )
 
         statement_ids = [statement.tex_id for statement in self.statements]
         proof_ids = [proof.proof_id for proof in self.proof_candidates]
@@ -1192,9 +904,6 @@ def _is_canonical_relative_posix_path(value: object) -> bool:
 __all__ = [
     "ArchiveLimits",
     "ArchiveMaterializationResult",
-    "AuxCompilationResult",
-    "AuxCompilationSummary",
-    "AuxLabelMappingEvidence",
     "AuxCompiler",
     "canonical_display_number",
     "ProofOwnershipClaimKind",
@@ -1208,6 +917,7 @@ __all__ = [
     "SourceSegment",
     "TEX_EXTRACTION_SCHEMA_VERSION",
     "TexExtractionResult",
+    "TexCompilationArtifacts",
     "TexDocumentPosition",
     "TexProofCandidate",
     "TexReferenceMention",
@@ -1215,5 +925,4 @@ __all__ = [
     "TexSourceDiagnostic",
     "TexSourceSpan",
     "TexStatement",
-    "TexStatementNumberAuthority",
 ]
