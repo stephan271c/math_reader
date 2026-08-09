@@ -5,7 +5,6 @@
 import {
   AssistantRuntimeProvider,
   type AssistantRuntime,
-  type MessageFormatRepository,
   useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
 import { flushTapSync } from "@assistant-ui/tap";
@@ -30,7 +29,6 @@ import {
   canonicalThreadId,
   type CanonicalThreadId,
 } from "@/lib/chat/canonical-thread-id";
-import type { PdfChatMessage } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import { projectThreadDirectoryForQuery } from "@/lib/chat/threads/list-cache";
@@ -50,7 +48,7 @@ import {
 } from "./session-chat-runtime";
 import type {
   ChatStopOutcome,
-  ResumableChatSessionFactory,
+  ResumableChatSessionDependencies,
 } from "./resumable-chat-session";
 import {
   usePerThreadChatRuntime,
@@ -97,30 +95,13 @@ type ChatRuntimeContextValue = Readonly<{
   ) => Promise<SubmitToLocalThreadResult>;
 }>;
 
-type ChatRuntimeProviderImplementationProps<TController> = Readonly<{
+type ChatRuntimeProviderImplementationProps = Readonly<{
   children?: ReactNode;
-  inspection?: Readonly<{
-    chatUiThrottleMs?: number | null;
-    createController: (runtime: AssistantRuntime) => TController;
-    createResumableChatSession?: ResumableChatSessionFactory;
-    onController: (controller: TController | null) => void;
-    recordCanonicalImport?: (
-      repository: MessageFormatRepository<PdfChatMessage>,
-    ) => void;
-  }>;
+  resumableChatSessionDependencies?: ResumableChatSessionDependencies;
 }>;
 
-type ChatRuntimeProviderProps = Readonly<{ children?: ReactNode }>;
-
-type ChatRuntimeProviderTestBoundaryProps<TController> = Readonly<{
-  chatUiThrottleMs?: number | null;
+type ChatRuntimeProviderProps = Readonly<{
   children?: ReactNode;
-  createController: (runtime: AssistantRuntime) => TController;
-  createResumableChatSession?: ResumableChatSessionFactory;
-  onController: (controller: TController | null) => void;
-  recordCanonicalImport?: (
-    repository: MessageFormatRepository<PdfChatMessage>,
-  ) => void;
 }>;
 
 const ChatRuntimeContext = createContext<ChatRuntimeContextValue | null>(null);
@@ -175,41 +156,11 @@ export function ChatRuntimeProvider({ children }: ChatRuntimeProviderProps) {
   );
 }
 
-export function ChatRuntimeProviderTestBoundary<TController>({
-  chatUiThrottleMs,
+/** @internal Test harnesses may replace only deterministic session dependencies. */
+export function ChatRuntimeProviderImplementation({
   children,
-  createController,
-  createResumableChatSession,
-  onController,
-  recordCanonicalImport,
-}: ChatRuntimeProviderTestBoundaryProps<TController>) {
-  const inspection = useMemo(
-    () => ({
-      chatUiThrottleMs,
-      createController,
-      createResumableChatSession,
-      onController,
-      recordCanonicalImport,
-    }),
-    [
-      chatUiThrottleMs,
-      createController,
-      createResumableChatSession,
-      onController,
-      recordCanonicalImport,
-    ],
-  );
-  return (
-    <ChatRuntimeProviderImplementation inspection={inspection}>
-      {children}
-    </ChatRuntimeProviderImplementation>
-  );
-}
-
-function ChatRuntimeProviderImplementation<TController>({
-  children,
-  inspection,
-}: ChatRuntimeProviderImplementationProps<TController>) {
+  resumableChatSessionDependencies,
+}: ChatRuntimeProviderImplementationProps) {
   const queryClient = useQueryClient();
   const {
     apiUrl,
@@ -478,11 +429,9 @@ function ChatRuntimeProviderImplementation<TController>({
       return usePerThreadChatRuntime(
         {
           apiUrl,
-          chatUiThrottleMs: inspection?.chatUiThrottleMs,
           consumePendingCreatedThreadNavigation,
           ownershipForCanonical,
           projectId,
-          recordCanonicalImport: inspection?.recordCanonicalImport,
           registerStopHandler,
           sessionCleanupRegistry,
           settingsRef: agentSettingsRef,
@@ -490,7 +439,7 @@ function ChatRuntimeProviderImplementation<TController>({
           reportSubmissionSettlement,
           threadOwnerships,
         },
-        inspection?.createResumableChatSession,
+        resumableChatSessionDependencies,
       );
     },
   });
@@ -549,17 +498,6 @@ function ChatRuntimeProviderImplementation<TController>({
     reportSubmissionSettlement,
     threadOwnerships,
   ]);
-
-  const testController = useMemo(
-    () => inspection?.createController(runtime) ?? null,
-    [inspection, runtime],
-  );
-
-  useLayoutEffect(() => {
-    if (!testController) return;
-    inspection?.onController(testController);
-    return () => inspection?.onController(null);
-  }, [inspection, testController]);
 
   useEffect(() => {
     if (!initialThreadId) return;

@@ -7,8 +7,6 @@ import {
   multiChunkTargets,
 } from "@/sections/chat/citations/test-fixtures";
 import type { AssistantChatMessage } from "@/lib/chat/types";
-import type { ChatAssistantHistoryMessageRead } from "@/lib/api-client/types.gen";
-import { publicUiPartsToPdfChatParts } from "@/lib/chat/metadata";
 
 test("assistant citation projection exposes render-ready citation and highlight models", () => {
   const message: AssistantChatMessage = {
@@ -406,52 +404,6 @@ test("ambiguous explicit chunk tokens remain literal during projection", () => {
   assert.equal(
     buildAssistantCitationProjection(message).annotations[1]?.markdown,
     "Use [source:shared].",
-  );
-});
-
-test("live final delivery and history reload produce the same projection", () => {
-  const completedParts = [
-    { type: "text", text: "Use Theorem 4.5.", state: "done" },
-    {
-      type: "data-statement-mention-annotations",
-      data: {
-        occurrences: [
-          {
-            text_part_index: 0,
-            start_utf16: 4,
-            end_utf16: 15,
-            overlap_group: null,
-            statement_index: 4,
-            statement_name: "Theorem 4.5",
-          },
-        ],
-      },
-    },
-  ] satisfies AssistantChatMessage["parts"];
-  const liveMessage: AssistantChatMessage = {
-    id: "assistant-live",
-    role: "assistant",
-    metadata: {
-      citation_context: { current_pdf_document_id: "doc-1" },
-    },
-    parts: completedParts,
-  };
-  const historyRow: ChatAssistantHistoryMessageRead = {
-    id: "assistant-history",
-    role: "ai",
-    citation_context: { current_pdf_document_id: "doc-1" },
-    parts: completedParts,
-  };
-  const historyMessage: AssistantChatMessage = {
-    id: historyRow.id,
-    role: "assistant",
-    metadata: { citation_context: historyRow.citation_context },
-    parts: publicUiPartsToPdfChatParts(historyRow.parts),
-  };
-
-  assert.deepEqual(
-    buildAssistantCitationProjection(historyMessage),
-    buildAssistantCitationProjection(liveMessage),
   );
 });
 

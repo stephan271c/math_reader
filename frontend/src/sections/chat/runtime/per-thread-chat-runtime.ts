@@ -1,16 +1,12 @@
 "use client";
 
-import {
-  useAuiState,
-  type AppendMessage,
-  type MessageFormatRepository,
-} from "@assistant-ui/react";
+import { useAuiState, type AppendMessage } from "@assistant-ui/react";
 import {
   useChatRuntime,
   type UseChatRuntimeOptions,
 } from "@assistant-ui/react-ai-sdk";
 import { useQueryClient } from "@tanstack/react-query";
-import type { CreateUIMessage, UseChatOptions } from "@ai-sdk/react";
+import type { CreateUIMessage } from "@ai-sdk/react";
 import type { UIMessage } from "ai";
 import {
   useCallback,
@@ -51,7 +47,7 @@ import type { ResumableChatScope } from "./resumable-chat";
 import {
   useResumableChatSession,
   type ChatStopOutcome,
-  type ResumableChatSessionFactory,
+  type ResumableChatSessionDependencies,
 } from "./resumable-chat-session";
 import { ChatThreadObservationState } from "./chat-thread-observation";
 import type { ChatThreadPresentationStore } from "./chat-thread-presentation";
@@ -125,10 +121,6 @@ export type RegisterStopHandler = (
 
 export type PerThreadChatRuntimePorts = Readonly<{
   apiUrl: string;
-  chatUiThrottleMs?: number | null;
-  recordCanonicalImport?: (
-    repository: MessageFormatRepository<PdfChatMessage>,
-  ) => void;
   consumePendingCreatedThreadNavigation: (
     localThreadId: string,
     remoteThreadId: CanonicalThreadId,
@@ -154,11 +146,9 @@ export type PerThreadChatRuntimePorts = Readonly<{
 export function usePerThreadChatRuntime(
   {
     apiUrl,
-    chatUiThrottleMs,
     consumePendingCreatedThreadNavigation,
     ownershipForCanonical,
     projectId,
-    recordCanonicalImport,
     registerStopHandler,
     sessionCleanupRegistry,
     settingsRef,
@@ -166,7 +156,7 @@ export function usePerThreadChatRuntime(
     reportSubmissionSettlement,
     threadOwnerships,
   }: PerThreadChatRuntimePorts,
-  createResumableChatSession?: ResumableChatSessionFactory,
+  resumableChatSessionDependencies?: ResumableChatSessionDependencies,
 ) {
   const queryClient = useQueryClient();
   const localThreadId = useAuiState((state) => state.threadListItem.id);
@@ -445,22 +435,14 @@ export function usePerThreadChatRuntime(
         };
       },
     },
-    createResumableChatSession,
+    resumableChatSessionDependencies,
   );
 
-  // Leave production unthrottled so every streamed UI-message chunk can paint.
-  // The optional value exists only for focused scheduling tests. The pinned
-  // adapter forwards unclaimed options to useChat, but its public option alias
-  // has not yet included useChat's stable throttle field.
   const chatRuntimeOptions = {
     transport: resumableSession.transport,
     generateId: uuidv4,
     toCreateMessage: createPdfChatMessage,
-    ...(typeof chatUiThrottleMs === "number"
-      ? { throttle: chatUiThrottleMs }
-      : {}),
-  } satisfies UseChatRuntimeOptions<PdfChatMessage> &
-    Partial<Pick<UseChatOptions<PdfChatMessage>, "throttle">>;
+  } satisfies UseChatRuntimeOptions<PdfChatMessage>;
   const runtime = useChatRuntime<PdfChatMessage>(chatRuntimeOptions);
   const streamConnection = useSyncExternalStore(
     resumableSession.subscribeConnection,
@@ -771,7 +753,6 @@ export function usePerThreadChatRuntime(
     }
     const importCanonicalHistory = () => {
       const repository = canonicalMessageRepository(history.messages);
-      recordCanonicalImport?.(repository);
       runtime.thread.importExternalState(repository);
       importedHistoryRef.current = {
         history,
@@ -798,7 +779,6 @@ export function usePerThreadChatRuntime(
     observationSnapshot.observation,
     observationSnapshot.sequence,
     ownsPromotedCanonicalRuntime,
-    recordCanonicalImport,
     resumableSession,
     runtime,
   ]);

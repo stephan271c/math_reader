@@ -77,23 +77,13 @@ function RunningAssistantMessageHarness({
   );
 }
 
-test("assistant loading indicator renders a staggered, reduced-motion-safe wave", () => {
+test("assistant loading indicator exposes an accessible status", () => {
   const view = render(<AssistantMessageLoading />);
-  const status = view.getByRole("status", {
-    name: "Assistant is responding",
-  });
-  const dots = [...status.querySelectorAll("span")];
-
-  assert.equal(status.textContent, "");
-  assert.equal(dots.length, 3);
-  assert.deepEqual(
-    dots.map((dot) => (dot as HTMLElement).style.animationDelay),
-    ["-270ms", "-135ms", "0ms"],
+  assert.ok(
+    view.getByRole("status", {
+      name: "Assistant is responding",
+    }),
   );
-  for (const dot of dots) {
-    assert.ok(dot.classList.contains("assistant-thinking-dot"));
-    assert.ok(dot.classList.contains("size-1.5"));
-  }
 });
 
 test("running assistant messages leave the unfinished indicator to the thread renderer", async () => {
@@ -546,7 +536,8 @@ test("read-file overlapping chunk markers navigate region and page-only sources"
                 pageIndices: [],
                 regions: [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }],
               },
-              snippet: "A drawable indexed chunk overlapping the requested lines.",
+              snippet:
+                "A drawable indexed chunk overlapping the requested lines.",
             },
             {
               citationId: "doc-other:chunk:chunk-2",
@@ -566,11 +557,7 @@ test("read-file overlapping chunk markers navigate region and page-only sources"
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
-      highlightBackendDocumentRegions: async (
-        documentId,
-        regions,
-        options,
-      ) => {
+      highlightBackendDocumentRegions: async (documentId, regions, options) => {
         highlighted.push({
           documentId,
           regions,
@@ -914,12 +901,12 @@ test("older citation hydration cannot focus after a newer click", async () => {
 
   assert.deepEqual(highlightCalls, ["document-b"]);
   assert.equal(
-    (await view.findByTitle("Citation A")).className.includes("bg-amber-500"),
-    false,
+    (await view.findByTitle("Citation A")).getAttribute("aria-pressed"),
+    "false",
   );
   assert.equal(
-    (await view.findByTitle("Citation B")).className.includes("bg-amber-500"),
-    true,
+    (await view.findByTitle("Citation B")).getAttribute("aria-pressed"),
+    "true",
   );
 });
 

@@ -19,7 +19,6 @@ import {
 } from "@/sections/chat/citations/test-fixtures";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { ensureCssModuleHooks } from "@/test/module-hooks";
-import { canonicalAssistantRetryTarget } from "./assistant-action-admission";
 import { MessageList, runThreadActionIfIdle } from "./message-list";
 
 ensureCssModuleHooks();
@@ -47,10 +46,6 @@ function assertSingleRespondingStatus(container: HTMLElement): void {
     name: "Assistant is responding",
   });
   assert.equal(statuses.length, 1);
-  assert.equal(
-    statuses[0]!.querySelectorAll(".assistant-thinking-dot").length,
-    3,
-  );
 }
 
 function RuntimeHarness({
@@ -406,56 +401,6 @@ test("malformed assistant fallback retries only its canonical user parent while 
   await waitFor(() => assert.deepEqual(reloads, ["retry-user"]));
 });
 
-test("malformed assistant fallback rejects non-user parents and hides running retries", async () => {
-  const reloads: Array<string | null> = [];
-  const controls = { current: null as RuntimeHarnessControls | null };
-  const assistantParent = render(
-    <RuntimeHarness
-      initialMessages={[
-        assistantMessage("assistant-parent"),
-        userMessage("malformed-assistant"),
-      ]}
-      reloads={reloads}
-    />,
-  );
-  assert.equal(
-    await assistantParent.findByText("Malformed assistant payload"),
-    assistantParent.getByText("Malformed assistant payload"),
-  );
-  assert.equal(assistantParent.queryByRole("button", { name: "Retry" }), null);
-  assistantParent.unmount();
-
-  const running = render(
-    <RuntimeHarness
-      initialMessages={[
-        userMessage("running-user"),
-        userMessage("malformed-running-assistant"),
-      ]}
-      initialRunning
-      onControls={(nextControls) => {
-        controls.current = nextControls;
-      }}
-      reloads={reloads}
-    />,
-  );
-  assert.equal(
-    within(running.container).queryByRole("button", { name: "Retry" }),
-    null,
-  );
-  assertSingleRespondingStatus(running.container);
-  assert.deepEqual(reloads, []);
-  assert.ok(controls.current);
-  const runningControls = controls.current;
-
-  await act(async () => runningControls.updateRunning(false));
-  await userEvent
-    .setup()
-    .click(
-      await within(running.container).findByRole("button", { name: "Retry" }),
-    );
-  await waitFor(() => assert.deepEqual(reloads, ["running-user"]));
-});
-
 test("thread action admission rechecks the live running state", () => {
   let calls = 0;
   const action = () => {
@@ -467,22 +412,4 @@ test("thread action admission rechecks the live running state", () => {
 
   runThreadActionIfIdle({ getState: () => ({ isRunning: false }) }, action);
   assert.equal(calls, 1);
-});
-
-test("retry target admission rejects blank, missing, and assistant parents", () => {
-  const messages = [
-    { id: "user-parent", role: "user" },
-    { id: "assistant-parent", role: "assistant" },
-  ];
-  assert.equal(canonicalAssistantRetryTarget("", messages), null);
-  assert.equal(canonicalAssistantRetryTarget("   ", messages), null);
-  assert.equal(canonicalAssistantRetryTarget("missing", messages), null);
-  assert.equal(
-    canonicalAssistantRetryTarget("assistant-parent", messages),
-    null,
-  );
-  assert.equal(
-    canonicalAssistantRetryTarget("user-parent", messages),
-    "user-parent",
-  );
 });

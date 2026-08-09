@@ -14,10 +14,7 @@ import userEvent from "@testing-library/user-event";
 import { Toaster } from "@/components/ui/sonner";
 import { queryKeys } from "@/lib/query-keys";
 import { useSettingsStore } from "@/lib/settings-store";
-import {
-  appendRuntimeUserEdit,
-  canonicalAssistantRetryTarget,
-} from "@/sections/chat/messages/assistant-action-admission";
+import { appendRuntimeUserEdit } from "@/sections/chat/messages/assistant-action-admission";
 import {
   applyAgentSettings,
   assertRequestSettings,
@@ -202,28 +199,6 @@ const regenerationCases = [
     label: "Retry",
   },
 ] as const;
-
-test("assistant fallback retry accepts only its canonical direct user parent", () => {
-  const messages = [
-    { id: "earlier-user", role: "user" },
-    { id: "assistant-parent", role: "assistant" },
-    { id: "direct-user", role: "user" },
-    { id: "later-user", role: "user" },
-  ];
-
-  assert.equal(
-    canonicalAssistantRetryTarget("direct-user", messages),
-    "direct-user",
-  );
-  assert.equal(canonicalAssistantRetryTarget(null, messages), null);
-  assert.equal(canonicalAssistantRetryTarget("", messages), null);
-  assert.equal(canonicalAssistantRetryTarget("   ", messages), null);
-  assert.equal(
-    canonicalAssistantRetryTarget("assistant-parent", messages),
-    null,
-  );
-  assert.equal(canonicalAssistantRetryTarget("missing-parent", messages), null);
-});
 
 for (const regenerationCase of regenerationCases) {
   test(

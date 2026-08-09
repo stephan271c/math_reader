@@ -18,10 +18,7 @@ import {
 } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  useAuiState,
-  type MessageFormatRepository,
-} from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
@@ -70,14 +67,15 @@ import {
 import { WorkspaceSelectionScope } from "@/views/WorkspacePage/workspace-selection-scope";
 import type { PendingSelectionEntry } from "@/providers/selection";
 import {
-  ChatRuntimeProviderTestBoundary,
+  ChatRuntimeProvider,
+  ChatRuntimeProviderImplementation,
   type MathReaderRunContext,
-  useMathReaderChatRuntime,
+  useMathReaderChatThreadPresentation,
 } from "./chat-runtime-provider";
+import type { ChatThreadPresentation } from "./chat-thread-presentation";
 import {
-  ResumableChatSession,
   type ChatStopScheduler,
-  type ResumableChatSessionFactory,
+  type ResumableChatSessionDependencies,
 } from "./resumable-chat-session";
 import {
   ChatRuntimeHighlightOwnerProvider,
@@ -124,14 +122,14 @@ import {
   createChatRuntimeTestController,
   type ChatRuntimeTestController,
 } from "./chat-runtime-test-controller";
+import { createObservationTestServer } from "./chat-runtime-observation-test-server";
+import { createRetainedStreamTestServer } from "./chat-runtime-retained-stream-test-server";
 import {
   useSessionCleanup,
   type SessionCleanupActions,
 } from "./session-chat-runtime";
 
 ensureCssModuleHooks();
-const TestChatRuntimeProvider =
-  ChatRuntimeProviderTestBoundary<ChatRuntimeTestController>;
 const { ChatPanel } = await (async () => {
   const hooks = registerTestModuleStubs({ nextImage: true });
   try {
@@ -169,16 +167,23 @@ export type RuntimeSnapshot = Readonly<{
   controller: ChatRuntimeTestController;
   deleteThread: ReturnType<typeof useThreadDelete>["deleteThread"];
   localThreadId: string;
+  presentation: ChatThreadPresentation;
   projectId: string;
 }>;
 
-export type CanonicalImportSnapshot = MessageFormatRepository<PdfChatMessage>;
-
-type ProbeSnapshot = Omit<RuntimeSnapshot, "controller">;
+type ProbeSnapshot = RuntimeSnapshot;
 
 function Probe({ onSnapshot }: { onSnapshot: (value: ProbeSnapshot) => void }) {
+  const aui = useAui();
+  const runtime = aui.threads().__internal_getAssistantRuntime?.();
+  if (!runtime) throw new Error("Expected the mounted assistant runtime.");
+  const controller = useMemo(
+    () => createChatRuntimeTestController(runtime),
+    [runtime],
+  );
   const actions = useSessionCleanup();
   const localThreadId = useAuiState((state) => state.threadListItem.id);
+  const presentation = useMathReaderChatThreadPresentation(localThreadId);
   const {
     activeProjectId,
     apiUrl: scopeApiUrl,
@@ -195,11 +200,21 @@ function Probe({ onSnapshot }: { onSnapshot: (value: ProbeSnapshot) => void }) {
   useEffect(() => {
     onSnapshot({
       actions,
+      controller,
       deleteThread,
       localThreadId,
+      presentation,
       projectId: activeProjectId,
     });
-  }, [actions, activeProjectId, deleteThread, localThreadId, onSnapshot]);
+  }, [
+    actions,
+    activeProjectId,
+    controller,
+    deleteThread,
+    localThreadId,
+    onSnapshot,
+    presentation,
+  ]);
   return null;
 }
 
@@ -328,9 +343,7 @@ export type RuntimeHarness = Readonly<{
   addPendingSelection: (text: string, ready?: boolean) => string;
   aborted: Set<string>;
   completePendingSelection: (id: string) => void;
-  canonicalImports: () => readonly CanonicalImportSnapshot[];
   container: HTMLElement;
-  customSessionFactoryCount: () => number;
   disconnectThreadObservation: (threadId: string) => void;
   forkRequests: string[];
   getCachedThread: (threadId: string) => ChatThread | undefined;
@@ -358,6 +371,7 @@ export type RuntimeHarness = Readonly<{
   visibleHighlightRefs: ChatRuntimeHighlightOwnerHarness["visibleRefs"];
   postThreadIds: string[];
   resumeRequests: Array<Readonly<{ streamId: string; threadId: string }>>;
+  resumeCursors: number[];
   resumeSnapshots: Array<
     Readonly<{
       messages: Array<Readonly<{ id: string; role: string }>>;
@@ -492,6 +506,7 @@ export function renderRuntimeHarness(
       status: number;
     }>;
     streamMessageMetadata?: PdfChatMessage["metadata"];
+    scriptedStreamLifecycle?: boolean;
     streamError?: Readonly<{
       code: string;
       details: Record<string, unknown>;
@@ -529,17 +544,6 @@ export function renderRuntimeHarness(
   const invalidatedQueryKeys: unknown[][] = [];
   const navigationAttempts: string[] = [];
   const postThreadIds: string[] = [];
-  const resumeRequests: Array<
-    Readonly<{ streamId: string; threadId: string }>
-  > = [];
-  const resumeSnapshots: Array<
-    Readonly<{
-      messages: Array<Readonly<{ id: string; role: string }>>;
-      streamId: string;
-      threadId: string;
-    }>
-  > = [];
-  const stopRequests: Array<Readonly<{ threadId: string }>> = [];
   const streamRequests: Array<
     Readonly<{ bodyThreadId: unknown; pathThreadId: string }>
   > = [];
@@ -556,18 +560,10 @@ export function renderRuntimeHarness(
     ChatHistoryFixtureMessage[]
   >();
   const canonicalRevisionByThread = new Map<string, number>();
-  const canonicalImports: CanonicalImportSnapshot[] = [];
-  const observationControllers = new Map<
-    string,
-    Set<ReadableStreamDefaultController<Uint8Array>>
-  >();
-  const observationRequestsByThread = new Map<string, number>();
-  const heldObservationEvents = new Map<string, Uint8Array[]>();
   const runningThreads = new Set<string>();
   for (const threadId of options.initialRunningThreadIds ?? []) {
     runningThreads.add(threadId);
   }
-  const observationEncoder = new TextEncoder();
   const canonicalMessages = (threadId: string): ChatHistoryFixtureMessage[] => {
     let messages = canonicalMessagesByThread.get(threadId);
     if (!messages) {
@@ -619,36 +615,10 @@ export function renderRuntimeHarness(
     messages: canonicalMessages(threadId).map(historyWireMessage),
     next_cursor: null,
   });
-  const emitObservation = (
-    threadId: string,
-    override?: Readonly<{
-      activity: "idle" | "running";
-      canonicalRevision: number;
-    }>,
-  ) => {
-    const encoded = observationEncoder.encode(
-      `data: ${JSON.stringify({
-        activity:
-          override?.activity ??
-          (runningThreads.has(threadId) ? "running" : "idle"),
-        canonical_revision:
-          override?.canonicalRevision ?? canonicalRevision(threadId),
-        thread_id: threadId,
-      })}\n\n`,
-    );
-    const heldEvents = heldObservationEvents.get(threadId);
-    if (heldEvents) {
-      heldEvents.push(encoded);
-      return;
-    }
-    for (const controller of observationControllers.get(threadId) ?? []) {
-      try {
-        controller.enqueue(encoded);
-      } catch {
-        observationControllers.get(threadId)?.delete(controller);
-      }
-    }
-  };
+  const observationServer = createObservationTestServer((threadId) => ({
+    activity: runningThreads.has(threadId) ? "running" : "idle",
+    canonicalRevision: canonicalRevision(threadId),
+  }));
   const createRequests: Array<
     Readonly<{
       body: ChatThreadCreate;
@@ -686,7 +656,22 @@ export function renderRuntimeHarness(
     );
   }
   let latest: RuntimeSnapshot | undefined;
-  let testController: ChatRuntimeTestController | null = null;
+  const retainedStreamServer = createRetainedStreamTestServer({
+    abortActive: (threadId) => streams.get(threadId)?.abort(),
+    events,
+    onResumeRequest: options.onResumeRequest,
+    readMessages: (threadId) => {
+      try {
+        return (
+          latest?.controller.observation.getThread(threadId).messages ?? []
+        ).map((message) => ({ id: message.id, role: message.role }));
+      } catch {
+        return [];
+      }
+    },
+    resumeResponse: options.resumeResponse,
+    stopResponse: options.stopResponse,
+  });
   let selectRoute: ((projectId: string, threadId?: string) => void) | undefined;
   let replaceWorkspaceCapture: (() => void) | undefined;
   let updateWorkspaceCaptureReadiness:
@@ -715,7 +700,6 @@ export function renderRuntimeHarness(
   const pendingPreDispatchDeadlines = new Set<() => void>();
   let nextPreDispatchGate: PreDispatchGate | null = null;
   let workspaceCaptureCount = 0;
-  let customSessionFactoryCount = 0;
   let createdThreadSequence = 1;
   const createdThreadByIdempotencyKey = new Map<string, ChatThread>();
   const initializationGate = options.delayInitialization
@@ -798,37 +782,18 @@ export function renderRuntimeHarness(
       return () => pendingPreDispatchDeadlines.delete(callback);
     },
   };
-  const createControlledResumableChatSession: ResumableChatSessionFactory = (
-    ports,
-  ) => {
-    customSessionFactoryCount += 1;
-    const session = new ResumableChatSession(ports, {
-      preDispatchScheduler,
-    });
-    const setThreadListItem =
-      session.transport.__internal_setGetThreadListItem.bind(session.transport);
-    session.transport.__internal_setGetThreadListItem = (getThreadListItem) => {
-      setThreadListItem(() => {
-        const threadListItem = getThreadListItem();
-        if (!threadListItem) return undefined;
-        return {
-          async initialize() {
+  const resumableChatSessionDependencies:
+    ResumableChatSessionDependencies | undefined =
+    options.enablePreDispatchControl
+      ? {
+          beforeDispatch: async () => {
             const gate = nextPreDispatchGate;
             nextPreDispatchGate = null;
             await gate?.promise;
-            return threadListItem.initialize();
           },
-        };
-      });
-    };
-    return session;
-  };
-  const createResumableChatSession = options.enablePreDispatchControl
-    ? createControlledResumableChatSession
-    : undefined;
-  const recordCanonicalImport = (repository: CanonicalImportSnapshot) => {
-    canonicalImports.push(repository);
-  };
+          preDispatchScheduler,
+        }
+      : undefined;
 
   const onChatThreadNavigation = (
     nextThreadId: string,
@@ -872,16 +837,7 @@ export function renderRuntimeHarness(
       }) satisfies MediaQueryList;
   }
   const handleSnapshot = (snapshot: ProbeSnapshot) => {
-    assert.ok(testController);
-    latest = { ...snapshot, controller: testController };
-  };
-  const handleTestController = (
-    controller: ChatRuntimeTestController | null,
-  ) => {
-    testController = controller;
-    if (controller && latest) {
-      latest = { ...latest, controller };
-    }
+    latest = snapshot;
   };
   const handleSelectionControls = (
     controls: SelectionFixtureControls | null,
@@ -1092,32 +1048,7 @@ export function renderRuntimeHarness(
     }
     if (request.method === "GET" && observationMatch) {
       const threadId = observationMatch[1];
-      observationRequestsByThread.set(
-        threadId,
-        (observationRequestsByThread.get(threadId) ?? 0) + 1,
-      );
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            let controllers = observationControllers.get(threadId);
-            if (!controllers) {
-              controllers = new Set();
-              observationControllers.set(threadId, controllers);
-            }
-            controllers.add(controller);
-            emitObservation(threadId);
-            request.signal.addEventListener(
-              "abort",
-              () => controllers?.delete(controller),
-              { once: true },
-            );
-          },
-          cancel() {
-            // The request abort listener removes this disposable reader.
-          },
-        }),
-        { headers: { "content-type": "text/event-stream" }, status: 200 },
-      );
+      return observationServer.handle(request, threadId);
     }
     if (request.method === "GET" && url.pathname.endsWith("/messages")) {
       const threadId = url.pathname.split("/")[5];
@@ -1157,53 +1088,15 @@ export function renderRuntimeHarness(
     }
     if (request.method === "GET" && retainedStreamMatch) {
       const [, threadId, streamId] = retainedStreamMatch;
-      resumeRequests.push({ streamId, threadId });
-      const messages = (() => {
-        try {
-          return (
-            latest?.controller.observation.getThread(threadId).messages ?? []
-          ).map((message) => ({ id: message.id, role: message.role }));
-        } catch {
-          return [];
-        }
-      })();
-      resumeSnapshots.push({ messages, streamId, threadId });
-      events.push(`resume:${threadId}:${streamId}`);
-      options.onResumeRequest?.(threadId, streamId);
-      const configured = options.resumeResponse ?? { status: 204 };
-      const response = new Response(configured.body ?? null, {
-        headers:
-          configured.headers ??
-          (configured.status === 200
-            ? {
-                "content-type": "text/event-stream",
-                "x-vercel-ai-ui-message-stream": "v1",
-              }
-            : undefined),
-        status: configured.status,
-      });
-      if (configured.simulateNetworkEmptyBody) {
-        Object.defineProperty(response, "body", {
-          configurable: true,
-          value: new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.close();
-            },
-          }),
-        });
-      }
-      return response;
+      return retainedStreamServer.handleResume(
+        threadId,
+        streamId,
+        url.searchParams.get("cursor"),
+      );
     }
     if (request.method === "DELETE" && activeStreamMatch) {
       const [, threadId] = activeStreamMatch;
-      stopRequests.push({ threadId });
-      events.push(`stop:${threadId}`);
-      streams.get(threadId)?.abort();
-      const configured = options.stopResponse ?? { status: 204 };
-      return new Response(configured.body ?? null, {
-        headers: configured.headers,
-        status: configured.status,
-      });
+      return retainedStreamServer.handleStop(threadId);
     }
     if (request.method === "POST" && forkMatch) {
       const [, sourceThreadId] = forkMatch;
@@ -1310,18 +1203,23 @@ export function renderRuntimeHarness(
           historyMessage(threadId, cursorMessageId, "human", "")
         );
       })();
-      const currentCanonical = canonicalMessages(threadId);
-      const humanIndex = currentCanonical.findIndex(
-        (message) => message.id === cursorMessageId,
-      );
-      currentCanonical.splice(
-        humanIndex < 0 ? currentCanonical.length : humanIndex,
-        humanIndex < 0 ? 0 : currentCanonical.length - humanIndex,
-        humanMessage,
-      );
-      canonicalRevisionByThread.set(threadId, canonicalRevision(threadId) + 1);
-      runningThreads.add(threadId);
-      emitObservation(threadId);
+      if (!options.scriptedStreamLifecycle) {
+        const currentCanonical = canonicalMessages(threadId);
+        const humanIndex = currentCanonical.findIndex(
+          (message) => message.id === cursorMessageId,
+        );
+        currentCanonical.splice(
+          humanIndex < 0 ? currentCanonical.length : humanIndex,
+          humanIndex < 0 ? 0 : currentCanonical.length - humanIndex,
+          humanMessage,
+        );
+        canonicalRevisionByThread.set(
+          threadId,
+          canonicalRevision(threadId) + 1,
+        );
+        runningThreads.add(threadId);
+        observationServer.emit(threadId);
+      }
       const controlled = createControlledStream(
         threadId,
         assistantMessageId,
@@ -1331,10 +1229,13 @@ export function renderRuntimeHarness(
         () => {
           aborted.add(threadId);
           events.push(`abort:${threadId}`);
-          runningThreads.delete(threadId);
-          emitObservation(threadId);
+          if (!options.scriptedStreamLifecycle) {
+            runningThreads.delete(threadId);
+            observationServer.emit(threadId);
+          }
         },
         (assistantText) => {
+          if (options.scriptedStreamLifecycle) return;
           const assistantMessage = historyMessage(
             threadId,
             assistantMessageId,
@@ -1362,7 +1263,7 @@ export function renderRuntimeHarness(
             canonicalRevision(threadId) + 1,
           );
           runningThreads.delete(threadId);
-          emitObservation(threadId);
+          observationServer.emit(threadId);
         },
         { messageMetadata: options.streamMessageMetadata },
       );
@@ -1452,15 +1353,12 @@ export function renderRuntimeHarness(
               WorkspaceNavigationProvider,
               { onChatThreadNavigation },
               createElement(
-                TestChatRuntimeProvider,
-                {
-                  createController: createChatRuntimeTestController,
-                  ...(createResumableChatSession
-                    ? { createResumableChatSession }
-                    : {}),
-                  onController: handleTestController,
-                  recordCanonicalImport,
-                },
+                resumableChatSessionDependencies
+                  ? ChatRuntimeProviderImplementation
+                  : ChatRuntimeProvider,
+                resumableChatSessionDependencies
+                  ? { resumableChatSessionDependencies }
+                  : {},
                 createElement(
                   Fragment,
                   null,
@@ -1591,17 +1489,13 @@ export function renderRuntimeHarness(
       return selectionControls.addPendingSelection(text, ready);
     },
     aborted,
-    canonicalImports: () => canonicalImports,
     completePendingSelection: (id) => {
       assert.ok(selectionControls);
       selectionControls.completePendingSelection(id);
     },
     container: view.container,
-    customSessionFactoryCount: () => customSessionFactoryCount,
     disconnectThreadObservation: (threadId) => {
-      const controllers = observationControllers.get(threadId);
-      observationControllers.delete(threadId);
-      for (const controller of controllers ?? []) controller.close();
+      observationServer.disconnect(threadId);
     },
     events,
     expirePreDispatchDeadline: () => {
@@ -1639,8 +1533,7 @@ export function renderRuntimeHarness(
     invalidatedQueryKeys,
     highlightOwnerRefs: highlightOwnerHarness.ownerRefs,
     holdThreadObservationEvents: (threadId) => {
-      assert.equal(heldObservationEvents.has(threadId), false);
-      heldObservationEvents.set(threadId, []);
+      observationServer.hold(threadId);
     },
     holdThreadMessages,
     invalidateThreadMessages: (threadId) =>
@@ -1658,10 +1551,11 @@ export function renderRuntimeHarness(
     visibleHighlightRefs: highlightOwnerHarness.visibleRefs,
     navigationAttempts,
     observationRequestCount: (threadId) =>
-      observationRequestsByThread.get(threadId) ?? 0,
+      observationServer.requestCount(threadId),
     postThreadIds,
-    resumeRequests,
-    resumeSnapshots,
+    resumeRequests: retainedStreamServer.resumeRequests,
+    resumeCursors: retainedStreamServer.resumeCursors,
+    resumeSnapshots: retainedStreamServer.resumeSnapshots,
     streamRequests,
     createRequests,
     renameRequests,
@@ -1676,24 +1570,8 @@ export function renderRuntimeHarness(
     },
     releaseInitialization,
     releaseMessages,
-    releaseThreadObservationEvents: (threadId) => {
-      const chunks = heldObservationEvents.get(threadId);
-      assert.ok(chunks);
-      heldObservationEvents.delete(threadId);
-      const byteLength = chunks.reduce(
-        (total, chunk) => total + chunk.byteLength,
-        0,
-      );
-      const encoded = new Uint8Array(byteLength);
-      let offset = 0;
-      for (const chunk of chunks) {
-        encoded.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-      for (const controller of observationControllers.get(threadId) ?? []) {
-        controller.enqueue(encoded);
-      }
-    },
+    releaseThreadObservationEvents: (threadId) =>
+      observationServer.release(threadId),
     releaseProjectThreads,
     releaseStreamResponse,
     resolveNavigation: () => {
@@ -1716,7 +1594,7 @@ export function renderRuntimeHarness(
     },
     streamBodies,
     streams,
-    stopRequests,
+    stopRequests: retainedStreamServer.stopRequests,
     setThreadObservation: (threadId, observation) => {
       if (observation.messages) {
         canonicalMessagesByThread.set(threadId, [...observation.messages]);
@@ -1726,14 +1604,14 @@ export function renderRuntimeHarness(
       }
       if (observation.activity === "running") runningThreads.add(threadId);
       else runningThreads.delete(threadId);
-      emitObservation(threadId);
+      observationServer.emit(threadId);
     },
     setThreadMessages: (threadId, messages, canonicalRevision) => {
       canonicalMessagesByThread.set(threadId, [...messages]);
       canonicalRevisionByThread.set(threadId, canonicalRevision);
     },
     publishThreadObservation: (threadId, observation) => {
-      emitObservation(threadId, observation);
+      observationServer.emit(threadId, observation);
     },
     setWorkspaceCaptureReadiness: (readiness) => {
       assert.ok(updateWorkspaceCaptureReadiness);

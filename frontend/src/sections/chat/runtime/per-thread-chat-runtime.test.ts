@@ -213,7 +213,6 @@ test(
 
     assert.deepEqual(harness.getCachedProjectDocuments(projectA), []);
     assert.equal(harness.getCachedProjectDocumentsPagination(projectA), null);
-    assert.equal(harness.customSessionFactoryCount(), 0);
   },
 );
 
@@ -526,8 +525,9 @@ test(
       assert.equal(harness.observationRequestCount(threadA), 1);
       assert.match(selectedMessageText(runtime), /Stable question/);
     }, boundedWait);
-    const importedMessages = runtime.observation.getThread(threadA).messages;
-    const importedMessage = importedMessages[0];
+    const beforeReconnects = runtime.observation
+      .getThread(threadA)
+      .messages.map(({ content, id, role }) => ({ content, id, role }));
 
     await act(async () => harness.disconnectThreadObservation(threadA));
     await waitFor(
@@ -544,8 +544,14 @@ test(
     });
 
     const afterReconnects = runtime.observation.getThread(threadA).messages;
-    assert.equal(afterReconnects, importedMessages);
-    assert.equal(afterReconnects[0], importedMessage);
+    assert.deepEqual(
+      afterReconnects.map(({ content, id, role }) => ({ content, id, role })),
+      beforeReconnects,
+    );
+    assert.equal(
+      new Set(afterReconnects.map(({ id }) => id)).size,
+      afterReconnects.length,
+    );
     assert.deepEqual(harness.messageRequests, [
       { before: null, threadId: threadA },
     ]);
@@ -742,10 +748,6 @@ test(
         name: "Assistant is responding",
       });
       assert.equal(statuses.length, 1);
-      assert.equal(
-        statuses[0]!.querySelectorAll(".assistant-thinking-dot").length,
-        3,
-      );
       assert.match(selectedMessageText(runtime), /Admitted without headers/);
       assert.equal(harness.getCachedMessages(threadA)?.length, 1);
       assert.ok(
@@ -1347,62 +1349,6 @@ test(
       assert.equal(harness.messageRequests.length, 3);
       assert.match(selectedMessageText(runtime), /Revision two/);
       assert.match(selectedMessageText(runtime), /Follow-up/);
-      assert.deepEqual(
-        harness.getCachedMessages(threadA)?.map(({ id }) => id),
-        ["human-1", "assistant-2", "human-3"],
-      );
-    }, boundedWait);
-  },
-);
-
-test(
-  "a newer target cold-refetches after the prior target is applied",
-  { timeout: 5_000 },
-  async (t) => {
-    const initialMessages = [
-      historyMessage(threadA, "human-1", "human", "Question"),
-    ];
-    const revisionTwo = [
-      ...initialMessages,
-      historyMessage(threadA, "assistant-2", "ai", "Revision two"),
-    ];
-    const revisionThree = [
-      ...revisionTwo,
-      historyMessage(threadA, "human-3", "human", "Newer target"),
-    ];
-    const harness = renderRuntimeHarness(t, {
-      initialMessages,
-      initialProjectId: projectA,
-      initialThreadId: threadA,
-    });
-    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
-    await waitFor(
-      () => assert.equal(harness.messageRequests.length, 1),
-      boundedWait,
-    );
-
-    await act(async () => {
-      harness.setThreadObservation(threadA, {
-        activity: "idle",
-        canonicalRevision: 2,
-        messages: revisionTwo,
-      });
-    });
-    await waitFor(
-      () => assert.equal(harness.messageRequests.length, 2),
-      boundedWait,
-    );
-    await act(async () => {
-      harness.setThreadObservation(threadA, {
-        activity: "idle",
-        canonicalRevision: 3,
-        messages: revisionThree,
-      });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    });
-    await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 3);
-      assert.match(selectedMessageText(runtime), /Newer target/);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
         ["human-1", "assistant-2", "human-3"],

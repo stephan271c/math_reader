@@ -1,0 +1,22 @@
+{
+  "first_turn_promotion": {
+    "created_thread_owns_history": true,
+    "created_thread_owns_observation": true,
+    "created_thread_owns_stream": true
+  },
+  "observations": [
+    { "activity": "idle", "canonical_revision": 0 },
+    { "activity": "running", "canonical_revision": 1 },
+    { "activity": "idle", "canonical_revision": 2 }
+  ],
+  "retained_cursor": {
+    "accepted_at_complete_record_boundary": true,
+    "confirmed_cursor_is_positive_utf8_bytes": true,
+    "method": "GET"
+  },
+  "completion": {
+    "canonical_revision": 2,
+    "history_roles": ["human", "ai"],
+    "terminal_record": "data: [DONE]\n\n"
+  }
+}

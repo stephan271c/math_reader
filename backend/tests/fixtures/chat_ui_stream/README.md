@@ -26,6 +26,9 @@ facts needed by both sides.
 - `contract.json` records the resume method/path, public stream header names and
   version, and byte offsets used to split tool, finalization, replay, and annotation
   fixture frames.
+- `runtime-lifecycle.json` is the normalized first-turn route contract shared by
+  the real Python lifecycle test and the frontend scenario servers: promotion,
+  canonical revisions, observation order, retained cursors, and completion.
 
 The backend owner is `app.chat.streaming.protocol`: typed chunk models are serialized
 by `encode_ui_sse_chunk`, and `encode_ui_done` supplies the sentinel. The route and

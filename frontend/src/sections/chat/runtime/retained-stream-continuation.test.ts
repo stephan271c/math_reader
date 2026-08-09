@@ -17,6 +17,7 @@ import type { ResumableChatStreamIdentity } from "./resumable-chat";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const MAX_RETAINED_STREAM_BYTES = 4 * 1024 * 1024;
 const threadId = canonicalThreadId("thread-1");
 const identity = {
   scope: { apiUrl: "http://api.test", threadId },
@@ -304,6 +305,53 @@ test("a delivered terminal record closes without retiring the capability", async
   assert.equal(retirements, 0);
 });
 
+test("a CRLF terminal record split across chunks closes without continuation", async () => {
+  let replayRequests = 0;
+  const logical = continueRetainedStream(
+    body(["data: answer\r\n\r\ndata: [DO", "NE]\r", "\n\r\n"]),
+    {
+      fetch: async () => {
+        replayRequests += 1;
+        return new Response(null, { status: 204 });
+      },
+      identity,
+      observation: observationAuthority("running"),
+      onCapabilityRetired: () => assert.fail("capability was retired"),
+    },
+  );
+
+  assert.equal(
+    await readText(logical),
+    "data: answer\r\n\r\ndata: [DONE]\r\n\r\n",
+  );
+  assert.equal(replayRequests, 0);
+});
+
+for (const terminated of [true, false] as const) {
+  for (const overLimit of [false, true] as const) {
+    test(`${terminated ? "complete" : "unterminated"} record ${
+      overLimit ? "one byte over" : "at"
+    } the retained-stream byte limit`, async () => {
+      const byteLength = MAX_RETAINED_STREAM_BYTES + (overLimit ? 1 : 0);
+      const value = terminated
+        ? `data: ${"x".repeat(byteLength - "data: \n\n".length)}\n\n`
+        : "x".repeat(byteLength);
+      const logical = continueRetainedStream(body([value]), {
+        fetch: async () => assert.fail("idle stream must not continue"),
+        identity,
+        observation: observationAuthority("idle"),
+        onCapabilityRetired: () => assert.fail("capability was retired"),
+      });
+
+      if (overLimit) {
+        await assert.rejects(readText(logical), /exceeded its byte bound/);
+      } else {
+        assert.equal(await readText(logical), terminated ? value : "");
+      }
+    });
+  }
+}
+
 test("resume 204 while running retires only the stale capability", async () => {
   let retirements = 0;
   const partial = "data: partial\n\n";
@@ -379,5 +427,50 @@ test("consumer disposal cancels reconnect delay without a lifecycle command", as
   await reader.cancel();
   await retryCancelled.promise;
   assert.equal((await pendingRead).done, true);
+  assert.equal(requests, 1);
+});
+
+test("idle observation during reconnect backoff prevents another continuation", async () => {
+  const backoffStarted = Promise.withResolvers<void>();
+  const releaseBackoff = Promise.withResolvers<void>();
+  let activity: "idle" | "running" = "running";
+  let requests = 0;
+  const observation = {
+    getSnapshot: () => ({
+      connection: "connected" as const,
+      observation: {
+        activity,
+        canonicalRevision: 1,
+        threadId,
+      },
+      sequence: 1,
+    }),
+    waitForObservation: async () => ({
+      activity,
+      canonicalRevision: 1,
+      threadId,
+    }),
+  };
+  const logical = continueRetainedStream(body(["data: partial\n\n"], "error"), {
+    fetch: async () => {
+      requests += 1;
+      throw new TypeError("offline");
+    },
+    identity,
+    observation,
+    onCapabilityRetired: () => assert.fail("capability was retired"),
+    scheduler: {
+      wait: async () => {
+        backoffStarted.resolve();
+        await releaseBackoff.promise;
+      },
+    },
+  });
+  const output = readText(logical);
+  await backoffStarted.promise;
+  activity = "idle";
+  releaseBackoff.resolve();
+
+  assert.equal(await output, "data: partial\n\n");
   assert.equal(requests, 1);
 });

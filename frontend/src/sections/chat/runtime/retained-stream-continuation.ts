@@ -5,7 +5,10 @@ import type {
 import type { ResumableChatStreamIdentity } from "./resumable-chat";
 
 const MAX_RETAINED_STREAM_BYTES = 4 * 1024 * 1024;
-const TERMINAL_RECORD = new TextEncoder().encode("data: [DONE]\n\n");
+const TERMINAL_RECORDS = [
+  new TextEncoder().encode("data: [DONE]\n\n"),
+  new TextEncoder().encode("data: [DONE]\r\n\r\n"),
+] as const;
 
 export type RetainedStreamConnection = "connected" | "reconnecting";
 
@@ -63,17 +66,24 @@ function streamUrl(
 
 function matchingTerminalByteCount(
   chunk: Uint8Array,
-  matchedBytes: number,
-): Readonly<{ matchedBytes: number; terminal: boolean }> {
-  let nextMatched = matchedBytes;
+  matchedBytes: readonly [number, number],
+): Readonly<{
+  matchedBytes: readonly [number, number];
+  terminal: boolean;
+}> {
+  const nextMatched = [...matchedBytes] as [number, number];
   for (const byte of chunk) {
-    if (byte === TERMINAL_RECORD[nextMatched]) {
-      nextMatched += 1;
-    } else {
-      nextMatched = byte === TERMINAL_RECORD[0] ? 1 : 0;
-    }
-    if (nextMatched === TERMINAL_RECORD.length) {
-      return { matchedBytes: nextMatched, terminal: true };
+    for (const [index, terminalRecord] of TERMINAL_RECORDS.entries()) {
+      const matched = nextMatched[index]!;
+      nextMatched[index] =
+        byte === terminalRecord[matched]
+          ? matched + 1
+          : byte === terminalRecord[0]
+            ? 1
+            : 0;
+      if (nextMatched[index] === terminalRecord.length) {
+        return { matchedBytes: nextMatched, terminal: true };
+      }
     }
   }
   return { matchedBytes: nextMatched, terminal: false };
@@ -128,7 +138,7 @@ export function continueRetainedStream(
     initial.getReader();
   let attempt = 0;
   let confirmedCursor = 0;
-  let matchedTerminalBytes = 0;
+  let matchedTerminalBytes: readonly [number, number] = [0, 0];
   let terminalDelivered = false;
   let cancelled = false;
   let unconfirmedBytes = new Uint8Array();

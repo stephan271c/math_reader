@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator
+import json
+from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
@@ -16,6 +18,7 @@ from app.chat.routes import (
     RESUMABLE_STREAM_ID_HEADER,
     _sample_chat_thread_observation,
     observe_chat_thread,
+    resume_chat_response_stream,
 )
 from app.chat.runs.execution import RetainedChatRunExecution
 from app.chat.runs.retained import RetainedChatRunManager
@@ -27,6 +30,7 @@ from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
     _GatedStreamingChatModel,
+    _direct_request,
     _direct_stream_response,
     _install_test_pdf_chat_agent,
     _message_stream_part,
@@ -34,6 +38,9 @@ from tests.app.chat_streaming_helpers import (
     _submit_body,
 )
 from tests.app.factories import AppTestFactory
+
+
+_CONTRACT_FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "chat_ui_stream"
 
 
 def _public_history_content(message: dict[str, Any]) -> str:
@@ -127,6 +134,96 @@ async def _read_through_partial_delta(response) -> bytes:
         if b'"type":"text-delta"' in chunk:
             return b"".join(chunks)
     raise AssertionError("retained stream did not expose a partial text delta")
+
+
+async def test_shared_frontend_lifecycle_contract_matches_real_first_turn(
+    client,
+    app,
+) -> None:
+    contract = json.loads((_CONTRACT_FIXTURES / "runtime-lifecycle.json").read_text())
+    thread = await _new_thread(client, "Frontend lifecycle contract")
+    thread_id = UUID(thread["id"])
+    initial_history = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
+    assert initial_history.status_code == 200
+    assert initial_history.json()["canonical_revision"] == 0
+    assert initial_history.json()["messages"] == []
+
+    observation_response = await _open_observation(app, thread_id)
+    response = None
+    try:
+        observations = [await _next_observation(observation_response)]
+        model = _GatedStreamingChatModel()
+        _install_test_pdf_chat_agent(app, model=model)
+        prompt = "Contract first turn"
+        response = await _direct_stream_response(
+            app,
+            thread_id,
+            _submit_body(prompt),
+        )
+        stream_id = UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
+        await asyncio.wait_for(model.started[(prompt, 1)].wait(), timeout=1)
+        observations.append(
+            await _wait_for_observation(
+                observation_response,
+                activity="running",
+                canonical_revision=1,
+            )
+        )
+        partial_bytes = await _read_through_partial_delta(response)
+        confirmed_cursor = len(partial_bytes)
+        assert partial_bytes.endswith(b"\n\n")
+        resumed = await resume_chat_response_stream(
+            thread_id=thread_id,
+            stream_id=stream_id,
+            request=_direct_request(app, request_id="req-frontend-contract"),
+            cursor=confirmed_cursor,
+        )
+        assert resumed.status_code == 200
+        await resumed.body_iterator.aclose()
+
+        model.release[prompt].set()
+        remaining = b"".join([chunk async for chunk in response.body_iterator])
+        completed_stream = partial_bytes + remaining
+        observations.append(
+            await _wait_for_observation(
+                observation_response,
+                activity="idle",
+                canonical_revision=2,
+            )
+        )
+        final_history = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
+        assert final_history.status_code == 200
+        normalized = {
+            "first_turn_promotion": {
+                "created_thread_owns_history": initial_history.request.url.path.endswith(
+                    f"/{thread_id}/messages"
+                ),
+                "created_thread_owns_observation": True,
+                "created_thread_owns_stream": response.status_code == 200,
+            },
+            "observations": [
+                observation.model_dump(mode="json") for observation in observations
+            ],
+            "retained_cursor": {
+                "accepted_at_complete_record_boundary": resumed.status_code == 200,
+                "confirmed_cursor_is_positive_utf8_bytes": confirmed_cursor > 0,
+                "method": "GET",
+            },
+            "completion": {
+                "canonical_revision": final_history.json()["canonical_revision"],
+                "history_roles": [
+                    message["role"] for message in final_history.json()["messages"]
+                ],
+                "terminal_record": "data: [DONE]\n\n"
+                if completed_stream.endswith(b"data: [DONE]\n\n")
+                else "missing",
+            },
+        }
+        assert normalized == contract
+    finally:
+        await observation_response.body_iterator.aclose()
+        if response is not None:
+            await response.body_iterator.aclose()
 
 
 def _prepared(thread_id: UUID, project_id: UUID) -> PreparedChatRun:

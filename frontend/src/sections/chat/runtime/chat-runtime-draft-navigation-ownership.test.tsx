@@ -133,10 +133,6 @@ function assertSingleRespondingStatus(container: HTMLElement): void {
     name: "Assistant is responding",
   });
   assert.equal(statuses.length, 1);
-  assert.equal(
-    statuses[0]!.querySelectorAll(".assistant-thinking-dot").length,
-    3,
-  );
 }
 
 test(

@@ -66,7 +66,7 @@ test("MarkdownText renders known citation links as citation buttons", async () =
   const button = await findByRole("button", { name: "1" });
 
   assert.equal(button.getAttribute("title"), "Relevant source excerpt");
-  assert.match(button.className, /bg-amber-500/);
+  assert.equal(button.getAttribute("aria-pressed"), "true");
 
   await userEvent.click(button);
 

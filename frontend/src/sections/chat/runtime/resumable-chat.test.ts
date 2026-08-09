@@ -90,6 +90,7 @@ test("pre-dispatch deadline retires and fences a late initialization before fetc
   let preparationCount = 0;
   let responseCount = 0;
   let startedCount = 0;
+  let dispatchAttempt = 0;
   const session = new ResumableChatSession(
     {
       observation: new ChatThreadObservationState(),
@@ -115,6 +116,10 @@ test("pre-dispatch deadline retires and fences a late initialization before fetc
       resolveSubmissionScope: () => scope,
     },
     {
+      beforeDispatch: async () => {
+        dispatchAttempt += 1;
+        if (dispatchAttempt === 1) await initialization;
+      },
       fetch: async () => {
         fetchCount += 1;
         return new Response('data: {"type":"finish"}\n\n', {
@@ -136,9 +141,6 @@ test("pre-dispatch deadline retires and fences a late initialization before fetc
     },
   );
   session.assignScope(scope);
-  session.transport.__internal_setGetThreadListItem(() => ({
-    initialize: () => initialization as never,
-  }));
   const firstMessages: PdfChatMessage[] = [
     {
       id: "message-1",
@@ -169,9 +171,6 @@ test("pre-dispatch deadline retires and fences a late initialization before fetc
   assert.equal(fetchCount, 0);
   assert.equal(preparationCount, 0);
 
-  session.transport.__internal_setGetThreadListItem(() => ({
-    initialize: async () => undefined as never,
-  }));
   const secondMessages: PdfChatMessage[] = [
     {
       id: "message-2",
@@ -230,6 +229,7 @@ test("pre-dispatch Stop retires without dispatching or addressing a backend run"
       resolveSubmissionScope: () => scope,
     },
     {
+      beforeDispatch: () => initialization,
       fetch: async () => {
         fetchCount += 1;
         return new Response(null, { status: 204 });
@@ -242,9 +242,6 @@ test("pre-dispatch Stop retires without dispatching or addressing a backend run"
     },
   );
   session.assignScope(scope);
-  session.transport.__internal_setGetThreadListItem(() => ({
-    initialize: () => initialization as never,
-  }));
   const messages: PdfChatMessage[] = [
     {
       id: "message-stopped",

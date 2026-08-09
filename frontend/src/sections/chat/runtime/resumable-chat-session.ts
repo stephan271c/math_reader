@@ -62,6 +62,7 @@ export type ResumableChatSessionPorts = Readonly<{
 }>;
 
 type ResumableChatSessionOptions = Readonly<{
+  beforeDispatch?: () => Promise<void>;
   fetch?: typeof globalThis.fetch;
   preDispatchScheduler?: ChatStopScheduler;
   preDispatchTimeoutMs?: number;
@@ -69,9 +70,10 @@ type ResumableChatSessionOptions = Readonly<{
   stopTimeoutMs?: number;
 }>;
 
-export type ResumableChatSessionFactory = (
-  ports: ResumableChatSessionPorts,
-) => ResumableChatSession;
+export type ResumableChatSessionDependencies = Pick<
+  ResumableChatSessionOptions,
+  "beforeDispatch" | "preDispatchScheduler"
+>;
 
 export type ChatStopScheduler = Readonly<{
   schedule: (callback: () => void, delayMs: number) => () => void;
@@ -113,6 +115,7 @@ class PreDispatchWatchdogTransport extends AssistantChatTransport<PdfChatMessage
     options: SendMessagesOptions,
     reason: PreDispatchRetirementReason,
   ) => void;
+  readonly #beforeDispatch: () => Promise<void>;
   readonly #retiredMessageBatches = new WeakMap<
     PdfChatMessage[],
     PreDispatchRetirementReason
@@ -132,9 +135,11 @@ class PreDispatchWatchdogTransport extends AssistantChatTransport<PdfChatMessage
       ) => void;
       scheduler: ChatStopScheduler;
       timeoutMs: number;
+      beforeDispatch?: () => Promise<void>;
     }>,
   ) {
     super(options);
+    this.#beforeDispatch = watchdog.beforeDispatch ?? (() => Promise.resolve());
     this.#onRetired = watchdog.onRetired;
     this.#scheduler = watchdog.scheduler;
     this.#timeoutMs = watchdog.timeoutMs;
@@ -163,7 +168,10 @@ class PreDispatchWatchdogTransport extends AssistantChatTransport<PdfChatMessage
       this.#timeoutMs,
     );
 
-    const send = super.sendMessages(options);
+    const send = (async () => {
+      await this.#beforeDispatch();
+      return super.sendMessages(options);
+    })();
     try {
       return await Promise.race([send, retirement]);
     } finally {
@@ -307,6 +315,7 @@ export class ResumableChatSession {
         },
         scheduler: preDispatchScheduler,
         timeoutMs: options.preDispatchTimeoutMs ?? PRE_DISPATCH_TIMEOUT_MS,
+        beforeDispatch: options.beforeDispatch,
       },
     );
   }
@@ -550,15 +559,14 @@ export class ResumableChatSession {
   }
 }
 
-const createResumableChatSession: ResumableChatSessionFactory = (ports) =>
-  new ResumableChatSession(ports);
-
 export function useResumableChatSession(
   scope: ResumableChatScope | null,
   ports: ResumableChatSessionPorts,
-  createSession: ResumableChatSessionFactory = createResumableChatSession,
+  dependencies: ResumableChatSessionDependencies = {},
 ): ResumableChatSession {
-  const [session] = useState(() => createSession(ports));
+  const [session] = useState(
+    () => new ResumableChatSession(ports, dependencies),
+  );
   useLayoutEffect(() => {
     session.updatePorts(ports);
     session.assignScope(scope);

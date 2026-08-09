@@ -78,10 +78,9 @@ test(
         assert.equal(selectedMessageText(runtime), "Earlier|Earlier answer"),
       boundedWait,
     );
-    assert.equal(harness.canonicalImports().length, 1);
     assert.deepEqual(
-      harness.canonicalImports()[0]?.messages.map(({ message }) => message),
-      harness.getCachedMessages(threadA),
+      harness.getCachedMessages(threadA)?.map(({ id }) => id),
+      ["timeout-canonical-user", "timeout-canonical-assistant"],
     );
     const selectionBefore = harness.pendingSelections()[0];
     assert.ok(selectionBefore);
@@ -138,11 +137,7 @@ test(
       );
     }, boundedWait);
     assert.equal(selectedMessageText(runtime), "Earlier|Earlier answer");
-    assert.equal(
-      harness.canonicalImports().length,
-      1,
-      "retirement must not import cached revision R after observing R+1",
-    );
+    assert.equal(selectedMessageText(runtime), "Earlier|Earlier answer");
     assert.equal(
       runtime.observation.getThread(threadA).composer.text,
       "Question that times out",
@@ -176,11 +171,6 @@ test(
       () => assert.equal(harness.pendingQueryCount(), 0),
       boundedWait,
     );
-    assert.equal(
-      harness.canonicalImports().length,
-      1,
-      "stale revision R must not consume the pending canonical replacement",
-    );
     assert.equal(selectedMessageText(runtime), "Earlier|Earlier answer");
 
     await act(async () => {
@@ -189,27 +179,19 @@ test(
     });
     await waitFor(() => {
       assert.equal(harness.pendingQueryCount(), 0);
-      assert.equal(harness.canonicalImports().length, 2);
       assert.equal(
         selectedMessageText(runtime),
         "Earlier|Earlier answer|Newer canonical turn",
       );
     }, boundedWait);
-    const matchingImport = harness.canonicalImports()[1];
-    assert.ok(matchingImport);
     assert.deepEqual(
-      matchingImport.messages.map(({ message }) => message),
-      harness.getCachedMessages(threadA),
-    );
-    assert.deepEqual(
-      matchingImport.messages.map(({ message, parentId }) => [
-        parentId,
-        message.id,
-      ]),
+      runtime.observation
+        .getThread(threadA)
+        .messages.map(({ id, role }) => ({ id, role })),
       [
-        [null, "timeout-canonical-user"],
-        ["timeout-canonical-user", "timeout-canonical-assistant"],
-        ["timeout-canonical-assistant", "timeout-concurrent-user"],
+        { id: "timeout-canonical-user", role: "user" },
+        { id: "timeout-canonical-assistant", role: "assistant" },
+        { id: "timeout-concurrent-user", role: "user" },
       ],
     );
     assert.equal(runtime.observation.getThread(threadA).isRunning, false);
@@ -371,7 +353,8 @@ test(
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await waitFor(
-      () => assert.equal(harness.canonicalImports().length, 1),
+      () =>
+        assert.equal(selectedMessageText(runtime), "Earlier|Earlier answer"),
       boundedWait,
     );
 
@@ -394,11 +377,16 @@ test(
     });
     await waitFor(() => {
       assert.equal(runtime.observation.getThread(threadA).isRunning, false);
-      assert.equal(harness.canonicalImports().length, 2);
+      assert.equal(selectedMessageText(runtime), "Earlier|Earlier answer");
     }, boundedWait);
     assert.deepEqual(
-      harness.canonicalImports()[1]?.messages.map(({ message }) => message),
-      harness.getCachedMessages(threadA),
+      runtime.observation
+        .getThread(threadA)
+        .messages.map(({ id, role }) => ({ id, role })),
+      [
+        { id: "forced-canonical-user", role: "user" },
+        { id: "forced-canonical-assistant", role: "assistant" },
+      ],
     );
     assert.equal(selectedMessageText(runtime), "Earlier|Earlier answer");
     assert.deepEqual(harness.postThreadIds, []);

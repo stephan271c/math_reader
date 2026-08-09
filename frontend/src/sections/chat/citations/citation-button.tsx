@@ -18,6 +18,7 @@ export function CitationButton({
   return (
     <button
       type="button"
+      aria-pressed={Boolean(selected)}
       className={cn(
         "inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 text-[11px] font-semibold leading-none transition-colors",
         selected
