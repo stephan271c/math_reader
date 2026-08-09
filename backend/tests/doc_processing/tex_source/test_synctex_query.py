@@ -9,6 +9,7 @@ from threading import Event
 import pytest
 
 from doc_processing.tex_source.contracts import TexSourceSpan
+from doc_processing.tex_source.compiler_session import _TexCompilerCancelled
 from doc_processing.tex_source.synctex import (
     MAX_COMPILED_PAGE_HINTS,
     SynctexLimits,
@@ -76,6 +77,16 @@ class _Runner:
         self.calls.append((args_tuple, cwd, max_output_bytes))
         self.workspaces.append(Path(environment["HOME"]))
         if args_tuple[0] in {"pdflatex", "lualatex"}:
+            target = cwd / args_tuple[-1]
+            if "-draftmode" in args_tuple:
+                recorder_lines = [f"PWD {cwd}", f"INPUT {target.name}"]
+                nested = cwd / "sections" / "results.tex"
+                if nested.is_file():
+                    recorder_lines.append("INPUT sections/results.tex")
+                target.with_suffix(".fls").write_text(
+                    "\n".join(recorder_lines) + "\n", encoding="utf-8"
+                )
+                return SynctexProcessOutcome(return_code=0, timed_out=False)
             if self.cancel_during_compile:
                 if self.cancellation_event is not None:
                     self.cancellation_event.set()
@@ -86,9 +97,15 @@ class _Runner:
                 )
             if args_tuple[0] in self.failed_engines:
                 return SynctexProcessOutcome(return_code=1, timed_out=False)
-            target = cwd / args_tuple[-1]
             target.with_suffix(".pdf").write_bytes(b"p" * self.pdf_bytes)
             target.with_suffix(".synctex.gz").write_bytes(b"s" * self.synctex_bytes)
+            recorder_lines = [f"PWD {cwd}", f"INPUT {target.name}"]
+            nested = cwd / "sections" / "results.tex"
+            if nested.is_file():
+                recorder_lines.append("INPUT sections/results.tex")
+            target.with_suffix(".fls").write_text(
+                "\n".join(recorder_lines) + "\n", encoding="utf-8"
+            )
             return SynctexProcessOutcome(
                 return_code=self.compile_return_code,
                 timed_out=False,
@@ -205,7 +222,11 @@ def test_final_pass_is_non_draft_and_falls_back_to_lualatex(tmp_path: Path) -> N
         runner=runner,
     )
 
-    compiler_calls = [call[0] for call in runner.calls if call[0][0] != "synctex"]
+    compiler_calls = [
+        call[0]
+        for call in runner.calls
+        if call[0][0] != "synctex" and "-draftmode" not in call[0]
+    ]
     assert [call[0] for call in compiler_calls] == ["pdflatex", "lualatex"]
     assert all("-draftmode" not in call for call in compiler_calls)
     assert hints.statement_page_indices == {"statement-1": (0,)}
@@ -225,7 +246,16 @@ def test_useful_nonzero_final_pass_artifacts_remain_queryable(tmp_path: Path) ->
     )
 
     assert hints.statement_page_indices == {"statement-1": (1,)}
-    assert len([call for call in runner.calls if call[0][0] != "synctex"]) == 1
+    assert (
+        len(
+            [
+                call
+                for call in runner.calls
+                if call[0][0] != "synctex" and "-draftmode" not in call[0]
+            ]
+        )
+        == 2
+    )
 
 
 def test_oversized_artifacts_skip_queries_and_workspace_is_removed(
@@ -246,7 +276,16 @@ def test_oversized_artifacts_skip_queries_and_workspace_is_removed(
 
     assert hints.statement_page_indices == {}
     assert runner.query_count == 0
-    assert len([call for call in runner.calls if call[0][0] != "synctex"]) == 2
+    assert (
+        len(
+            [
+                call
+                for call in runner.calls
+                if call[0][0] != "synctex" and "-draftmode" not in call[0]
+            ]
+        )
+        == 2
+    )
     assert runner.workspaces
     assert all(not workspace.exists() for workspace in runner.workspaces)
     assert not (source_root / "paper.pdf").exists()
@@ -264,19 +303,41 @@ def test_cancellation_discards_partial_hints_and_launches_no_later_queries(
         cancel_after_queries=1,
     )
 
-    hints = query_synctex_page_hints(
-        source_root=source_root,
-        selected_root="paper.tex",
-        statement_queries=(
-            SynctexSourceQuery("statement-1", _span("paper.tex", 1, 2)),
-        ),
-        runner=runner,
-        cancellation_event=cancelled,
-    )
+    with pytest.raises(_TexCompilerCancelled):
+        query_synctex_page_hints(
+            source_root=source_root,
+            selected_root="paper.tex",
+            statement_queries=(
+                SynctexSourceQuery("statement-1", _span("paper.tex", 1, 2)),
+            ),
+            runner=runner,
+            cancellation_event=cancelled,
+        )
 
-    assert hints.statement_page_indices == {}
     assert runner.query_count == 1
     assert all(not workspace.exists() for workspace in runner.workspaces)
+
+
+def test_preobserved_cancellation_raises_without_launching_compiler(
+    tmp_path: Path,
+) -> None:
+    cancelled = Event()
+    cancelled.set()
+    runner = _Runner()
+
+    with pytest.raises(_TexCompilerCancelled):
+        query_synctex_page_hints(
+            source_root=_source_tree(tmp_path),
+            selected_root="paper.tex",
+            statement_queries=(
+                SynctexSourceQuery("statement-1", _span("paper.tex", 1, 1)),
+            ),
+            runner=runner,
+            cancellation_event=cancelled,
+        )
+
+    assert runner.calls == []
+    assert runner.workspaces == []
 
 
 def test_cancellation_during_final_compile_cleans_up_and_stops_later_work(
@@ -289,18 +350,20 @@ def test_cancellation_during_final_compile_cleans_up_and_stops_later_work(
         cancel_during_compile=True,
     )
 
-    hints = query_synctex_page_hints(
-        source_root=source_root,
-        selected_root="paper.tex",
-        statement_queries=(
-            SynctexSourceQuery("statement-1", _span("paper.tex", 1, 1)),
-        ),
-        runner=runner,
-        cancellation_event=cancelled,
-    )
+    with pytest.raises(_TexCompilerCancelled):
+        query_synctex_page_hints(
+            source_root=source_root,
+            selected_root="paper.tex",
+            statement_queries=(
+                SynctexSourceQuery("statement-1", _span("paper.tex", 1, 1)),
+            ),
+            runner=runner,
+            cancellation_event=cancelled,
+        )
 
-    assert hints.statement_page_indices == {}
-    assert [call[0][0] for call in runner.calls] == ["pdflatex"]
+    assert [call[0][0] for call in runner.calls if "-draftmode" not in call[0]] == [
+        "pdflatex"
+    ]
     assert runner.query_count == 0
     assert runner.workspaces
     assert all(not workspace.exists() for workspace in runner.workspaces)
@@ -346,6 +409,25 @@ def test_unavailable_synctex_cli_is_an_empty_optional_result(tmp_path: Path) -> 
 def test_query_timeout_aborts_the_optional_document_pass(tmp_path: Path) -> None:
     source_root = _source_tree(tmp_path)
     runner = _Runner(query_timed_out=True)
+
+    hints = query_synctex_page_hints(
+        source_root=source_root,
+        selected_root="paper.tex",
+        statement_queries=(
+            SynctexSourceQuery("statement-1", _span("paper.tex", 1, 3)),
+        ),
+        runner=runner,
+    )
+
+    assert hints.statement_page_indices == {}
+    assert runner.query_count == 1
+
+
+def test_query_resource_limit_aborts_the_optional_document_pass(
+    tmp_path: Path,
+) -> None:
+    source_root = _source_tree(tmp_path)
+    runner = _Runner(query_resource_limit="diagnostic_output_bytes")
 
     hints = query_synctex_page_hints(
         source_root=source_root,

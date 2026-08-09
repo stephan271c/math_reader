@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from functools import partial
 from pathlib import Path
 import re
 import tempfile
@@ -18,10 +17,8 @@ from app.arxiv.models import ArxivDocumentSource
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from doc_processing.tex_source import (
     TexExtractionResult,
-    compile_aux,
     extract_tex_source,
 )
-from doc_processing.tex_source.synctex import query_synctex_page_hints
 
 
 class PersistedTexSourceInvariantError(RuntimeError):
@@ -153,30 +150,13 @@ def _extract_source_archive(
             workspace = Path(raw_workspace)
             archive_path = workspace / "source-artifact"
             archive_path.write_bytes(source_archive)
-            aux_compiler = (
-                partial(
-                    compile_aux,
-                    timeout_seconds=aux_timeout_seconds,
-                    cancellation_event=cancellation_event,
-                )
-                if aux_compilation_enabled
-                else None
-            )
-            page_hint_provider = (
-                partial(
-                    query_synctex_page_hints,
-                    timeout_seconds=min(aux_timeout_seconds, 20.0),
-                    cancellation_event=cancellation_event,
-                )
-                if aux_compilation_enabled
-                else None
-            )
             return _usable_tex_result(
                 extract_tex_source(
                     archive_path,
                     workspace,
-                    aux_compiler=aux_compiler,
-                    page_hint_provider=page_hint_provider,
+                    compiler_session_enabled=aux_compilation_enabled,
+                    compiler_timeout_seconds=aux_timeout_seconds,
+                    cancellation_event=cancellation_event,
                 )
             )
     except OSError as exc:
@@ -218,7 +198,10 @@ async def load_document_tex_result(
     except asyncio.CancelledError:
         cancellation_event.set()
         while not worker.done():
-            with suppress(asyncio.CancelledError):
+            # The worker translates the event into a private compiler-session
+            # control-flow exception after process cleanup.  The owning async
+            # task still propagates its original ``CancelledError``.
+            with suppress(asyncio.CancelledError, Exception):
                 await asyncio.shield(worker)
         if not worker.cancelled():
             with suppress(Exception):

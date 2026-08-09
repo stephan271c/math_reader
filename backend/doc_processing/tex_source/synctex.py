@@ -1,25 +1,14 @@
-"""Bounded, optional SyncTeX forward queries for TeX source objects.
-
-The public entry point deliberately copies the selected source tree into a
-private temporary workspace.  A final non-draft compiler pass and all SyncTeX
-queries happen there, and only compact zero-based page tuples cross the
-workspace boundary.  Any expected toolchain or artifact failure produces no
-page hints; SyncTeX is an optimization and must not weaken ordinary extraction.
-"""
+"""Bounded SyncTeX values and helpers for the private compiler session."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from functools import partial
 import math
 import os
 from pathlib import Path
 import re
-import shutil
-import tempfile
 from threading import Event
-import time
 from types import MappingProxyType
 from typing import Protocol
 
@@ -31,8 +20,6 @@ from .contracts import (
 )
 
 
-_ENGINES = ("pdflatex", "lualatex")
-_SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 _PAGE_RE = re.compile(r"^[ \t]*Page:[ \t]*([0-9]{1,6})[ \t]*$", re.MULTILINE)
 
 
@@ -185,20 +172,6 @@ def _default_runner(
     )
 
 
-def _safe_environment(workspace: Path) -> dict[str, str]:
-    return {
-        "PATH": _SAFE_PATH,
-        "HOME": str(workspace),
-        "TMPDIR": str(workspace),
-        "LANG": "C.UTF-8",
-        "LC_ALL": "C.UTF-8",
-        "TZ": "UTC",
-        "SOURCE_DATE_EPOCH": "0",
-        "openin_any": "p",
-        "openout_any": "p",
-    }
-
-
 def _bounded_source_root(source_root: Path, limits: SynctexLimits) -> Path | None:
     try:
         if source_root.is_symlink():
@@ -252,16 +225,6 @@ def _query_lines(span: TexSourceSpan) -> tuple[int, ...]:
 def _usable_process(outcome: SynctexProcessOutcome) -> bool:
     return (
         outcome.return_code == 0
-        and not outcome.timed_out
-        and not outcome.runtime_unavailable
-        and outcome.resource_limit is None
-        and not outcome.cancelled
-    )
-
-
-def _usable_compile(outcome: SynctexProcessOutcome) -> bool:
-    return (
-        outcome.return_code is not None
         and not outcome.timed_out
         and not outcome.runtime_unavailable
         and outcome.resource_limit is None
@@ -329,88 +292,6 @@ def _freeze_page_mapping(
     )
 
 
-def _query_compiled_workspace(
-    *,
-    source_workspace: Path,
-    selected_root: Path,
-    pdf_path: Path,
-    statement_queries: Sequence[SynctexSourceQuery],
-    proof_queries: Sequence[SynctexSourceQuery],
-    environment: Mapping[str, str],
-    runner: SynctexProcessRunner,
-    cancellation_event: Event | None,
-    timeout_seconds: float,
-    deadline: float,
-    limits: SynctexLimits,
-) -> SynctexPageHints:
-    statement_pages: dict[str, set[int]] = {}
-    proof_pages: dict[str, set[int]] = {}
-    query_count = 0
-    query_groups = (
-        (statement_queries, statement_pages),
-        (proof_queries, proof_pages),
-    )
-    for queries, pages_by_id in query_groups:
-        for query in queries:
-            if query_count >= limits.max_queries:
-                return SynctexPageHints(
-                    _freeze_page_mapping(statement_pages),
-                    _freeze_page_mapping(proof_pages),
-                )
-            if cancellation_event is not None and cancellation_event.is_set():
-                return SynctexPageHints.empty()
-            source_relative = _safe_relative_path(query.span.source_file)
-            if source_relative is None:
-                continue
-            source_path = source_workspace / source_relative
-            try:
-                cli_source = os.path.relpath(source_path, selected_root.parent)
-            except ValueError:
-                continue
-            for line in _query_lines(query.span):
-                if query_count >= limits.max_queries:
-                    break
-                if cancellation_event is not None and cancellation_event.is_set():
-                    return SynctexPageHints.empty()
-                remaining_seconds = deadline - time.monotonic()
-                if remaining_seconds <= 0:
-                    return SynctexPageHints.empty()
-                query_count += 1
-                outcome = runner(
-                    args=(
-                        "synctex",
-                        "view",
-                        "-i",
-                        f"{line}:1:{cli_source}",
-                        "-o",
-                        pdf_path.name,
-                    ),
-                    cwd=pdf_path.parent,
-                    environment=environment,
-                    timeout_seconds=min(timeout_seconds, remaining_seconds),
-                    termination_grace_seconds=limits.termination_grace_seconds,
-                    max_output_bytes=limits.max_query_output_bytes,
-                    cancellation_event=cancellation_event,
-                )
-                if outcome.cancelled:
-                    return SynctexPageHints.empty()
-                if not _usable_process(outcome):
-                    if (
-                        outcome.runtime_unavailable
-                        or outcome.timed_out
-                        or outcome.resource_limit is not None
-                    ):
-                        return SynctexPageHints.empty()
-                    continue
-                page_indices = _parse_page_indices(outcome.output, limits)
-                if page_indices:
-                    pages_by_id.setdefault(query.object_id, set()).update(page_indices)
-    return SynctexPageHints(
-        _freeze_page_mapping(statement_pages),
-        _freeze_page_mapping(proof_pages),
-    )
-
-
 def query_synctex_page_hints(
     *,
     source_root: Path,
@@ -422,112 +303,29 @@ def query_synctex_page_hints(
     timeout_seconds: float = 20.0,
     limits: SynctexLimits | None = None,
 ) -> SynctexPageHints:
-    """Compile and query the selected root in a private, bounded workspace.
-
-    ``selected_root`` and every source filename are relative to ``source_root``.
-    Expected compilation, CLI, artifact, cancellation, and filesystem failures
-    return empty hints so the caller can retain its monotonic matching behavior.
-    """
+    """Compatibility wrapper around the one retained compiler-session lifecycle."""
 
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("SyncTeX timeout must be finite and positive")
     selected_limits = limits or SynctexLimits()
     if not statement_queries and not proof_queries:
         return SynctexPageHints.empty()
-    if cancellation_event is not None and cancellation_event.is_set():
-        return SynctexPageHints.empty()
-    deadline = time.monotonic() + timeout_seconds
-    bounded_statement_queries = tuple(statement_queries[: selected_limits.max_objects])
-    remaining_objects = selected_limits.max_objects - len(bounded_statement_queries)
-    bounded_proof_queries = tuple(proof_queries[:remaining_objects])
-    selected_relative = _safe_relative_path(selected_root)
-    resolved_source_root = _bounded_source_root(source_root, selected_limits)
-    if selected_relative is None or resolved_source_root is None:
-        return SynctexPageHints.empty()
-    if not (resolved_source_root / selected_relative).is_file():
-        return SynctexPageHints.empty()
+    # Imported lazily to avoid a module cycle: the session consumes the bounded
+    # SyncTeX value types and parsing helpers above.
+    from .compiler_session import open_tex_compiler_session
 
-    try:
-        with tempfile.TemporaryDirectory(prefix="math_reader_synctex_") as raw_tmp:
-            workspace = Path(raw_tmp).resolve()
-            source_workspace = workspace / "source"
-            shutil.copytree(resolved_source_root, source_workspace)
-            baseline_usage = _workspace_usage(source_workspace)
-            if baseline_usage is None:
-                return SynctexPageHints.empty()
-            baseline_file_count, baseline_bytes = baseline_usage
-            selected_runner = runner or partial(
-                _default_runner,
-                workspace_limit_root=source_workspace,
-                max_workspace_bytes=(
-                    baseline_bytes + selected_limits.max_generated_workspace_bytes
-                ),
-                max_workspace_files=(
-                    baseline_file_count + selected_limits.max_generated_workspace_files
-                ),
-            )
-            target = source_workspace / selected_relative
-            pdf_path = target.with_suffix(".pdf")
-            synctex_gz_path = target.with_suffix(".synctex.gz")
-            synctex_path = target.with_suffix(".synctex")
-            environment = _safe_environment(workspace)
-            for engine in _ENGINES:
-                if cancellation_event is not None and cancellation_event.is_set():
-                    return SynctexPageHints.empty()
-                for artifact in (pdf_path, synctex_gz_path, synctex_path):
-                    artifact.unlink(missing_ok=True)
-                remaining_seconds = deadline - time.monotonic()
-                if remaining_seconds <= 0:
-                    return SynctexPageHints.empty()
-                outcome = selected_runner(
-                    args=(
-                        engine,
-                        "-interaction=nonstopmode",
-                        "-file-line-error",
-                        "-synctex=1",
-                        "-no-shell-escape",
-                        target.name,
-                    ),
-                    cwd=target.parent,
-                    environment=environment,
-                    timeout_seconds=min(timeout_seconds, remaining_seconds),
-                    termination_grace_seconds=(
-                        selected_limits.termination_grace_seconds
-                    ),
-                    max_output_bytes=selected_limits.max_compile_output_bytes,
-                    cancellation_event=cancellation_event,
-                )
-                if outcome.cancelled:
-                    return SynctexPageHints.empty()
-                # SyncTeX itself prefers the compressed sibling when both are
-                # present, so an oversized compressed artifact must not be
-                # bypassed in favor of a smaller plain artifact.
-                produced_synctex = (
-                    synctex_gz_path if synctex_gz_path.exists() else synctex_path
-                )
-                usable_artifacts = _bounded_artifact(
-                    pdf_path, selected_limits.max_pdf_bytes
-                ) and _bounded_artifact(
-                    produced_synctex, selected_limits.max_synctex_bytes
-                )
-                if not _usable_compile(outcome) or not usable_artifacts:
-                    continue
-                return _query_compiled_workspace(
-                    source_workspace=source_workspace,
-                    selected_root=target,
-                    pdf_path=pdf_path,
-                    statement_queries=bounded_statement_queries,
-                    proof_queries=bounded_proof_queries,
-                    environment=environment,
-                    runner=selected_runner,
-                    cancellation_event=cancellation_event,
-                    timeout_seconds=timeout_seconds,
-                    deadline=deadline,
-                    limits=selected_limits,
-                )
-    except OSError:
-        return SynctexPageHints.empty()
-    return SynctexPageHints.empty()
+    with open_tex_compiler_session(
+        source_root,
+        timeout_seconds=timeout_seconds,
+        cancellation_event=cancellation_event,
+        synctex_limits=selected_limits,
+        runner=runner,
+    ) as session:
+        return session.query_page_hints(
+            selected_root=str(selected_root),
+            statement_queries=statement_queries,
+            proof_queries=proof_queries,
+        )
 
 
 __all__ = [

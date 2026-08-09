@@ -238,22 +238,6 @@ def test_recorder_limit_families_reject_trace(
     }
 
 
-def test_oversized_synctex_does_not_weaken_traced_source_inputs(
-    tmp_path: Path,
-) -> None:
-    (tmp_path / "main.tex").write_text(r"\documentclass{article}", encoding="utf-8")
-    result = compile_aux(
-        tmp_path,
-        runner=ArtifactRunner(
-            [_success("PWD {cwd}\nINPUT main.tex\n", synctex=b"0123456789")]
-        ),
-        limits=AuxCompilationLimits(max_synctex_file_bytes=8),
-    )
-
-    assert result.traced_root == "main.tex"
-    assert result.traced_inputs == ("main.tex",)
-
-
 def test_symlinked_recorder_output_is_rejected(tmp_path: Path) -> None:
     (tmp_path / "main.tex").write_text(r"\documentclass{article}", encoding="utf-8")
     calls = 0
@@ -308,7 +292,6 @@ def test_compiler_selected_main_outranks_documentclass_preamble_and_excludes_bac
     )
 
     assert result.selected_root == "main.tex"
-    assert result.source_occurrences == ("main.tex", "preamble.tex", "body.tex")
     assert result.reachable_files == ("main.tex", "preamble.tex", "body.tex")
     assert [statement.raw_tex for statement in result.statements] == ["Executed."]
 
@@ -360,8 +343,10 @@ def test_repeated_compiler_inputs_retain_distinct_document_occurrences(
         aux_compiler=lambda root: compile_aux(root, runner=runner),
     )
 
-    assert result.source_occurrences == ("main.tex", "shared.tex", "shared.tex")
     assert [item.raw_tex for item in result.statements] == ["Repeated.", "Repeated."]
+    positions = [item.document_position for item in result.statements]
+    assert all(position is not None for position in positions)
+    assert positions == sorted(positions)
     assert [item.document_position.source_occurrence for item in result.statements] == [
         0,
         1,
@@ -481,7 +466,6 @@ def test_compiler_confirmed_input_overrides_literal_inactive_claim(
         aux_compiler=lambda root: compile_aux(root, runner=runner),
     )
 
-    assert result.source_occurrences == ("main.tex", "body.tex")
     assert [statement.raw_tex for statement in result.statements] == ["Executed."]
     assert {diagnostic.code for diagnostic in result.diagnostics} >= {
         "compiler_overrode_inactive_dependency"

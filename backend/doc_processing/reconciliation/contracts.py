@@ -28,7 +28,6 @@ TexRenderAdmissionStatus = Literal["usable", "ignored"]
 TexRenderAdmissionReason = Literal[
     "usable",
     "unavailable_extraction",
-    "untrusted_root",
     "unexecuted_occurrence",
     "ambiguous_environment",
     "unsupported_type_mapping",

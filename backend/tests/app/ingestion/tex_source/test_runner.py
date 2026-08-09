@@ -31,6 +31,8 @@ from doc_processing.tex_source import (
     TexSourceDiagnostic,
     extract_tex_directory,
 )
+from doc_processing.tex_source.compiler_session import _TexCompilerCancelled
+from doc_processing.tex_source.synctex import SynctexPageHints
 from tests.app.ingestion.tex_source.scenarios import (
     _reconciliation_summary,
     _seed_arxiv_source,
@@ -54,8 +56,7 @@ async def test_ordinary_pdf_document_never_constructs_aux_runner(
         raise AssertionError("ordinary PDF reached the AUX runner")
 
     monkeypatch.setattr(
-        "app.ingestion.tex_source.compile_aux",
-        forbidden_compiler,
+        "app.ingestion.tex_source.extract_tex_source", forbidden_compiler
     )
 
     assert (
@@ -78,28 +79,28 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
     )
     await _seed_arxiv_source(session_factory, document_id, payload=source_payload)
 
-    def stub_compile_aux(source_root, **kwargs):
-        [source_file] = [
-            path
-            for path in source_root.rglob("*.tex")
-            if path.read_bytes() == source_payload
-        ]
+    def stub_extract_tex_source(archive_path, workspace, **kwargs):
+        assert archive_path.read_bytes() == source_payload
+        assert archive_path.parent == workspace
         assert set(kwargs) == {
-            "timeout_seconds",
+            "compiler_session_enabled",
+            "compiler_timeout_seconds",
             "cancellation_event",
         }
-        assert kwargs["timeout_seconds"] == 12.5
+        assert kwargs["compiler_session_enabled"] is True
+        assert kwargs["compiler_timeout_seconds"] == 12.5
         assert isinstance(kwargs["cancellation_event"], Event)
-        target = source_file.relative_to(source_root).as_posix()
         return replace(
             _tex_result().compilation,
-            traced_root=target,
-            traced_inputs=(target,),
+            traced_root="source-artifact.tex",
+            traced_inputs=("source-artifact.tex",),
         )
 
     monkeypatch.setattr(
-        "app.ingestion.tex_source.compile_aux",
-        stub_compile_aux,
+        "app.ingestion.tex_source.extract_tex_source",
+        lambda *args, **kwargs: replace(
+            _tex_result(), compilation=stub_extract_tex_source(*args, **kwargs)
+        ),
     )
     result = await load_document_tex_result(
         session_factory,
@@ -274,7 +275,6 @@ def test_security_resource_and_invariant_archive_rejections_remain_fatal(
         reachable_files=(),
         source_tree_hash=None,
         compilation=TexCompilationArtifacts(),
-        source_occurrences=(),
         diagnostics=(
             TexSourceDiagnostic(
                 code=diagnostic_code,
@@ -307,7 +307,8 @@ async def test_disabling_aux_preserves_structural_tex_extraction(
         raise AssertionError("disabled AUX execution constructed the runner")
 
     monkeypatch.setattr(
-        "app.ingestion.tex_source.compile_aux",
+        tex_extraction_module,
+        "open_tex_compiler_session",
         forbidden_compiler,
     )
     result = await load_document_tex_result(
@@ -367,6 +368,84 @@ def test_unsupported_syntax_observability_uses_exact_total_not_examples() -> Non
     assert fields["tex_unsupported_syntax_count"] == 250
 
 
+def test_cancellation_after_structural_preparation_skips_final_work(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\documentclass{article}\begin{document}"
+        r"\begin{theorem}Stable theorem.\end{theorem}\end{document}",
+        encoding="utf-8",
+    )
+    cancelled = Event()
+    prepare_calls = 0
+    final_compile_calls = 0
+    finalization_calls = 0
+    original_prepare = tex_extraction_module.prepare_tex_directory
+
+    class PreparedCancellationSession:
+        compilation_artifacts = TexCompilationArtifacts()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def _raise_if_cancelled(self):
+            if cancelled.is_set():
+                raise _TexCompilerCancelled()
+
+        def query_page_hints(self, **kwargs):
+            nonlocal final_compile_calls
+            final_compile_calls += 1
+            return SynctexPageHints.empty()
+
+    def prepared_session(*args, cancellation_event: Event | None, **kwargs):
+        del args, kwargs
+        assert cancellation_event is cancelled
+        return PreparedCancellationSession()
+
+    def prepare_and_cancel(*args, **kwargs):
+        nonlocal prepare_calls
+        prepared = original_prepare(*args, **kwargs)
+        prepare_calls += 1
+        cancelled.set()
+        return prepared
+
+    def forbidden_finalization(*args, **kwargs):
+        nonlocal finalization_calls
+        finalization_calls += 1
+        raise AssertionError("cancelled extraction reached semantic finalization")
+
+    monkeypatch.setattr(
+        tex_extraction_module,
+        "open_tex_compiler_session",
+        prepared_session,
+    )
+    monkeypatch.setattr(
+        tex_extraction_module,
+        "prepare_tex_directory",
+        prepare_and_cancel,
+    )
+    monkeypatch.setattr(
+        tex_extraction_module,
+        "finalize_tex_analysis",
+        forbidden_finalization,
+    )
+
+    with pytest.raises(_TexCompilerCancelled):
+        extract_tex_directory(
+            tmp_path,
+            compiler_session_enabled=True,
+            cancellation_event=cancelled,
+        )
+
+    assert prepare_calls == 1
+    assert final_compile_calls == 0
+    assert finalization_calls == 0
+
+
 async def test_cancelled_tex_load_cleans_workspace_and_rerun_starts_fresh(
     session_factory,
     app_factory,
@@ -394,26 +473,57 @@ async def test_cancelled_tex_load_cleans_workspace_and_rerun_starts_fresh(
         analysis_calls += 1
         return original_analyze(*args, **kwargs)
 
-    def cancelling_aux(
+    class CancellingSession:
+        def __init__(
+            self,
+            source_root: Path,
+            cancellation_event: Event,
+            call_number: int,
+        ) -> None:
+            self.source_root = source_root
+            self.cancellation_event = cancellation_event
+            self.call_number = call_number
+            self.compilation_artifacts = TexCompilationArtifacts(
+                warning_codes=("latex_compile_failed",)
+            )
+
+        def __enter__(self):
+            if self.call_number == 1:
+                started.set()
+                assert self.cancellation_event.wait(timeout=2)
+                cancellation_observed.set()
+                assert release_aux.wait(timeout=2)
+                raise _TexCompilerCancelled()
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def query_page_hints(self, **kwargs):
+            return SynctexPageHints.empty()
+
+        def _raise_if_cancelled(self):
+            if self.cancellation_event.is_set():
+                raise _TexCompilerCancelled()
+
+    def cancelling_session(
         source_root: Path,
         *,
         cancellation_event: Event | None,
         **kwargs,
     ):
         nonlocal aux_calls, first_source_root
+        del kwargs
         aux_calls += 1
         assert cancellation_event is not None
         if aux_calls == 1:
             first_source_root = source_root
-            started.set()
-            assert cancellation_event.wait(timeout=2)
-            cancellation_observed.set()
-            assert release_aux.wait(timeout=2)
-            return TexCompilationArtifacts(warning_codes=("latex_compile_failed",))
-        return TexCompilationArtifacts(warning_codes=("latex_compile_failed",))
+        return CancellingSession(source_root, cancellation_event, aux_calls)
 
     monkeypatch.setattr(tex_extraction_module, "_analyze_source_tree", counted_analyze)
-    monkeypatch.setattr(tex_source_module, "compile_aux", cancelling_aux)
+    monkeypatch.setattr(
+        tex_extraction_module, "open_tex_compiler_session", cancelling_session
+    )
     task = asyncio.create_task(
         load_document_tex_result(session_factory, document_id=document_id)
     )
@@ -440,7 +550,9 @@ async def test_cancelled_tex_load_cleans_workspace_and_rerun_starts_fresh(
     assert [statement.raw_tex for statement in retried.statements] == [
         "Stable theorem."
     ]
-    assert analysis_calls == 2
+    # The cancelled run unwinds the compiler session before semantic analysis;
+    # only the deliberate retry reaches source preparation.
+    assert analysis_calls == 1
     assert aux_calls == 2
 
 

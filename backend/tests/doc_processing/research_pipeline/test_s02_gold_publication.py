@@ -56,7 +56,7 @@ def test_gold_eligibility_requires_available_statement_extraction(
     assert assess_gold_eligibility(empty).reasons == ("no_statements",)
 
 
-def test_trace_occurrence_or_statement_order_contradiction_is_ineligible(
+def test_statement_order_contradiction_is_ineligible(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "main.tex").write_text(
@@ -72,10 +72,6 @@ def test_trace_occurrence_or_statement_order_contradiction_is_ineligible(
         ),
     )
 
-    occurrence_mismatch = replace(
-        result,
-        source_occurrences=("main.tex", "body.tex"),
-    )
     reversed_statements = replace(result, statements=tuple(reversed(result.statements)))
     missing_position = replace(
         result,
@@ -85,9 +81,7 @@ def test_trace_occurrence_or_statement_order_contradiction_is_ineligible(
         ),
     )
 
-    assert assess_gold_eligibility(occurrence_mismatch).reasons == (
-        "statement_position_contradiction",
-    )
+    assert assess_gold_eligibility(result).eligible is True
     assert assess_gold_eligibility(reversed_statements).reasons == (
         "statement_position_contradiction",
     )

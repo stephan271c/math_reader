@@ -78,16 +78,14 @@ def test_exact_alias_and_neutral_types_pass_one_render_gate(
 @pytest.mark.parametrize(
     ("mutation", "reason"),
     [
-        ("wrong_root", "untrusted_root"),
         ("unused_branch", "unexecuted_occurrence"),
         ("ambiguous_occurrence", "unexecuted_occurrence"),
         ("malformed_environment", "ambiguous_environment"),
-        ("truncated", "untrusted_root"),
         ("best_effort", "projection_not_exact"),
         ("unrenderable", "projection_not_exact"),
     ],
 )
-def test_untrusted_or_inexact_tex_row_is_wholly_ignored(
+def test_inexact_tex_row_is_wholly_ignored(
     mutation: str,
     reason: str,
 ) -> None:
@@ -99,12 +97,6 @@ def test_untrusted_or_inexact_tex_row_is_wholly_ignored(
     elif mutation == "malformed_environment":
         statement = replace(statement, environment_span=None)
         extraction = tex_result((statement,))
-    elif mutation in {"wrong_root", "truncated"}:
-        code = "root_fallback" if mutation == "wrong_root" else "diagnostics_truncated"
-        extraction = replace(
-            extraction,
-            diagnostics=(TexSourceDiagnostic(code=code, message=mutation),),
-        )
     elif mutation in {"best_effort", "unrenderable"}:
         projection = TexStatementDisplayProjection(
             status="best_effort" if mutation == "best_effort" else "abstained",
@@ -128,6 +120,28 @@ def test_untrusted_or_inexact_tex_row_is_wholly_ignored(
     assert result.tex_to_final_index == ()
     assert result.statements[0]["type"] == "Observation"
     assert result.statements[0]["author_label"] == "L"
+
+
+@pytest.mark.parametrize(
+    "diagnostic_code",
+    ["root_fallback", "ambiguous_document_root", "diagnostics_truncated"],
+)
+def test_source_diagnostics_do_not_suppress_an_exact_positioned_row(
+    diagnostic_code: str,
+) -> None:
+    statement = tex_statement(0, BODY)
+    extraction = replace(
+        tex_result((statement,)),
+        diagnostics=(
+            TexSourceDiagnostic(code=diagnostic_code, message="bounded diagnostic"),
+        ),
+    )
+
+    result = reconcile_statements([], markdown_text=BODY, tex_result=extraction)
+
+    [admission] = result.render_admission_decisions
+    assert (admission.status, admission.reason) == ("usable", "usable")
+    assert result.statements[0]["statement"] == BODY
 
 
 def test_number_states_publish_known_unnumbered_and_unknown_mechanically() -> None:
@@ -289,12 +303,18 @@ def test_literal_true_and_false_branches_have_distinct_render_admission(
 
 
 @pytest.mark.parametrize(
-    "dependency",
-    [r"\input{missing}", r"\input{\dynamic}", r"\input{../outside}"],
+    ("dependency", "diagnostic_code"),
+    [
+        (r"\input{missing}", "dependency_missing"),
+        (r"\input{\dynamic}", "dependency_dynamic_path"),
+        (r"\input{../outside}", "dependency_unsafe_path"),
+        (r"\InputIfFileExists{missing}{}{}", "dependency_command_unsupported"),
+    ],
 )
-def test_unresolved_source_dependencies_reject_real_extraction(
+def test_unresolved_source_dependencies_do_not_poison_exact_statement(
     tmp_path: Path,
     dependency: str,
+    diagnostic_code: str,
 ) -> None:
     (tmp_path / "paper.tex").write_text(
         r"\documentclass{article}"
@@ -309,9 +329,9 @@ def test_unresolved_source_dependencies_reject_real_extraction(
     extraction = _trusted_extract(tmp_path)
     result = reconcile_statements([], markdown_text=BODY, tex_result=extraction)
 
-    assert result.render_admission_decisions[0].status == "ignored"
-    assert result.render_admission_decisions[0].reason == "untrusted_root"
-    assert result.statements == ()
+    assert any(item.code == diagnostic_code for item in extraction.diagnostics)
+    assert result.render_admission_decisions[0].status == "usable"
+    assert result.statements[0]["statement"] == BODY
 
 
 def test_external_system_package_does_not_make_source_root_ambiguous(

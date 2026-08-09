@@ -253,19 +253,23 @@ class TexCompilationArtifacts:
         ):
             raise ValueError("AUX labels must use exact source-label keys")
         if any(
-            not isinstance(value, str) or not value.strip()
+            not isinstance(value, str) or not value.strip() or value != value.strip()
             for value in self.label_to_display_number.values()
         ):
-            raise ValueError("AUX label mappings require non-empty display values")
+            raise ValueError(
+                "AUX label mappings require canonical non-empty display values"
+            )
         if any(
             not isinstance(key, str)
             or not key.strip()
+            or key != key.strip()
             or not isinstance(value, str)
             or not value.strip()
+            or value != value.strip()
             for key, value in self.bibliography_key_to_marker.items()
         ):
             raise ValueError(
-                "AUX bibliography mappings require non-empty keys and markers"
+                "AUX bibliography mappings require canonical non-empty keys and markers"
             )
         if (self.traced_root is None) != (not self.traced_inputs):
             raise ValueError("traced root and traced inputs must occur together")
@@ -678,7 +682,6 @@ class TexExtractionResult:
     reference_mentions: tuple[TexReferenceMention, ...]
     reference_targets: tuple[TexReferenceTarget, ...]
     compilation: TexCompilationArtifacts
-    source_occurrences: tuple[str, ...] = ()
     statement_display_projections: Mapping[str, TexStatementDisplayProjection] = field(
         default_factory=dict
     )
@@ -732,10 +735,6 @@ class TexExtractionResult:
                 or not self.source_tree_hash.strip()
             ):
                 raise ValueError("available TeX extraction requires a source tree hash")
-            if not self.source_occurrences:
-                object.__setattr__(self, "source_occurrences", self.reachable_files)
-            if tuple(dict.fromkeys(self.source_occurrences)) != self.reachable_files:
-                raise ValueError("TeX source occurrences disagree with reachable files")
         else:
             if self.selected_root is not None or self.source_tree_hash is not None:
                 raise ValueError(
@@ -745,8 +744,6 @@ class TexExtractionResult:
                 raise ValueError(
                     "unavailable TeX extraction cannot carry source graph paths"
                 )
-            if self.source_occurrences:
-                raise ValueError("unavailable TeX extraction cannot carry occurrences")
             if (
                 self.statements
                 or self.proof_candidates

@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+import doc_processing.tex_source as tex_source_package
 from doc_processing.tex_source import (
     AuxCompilationLimits,
     AuxOutputError,
@@ -23,6 +24,7 @@ from doc_processing.tex_source.aux_compiler import (
     _parse_aux_files,
     _rank_compile_targets,
 )
+from doc_processing.tex_source.compiler_session import _TexCompilerCancelled
 import doc_processing.tex_source.aux_compiler as aux_compiler_module
 
 
@@ -142,7 +144,6 @@ def test_first_pdflatex_attempt_recovers_exact_mappings(tmp_path: Path) -> None:
         "-file-line-error",
         "-draftmode",
         "-recorder",
-        "-synctex=1",
         "-no-shell-escape",
         "main.tex",
     )
@@ -159,6 +160,22 @@ def test_first_pdflatex_attempt_recovers_exact_mappings(tmp_path: Path) -> None:
         "openout_any",
     }
     assert all(not workspace.exists() for workspace in runner.workspaces)
+
+
+def test_process_output_and_termination_limits_reach_the_runner(tmp_path: Path) -> None:
+    runner = FakeRunner([AuxProcessOutcome(return_code=0, timed_out=False)])
+
+    compile_aux(
+        _source_tree(tmp_path),
+        runner=runner,
+        limits=AuxCompilationLimits(
+            max_process_output_bytes=1_234,
+            termination_grace_seconds=0.25,
+        ),
+    )
+
+    assert runner.calls[0]["max_output_bytes"] == 1_234
+    assert runner.calls[0]["termination_grace_seconds"] == 0.25
 
 
 def test_lualatex_fallback_preserves_prior_failure_warning(tmp_path: Path) -> None:
@@ -379,6 +396,34 @@ def test_conflicting_aux_definitions_are_omitted_with_ambiguity_warning(
     assert result.warning_codes == ("latex_mapping_ambiguous",)
 
 
+def test_aux_parser_omits_conflicting_labels_and_bibliography_markers(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "aux"
+    workspace.mkdir()
+    (workspace / "main.aux").write_bytes(
+        rb"\newlabel{stable}{{3}{1}}"
+        b"\n"
+        rb"\newlabel{shared}{{1}{1}}"
+        b"\n"
+        rb"\newlabel{shared}{{2}{2}}"
+        b"\n"
+        rb"\bibcite{stable-key}{S}"
+        b"\n"
+        rb"\bibcite{shared-key}{A}"
+        b"\n"
+        rb"\bibcite{shared-key}{B}"
+    )
+
+    labels, bibliography, ambiguous = _parse_aux_files(
+        workspace, AuxCompilationLimits()
+    )
+
+    assert labels == {"stable": "3"}
+    assert bibliography == {"stable-key": "S"}
+    assert ambiguous is True
+
+
 def test_synthetic_empty_number_boundary_preserves_surrounding_evidence(
     tmp_path: Path,
 ) -> None:
@@ -396,11 +441,14 @@ def test_synthetic_empty_number_boundary_preserves_surrounding_evidence(
         rb"\bibcite{FHS21}{FHS21}"
     )
 
-    labels, bibliography = _parse_aux_files(workspace, AuxCompilationLimits())
+    labels, bibliography, ambiguous = _parse_aux_files(
+        workspace, AuxCompilationLimits()
+    )
 
     assert labels == {"before": "1", "after": "3"}
     assert "fig:8" not in labels
     assert bibliography == {"CP": "CP", "FHS21": "FHS21"}
+    assert ambiguous is False
 
 
 def test_labels_before_and_after_empty_number_label_remain_available(
@@ -535,13 +583,10 @@ def test_cancellation_between_attempts_stops_fallbacks(
 
     runner = CancellingRunner(_failed_outcomes(1))
 
-    result = compile_aux(
-        _source_tree(tmp_path), runner=runner, cancellation_event=cancellation
-    )
-
-    assert result == TexCompilationArtifacts(
-        warning_codes=("latex_compile_failed", "latex_static_graph_fallback")
-    )
+    with pytest.raises(_TexCompilerCancelled):
+        compile_aux(
+            _source_tree(tmp_path), runner=runner, cancellation_event=cancellation
+        )
     assert len(runner.calls) == 1
 
 
@@ -556,14 +601,12 @@ def test_no_candidates_and_prelaunch_cancellation_never_call_runner(
     cancellation = Event()
     cancellation.set()
     runner = FakeRunner([])
-    result = compile_aux(
-        _source_tree(tmp_path),
-        runner=runner,
-        cancellation_event=cancellation,
-    )
-    assert result == TexCompilationArtifacts(
-        warning_codes=("latex_compile_failed", "latex_static_graph_fallback")
-    )
+    with pytest.raises(_TexCompilerCancelled):
+        compile_aux(
+            _source_tree(tmp_path),
+            runner=runner,
+            cancellation_event=cancellation,
+        )
     assert runner.calls == []
 
 
@@ -574,11 +617,8 @@ def test_runner_returned_cancellation_stops_fallbacks(
         [AuxProcessOutcome(return_code=None, timed_out=False, cancelled=True)]
     )
 
-    result = compile_aux(_source_tree(tmp_path), runner=runner)
-
-    assert result == TexCompilationArtifacts(
-        warning_codes=("latex_compile_failed", "latex_static_graph_fallback")
-    )
+    with pytest.raises(_TexCompilerCancelled):
+        compile_aux(_source_tree(tmp_path), runner=runner)
     assert len(runner.calls) == 1
 
 
@@ -722,6 +762,38 @@ def test_compilation_artifacts_reject_mapping_entries_without_usable_values(
 
 
 @pytest.mark.parametrize(
+    ("labels", "bibliography"),
+    [
+        ({"result": " 1"}, {}),
+        ({"result": "1 "}, {}),
+        ({}, {" source": "7"}),
+        ({}, {"source ": "7"}),
+        ({}, {"source": " 7"}),
+        ({}, {"source": "7 "}),
+    ],
+)
+def test_compilation_artifacts_reject_noncanonical_mapping_whitespace(
+    labels: dict[str, str],
+    bibliography: dict[str, str],
+) -> None:
+    with pytest.raises(ValueError, match="canonical"):
+        TexCompilationArtifacts(
+            label_to_display_number=labels,
+            bibliography_key_to_marker=bibliography,
+        )
+
+
+def test_package_exports_no_historical_compiler_profile_constants() -> None:
+    assert not hasattr(tex_source_package, "HISTORICAL_AUX_COMPILATION_PROFILE")
+    assert not hasattr(tex_source_package, "TRUSTED_ARXIV_LOCAL_PROFILE")
+    assert not hasattr(aux_compiler_module, "HISTORICAL_AUX_COMPILATION_PROFILE")
+    assert not hasattr(aux_compiler_module, "TRUSTED_ARXIV_LOCAL_PROFILE")
+    limits = AuxCompilationLimits()
+    assert not hasattr(limits, "max_diagnostic_chars")
+    assert not hasattr(limits, "max_synctex_file_bytes")
+
+
+@pytest.mark.parametrize(
     "kwargs",
     [
         {"traced_root": "main.tex"},
@@ -849,7 +921,7 @@ def test_aux_parser_limits_are_cumulative_and_fail_closed(tmp_path: Path) -> Non
     assert _parse_aux_files(
         unrelated_workspace,
         AuxCompilationLimits(max_aux_path_depth=1),
-    ) == ({"x": "1"}, {})
+    ) == ({"x": "1"}, {}, False)
 
 
 @pytest.mark.parametrize(

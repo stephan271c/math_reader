@@ -60,15 +60,6 @@ def assess_gold_eligibility(result: TexExtractionResult) -> GoldEligibility:
         for previous, current in zip(typed_positions, typed_positions[1:], strict=False)
     ):
         reasons.append("statement_position_contradiction")
-    occurrence_counts = Counter(result.source_occurrences)
-    if any(
-        statement.span.source_file not in occurrence_counts
-        or statement.document_position is None
-        or statement.document_position.source_occurrence
-        >= occurrence_counts[statement.span.source_file]
-        for statement in positioned
-    ):
-        reasons.append("statement_position_contradiction")
     return GoldEligibility(not reasons, tuple(dict.fromkeys(reasons)))
 
 

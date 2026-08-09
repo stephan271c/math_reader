@@ -1,0 +1,626 @@
+"""Private retained TeX compiler workspace used by one extraction pass."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from functools import partial
+import math
+from pathlib import Path
+import shutil
+import tempfile
+from threading import Event
+import time
+from types import MappingProxyType
+from typing import Literal
+
+from doc_processing.latex_utils.references.normalization import SourceLabelKey
+
+from . import aux_compiler as _aux_compiler_module
+from .aux_compiler import (
+    _HISTORICAL_ENGINES,
+    AuxCompilationLimits,
+    AuxOutputError,
+    AuxProcessRunner,
+    _RecorderTrace,
+    _default_runner,
+    _parse_aux_files,
+    _rank_compile_targets,
+    _recorder_evidence,
+    _safe_environment,
+    _source_input_snapshot,
+)
+from .contracts import TexCompilationArtifacts
+from .synctex import (
+    SynctexLimits,
+    SynctexPageHints,
+    SynctexProcessRunner,
+    SynctexSourceQuery,
+    _bounded_artifact,
+    _bounded_source_root,
+    _freeze_page_mapping,
+    _parse_page_indices,
+    _query_lines,
+    _safe_relative_path,
+    _workspace_usage,
+)
+
+
+class _TexCompilerCancelled(RuntimeError):
+    """Private control-flow signal for cancellation of compiler work."""
+
+
+@dataclass(frozen=True, slots=True)
+class _PartialFinalArtifacts:
+    pdf_path: Path
+    synctex_path: Path
+    query_spellings: Mapping[str, tuple[str, ...]]
+
+
+def _group_query_spellings(
+    rows: Sequence[tuple[str, str]],
+) -> Mapping[str, tuple[str, ...]]:
+    grouped: dict[str, list[str]] = {}
+    for source_file, spelling in rows:
+        spellings = grouped.setdefault(source_file, [])
+        if spelling not in spellings:
+            spellings.append(spelling)
+    return MappingProxyType(
+        {source_file: tuple(spellings) for source_file, spellings in grouped.items()}
+    )
+
+
+class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
+    """Own one copied source tree from AUX selection through page queries."""
+
+    def __init__(
+        self,
+        source_root: Path,
+        *,
+        timeout_seconds: float,
+        cancellation_event: Event | None,
+        aux_limits: AuxCompilationLimits,
+        synctex_limits: SynctexLimits,
+        runner: AuxProcessRunner | SynctexProcessRunner | None,
+    ) -> None:
+        self._source_root = source_root
+        self._timeout_seconds = timeout_seconds
+        self._cancellation_event = cancellation_event
+        self._aux_limits = aux_limits
+        self._synctex_limits = synctex_limits
+        self._runner: AuxProcessRunner | SynctexProcessRunner = (
+            runner or _default_runner
+        )
+        self._uses_default_runner = runner is None
+        self._temporary_directory: tempfile.TemporaryDirectory[str] | None = None
+        self._workspace: Path | None = None
+        self._source_workspace: Path | None = None
+        self._environment: Mapping[str, str] = {}
+        self._source_snapshot: frozenset[str] = frozenset()
+        self._baseline_file_count = 0
+        self._baseline_bytes = 0
+        self._preferred_engines: dict[str, Literal["pdflatex", "lualatex"]] = {}
+        self.compilation_artifacts = TexCompilationArtifacts()
+
+    def __enter__(self) -> "_TexCompilerSession":
+        self._raise_if_cancelled()
+        if not math.isfinite(self._timeout_seconds) or self._timeout_seconds <= 0:
+            self.compilation_artifacts = TexCompilationArtifacts(
+                warning_codes=("latex_compile_failed", "latex_static_graph_fallback")
+            )
+            return self
+        selected_root = _bounded_source_root(self._source_root, self._synctex_limits)
+        if selected_root is None:
+            self.compilation_artifacts = TexCompilationArtifacts(
+                warning_codes=("latex_compile_failed", "latex_static_graph_fallback")
+            )
+            return self
+        try:
+            targets = _rank_compile_targets(selected_root, self._aux_limits)
+        except AuxOutputError:
+            self.compilation_artifacts = TexCompilationArtifacts(
+                warning_codes=("latex_compile_failed", "latex_static_graph_fallback")
+            )
+            return self
+        if not targets:
+            self.compilation_artifacts = TexCompilationArtifacts(
+                warning_codes=("latex_static_graph_fallback",)
+            )
+            return self
+
+        try:
+            temporary_directory = tempfile.TemporaryDirectory(
+                prefix="math_reader_tex_compiler_"
+            )
+        except OSError:
+            self.compilation_artifacts = TexCompilationArtifacts(
+                warning_codes=("latex_compile_failed", "latex_static_graph_fallback")
+            )
+            return self
+        self._temporary_directory = temporary_directory
+        try:
+            workspace = Path(temporary_directory.name).resolve()
+            source_workspace = workspace / "source"
+            shutil.copytree(selected_root, source_workspace)
+            usage = _workspace_usage(source_workspace)
+            if usage is None:
+                raise OSError("compiler workspace could not be measured")
+            self._workspace = workspace
+            self._source_workspace = source_workspace
+            self._environment = _safe_environment(workspace)
+            self._source_snapshot = _source_input_snapshot(source_workspace)
+            self._baseline_file_count, self._baseline_bytes = usage
+            self.compilation_artifacts = self._compile_aux_candidates(targets)
+            return self
+        except OSError:
+            temporary_directory.cleanup()
+            self._temporary_directory = None
+            self._workspace = None
+            self._source_workspace = None
+            self.compilation_artifacts = TexCompilationArtifacts(
+                warning_codes=("latex_compile_failed", "latex_static_graph_fallback")
+            )
+            return self
+        except BaseException:
+            temporary_directory.cleanup()
+            self._temporary_directory = None
+            self._workspace = None
+            self._source_workspace = None
+            raise
+
+    def __exit__(self, *exc_info: object) -> None:
+        temporary_directory = self._temporary_directory
+        self._temporary_directory = None
+        self._workspace = None
+        self._source_workspace = None
+        if temporary_directory is not None:
+            temporary_directory.cleanup()
+
+    def _raise_if_cancelled(self, outcome: object | None = None) -> None:
+        if (
+            self._cancellation_event is not None and self._cancellation_event.is_set()
+        ) or (outcome is not None and bool(getattr(outcome, "cancelled", False))):
+            raise _TexCompilerCancelled()
+
+    def _compile_aux_candidates(
+        self, targets: Sequence[Path]
+    ) -> TexCompilationArtifacts:
+        assert self._source_workspace is not None
+        warning_codes: list[str] = []
+
+        def warn(code: str) -> None:
+            if code not in warning_codes:
+                warning_codes.append(code)
+
+        def result(
+            *,
+            labels: Mapping[SourceLabelKey, str] | None = None,
+            bibliography: Mapping[str, str] | None = None,
+            traced_root: str | None = None,
+            traced_inputs: tuple[str, ...] = (),
+        ) -> TexCompilationArtifacts:
+            if traced_root is None:
+                warn("latex_static_graph_fallback")
+            return TexCompilationArtifacts(
+                label_to_display_number=labels or {},
+                bibliography_key_to_marker=bibliography or {},
+                traced_root=traced_root,
+                traced_inputs=traced_inputs,
+                warning_codes=tuple(warning_codes),
+            )
+
+        unavailable_engines: set[str] = set()
+        best_labels: Mapping[SourceLabelKey, str] = {}
+        best_bibliography: Mapping[str, str] = {}
+        try:
+            previous_fingerprints = _aux_compiler_module._aux_file_fingerprints(
+                self._source_workspace, self._aux_limits
+            )
+        except (OSError, AuxOutputError):
+            previous_fingerprints = {}
+            warn("latex_compile_failed")
+        retained_aux_paths = frozenset(previous_fingerprints)
+
+        for relative_target in targets:
+            target = self._source_workspace / relative_target
+            target_key = relative_target.as_posix()
+            for engine in _HISTORICAL_ENGINES:
+                self._raise_if_cancelled()
+                if engine in unavailable_engines:
+                    continue
+                recorder_path = target.with_suffix(".fls")
+                try:
+                    recorder_path.unlink(missing_ok=True)
+                    trace_cleanup_failed = False
+                except OSError:
+                    trace_cleanup_failed = True
+                    warn("latex_trace_unusable")
+                outcome = self._runner(
+                    args=(
+                        engine,
+                        "-interaction=nonstopmode",
+                        "-file-line-error",
+                        "-draftmode",
+                        "-recorder",
+                        "-no-shell-escape",
+                        target.name,
+                    ),
+                    cwd=target.parent,
+                    environment=self._environment,
+                    timeout_seconds=self._timeout_seconds,
+                    termination_grace_seconds=self._aux_limits.termination_grace_seconds,
+                    max_output_bytes=self._aux_limits.max_process_output_bytes,
+                    cancellation_event=self._cancellation_event,
+                )
+                self._raise_if_cancelled(outcome)
+                try:
+                    current_fingerprints = _aux_compiler_module._aux_file_fingerprints(
+                        self._source_workspace, self._aux_limits
+                    )
+                except (OSError, AuxOutputError):
+                    current_fingerprints = previous_fingerprints
+                    warn("latex_compile_failed")
+                changed_aux_files = {
+                    relative
+                    for relative, fingerprint in current_fingerprints.items()
+                    if previous_fingerprints.get(relative) != fingerprint
+                }
+                previous_fingerprints = current_fingerprints
+
+                if outcome.runtime_unavailable:
+                    unavailable_engines.add(engine)
+                    warn("latex_compile_unavailable")
+                    continue
+                if outcome.timed_out:
+                    warn("latex_compile_timed_out")
+                    continue
+                if outcome.resource_limit is not None or outcome.return_code is None:
+                    warn("latex_compile_failed")
+                    continue
+                if outcome.return_code != 0:
+                    warn("latex_compile_failed")
+                successful = outcome.return_code == 0
+                if successful:
+                    self._preferred_engines.setdefault(target_key, engine)
+                recorder = _RecorderTrace()
+                if successful:
+                    if trace_cleanup_failed:
+                        recorder = _RecorderTrace(unusable=True)
+                    else:
+                        try:
+                            recorder = _recorder_evidence(
+                                recorder_path,
+                                source_workspace=self._source_workspace,
+                                cwd=target.parent,
+                                source_snapshot=self._source_snapshot,
+                                compile_target=target_key,
+                                limits=self._aux_limits,
+                            )
+                        except AuxOutputError:
+                            recorder = _RecorderTrace(unusable=True)
+                    if recorder.unusable:
+                        warn("latex_trace_unusable")
+                try:
+                    labels, bibliography, ambiguous = _parse_aux_files(
+                        self._source_workspace,
+                        self._aux_limits,
+                        included_paths=frozenset(changed_aux_files),
+                    )
+                except (OSError, AuxOutputError):
+                    warn("latex_compile_failed")
+                    if successful and recorder.inputs:
+                        return result(
+                            traced_root=target_key,
+                            traced_inputs=recorder.inputs,
+                        )
+                    continue
+                if ambiguous:
+                    warn("latex_mapping_ambiguous")
+                if successful and recorder.inputs:
+                    return result(
+                        labels=labels,
+                        bibliography=bibliography,
+                        traced_root=target_key,
+                        traced_inputs=recorder.inputs,
+                    )
+                if (
+                    (labels or bibliography)
+                    and not best_labels
+                    and not best_bibliography
+                ):
+                    best_labels = labels
+                    best_bibliography = bibliography
+
+        if best_labels or best_bibliography:
+            return result(labels=best_labels, bibliography=best_bibliography)
+        try:
+            labels, bibliography, ambiguous = _parse_aux_files(
+                self._source_workspace,
+                self._aux_limits,
+                included_paths=retained_aux_paths,
+            )
+        except (OSError, AuxOutputError):
+            warn("latex_compile_failed")
+            return result()
+        if ambiguous:
+            warn("latex_mapping_ambiguous")
+        if labels or bibliography:
+            return result(labels=labels, bibliography=bibliography)
+        if not warning_codes:
+            warn("latex_compile_failed")
+        return result()
+
+    def query_page_hints(
+        self,
+        *,
+        selected_root: str,
+        statement_queries: Sequence[SynctexSourceQuery],
+        proof_queries: Sequence[SynctexSourceQuery],
+    ) -> SynctexPageHints:
+        """Run the retained final pass and bounded read-only forward queries."""
+
+        self._raise_if_cancelled()
+        if self._source_workspace is None or self._workspace is None:
+            return SynctexPageHints.empty()
+        if not statement_queries and not proof_queries:
+            return SynctexPageHints.empty()
+        selected_relative = _safe_relative_path(selected_root)
+        if selected_relative is None:
+            return SynctexPageHints.empty()
+        target = self._source_workspace / selected_relative
+        if not target.is_file():
+            return SynctexPageHints.empty()
+
+        limits = self._synctex_limits
+        statements = tuple(statement_queries[: limits.max_objects])
+        proofs = tuple(proof_queries[: limits.max_objects - len(statements)])
+        deadline = time.monotonic() + min(self._timeout_seconds, 20.0)
+        engines = list(_HISTORICAL_ENGINES)
+        preferred = self._preferred_engines.get(selected_root)
+        if preferred is not None:
+            engines.remove(preferred)
+            engines.insert(0, preferred)
+
+        partial_artifacts: _PartialFinalArtifacts | None = None
+        for engine in engines:
+            self._raise_if_cancelled()
+            remaining_seconds = deadline - time.monotonic()
+            if remaining_seconds <= 0:
+                return SynctexPageHints.empty()
+            pdf_path = target.with_suffix(".pdf")
+            synctex_gz_path = target.with_suffix(".synctex.gz")
+            synctex_path = target.with_suffix(".synctex")
+            recorder_path = target.with_suffix(".fls")
+            try:
+                for artifact in (
+                    pdf_path,
+                    synctex_gz_path,
+                    synctex_path,
+                    recorder_path,
+                ):
+                    artifact.unlink(missing_ok=True)
+            except OSError:
+                continue
+            compile_runner = self._runner
+            if self._uses_default_runner:
+                compile_runner = partial(
+                    _default_runner,
+                    workspace_limit_root=self._source_workspace,
+                    max_workspace_bytes=(
+                        self._baseline_bytes + limits.max_generated_workspace_bytes
+                    ),
+                    max_workspace_files=(
+                        self._baseline_file_count + limits.max_generated_workspace_files
+                    ),
+                )
+            outcome = compile_runner(
+                args=(
+                    engine,
+                    "-interaction=nonstopmode",
+                    "-file-line-error",
+                    "-recorder",
+                    "-synctex=1",
+                    "-no-shell-escape",
+                    target.name,
+                ),
+                cwd=target.parent,
+                environment=self._environment,
+                timeout_seconds=min(self._timeout_seconds, remaining_seconds),
+                termination_grace_seconds=limits.termination_grace_seconds,
+                max_output_bytes=limits.max_compile_output_bytes,
+                cancellation_event=self._cancellation_event,
+            )
+            self._raise_if_cancelled(outcome)
+            produced_synctex = (
+                synctex_gz_path if synctex_gz_path.exists() else synctex_path
+            )
+            usable_artifacts = _bounded_artifact(
+                pdf_path, limits.max_pdf_bytes
+            ) and _bounded_artifact(produced_synctex, limits.max_synctex_bytes)
+            if (
+                outcome.timed_out
+                or outcome.runtime_unavailable
+                or outcome.resource_limit is not None
+                or outcome.return_code is None
+                or not usable_artifacts
+            ):
+                continue
+            recorder = self._final_recorder(recorder_path, target, selected_root)
+            query_spellings = _group_query_spellings(recorder.query_spellings)
+            if outcome.return_code == 0:
+                return self._query_compiled_artifacts(
+                    target=target,
+                    pdf_path=pdf_path,
+                    query_spellings=query_spellings,
+                    statement_queries=statements,
+                    proof_queries=proofs,
+                    deadline=deadline,
+                )
+            if partial_artifacts is None:
+                partial_dir = self._workspace / "partial-final"
+                retained_pdf = partial_dir / pdf_path.name
+                retained_synctex = partial_dir / produced_synctex.name
+                try:
+                    partial_dir.mkdir(exist_ok=True)
+                    shutil.copy2(pdf_path, retained_pdf)
+                    shutil.copy2(produced_synctex, retained_synctex)
+                except OSError:
+                    continue
+                partial_artifacts = _PartialFinalArtifacts(
+                    retained_pdf,
+                    retained_synctex,
+                    query_spellings,
+                )
+
+        if partial_artifacts is None:
+            return SynctexPageHints.empty()
+        pdf_path = target.with_suffix(".pdf")
+        restored_synctex = target.with_suffix(partial_artifacts.synctex_path.suffix)
+        if partial_artifacts.synctex_path.name.endswith(".synctex.gz"):
+            restored_synctex = target.with_suffix(".synctex.gz")
+        try:
+            target.with_suffix(".synctex").unlink(missing_ok=True)
+            target.with_suffix(".synctex.gz").unlink(missing_ok=True)
+            shutil.copy2(partial_artifacts.pdf_path, pdf_path)
+            shutil.copy2(partial_artifacts.synctex_path, restored_synctex)
+        except OSError:
+            return SynctexPageHints.empty()
+        return self._query_compiled_artifacts(
+            target=target,
+            pdf_path=pdf_path,
+            query_spellings=partial_artifacts.query_spellings,
+            statement_queries=statements,
+            proof_queries=proofs,
+            deadline=deadline,
+        )
+
+    def _final_recorder(
+        self, recorder_path: Path, target: Path, selected_root: str
+    ) -> _RecorderTrace:
+        assert self._source_workspace is not None
+        try:
+            recorder = _recorder_evidence(
+                recorder_path,
+                source_workspace=self._source_workspace,
+                cwd=target.parent,
+                source_snapshot=self._source_snapshot,
+                compile_target=selected_root,
+                limits=self._aux_limits,
+            )
+        except AuxOutputError:
+            recorder = _RecorderTrace(unusable=True)
+        return recorder
+
+    def _query_compiled_artifacts(
+        self,
+        *,
+        target: Path,
+        pdf_path: Path,
+        query_spellings: Mapping[str, tuple[str, ...]],
+        statement_queries: Sequence[SynctexSourceQuery],
+        proof_queries: Sequence[SynctexSourceQuery],
+        deadline: float,
+    ) -> SynctexPageHints:
+        statement_pages: dict[str, set[int]] = {}
+        proof_pages: dict[str, set[int]] = {}
+        query_count = 0
+        spellings = dict(query_spellings)
+        for queries, pages_by_id in (
+            (statement_queries, statement_pages),
+            (proof_queries, proof_pages),
+        ):
+            for query in queries:
+                if query_count >= self._synctex_limits.max_queries:
+                    break
+                self._raise_if_cancelled()
+                source_relative = _safe_relative_path(query.span.source_file)
+                if source_relative is None:
+                    continue
+                cli_sources = spellings.get(query.span.source_file, ())
+                if not cli_sources:
+                    # A span not observed by the final compiler has no coherent
+                    # SyncTeX source key; do not guess a host/workspace spelling.
+                    continue
+                for cli_source in cli_sources:
+                    for line in _query_lines(query.span):
+                        if query_count >= self._synctex_limits.max_queries:
+                            break
+                        self._raise_if_cancelled()
+                        remaining_seconds = deadline - time.monotonic()
+                        if remaining_seconds <= 0:
+                            return SynctexPageHints.empty()
+                        query_count += 1
+                        outcome = self._runner(
+                            args=(
+                                "synctex",
+                                "view",
+                                "-i",
+                                f"{line}:1:{cli_source}",
+                                "-o",
+                                pdf_path.name,
+                            ),
+                            cwd=target.parent,
+                            environment=self._environment,
+                            timeout_seconds=min(
+                                self._timeout_seconds, remaining_seconds
+                            ),
+                            termination_grace_seconds=(
+                                self._synctex_limits.termination_grace_seconds
+                            ),
+                            max_output_bytes=(
+                                self._synctex_limits.max_query_output_bytes
+                            ),
+                            cancellation_event=self._cancellation_event,
+                        )
+                        self._raise_if_cancelled(outcome)
+                        if not (
+                            outcome.return_code == 0
+                            and not outcome.timed_out
+                            and not outcome.runtime_unavailable
+                            and outcome.resource_limit is None
+                            and not outcome.cancelled
+                        ):
+                            if (
+                                outcome.runtime_unavailable
+                                or outcome.timed_out
+                                or outcome.resource_limit is not None
+                            ):
+                                return SynctexPageHints.empty()
+                            continue
+                        output = getattr(outcome, "output", None)
+                        if output is None:
+                            output = getattr(outcome, "diagnostic", "")
+                        page_indices = _parse_page_indices(output, self._synctex_limits)
+                        if page_indices:
+                            pages_by_id.setdefault(query.object_id, set()).update(
+                                page_indices
+                            )
+        return SynctexPageHints(
+            _freeze_page_mapping(statement_pages),
+            _freeze_page_mapping(proof_pages),
+        )
+
+
+def open_tex_compiler_session(
+    source_root: Path,
+    *,
+    timeout_seconds: float = 45.0,
+    cancellation_event: Event | None = None,
+    aux_limits: AuxCompilationLimits | None = None,
+    synctex_limits: SynctexLimits | None = None,
+    runner: AuxProcessRunner | SynctexProcessRunner | None = None,
+) -> _TexCompilerSession:
+    """Construct the package-private compiler session context manager."""
+
+    return _TexCompilerSession(
+        source_root,
+        timeout_seconds=timeout_seconds,
+        cancellation_event=cancellation_event,
+        aux_limits=aux_limits or AuxCompilationLimits(),
+        synctex_limits=synctex_limits or SynctexLimits(),
+        runner=runner,
+    )
+
+
+__all__: list[str] = []

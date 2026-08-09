@@ -8,16 +8,17 @@ from typing import Any
 
 import app.ingestion.tex_source as app_tex_source
 import pytest
+import doc_processing.tex_source.extraction as tex_extraction_module
 from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization import (
     LegacyPayload,
     legacy_payload_from_result,
 )
 from doc_processing.tex_source import (
     AuxProcessOutcome,
-    TexCompilationArtifacts,
     compile_aux,
     extract_tex_directory,
 )
+from doc_processing.tex_source.synctex import SynctexPageHints
 
 
 FIXTURE_ROOT = (
@@ -106,23 +107,37 @@ def test_lualatex_fallback_survives_direct_archive_and_legacy_boundaries(
 
     archive_runner = _BibliographyFallbackRunner()
 
-    def deterministic_archive_compile(
-        source_root: Path,
-        *,
-        timeout_seconds: float,
-        cancellation_event: Event | None,
-    ) -> TexCompilationArtifacts:
-        return compile_aux(
-            source_root,
-            timeout_seconds=timeout_seconds,
-            cancellation_event=cancellation_event,
-            runner=archive_runner,
-        )
+    class _AuxOnlySession:
+        def __init__(
+            self,
+            source_root: Path,
+            *,
+            timeout_seconds: float,
+            cancellation_event: Event | None,
+        ) -> None:
+            self.compilation_artifacts = compile_aux(
+                source_root,
+                timeout_seconds=timeout_seconds,
+                cancellation_event=cancellation_event,
+                runner=archive_runner,
+            )
+
+        def __enter__(self) -> _AuxOnlySession:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def _raise_if_cancelled(self) -> None:
+            return None
+
+        def query_page_hints(self, **kwargs: object) -> SynctexPageHints:
+            return SynctexPageHints.empty()
 
     monkeypatch.setattr(
-        app_tex_source,
-        "compile_aux",
-        deterministic_archive_compile,
+        tex_extraction_module,
+        "open_tex_compiler_session",
+        _AuxOnlySession,
     )
     archived = app_tex_source._extract_source_archive(
         (FIXTURE_ROOT / "synthetic-lualatex-fallback-source.tar.gz").read_bytes(),
@@ -147,7 +162,6 @@ def test_lualatex_fallback_survives_direct_archive_and_legacy_boundaries(
     assert direct.compilation == archived.compilation
     assert direct.selected_root == archived.selected_root
     assert direct.reachable_files == archived.reachable_files
-    assert direct.source_occurrences == archived.source_occurrences
 
     direct_legacy = legacy_payload_from_result(direct, paper_id=PAPER_ID)
     archived_legacy = legacy_payload_from_result(archived, paper_id=PAPER_ID)

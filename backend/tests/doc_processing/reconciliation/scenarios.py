@@ -212,7 +212,6 @@ def tex_result(
             traced_root="paper.tex",
             traced_inputs=("paper.tex",),
         ),
-        source_occurrences=("paper.tex",),
         statement_display_projections={
             statement.tex_id: TexStatementDisplayProjection(
                 status="rendered",

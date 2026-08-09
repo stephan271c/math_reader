@@ -46,7 +46,6 @@ def _tex_result() -> TexExtractionResult:
             traced_root="paper.tex",
             traced_inputs=("paper.tex",),
         ),
-        source_occurrences=("paper.tex",),
     )
 
 

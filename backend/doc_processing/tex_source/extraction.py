@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 import re
+from threading import Event
 from types import MappingProxyType
-from typing import Literal, cast
+from typing import Literal, Protocol, cast
 
 from doc_processing.latex_utils.references.normalization import (
     SourceLabelKey,
@@ -26,6 +27,7 @@ from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.latex_utils.statements.types import CANONICAL_STATEMENT_TYPES
 from .archive import materialize_source_archive
+from .compiler_session import open_tex_compiler_session
 from .contracts import (
     ArchiveLimits,
     AuxCompiler,
@@ -101,13 +103,6 @@ _PROOF_OWNER_REFERENCE_COMMANDS = frozenset({"ref", "autoref", "cref", "eqref"})
 
 
 @dataclass(frozen=True, slots=True)
-class _PreparedStatementNumberLabel:
-    role: Literal["none", "primary", "ambiguous_leading", "non_primary"]
-    source_label: SourceLabelKey | None = None
-    raw_span: tuple[int, int] | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class PreparedTexAnalysis:
     """Path-independent structural facts awaiting volatile AUX enrichment."""
 
@@ -129,8 +124,8 @@ class PreparedTexAnalysis:
     bibliography_source_keys: frozenset[str]
     bibliography_source_key_by_casefold: Mapping[str, str | None]
     non_math_label_scopes: Mapping[str, str]
-    statement_number_labels: tuple[_PreparedStatementNumberLabel, ...]
-    active_label_definition_counts: Mapping[SourceLabelKey, int]
+    primary_statement_number_labels: tuple[SourceLabelKey | None, ...]
+    uniquely_defined_labels: frozenset[SourceLabelKey]
     reference_policy: ReferencePolicy
     unsupported_statement_declaration_count: int
     diagnostics: tuple[TexSourceDiagnostic, ...]
@@ -145,7 +140,6 @@ class PreparedTexAnalysis:
             "bibliography_source_line_starts",
             "bibliography_source_key_by_casefold",
             "non_math_label_scopes",
-            "active_label_definition_counts",
         ):
             object.__setattr__(
                 self,
@@ -264,57 +258,38 @@ def _skip_optional_statement_title(text: str, cursor: int) -> int:
     return cursor if depth == 0 else 0
 
 
-def _prepared_statement_number_label(
+def _primary_statement_number_label(
     fact: ParsedStatementFact,
     source_text: str,
-) -> _PreparedStatementNumberLabel:
+) -> SourceLabelKey | None:
+    if fact.source_numbering == "unnumbered":
+        return None
     statement_text = source_text[fact.statement_span[0] : fact.statement_span[1]]
     cursor = _skip_optional_statement_title(statement_text, 0)
-    leading: list[re.Match[str]] = []
+    leading: list[SourceLabelKey] = []
     while True:
         cursor = _skip_tex_space_and_comments(statement_text, cursor)
         match = LABEL_RE.match(statement_text, cursor)
         if match is None:
             break
-        if normalize_source_label_key(match.group(1)) is not None:
-            leading.append(match)
+        label = normalize_source_label_key(match.group(1))
+        if label is None:
+            return None
+        leading.append(label)
         cursor = match.end()
-    if leading:
-        first = leading[0]
-        label = normalize_source_label_key(first.group(1))
-        assert label is not None
-        return _PreparedStatementNumberLabel(
-            role="primary" if len(leading) == 1 else "ambiguous_leading",
-            source_label=label,
-            raw_span=(
-                fact.statement_span[0] + first.start(),
-                fact.statement_span[0] + first.end(),
-            ),
-        )
-    first_any = next(LABEL_RE.finditer(statement_text), None)
-    if first_any is not None:
-        label = normalize_source_label_key(first_any.group(1))
-        if label is not None:
-            return _PreparedStatementNumberLabel(
-                role="non_primary",
-                source_label=label,
-                raw_span=(
-                    fact.statement_span[0] + first_any.start(),
-                    fact.statement_span[0] + first_any.end(),
-                ),
-            )
-    return _PreparedStatementNumberLabel(role="none")
+    return leading[0] if len(leading) == 1 else None
 
 
-def _active_label_definition_counts(
+def _uniquely_defined_labels(
     *,
     graph: SourceGraph,
     label_occurrences: tuple[RawLabelOccurrence, ...],
     nonexecuted_spans: Mapping[str, list[tuple[int, int]]],
-) -> dict[SourceLabelKey, int]:
-    """Count executable label definitions in include-expanded source order."""
+) -> frozenset[SourceLabelKey]:
+    """Return labels defined once in include-expanded executable source."""
 
-    counts: dict[SourceLabelKey, int] = defaultdict(int)
+    seen_once: set[SourceLabelKey] = set()
+    duplicated: set[SourceLabelKey] = set()
     for occurrence in label_occurrences:
         raw_offset = occurrence.char_span[0]
         if is_position_in_spans(
@@ -327,26 +302,11 @@ def _active_label_definition_counts(
             and segment.char_start <= raw_offset < segment.char_end
             for segment in graph.source_segments
         )
-        counts[occurrence.source_label] += occurrence_count
-    return counts
-
-
-def _statement_display_number(
-    *,
-    prepared_label: _PreparedStatementNumberLabel,
-    source_numbering: Literal["numbered", "unnumbered", "unknown"],
-    definition_counts: Mapping[SourceLabelKey, int],
-    compilation: TexCompilationArtifacts,
-) -> str | None:
-    label = prepared_label.source_label
-    if (
-        source_numbering == "unnumbered"
-        or prepared_label.role != "primary"
-        or label is None
-        or definition_counts.get(label, 0) != 1
-    ):
-        return None
-    return compilation.label_to_display_number.get(label)
+        if occurrence_count == 1 and occurrence.source_label not in seen_once:
+            seen_once.add(occurrence.source_label)
+        elif occurrence_count > 0:
+            duplicated.add(occurrence.source_label)
+    return frozenset(seen_once - duplicated)
 
 
 def _canonical_statements(
@@ -355,11 +315,16 @@ def _canonical_statements(
     source_line_starts: Mapping[str, tuple[int, ...]],
     compilation: TexCompilationArtifacts,
     coordinates: SourceCoordinateIndex,
-    number_labels: tuple[_PreparedStatementNumberLabel, ...] | None = None,
-    active_label_definition_counts: Mapping[SourceLabelKey, int] | None = None,
+    number_labels: tuple[SourceLabelKey | None, ...] | None = None,
+    uniquely_defined_labels: frozenset[SourceLabelKey] = frozenset(),
 ) -> tuple[TexStatement, ...]:
     statements: list[TexStatement] = []
     for index, fact in enumerate(facts):
+        display_number = None
+        if number_labels is not None:
+            number_label = number_labels[index]
+            if number_label is not None and number_label in uniquely_defined_labels:
+                display_number = compilation.label_to_display_number.get(number_label)
         source_file = fact.source_file_rel
         raw_span = fact.statement_span
         tex_id = f"tex-statement-{index}"
@@ -407,16 +372,7 @@ def _canonical_statements(
                 canonical_type=fact.canonical_type,
                 environment_name=fact.environment_name,
                 latex_label=fact.latex_label,
-                display_number=(
-                    _statement_display_number(
-                        prepared_label=number_labels[index],
-                        source_numbering=fact.source_numbering,
-                        definition_counts=active_label_definition_counts or {},
-                        compilation=compilation,
-                    )
-                    if number_labels is not None
-                    else None
-                ),
+                display_number=display_number,
                 raw_tex=raw_tex,
                 span=span,
                 source_order=index,
@@ -1294,8 +1250,8 @@ def prepare_tex_directory(
         statement_facts,
         coordinates=coordinates,
     )
-    statement_number_labels = tuple(
-        _prepared_statement_number_label(fact, source_texts[fact.source_file_rel])
+    primary_statement_number_labels = tuple(
+        _primary_statement_number_label(fact, source_texts[fact.source_file_rel])
         for fact in statement_facts
     )
     effective_policy = reference_policy or ReferencePolicy()
@@ -1394,7 +1350,7 @@ def prepare_tex_directory(
         source_line_starts=source_line_starts,
         source_comment_masks=source_label_comment_masks,
     )
-    active_label_definition_counts = _active_label_definition_counts(
+    uniquely_defined_labels = _uniquely_defined_labels(
         graph=graph,
         label_occurrences=label_occurrences,
         nonexecuted_spans=nonexecuted_spans,
@@ -1435,8 +1391,8 @@ def prepare_tex_directory(
             bibliography_registry.source_key_by_casefold
         ),
         non_math_label_scopes=non_math_label_scopes,
-        statement_number_labels=statement_number_labels,
-        active_label_definition_counts=active_label_definition_counts,
+        primary_statement_number_labels=primary_statement_number_labels,
+        uniquely_defined_labels=uniquely_defined_labels,
         reference_policy=effective_policy,
         unsupported_statement_declaration_count=(
             unsupported_statement_declaration_count
@@ -1562,8 +1518,8 @@ def finalize_tex_analysis(
         prepared.source_line_starts,
         aux,
         coordinates,
-        number_labels=prepared.statement_number_labels,
-        active_label_definition_counts=prepared.active_label_definition_counts,
+        number_labels=prepared.primary_statement_number_labels,
+        uniquely_defined_labels=prepared.uniquely_defined_labels,
     )
     if page_hints is not None:
         statements = tuple(
@@ -1644,7 +1600,6 @@ def finalize_tex_analysis(
         reference_mentions=mentions,
         reference_targets=targets,
         compilation=aux,
-        source_occurrences=graph.source_occurrences,
         unsupported_statement_declaration_count=(
             prepared.unsupported_statement_declaration_count
         ),
@@ -1694,7 +1649,17 @@ def _run_optional_aux_compiler(
     return aux_compiler(source_root)
 
 
-SynctexPageHintProvider = Callable[..., SynctexPageHints]
+class SynctexPageHintProvider(Protocol):
+    """Legacy direct-test seam for supplying already computed page hints."""
+
+    def __call__(
+        self,
+        *,
+        source_root: Path,
+        selected_root: str,
+        statement_queries: tuple[SynctexSourceQuery, ...],
+        proof_queries: tuple[SynctexSourceQuery, ...],
+    ) -> SynctexPageHints: ...
 
 
 def _run_optional_page_hint_provider(
@@ -1711,8 +1676,8 @@ def _run_optional_page_hint_provider(
         prepared.source_line_starts,
         compilation,
         prepared.coordinates,
-        number_labels=prepared.statement_number_labels,
-        active_label_definition_counts=prepared.active_label_definition_counts,
+        number_labels=prepared.primary_statement_number_labels,
+        uniquely_defined_labels=prepared.uniquely_defined_labels,
     )
     return provider(
         source_root=source_root,
@@ -1728,14 +1693,79 @@ def _run_optional_page_hint_provider(
     )
 
 
+def _extract_with_compiler_session(
+    source_root: Path,
+    *,
+    timeout_seconds: float,
+    cancellation_event: Event | None,
+    reference_policy: ReferencePolicy | None,
+) -> TexExtractionResult:
+    """Run one structural extraction inside the private compiler lifetime."""
+
+    with open_tex_compiler_session(
+        source_root,
+        timeout_seconds=timeout_seconds,
+        cancellation_event=cancellation_event,
+    ) as compiled:
+        compilation = compiled.compilation_artifacts
+        prepared = prepare_tex_directory(
+            source_root,
+            reference_policy=reference_policy,
+            compilation=compilation,
+        )
+        compiled._raise_if_cancelled()
+        if prepared is None:
+            return _unavailable_result(
+                (
+                    TexSourceDiagnostic(
+                        code="tex_source_missing",
+                        message="source tree contains no readable TeX files",
+                    ),
+                )
+            )
+        statements = _canonical_statements(
+            list(prepared.statement_facts),
+            prepared.source_texts,
+            prepared.source_line_starts,
+            compilation,
+            prepared.coordinates,
+            number_labels=prepared.primary_statement_number_labels,
+            uniquely_defined_labels=prepared.uniquely_defined_labels,
+        )
+        page_hints = compiled.query_page_hints(
+            selected_root=prepared.graph.selected_root,
+            statement_queries=tuple(
+                SynctexSourceQuery(statement.tex_id, statement.span)
+                for statement in statements
+            ),
+            proof_queries=tuple(
+                SynctexSourceQuery(proof.proof_id, proof.span)
+                for proof in prepared.proof_candidates
+            ),
+        )
+        compiled._raise_if_cancelled()
+        return finalize_tex_analysis(prepared, compilation, page_hints=page_hints)
+
+
 def extract_tex_directory(
     source_root: Path,
     *,
     aux_compiler: AuxCompiler | None = None,
     page_hint_provider: SynctexPageHintProvider | None = None,
     reference_policy: ReferencePolicy | None = None,
+    compiler_session_enabled: bool = False,
+    compiler_timeout_seconds: float = 45.0,
+    cancellation_event: Event | None = None,
 ) -> TexExtractionResult:
     """Prepare and AUX-enrich one explicit source tree."""
+
+    if compiler_session_enabled:
+        return _extract_with_compiler_session(
+            source_root,
+            timeout_seconds=compiler_timeout_seconds,
+            cancellation_event=cancellation_event,
+            reference_policy=reference_policy,
+        )
 
     compilation = _run_optional_aux_compiler(source_root, aux_compiler)
     prepared = prepare_tex_directory(
@@ -1769,6 +1799,9 @@ def extract_tex_source(
     aux_compiler: AuxCompiler | None = None,
     page_hint_provider: SynctexPageHintProvider | None = None,
     reference_policy: ReferencePolicy | None = None,
+    compiler_session_enabled: bool = False,
+    compiler_timeout_seconds: float = 45.0,
+    cancellation_event: Event | None = None,
 ) -> TexExtractionResult:
     """Materialize, prepare, and AUX-enrich one source payload."""
 
@@ -1780,6 +1813,13 @@ def extract_tex_source(
             status="invalid" if materialized.status == "invalid" else "unavailable",
         )
     assert materialized.source_root is not None
+    if compiler_session_enabled:
+        return _extract_with_compiler_session(
+            materialized.source_root,
+            timeout_seconds=compiler_timeout_seconds,
+            cancellation_event=cancellation_event,
+            reference_policy=reference_policy,
+        )
     compilation = _run_optional_aux_compiler(
         materialized.source_root,
         aux_compiler,

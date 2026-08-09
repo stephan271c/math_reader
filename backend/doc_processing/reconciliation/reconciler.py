@@ -56,21 +56,6 @@ from .statement_identity import llm_identity, tex_identity
 from .statement_linker import StatementPairRun, pair_statements
 
 
-_UNTRUSTED_SOURCE_CODES = frozenset(
-    {
-        "root_fallback",
-        "ambiguous_document_root",
-        "include_cycle",
-        "dependency_command_unsupported",
-        "dependency_syntax_unsupported",
-        "dependency_dynamic_path",
-        "dependency_unsafe_path",
-        "dependency_missing",
-        "diagnostics_truncated",
-    }
-)
-
-
 def _author_number(
     statement: TexStatement,
 ) -> TexAuthorNumberDecision:
@@ -120,11 +105,6 @@ def _admission_reason(
 ) -> TexRenderAdmissionReason:
     if tex_result.status not in {"available", "partial"}:
         return "unavailable_extraction"
-    if tex_result.selected_root is None or any(
-        diagnostic.code in _UNTRUSTED_SOURCE_CODES
-        for diagnostic in tex_result.diagnostics
-    ):
-        return "untrusted_root"
     if statement.document_position is None:
         return "unexecuted_occurrence"
     if not _environment_is_exact(statement):

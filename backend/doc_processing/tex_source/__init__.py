@@ -37,8 +37,6 @@ from .aux_compiler import (
     AuxCompilationLimits,
     AuxOutputError,
     AuxProcessOutcome,
-    HISTORICAL_AUX_COMPILATION_PROFILE,
-    TRUSTED_ARXIV_LOCAL_PROFILE,
     compile_aux,
 )
 from .display_projection import (
@@ -64,7 +62,6 @@ __all__ = [
     "AuxCompiler",
     "AuxOutputError",
     "AuxProcessOutcome",
-    "HISTORICAL_AUX_COMPILATION_PROFILE",
     "MAX_COMPILED_PAGE_HINTS",
     "MAX_COMPILED_PAGE_INDEX",
     "PreparedTexAnalysis",
@@ -90,7 +87,6 @@ __all__ = [
     "TexSourceSpan",
     "TexStatement",
     "TexStatementDisplayProjection",
-    "TRUSTED_ARXIV_LOCAL_PROFILE",
     "compile_aux",
     "build_tex_display_projections",
     "build_tex_proof_display_projections",

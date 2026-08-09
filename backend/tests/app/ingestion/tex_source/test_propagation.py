@@ -23,7 +23,6 @@ from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statements
 from doc_processing.tex_source import (
-    TRUSTED_ARXIV_LOCAL_PROFILE,
     TexCompilationArtifacts,
     TexExtractionResult,
     extract_tex_directory,
@@ -411,8 +410,17 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         persisted_payloads = " ".join(str(event.payload_json) for event in events)
         assert "raw-tex-secret" not in persisted_payloads
         assert "compiler_trace" in persisted_payloads
-        assert TRUSTED_ARXIV_LOCAL_PROFILE not in persisted_payloads
-        assert "pdflatex" not in persisted_payloads
+        assert all(
+            set(event.payload_json).isdisjoint(
+                {
+                    "aux_attempt_count",
+                    "aux_successful_engine",
+                    "aux_runner_profile",
+                    "aux_compilation_profile",
+                }
+            )
+            for event in events
+        )
         events_by_type = {event.event_type: event for event in events}
         assert events_by_type[
             "document_pipeline.statement_extraction.tex_reconcile.completed"

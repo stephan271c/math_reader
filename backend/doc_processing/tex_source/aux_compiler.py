@@ -21,15 +21,12 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 import hashlib
-import math
 import os
 from pathlib import Path
 import re
 import selectors
-import shutil
 import signal
 import subprocess
-import tempfile
 from threading import Event
 import time
 from typing import Protocol
@@ -44,8 +41,6 @@ from .source_file_policy import is_generated_tex_source, root_filename_score
 from .source_graph import reconcile_recorder_input_runs
 
 
-TRUSTED_ARXIV_LOCAL_PROFILE = "trusted_arxiv_local_profile"
-HISTORICAL_AUX_COMPILATION_PROFILE = "historical-aux-v1"
 _SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 _HISTORICAL_ENGINES = ("pdflatex", "lualatex")
 _MAX_COMPILE_TARGETS = 3
@@ -66,7 +61,6 @@ class AuxCompilationLimits:
     max_process_output_bytes: int = 256 * 1024
     max_tex_candidates: int = 10_000
     max_tex_total_bytes: int = 128 * 1024 * 1024
-    max_diagnostic_chars: int = 2_000
     max_aux_files: int = 64
     max_aux_file_bytes: int = 2 * 1024 * 1024
     max_aux_total_bytes: int = 8 * 1024 * 1024
@@ -77,7 +71,6 @@ class AuxCompilationLimits:
     max_recorder_line_bytes: int = 4_096
     max_recorder_path_length: int = 1_024
     max_recorder_path_depth: int = 32
-    max_synctex_file_bytes: int = 16 * 1024 * 1024
     termination_grace_seconds: float = 1.0
 
     def __post_init__(self) -> None:
@@ -95,12 +88,11 @@ class AuxCompilationLimits:
             self.max_recorder_line_bytes,
             self.max_recorder_path_length,
             self.max_recorder_path_depth,
-            self.max_synctex_file_bytes,
         )
         if any(value <= 0 for value in integer_limits):
             raise ValueError("AUX compilation limits must be positive")
-        if self.max_diagnostic_chars < 0 or self.termination_grace_seconds < 0:
-            raise ValueError("AUX diagnostic and termination limits are invalid")
+        if self.termination_grace_seconds < 0:
+            raise ValueError("AUX termination limit must be non-negative")
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,15 +126,9 @@ class AuxOutputError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
-class _AuxLabelDefinition:
-    source_label: SourceLabelKey
-    display_number: str
-    aux_file: str
-
-
-@dataclass(frozen=True, slots=True)
 class _RecorderTrace:
     inputs: tuple[str, ...] = ()
+    query_spellings: tuple[tuple[str, str], ...] = ()
     unusable: bool = False
 
 
@@ -549,25 +535,15 @@ def _parse_mapping_directives(text: str) -> Iterator[tuple[str, str, str]]:
 def _parse_aux_files(
     workspace: Path,
     limits: AuxCompilationLimits,
-) -> tuple[dict[SourceLabelKey, str], dict[str, str]]:
-    labels, bibliography, _, _ = _parse_aux_files_with_definitions(workspace, limits)
-    return labels, bibliography
-
-
-def _parse_aux_files_with_definitions(
-    workspace: Path,
-    limits: AuxCompilationLimits,
     *,
     included_paths: frozenset[str] | None = None,
 ) -> tuple[
     dict[SourceLabelKey, str],
     dict[str, str],
-    dict[SourceLabelKey, tuple[_AuxLabelDefinition, ...]],
     bool,
 ]:
     label_values: dict[SourceLabelKey, set[str]] = {}
     bibliography_values: dict[str, set[str]] = {}
-    definitions: dict[SourceLabelKey, list[_AuxLabelDefinition]] = {}
 
     def check_mapping_limit() -> None:
         if len(label_values) + len(bibliography_values) > limits.max_recovered_mappings:
@@ -595,9 +571,6 @@ def _parse_aux_files_with_definitions(
                     raise AuxOutputError("AUX output contains an invalid label mapping")
                 if not value:
                     continue
-                definitions.setdefault(label, []).append(
-                    _AuxLabelDefinition(label, value, relative)
-                )
                 if label not in label_values:
                     label_values[label] = set()
                     check_mapping_limit()
@@ -622,12 +595,7 @@ def _parse_aux_files_with_definitions(
     ambiguous = any(len(values) > 1 for values in label_values.values()) or any(
         len(values) > 1 for values in bibliography_values.values()
     )
-    return (
-        labels,
-        bibliography,
-        {label: tuple(rows) for label, rows in definitions.items()},
-        ambiguous,
-    )
+    return labels, bibliography, ambiguous
 
 
 def _aux_file_fingerprints(
@@ -688,6 +656,7 @@ def _recorder_evidence(
     resolved_cwd = cwd.resolve()
     recorder_pwd = resolved_cwd
     input_runs: list[str] = []
+    query_spellings: dict[str, list[str]] = {}
     event_count = 0
     for raw_line in text.splitlines():
         line_bytes = raw_line.encode("utf-8")
@@ -719,8 +688,6 @@ def _recorder_evidence(
         if not raw_path or "\x00" in raw_path:
             raise AuxOutputError("recorder input path is malformed")
         input_path = Path(raw_path)
-        if ".." in input_path.parts:
-            raise AuxOutputError("recorder input path contains traversal")
         candidate = (
             input_path if input_path.is_absolute() else recorder_pwd / input_path
         )
@@ -756,6 +723,15 @@ def _recorder_evidence(
             raise AuxOutputError("recorder input is not a regular archive file")
         if not input_runs or input_runs[-1] != relative_text:
             input_runs.append(relative_text)
+        # Keep the exact spelling observed by the compiler private.  SyncTeX
+        # keys source inputs by that spelling, which need not match a later
+        # canonical reconstruction (notably for nested roots and ``../``
+        # inputs).  Resolution above is the security boundary; preserving the
+        # already-validated raw value does not expose it publicly.
+        if ":" not in raw_path:
+            spellings = query_spellings.setdefault(relative_text, [])
+            if raw_path not in spellings:
+                spellings.append(raw_path)
     inputs = reconcile_recorder_input_runs(
         source_workspace,
         compile_target,
@@ -763,7 +739,15 @@ def _recorder_evidence(
     )
     if not inputs or compile_target not in inputs:
         raise AuxOutputError("recorder output contains no usable root-bound trace")
-    return _RecorderTrace(inputs=tuple(inputs))
+    return _RecorderTrace(
+        inputs=tuple(inputs),
+        query_spellings=tuple(
+            (source_file, spelling)
+            for source_file in inputs
+            if source_file in query_spellings
+            for spelling in query_spellings[source_file]
+        ),
+    )
 
 
 def compile_aux(
@@ -774,232 +758,20 @@ def compile_aux(
     runner: AuxProcessRunner | None = None,
     cancellation_event: Event | None = None,
 ) -> TexCompilationArtifacts:
-    """Recover bounded AUX mappings and one usable compiler-observed source trace."""
+    """Recover compact AUX artifacts through the retained compiler session."""
 
-    selected_limits = limits or AuxCompilationLimits()
-    selected_runner = runner or _default_runner
-    warning_codes: list[str] = []
+    # Local import avoids a module cycle: the private session reuses the AUX
+    # parser and bounded process primitives defined above.
+    from .compiler_session import open_tex_compiler_session
 
-    def warn(code: str) -> None:
-        if code not in warning_codes:
-            warning_codes.append(code)
-
-    def result(
-        *,
-        labels: Mapping[SourceLabelKey, str] | None = None,
-        bibliography: Mapping[str, str] | None = None,
-        traced_root: str | None = None,
-        traced_inputs: tuple[str, ...] = (),
-    ) -> TexCompilationArtifacts:
-        if traced_root is None:
-            warn("latex_static_graph_fallback")
-        return TexCompilationArtifacts(
-            label_to_display_number=labels or {},
-            bibliography_key_to_marker=bibliography or {},
-            traced_root=traced_root,
-            traced_inputs=traced_inputs,
-            warning_codes=tuple(warning_codes),
-        )
-
-    if cancellation_event is not None and cancellation_event.is_set():
-        warn("latex_compile_failed")
-        return result()
-    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
-        warn("latex_compile_failed")
-        return result()
-    try:
-        resolved_root = _validate_source_tree(source_root)
-    except ValueError:
-        warn("latex_compile_failed")
-        return result()
-    try:
-        targets = _rank_compile_targets(resolved_root, selected_limits)
-    except AuxOutputError:
-        warn("latex_compile_failed")
-        return result()
-    if not targets:
-        return result()
-
-    unavailable_engines: set[str] = set()
-    best_labels: Mapping[SourceLabelKey, str] = {}
-    best_bibliography: Mapping[str, str] = {}
-
-    with tempfile.TemporaryDirectory(prefix="math_reader_aux_") as raw_tmp:
-        workspace = Path(raw_tmp).resolve()
-        source_workspace = workspace / "source"
-        # Historical source-supplied AUX and later generated files are retained,
-        # but every parse remains subject to the same explicit AUX bounds.
-        shutil.copytree(resolved_root, source_workspace)
-        source_snapshot = _source_input_snapshot(source_workspace)
-        environment = _safe_environment(workspace)
-        try:
-            previous_fingerprints = _aux_file_fingerprints(
-                source_workspace, selected_limits
-            )
-        except (OSError, AuxOutputError):
-            previous_fingerprints = {}
-            warn("latex_compile_failed")
-        retained_aux_paths = frozenset(previous_fingerprints)
-        for relative_target in targets:
-            target = source_workspace / relative_target
-            for engine in _HISTORICAL_ENGINES:
-                if cancellation_event is not None and cancellation_event.is_set():
-                    warn("latex_compile_failed")
-                    return result(
-                        labels=best_labels,
-                        bibliography=best_bibliography,
-                    )
-                if engine in unavailable_engines:
-                    continue
-
-                recorder_path = target.with_suffix(".fls")
-                synctex_path = target.with_suffix(".synctex.gz")
-                trace_cleanup_failed = False
-                for attempt_output in (recorder_path, synctex_path):
-                    try:
-                        attempt_output.unlink(missing_ok=True)
-                    except OSError:
-                        trace_cleanup_failed = True
-                        warn("latex_trace_unusable")
-                outcome = selected_runner(
-                    args=(
-                        engine,
-                        "-interaction=nonstopmode",
-                        "-file-line-error",
-                        "-draftmode",
-                        "-recorder",
-                        "-synctex=1",
-                        "-no-shell-escape",
-                        target.name,
-                    ),
-                    cwd=target.parent,
-                    environment=environment,
-                    timeout_seconds=timeout_seconds,
-                    termination_grace_seconds=(
-                        selected_limits.termination_grace_seconds
-                    ),
-                    max_output_bytes=selected_limits.max_process_output_bytes,
-                    cancellation_event=cancellation_event,
-                )
-
-                try:
-                    current_fingerprints = _aux_file_fingerprints(
-                        source_workspace, selected_limits
-                    )
-                except (OSError, AuxOutputError):
-                    current_fingerprints = previous_fingerprints
-                    warn("latex_compile_failed")
-                changed_aux_files = {
-                    relative
-                    for relative, fingerprint in current_fingerprints.items()
-                    if previous_fingerprints.get(relative) != fingerprint
-                }
-                previous_fingerprints = current_fingerprints
-
-                if outcome.cancelled:
-                    warn("latex_compile_failed")
-                    return result(
-                        labels=best_labels,
-                        bibliography=best_bibliography,
-                    )
-                if outcome.runtime_unavailable:
-                    unavailable_engines.add(engine)
-                    warn("latex_compile_unavailable")
-                    continue
-                if outcome.timed_out:
-                    warn("latex_compile_timed_out")
-                    continue
-                if outcome.resource_limit is not None:
-                    warn("latex_compile_failed")
-                    continue
-                if outcome.return_code is None:
-                    warn("latex_compile_failed")
-                    continue
-
-                if outcome.return_code != 0:
-                    warn("latex_compile_failed")
-                successful = outcome.return_code == 0
-                recorder = _RecorderTrace()
-                if successful:
-                    if trace_cleanup_failed:
-                        recorder = _RecorderTrace(unusable=True)
-                    else:
-                        try:
-                            recorder = _recorder_evidence(
-                                recorder_path,
-                                source_workspace=source_workspace,
-                                cwd=target.parent,
-                                source_snapshot=source_snapshot,
-                                compile_target=relative_target.as_posix(),
-                                limits=selected_limits,
-                            )
-                        except AuxOutputError:
-                            recorder = _RecorderTrace(unusable=True)
-                    if recorder.unusable:
-                        warn("latex_trace_unusable")
-                try:
-                    labels, bibliography, _definitions, ambiguous = (
-                        _parse_aux_files_with_definitions(
-                            source_workspace,
-                            selected_limits,
-                            included_paths=frozenset(changed_aux_files),
-                        )
-                    )
-                except (OSError, AuxOutputError):
-                    warn("latex_compile_failed")
-                    if successful and recorder.inputs:
-                        return result(
-                            traced_root=relative_target.as_posix(),
-                            traced_inputs=recorder.inputs,
-                        )
-                    continue
-                if ambiguous:
-                    warn("latex_mapping_ambiguous")
-                if successful and recorder.inputs:
-                    return result(
-                        labels=labels,
-                        bibliography=bibliography,
-                        traced_root=relative_target.as_posix(),
-                        traced_inputs=recorder.inputs,
-                    )
-                if (
-                    (labels or bibliography)
-                    and not best_labels
-                    and not best_bibliography
-                ):
-                    best_labels = labels
-                    best_bibliography = bibliography
-
-        if best_labels or best_bibliography:
-            return result(
-                labels=best_labels,
-                bibliography=best_bibliography,
-            )
-
-        # The historical implementation performed one last parse after all
-        # process attempts. This can recover bounded source-supplied AUX facts
-        # without inventing a successful engine.
-        try:
-            labels, bibliography, _definitions, ambiguous = (
-                _parse_aux_files_with_definitions(
-                    source_workspace,
-                    selected_limits,
-                    included_paths=retained_aux_paths,
-                )
-            )
-        except (OSError, AuxOutputError):
-            warn("latex_compile_failed")
-            return result()
-        if ambiguous:
-            warn("latex_mapping_ambiguous")
-        if labels or bibliography:
-            return result(
-                labels=labels,
-                bibliography=bibliography,
-            )
-        if not warning_codes:
-            warn("latex_compile_failed")
-        return result()
+    with open_tex_compiler_session(
+        source_root,
+        timeout_seconds=timeout_seconds,
+        cancellation_event=cancellation_event,
+        aux_limits=limits,
+        runner=runner,
+    ) as session:
+        return session.compilation_artifacts
 
 
 __all__ = [
@@ -1007,7 +779,5 @@ __all__ = [
     "AuxOutputError",
     "AuxProcessOutcome",
     "AuxProcessRunner",
-    "HISTORICAL_AUX_COMPILATION_PROFILE",
-    "TRUSTED_ARXIV_LOCAL_PROFILE",
     "compile_aux",
 ]

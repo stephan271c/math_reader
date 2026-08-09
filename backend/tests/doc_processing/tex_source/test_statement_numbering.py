@@ -103,6 +103,35 @@ def test_multiple_leading_labels_do_not_assign_an_arbitrary_display_number(
     assert statement.display_number is None
 
 
+def test_invalid_leading_label_cannot_lend_authority_to_a_later_label(
+    tmp_path: Path,
+) -> None:
+    result = _extract(
+        tmp_path,
+        r"\begin{theorem}\label{}\label{valid}Body.\end{theorem}",
+        {"valid": "1"},
+    )
+
+    assert result.statements[0].display_number is None
+
+
+def test_repeated_source_definition_is_not_uniquely_numbered(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\documentclass{article}\input{shared}\input{shared}",
+        encoding="utf-8",
+    )
+    (tmp_path / "shared.tex").write_text(
+        r"\begin{theorem}\label{shared}Body.\end{theorem}",
+        encoding="utf-8",
+    )
+    artifacts = TexCompilationArtifacts(label_to_display_number={"shared": "1"})
+
+    result = extract_tex_directory(tmp_path, aux_compiler=lambda _root: artifacts)
+
+    assert len(result.statements) == 2
+    assert all(statement.display_number is None for statement in result.statements)
+
+
 def test_unmapped_primary_label_leaves_display_number_unset(tmp_path: Path) -> None:
     result = _extract(
         tmp_path,
