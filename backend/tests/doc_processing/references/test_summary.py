@@ -105,6 +105,7 @@ def test_reference_resolution_summary_calculates_rates_and_sorts_methods() -> No
     stats.record_analysis_status("failure", kind_key="absolute")
     stats.record_analysis_status("success", kind_key="semantic")
     _record_times(4, stats.record_equation_reference)
+    stats.record_equation_reference_linked_target_only()
     _record_times(
         2,
         lambda: stats.record_equation_semantic(
@@ -159,6 +160,7 @@ def test_reference_resolution_summary_calculates_rates_and_sorts_methods() -> No
     assert summary["equation_semantic_candidate_rate"] == 0.75
     assert summary["equation_geometry_availability_rate"] == 0.75
     assert summary["equation_geometry_confirmation_rate"] == 0.5
+    assert summary["equation_references_linked_target_only"] == 1
     assert summary["equation_geometry_confirmed_total"] == 2
     assert summary["equation_geometry_suggested_total"] == 1
     assert summary["analysis_by_kind"]["absolute"]["success_rate"] == 0.333333
@@ -173,17 +175,3 @@ def test_reference_resolution_summary_calculates_rates_and_sorts_methods() -> No
         "non_absolute_unresolved",
     ]
     assert summary["bbox_index_loaded"] is True
-
-
-def test_reference_resolution_summary_projects_new_owned_equation_counter() -> None:
-    stats = ResolutionStats()
-    stats.record_equation_reference_linked_target_only()
-
-    summary = build_reference_resolution_summary(
-        stats=stats,
-        statements_total=0,
-        bbox_index_loaded=False,
-        extra_fields={},
-    )
-
-    assert summary["equation_references_linked_target_only"] == 1

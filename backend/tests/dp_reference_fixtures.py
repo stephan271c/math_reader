@@ -1,9 +1,10 @@
-"""Python-only dynamic-programming reference oracles for tests.
+"""Python parity implementations for optimized dynamic-programming kernels.
 
-These are deterministic, slow-but-simple reference implementations of the
-production semi-global and LCS/edit-count dynamic programs. They exist so tests
-can check the optimized production kernels (`doc_processing.extraction` and
-`doc_processing.matching`) against an independently derived result.
+These deterministic implementations deliberately mirror the production
+semi-global and LCS/edit-count recurrences without Numba. They catch optimized
+kernel drift, but are not independent correctness oracles. Correctness evidence
+lives in reviewed goldens and algorithm-independent properties beside the
+public tests.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ def align_token_sequences_semi_global_python_reference(
     query: tuple[str, ...],
     candidate: tuple[str, ...],
 ) -> StatementSemiGlobalAlignment | None:
-    """Return the production semi-global contract through a Python reference."""
+    """Return the semi-global contract through the Python parity path."""
 
     if not query or not candidate:
         return None
@@ -131,7 +132,7 @@ def ordered_match_and_edit_counts_python_reference(
     source: Sequence[str],
     candidate: Sequence[str],
 ) -> tuple[int, TokenEditCounts]:
-    """Return LCS length and the production-stable minimum-edit decomposition."""
+    """Return LCS/edit counts through the Python parity path."""
 
     rows = len(source) + 1
     columns = len(candidate) + 1

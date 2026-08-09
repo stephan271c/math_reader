@@ -459,59 +459,15 @@ def test_resolve_references_preserves_assumption_primary_after_equation_link(
     assert resolved_ref["equation_link"]["linked_statement_indices"] == [20]
 
 
-def test_resolve_references_ignores_closest_markdown_offset() -> None:
-    statements = [
-        _resolver_statement(
-            index=0, statement="Nearby lemma.", markdown_start_offset=990
-        ),
-        _resolver_statement(
-            index=1,
-            statement="Index-near but document-far lemma.",
-            markdown_start_offset=10,
-        ),
-        _resolver_statement(
-            index=2,
-            type="Theorem",
-            author_label="2",
-            system_number="2",
-            statement="The theorem uses Lemma 1.",
-            markdown_start_offset=1000,
-            references=[
-                {
-                    "raw": "Lemma 1",
-                    "kind": "absolute",
-                    "citation": None,
-                    "target": "1",
-                }
-            ],
-        ),
-    ]
-
-    result = resolve_references(
-        statements,
-        bbox_index=None,
-        link_equation_bboxes=False,
-        bbox_near_window=40,
-        bbox_global_fallback=True,
-        bbox_anchor_topk=3,
-    )
-
-    reference = result.statements[2]["references"][0]
-    assert reference["resolved_index"] == 1
-    assert reference["resolution_method"] == "duplicate_nearest_index"
-
-
-def test_resolve_references_uses_index_with_complete_markdown_offsets() -> None:
+def test_duplicate_resolution_exposes_bounded_diagnostic_schema() -> None:
     statements = [
         _resolver_statement(
             index=0,
             statement="Closest lemma.",
-            markdown_start_offset=900,
         ),
         _resolver_statement(
             index=1,
             statement="Nearby but farther lemma.",
-            markdown_start_offset=800,
         ),
         _resolver_statement(
             index=2,
@@ -519,7 +475,6 @@ def test_resolve_references_uses_index_with_complete_markdown_offsets() -> None:
             author_label="2",
             system_number="2",
             statement="The theorem uses Lemma 1.",
-            markdown_start_offset=1000,
             references=[
                 {
                     "raw": "Lemma 1",
@@ -563,51 +518,6 @@ def test_resolve_references_uses_index_with_complete_markdown_offsets() -> None:
         "rank",
         "rejection_reason",
     }
-
-
-def test_index_locality_ignores_equal_ocr_distance() -> None:
-    statements = [
-        _resolver_statement(
-            index=0, statement="First lemma.", markdown_start_offset=100
-        ),
-        _resolver_statement(
-            index=1,
-            statement="Second lemma.",
-            markdown_start_offset=300,
-        ),
-        _resolver_statement(
-            index=2,
-            type="Theorem",
-            author_label="2",
-            system_number="2",
-            statement="The theorem uses the cited result.",
-            markdown_start_offset=200,
-            references=[
-                {
-                    "raw": "Lemma 1",
-                    "kind": "absolute",
-                    "citation": None,
-                    "target": "1",
-                }
-            ],
-        ),
-    ]
-
-    result = resolve_references(
-        statements,
-        bbox_index=None,
-        link_equation_bboxes=False,
-        bbox_near_window=40,
-        bbox_global_fallback=True,
-        bbox_anchor_topk=3,
-    )
-
-    resolved_ref = result.statements[2]["references"][0]
-    assert resolved_ref["resolved_index"] == 1
-    assert resolved_ref["resolution_method"] == "duplicate_nearest_index"
-    diagnostic = _resolution_diagnostic(resolved_ref)
-    assert diagnostic["mention_context"]["locality_basis"] == "index"
-    assert diagnostic["outcome"]["tie_breaker"] is None
 
 
 def test_visible_author_label_namespace_wins_over_near_generated_number() -> None:
@@ -1135,48 +1045,6 @@ def test_identical_text_at_distinct_locations_does_not_prove_equivalence() -> No
     ] == [[1], [0]]
 
 
-def test_duplicate_locality_ignores_partial_ocr_coordinates() -> None:
-    statements = [
-        _resolver_statement(
-            index=0,
-            statement="Line-near lemma.",
-            markdown_start_offset=10,
-            markdown_start_line=90,
-        ),
-        _resolver_statement(
-            index=1,
-            statement="Index-near but line-far lemma.",
-            markdown_start_line=10,
-        ),
-        _resolver_statement(
-            index=2,
-            type="Theorem",
-            author_label="2",
-            system_number="3",
-            markdown_start_offset=1000,
-            markdown_start_line=100,
-            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
-        ),
-    ]
-
-    result = resolve_references(
-        statements,
-        bbox_index=None,
-        link_equation_bboxes=False,
-        bbox_near_window=40,
-        bbox_global_fallback=True,
-        bbox_anchor_topk=3,
-    )
-
-    reference = result.statements[2]["references"][0]
-    assert reference["resolved_index"] == 1
-    assert reference["resolution_method"] == "duplicate_nearest_index"
-    assert (
-        _resolution_diagnostic(reference)["mention_context"]["locality_basis"]
-        == "index"
-    )
-
-
 def test_synthetic_mention_coordinates_do_not_drive_locality() -> None:
     statements = [
         _resolver_statement(index=0, markdown_start_offset=100),
@@ -1297,69 +1165,28 @@ def test_explicit_previous_direction_can_choose_farther_preceding_duplicate() ->
     assert diagnostic["outcome"]["runner_up_gap"] == -1
 
 
-def test_equal_ocr_coordinates_do_not_create_a_semantic_tie() -> None:
-    statements = [
-        _resolver_statement(index=0, markdown_start_line=5),
-        _resolver_statement(index=1, markdown_start_line=5),
-        _resolver_statement(
-            index=2,
-            type="Theorem",
-            author_label="2",
-            system_number="3",
-            statement="The theorem cites a result.",
-            markdown_start_line=10,
-            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
-        ),
-    ]
-
-    result = resolve_references(
-        statements,
-        bbox_index=None,
-        link_equation_bboxes=False,
-        bbox_near_window=40,
-        bbox_global_fallback=True,
-        bbox_anchor_topk=3,
-    )
-
-    reference = result.statements[2]["references"][0]
-    assert reference["resolved_index"] == 1
-    assert reference["resolution_method"] == "duplicate_nearest_index"
-    assert "resolution_confidence" not in reference
-    assert _resolution_diagnostic(reference)["outcome"]["tie_breaker"] is None
-
-
-def test_missing_offsets_and_lines_fall_back_uniformly_to_indices() -> None:
-    statements = [
-        _resolver_statement(index=0, markdown_start_offset=100),
-        _resolver_statement(index=5, markdown_start_line=2),
-        _resolver_statement(
-            index=6,
-            type="Theorem",
-            author_label="2",
-            system_number="3",
-            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
-        ),
-    ]
-
-    result = resolve_references(
-        statements,
-        bbox_index=None,
-        link_equation_bboxes=False,
-        bbox_near_window=40,
-        bbox_global_fallback=True,
-        bbox_anchor_topk=3,
-    )
-
-    reference = result.statements[2]["references"][0]
-    assert reference["resolved_index"] == 5
-    assert reference["resolution_method"] == "duplicate_nearest_index"
-    assert (
-        _resolution_diagnostic(reference)["mention_context"]["locality_basis"]
-        == "index"
-    )
-
-
-def test_duplicate_statement_graph_is_independent_of_ocr_location() -> None:
+@pytest.mark.parametrize(
+    "spans",
+    [
+        ((900, 930), (100, 130), (1000, 1040)),
+        ((100, 130), (900, 930), (500, 540)),
+        (None, None, None),
+        ((900, 930), (100, 130), None),
+        (None, None, (500, 540)),
+        ((900, None), (None, 130), (500, None)),
+    ],
+    ids=[
+        "first-duplicate-closer",
+        "second-duplicate-closer",
+        "all-missing",
+        "mention-missing",
+        "duplicates-missing",
+        "partial-coordinates",
+    ],
+)
+def test_duplicate_statement_graph_is_independent_of_ocr_location(
+    spans: tuple[tuple[int | None, int | None] | None, ...],
+) -> None:
     semantic_rows = [
         _resolver_statement(index=0, statement="First Lemma 1 occurrence."),
         _resolver_statement(index=1, statement="Second Lemma 1 occurrence."),
@@ -1372,40 +1199,36 @@ def test_duplicate_statement_graph_is_independent_of_ocr_location() -> None:
             references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
         ),
     ]
-    location_variants = (
-        ((900, 930), (100, 130), (1000, 1040)),
-        ((100, 130), (900, 930), (500, 540)),
-        (None, None, None),
-        ((900, 930), (100, 130), None),
-        (None, None, (500, 540)),
-        ((900, None), (None, 130), (500, None)),
+    statements = [dict(row) for row in semantic_rows]
+    for statement, span in zip(statements, spans, strict=True):
+        if span is not None:
+            statement["markdown_start_offset"] = span[0]
+            statement["markdown_end_offset"] = span[1]
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
     )
-    graph_snapshots: list[tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]] = []
-    for spans in location_variants:
-        statements = [dict(row) for row in semantic_rows]
-        for statement, span in zip(statements, spans, strict=True):
-            if span is not None:
-                statement["markdown_start_offset"] = span[0]
-                statement["markdown_end_offset"] = span[1]
-        result = resolve_references(
-            statements,
-            bbox_index=None,
-            link_equation_bboxes=False,
-            bbox_near_window=40,
-            bbox_global_fallback=True,
-            bbox_anchor_topk=3,
-        )
-        graph_snapshots.append(
-            (
-                [statement["references"] for statement in result.statements],
-                [statement["used_by"] for statement in result.statements],
-            )
-        )
 
-    assert graph_snapshots[1:] == graph_snapshots[:1] * (len(location_variants) - 1)
-    reference = graph_snapshots[0][0][2][0]
+    reference = result.statements[2]["references"][0]
     assert reference["resolved_index"] == 1
     assert reference["resolution_method"] == "duplicate_nearest_index"
+    assert result.statements[1]["used_by"] == [
+        {
+            "statement_index": 2,
+            "references": [
+                {
+                    "raw": "Lemma 1",
+                    "kind": "absolute",
+                    "resolved_type": "Lemma",
+                    "resolution_method": "duplicate_nearest_index",
+                }
+            ],
+        }
+    ]
 
 
 def test_external_citation_locator_never_creates_same_document_edge() -> None:

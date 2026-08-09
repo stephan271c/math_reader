@@ -63,11 +63,8 @@ def _request(
     candidate: StatementRecoveryCandidate | None = None,
     candidates: tuple[StatementRecoveryCandidate, ...] | None = None,
     owner_span: tuple[int, int] | None = (0, 5),
-    owner_type: str | None = "theorem",
-    owner_label: str | None = None,
     truncated_tiers=frozenset(),
 ) -> ProofOwnerRequest:
-    del owner_type, owner_label
     return ProofOwnerRequest(
         owner_index=owner_index,
         prepared_scope=scope,
@@ -82,7 +79,7 @@ def _request(
     )
 
 
-def test_explicit_headings_assign_repeated_body_out_of_provider_order() -> None:
+def test_repeated_proof_content_contends_regardless_of_provider_order() -> None:
     proof = "The shared proof body establishes the result."
     text = (
         "# Theorem 1\nFirst statement.\n"
@@ -122,14 +119,14 @@ def test_explicit_headings_assign_repeated_body_out_of_provider_order() -> None:
 
 
 @pytest.mark.parametrize("spans", [((10, 30), (15, 30)), ((10, 25), (20, 35))])
-def test_equal_nested_or_partial_overlap_abstains_for_both(
+def test_equal_strength_overlapping_content_abstains_for_both(
     spans: tuple[tuple[int, int], tuple[int, int]],
 ) -> None:
     scope = _scope("x" * 80)
     decisions = assign_part_local_proofs(
         (
-            _request(1, scope=scope, candidate=_candidate(spans[0]), owner_label="1"),
-            _request(2, scope=scope, candidate=_candidate(spans[1]), owner_label="2"),
+            _request(1, scope=scope, candidate=_candidate(spans[0])),
+            _request(2, scope=scope, candidate=_candidate(spans[1])),
         )
     )
 
@@ -137,81 +134,62 @@ def test_equal_nested_or_partial_overlap_abstains_for_both(
     assert {decision.reason for decision in decisions} == {"proof_evidence_contended"}
 
 
-def test_decimal_punctuation_heading_identifies_only_exact_owner() -> None:
-    proof = "Proof body"
-    text = f"# Proof of Theorem 4.5(a)\n{proof}"
-    scope = _scope(text)
-    span = (text.index(proof), text.index(proof) + len(proof))
-    candidate = _candidate(span)
+def test_request_permutation_does_not_change_content_ownership() -> None:
+    scope = _scope("x" * 100)
+    requests = (
+        _request(1, scope=scope, candidate=_candidate((10, 30))),
+        _request(
+            2,
+            scope=scope,
+            candidate=_candidate((20, 40), tier="fuzzy_fragment"),
+        ),
+        _request(3, scope=scope, candidate=_candidate((60, 80))),
+    )
 
-    punctuated, parent = assign_part_local_proofs(
+    def outcome(order):
+        return {
+            decision.owner_index: (
+                None
+                if decision.selected_candidate is None
+                else decision.selected_candidate.span,
+                decision.reason,
+            )
+            for decision in assign_part_local_proofs(order)
+        }
+
+    assert outcome(requests) == outcome(tuple(reversed(requests)))
+
+
+def test_headings_alone_do_not_change_content_only_ownership() -> None:
+    plain_scope = _scope("x" * 80, scope_id="plain")
+    headed_text = "# Proof of Theorem 99\n" + ("x" * 80)
+    headed_scope = _scope(headed_text, scope_id="headed")
+    heading_end = headed_text.index("x")
+
+    plain = assign_part_local_proofs(
+        (
+            _request(1, scope=plain_scope, candidate=_candidate((10, 40))),
+            _request(2, scope=plain_scope, candidate=_candidate((20, 40))),
+        )
+    )
+    headed = assign_part_local_proofs(
         (
             _request(
                 1,
-                scope=scope,
-                candidate=candidate,
-                owner_span=None,
-                owner_label="4.5(a)",
+                scope=headed_scope,
+                candidate=_candidate((heading_end + 10, heading_end + 40)),
             ),
             _request(
                 2,
-                scope=scope,
-                candidate=candidate,
-                owner_span=None,
-                owner_label="4.5",
+                scope=headed_scope,
+                candidate=_candidate((heading_end + 20, heading_end + 40)),
             ),
         )
     )
 
-    assert punctuated.selected_candidate is None
-    assert parent.selected_candidate is None
-    assert punctuated.reason == parent.reason == "proof_evidence_contended"
-
-
-def test_decimal_heading_preserves_the_canonical_locator() -> None:
-    proof = "Proof body"
-    text = f"# Proof of Theorem 4.5\n{proof}"
-    scope = _scope(text)
-    span = (text.index(proof), text.index(proof) + len(proof))
-    candidate = _candidate(span)
-
-    exact, unrelated = assign_part_local_proofs(
-        (
-            _request(
-                1, scope=scope, candidate=candidate, owner_span=None, owner_label="4.5"
-            ),
-            _request(
-                2, scope=scope, candidate=candidate, owner_span=None, owner_label="45"
-            ),
-        )
-    )
-
-    assert exact.selected_candidate is None
-    assert unrelated.selected_candidate is None
-    assert exact.reason == unrelated.reason == "proof_evidence_contended"
-
-
-def test_explicit_heading_is_decisive_for_nested_contention() -> None:
-    text = "# Proof of Theorem 2\n" + ("x" * 80)
-    scope = _scope(text)
-    headed_start = text.index("x")
-    headed = _candidate((headed_start, headed_start + 50))
-    nested = _candidate((headed_start + 10, headed_start + 50))
-
-    first, second = assign_part_local_proofs(
-        (
-            _request(
-                1, scope=scope, candidate=nested, owner_span=None, owner_label="1"
-            ),
-            _request(
-                2, scope=scope, candidate=headed, owner_span=None, owner_label="2"
-            ),
-        )
-    )
-
-    assert first.selected_candidate is None
-    assert second.selected_candidate is None
-    assert first.reason == second.reason == "proof_evidence_contended"
+    assert [(row.selected_candidate is None, row.reason) for row in plain] == [
+        (row.selected_candidate is None, row.reason) for row in headed
+    ]
 
 
 def test_truncated_selected_tier_cannot_claim_unique_ownership() -> None:
@@ -226,7 +204,6 @@ def test_truncated_selected_tier_cannot_claim_unique_ownership() -> None:
                 1,
                 scope=scope,
                 candidate=candidate,
-                owner_label="1",
                 truncated_tiers=frozenset({"fuzzy_fragment"}),
             ),
         )
@@ -247,9 +224,9 @@ def test_stronger_overlap_wins_and_parts_do_not_contend() -> None:
 
     strong_decision, weak_decision, other_part = assign_part_local_proofs(
         (
-            _request(1, scope=first_scope, candidate=strong, owner_label="1"),
-            _request(2, scope=first_scope, candidate=weak, owner_label="2"),
-            _request(3, scope=second_scope, candidate=weak, owner_label="3"),
+            _request(1, scope=first_scope, candidate=strong),
+            _request(2, scope=first_scope, candidate=weak),
+            _request(3, scope=second_scope, candidate=weak),
         )
     )
 
@@ -267,7 +244,6 @@ def test_fixed_winner_does_not_contend_with_another_part() -> None:
         1,
         scope=first_scope,
         candidate=candidate,
-        owner_label="1",
     )
     fixed_request = ProofOwnerRequest(
         owner_index=fixed_request.owner_index,
@@ -285,7 +261,6 @@ def test_fixed_winner_does_not_contend_with_another_part() -> None:
                 2,
                 scope=second_scope,
                 candidate=candidate,
-                owner_label="2",
             ),
         )
     )
@@ -354,9 +329,8 @@ def test_stronger_owner_releases_other_owners_tied_compatible_candidate() -> Non
                 1,
                 scope=scope,
                 candidates=(shared, released),
-                owner_label="1",
             ),
-            _request(2, scope=scope, candidate=stronger, owner_label="2"),
+            _request(2, scope=scope, candidate=stronger),
         )
     )
 
@@ -364,7 +338,7 @@ def test_stronger_owner_releases_other_owners_tied_compatible_candidate() -> Non
     assert decisive.selected_candidate == stronger
 
 
-def test_heading_preference_applies_after_stronger_winner_filters_candidates() -> None:
+def test_content_candidate_release_applies_after_stronger_winner_filters() -> None:
     text = "# Proof of Theorem 1\n" + ("x" * 30) + "\nNeutral\n" + ("y" * 20)
     scope = _scope(text)
     first_start = text.index("x")
@@ -380,14 +354,12 @@ def test_heading_preference_applies_after_stronger_winner_filters_candidates() -
                 scope=scope,
                 candidates=(headed, unheaded),
                 owner_span=None,
-                owner_label="1",
             ),
             _request(
                 2,
                 scope=scope,
                 candidate=stronger,
                 owner_span=None,
-                owner_label="2",
             ),
         )
     )
@@ -404,9 +376,9 @@ def test_rejected_middle_proposal_does_not_eliminate_compatible_weaker_owner() -
 
     first, second, third = assign_part_local_proofs(
         (
-            _request(1, scope=scope, candidate=strongest, owner_label="1"),
-            _request(2, scope=scope, candidate=middle, owner_label="2"),
-            _request(3, scope=scope, candidate=weakest, owner_label="3"),
+            _request(1, scope=scope, candidate=strongest),
+            _request(2, scope=scope, candidate=middle),
+            _request(3, scope=scope, candidate=weakest),
         )
     )
 
@@ -414,63 +386,3 @@ def test_rejected_middle_proposal_does_not_eliminate_compatible_weaker_owner() -
     assert second.selected_candidate is None
     assert second.reason == "proof_evidence_contended"
     assert third.selected_candidate == weakest
-
-
-def test_explicit_heading_rejects_nonowner_when_named_owner_has_no_proof() -> None:
-    proof = "Proof body"
-    text = f"# Proof of Theorem 1\n{proof}"
-    scope = _scope(text)
-    candidate = _candidate((text.index(proof), text.index(proof) + len(proof)))
-
-    named_without_proof, other = assign_part_local_proofs(
-        (
-            _request(
-                1,
-                scope=scope,
-                candidates=(),
-                owner_span=None,
-                owner_label="1",
-            ),
-            _request(
-                2,
-                scope=scope,
-                candidate=candidate,
-                owner_span=None,
-                owner_label="2",
-            ),
-        )
-    )
-
-    assert named_without_proof.selected_candidate is None
-    assert other.selected_candidate == candidate
-    assert other.reason == "selected"
-
-
-def test_duplicate_canonical_heading_identity_abstains() -> None:
-    proof = "Proof body"
-    text = f"# Proof of Theorem 4.5(a)\n{proof}"
-    scope = _scope(text)
-    candidate = _candidate((text.index(proof), text.index(proof) + len(proof)))
-
-    first, duplicate = assign_part_local_proofs(
-        (
-            _request(
-                1,
-                scope=scope,
-                candidate=candidate,
-                owner_span=None,
-                owner_label="4.5(a)",
-            ),
-            _request(
-                2,
-                scope=scope,
-                candidates=(),
-                owner_span=None,
-                owner_label="4.5(a)",
-            ),
-        )
-    )
-
-    assert first.selected_candidate == candidate
-    assert first.reason == "selected"
-    assert duplicate.selected_candidate is None

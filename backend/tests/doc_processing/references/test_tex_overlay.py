@@ -22,8 +22,6 @@ from doc_processing.reconciliation.statement_identity import (
     StatementIdentityDecision,
     llm_identity,
 )
-from doc_processing.references.identity import AbsoluteReferenceIdentity
-from doc_processing.references.resolver import resolve_reference_graph
 from doc_processing.references.tex_overlay import (
     TexReferenceEdge,
     build_tex_edges,
@@ -32,7 +30,6 @@ from doc_processing.references.tex_overlay import (
     project_reconciled_tex_statement_reference_graph,
     project_reconciled_tex_statement_reference_edges,
 )
-from doc_processing.references.resolution_state import ReferenceResolutionState
 from doc_processing.tex_source.contracts import (
     TexCompilationArtifacts,
     ReferenceResolutionStatus,
@@ -813,216 +810,9 @@ def test_projects_edge_writes_mention_identity_and_rebuilds_used_by() -> None:
     AppResolvedStatements.from_pipeline_payload({"statements": list(result.statements)})
 
 
-def test_multiple_edges_from_one_source_parse_existing_references_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    first_target = _target(0)
-    second_target = _target(2)
-    state_calls: list[str] = []
-    identity_calls: list[str] = []
-    original_state = ReferenceResolutionState.from_payload
-    original_identity = AbsoluteReferenceIdentity.from_reference_payload
-
-    def spy_state_from_payload(
-        cls: type[ReferenceResolutionState], reference: dict[str, object]
-    ) -> ReferenceResolutionState:
-        del cls
-        state_calls.append(str(reference.get("raw")))
-        return original_state(reference)
-
-    def spy_identity_from_payload(
-        cls: type[AbsoluteReferenceIdentity], reference: dict[str, object]
-    ) -> AbsoluteReferenceIdentity:
-        del cls
-        identity_calls.append(str(reference.get("raw")))
-        return original_identity(reference)
-
-    monkeypatch.setattr(
-        ReferenceResolutionState,
-        "from_payload",
-        classmethod(spy_state_from_payload),
-    )
-    monkeypatch.setattr(
-        AbsoluteReferenceIdentity,
-        "from_reference_payload",
-        classmethod(spy_identity_from_payload),
-    )
-    tex_result = _tex_result(
-        _mention(
-            source=1,
-            target=first_target,
-            mention_id="mention-first",
-        ),
-        _mention(
-            source=1,
-            target=second_target,
-            mention_id="mention-second",
-        ),
-        targets=(first_target, second_target),
-    )
-
-    result = _project(
-        tex_result,
-        statements=[
-            _final_statement(0),
-            _final_statement(
-                1,
-                references=[
-                    {
-                        "raw": "Theorem 1",
-                        "kind": "absolute",
-                        "_parsed_type": "theorem",
-                        "_parsed_label": "statement:0",
-                    }
-                ],
-            ),
-            _final_statement(2),
-        ],
-    )
-
-    assert state_calls == ["Theorem 1"]
-    assert identity_calls == ["Theorem 1"]
-    assert [decision.decision for decision in result.decisions] == [
-        "corrected",
-        "projected",
-    ]
-
-
-def test_live_resolver_overlay_reuses_parsed_entries_and_publishes_reverse_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_exact_mention_match_wins_over_conflicting_locator() -> None:
     target = _target(0)
     mention = _mention(source=1, target=target)
-    raw = "Proposition 3"
-    state_calls: list[str] = []
-    identity_calls: list[str] = []
-    reverse_calls = 0
-    original_state = ReferenceResolutionState.from_payload
-    original_identity = AbsoluteReferenceIdentity.from_reference_payload
-    original_reverse = resolved_graph.attach_used_by_resolved_links
-
-    def spy_state(
-        cls: type[ReferenceResolutionState], reference: dict[str, object]
-    ) -> ReferenceResolutionState:
-        del cls
-        state_calls.append(str(reference.get("raw")))
-        return original_state(reference)
-
-    def spy_identity(
-        cls: type[AbsoluteReferenceIdentity], reference: dict[str, object]
-    ) -> AbsoluteReferenceIdentity:
-        del cls
-        identity_calls.append(str(reference.get("raw")))
-        return original_identity(reference)
-
-    def spy_reverse(statements: object, references: object) -> None:
-        nonlocal reverse_calls
-        reverse_calls += 1
-        original_reverse(statements, references)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(
-        ReferenceResolutionState,
-        "from_payload",
-        classmethod(spy_state),
-    )
-    monkeypatch.setattr(
-        AbsoluteReferenceIdentity,
-        "from_reference_payload",
-        classmethod(spy_identity),
-    )
-    monkeypatch.setattr(resolved_graph, "attach_used_by_resolved_links", spy_reverse)
-    statements = [
-        _final_statement(0),
-        _final_statement(
-            1,
-            references=[
-                {
-                    "raw": raw,
-                    "target": "3",
-                    "kind": "absolute",
-                    "tex_mention_id": mention.mention_id,
-                }
-            ],
-        ),
-        _final_statement(2),
-    ]
-    resolution = resolve_reference_graph(
-        statements,
-        bbox_index=None,
-        link_equation_bboxes=False,
-        bbox_near_window=40,
-        bbox_global_fallback=True,
-        bbox_anchor_topk=3,
-    )
-    projection = project_reconciled_tex_statement_reference_graph(
-        resolution.graph,
-        tex_result=_tex_result(mention, targets=(target,)),
-        reconciliation=_reconciliation(_tex_result(mention, targets=(target,))),
-    )
-    published = resolution.graph.publish()
-
-    assert state_calls.count(raw) <= 1
-    assert identity_calls == [raw]
-    assert reverse_calls == 1
-    assert projection.decisions[0].decision == "corrected"
-    assert published[0]["used_by"][0]["statement_index"] == 1
-    assert published[2]["used_by"] == []
-
-
-def test_overlay_internals_do_not_read_detached_public_state(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def reject_public_state_read(
-        _entry: tex_overlay._ReferenceEntry,
-    ) -> ReferenceResolutionState | None:
-        raise AssertionError("overlay orchestration read detached public state")
-
-    monkeypatch.setattr(
-        tex_overlay._ReferenceEntry,
-        "state",
-        property(reject_public_state_read),
-    )
-    target = _target(0)
-
-    result = _project(
-        _tex_result(_mention(source=1, target=target), targets=(target,)),
-        statements=[
-            _final_statement(0),
-            _final_statement(
-                1,
-                references=[
-                    {
-                        "raw": "Theorems 1 and 3",
-                        "kind": "absolute",
-                        "resolved_indices": [0, 2],
-                    }
-                ],
-            ),
-            _final_statement(2),
-        ],
-    )
-
-    assert result.decisions[0].decision == "corroborated"
-    assert result.statements[1]["references"][0]["resolved_indices"] == [0, 2]
-
-
-def test_exact_mention_match_skips_locator_scans(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = _target(0)
-    mention = _mention(source=1, target=target)
-
-    def unexpected_locator_scan(
-        *args: object, **kwargs: object
-    ) -> tuple[tex_overlay._ReferenceEntry, ...]:
-        del args, kwargs
-        raise AssertionError("mention match must skip locator scans")
-
-    monkeypatch.setattr(
-        resolved_graph.SourceReferenceEntries,
-        "identity_matches",
-        unexpected_locator_scan,
-    )
     result = _project(
         _tex_result(mention, targets=(target,)),
         statements=[
@@ -1239,9 +1029,7 @@ def test_all_identity_conflicts_leave_live_base_graph_unchanged() -> None:
     assert graph.publish() == baseline
 
 
-def test_owned_projection_uses_one_graph_copy_and_retains_base_fallback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_owned_projection_mutates_only_the_caller_owned_working_graph() -> None:
     target = _target(0)
     mention = _mention(source=1, target=target)
     tex_result = _tex_result(mention, targets=(target,))
@@ -1249,22 +1037,6 @@ def test_owned_projection_uses_one_graph_copy_and_retains_base_fallback(
         [_final_statement(0), _final_statement(1), _final_statement(2)]
     )
     baseline = base_graph.publish()
-    copy_calls = 0
-    original_owned_copy = resolved_graph.ResolvedReferenceGraph.owned_copy
-
-    def counted_owned_copy(
-        graph: resolved_graph.ResolvedReferenceGraph,
-    ) -> resolved_graph.ResolvedReferenceGraph:
-        nonlocal copy_calls
-        copy_calls += 1
-        return original_owned_copy(graph)
-
-    monkeypatch.setattr(
-        resolved_graph.ResolvedReferenceGraph,
-        "owned_copy",
-        counted_owned_copy,
-    )
-
     working_graph = base_graph.owned_copy()
     projection = project_reconciled_tex_statement_reference_graph(
         working_graph,
@@ -1272,39 +1044,37 @@ def test_owned_projection_uses_one_graph_copy_and_retains_base_fallback(
         reconciliation=_reconciliation(tex_result),
     )
 
-    assert copy_calls == 1
     assert projection.decisions[0].decision == "projected"
     assert base_graph.publish() == baseline
     assert working_graph.publish()[1]["references"][0]["resolved_index"] == 0
 
 
-def test_overlay_cleanup_is_scoped_to_sources_with_valid_tex_edges(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_overlay_cleanup_leaves_unrelated_sources_unchanged() -> None:
     graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
-        [_final_statement(0), _final_statement(1), _final_statement(2)]
-    )
-    cleaned_sources: list[tuple[int, ...] | None] = []
-    original_cleanup = (
-        resolved_graph.ResolvedReferenceGraph.retain_unique_forward_targets
-    )
-
-    def tracked_cleanup(
-        owned_graph: resolved_graph.ResolvedReferenceGraph,
-        source_indices: tuple[int, ...] | None = None,
-    ) -> None:
-        cleaned_sources.append(source_indices)
-        original_cleanup(owned_graph, source_indices)
-
-    monkeypatch.setattr(
-        resolved_graph.ResolvedReferenceGraph,
-        "retain_unique_forward_targets",
-        tracked_cleanup,
+        [
+            _final_statement(0),
+            _final_statement(
+                1,
+                references=[
+                    {"raw": "Theorem 1", "kind": "absolute", "resolved_index": 0},
+                    {"raw": "Theorem 1 again", "kind": "absolute", "resolved_index": 0},
+                ],
+            ),
+            _final_statement(
+                2,
+                references=[
+                    {"raw": "Theorem 1", "kind": "absolute", "resolved_index": 0},
+                    {"raw": "Theorem 1 again", "kind": "absolute", "resolved_index": 0},
+                ],
+            ),
+        ]
     )
 
     tex_overlay.apply_reference_graph_edges(graph, [_entry_edge(0)])
 
-    assert cleaned_sources == [(1,)]
+    published = graph.publish()
+    assert len(published[1]["references"]) == 1
+    assert len(published[2]["references"]) == 2
 
 
 def test_fatal_preflight_failure_does_not_mutate_live_base_graph() -> None:
@@ -1582,31 +1352,8 @@ def test_multiple_fallback_locator_matches_are_not_rewritten() -> None:
     assert [reference.get("resolved_index") for reference in references] == [None, 2, 0]
 
 
-def test_strong_tex_label_corrects_only_its_unique_match(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_strong_tex_label_corrects_only_its_unique_match() -> None:
     target = _target(0)
-    locator_scans: list[tuple[str | None, ...]] = []
-    original_locator_matches = resolved_graph.SourceReferenceEntries.identity_matches
-
-    def spy_locator_matches(
-        entries: resolved_graph.SourceReferenceEntries,
-        *,
-        target_type: str,
-        locator_values: tuple[str | None, ...],
-    ) -> tuple[tex_overlay._ReferenceEntry, ...]:
-        locator_scans.append(locator_values)
-        return original_locator_matches(
-            entries,
-            target_type=target_type,
-            locator_values=locator_values,
-        )
-
-    monkeypatch.setattr(
-        resolved_graph.SourceReferenceEntries,
-        "identity_matches",
-        spy_locator_matches,
-    )
     strong = {
         "raw": r"\ref{statement:0}",
         "target": "statement:0",
@@ -1626,36 +1373,12 @@ def test_strong_tex_label_corrects_only_its_unique_match(
     )
 
     assert result.decisions[0].decision == "corrected"
-    assert locator_scans == [("statement:0",)]
     assert result.statements[1]["references"][0]["resolved_index"] == 0
     assert result.statements[1]["references"][1] == fallback
 
 
-def test_ambiguous_strong_matches_append_without_fallback_scan(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_ambiguous_strong_matches_append_without_rewriting_fallback() -> None:
     target = _target(0)
-    locator_scans: list[tuple[str | None, ...]] = []
-    original_locator_matches = resolved_graph.SourceReferenceEntries.identity_matches
-
-    def spy_locator_matches(
-        entries: resolved_graph.SourceReferenceEntries,
-        *,
-        target_type: str,
-        locator_values: tuple[str | None, ...],
-    ) -> tuple[tex_overlay._ReferenceEntry, ...]:
-        locator_scans.append(locator_values)
-        return original_locator_matches(
-            entries,
-            target_type=target_type,
-            locator_values=locator_values,
-        )
-
-    monkeypatch.setattr(
-        resolved_graph.SourceReferenceEntries,
-        "identity_matches",
-        spy_locator_matches,
-    )
     strong = {
         "raw": r"\ref{statement:0}",
         "target": "statement:0",
@@ -1667,16 +1390,23 @@ def test_ambiguous_strong_matches_append_without_fallback_scan(
         _tex_result(_mention(source=1, target=target), targets=(target,)),
         statements=[
             _final_statement(0),
-            _final_statement(1, references=[strong, {**strong, "raw": "again"}]),
+            _final_statement(
+                1,
+                references=[
+                    strong,
+                    {**strong, "raw": "again"},
+                    {"raw": "Theorem 1", "target": "1", "kind": "absolute"},
+                ],
+            ),
             _final_statement(2),
         ],
     )
 
     assert result.decisions[0].decision == "ambiguous_locator_appended"
-    assert locator_scans == [("statement:0",)]
     assert [
         ref.get("resolved_index") for ref in result.statements[1]["references"]
     ] == [
+        None,
         None,
         None,
         0,

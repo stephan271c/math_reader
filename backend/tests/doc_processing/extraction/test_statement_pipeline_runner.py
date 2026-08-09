@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 from collections.abc import Mapping
 from dataclasses import replace
@@ -31,8 +30,6 @@ from doc_processing.extraction.region_enrichment import _pre_reconciliation_loca
 from doc_processing.extraction.statement_pipeline import (
     StatementPipelineResult,
     run_post_extraction_pipeline_async,
-    run_statement_pipeline,
-    run_statement_pipeline_async,
 )
 from doc_processing.extraction.statement_spans import (
     LocatedSpan,
@@ -356,24 +353,7 @@ async def test_typed_post_extraction_classifies_admitted_statement_location_once
     assert result.to_payload()["extraction"] == extraction.summary
 
 
-def test_public_live_pipeline_signatures_do_not_accept_fixture_payloads() -> None:
-    assert (
-        "extraction_payloads"
-        not in inspect.signature(run_statement_pipeline_async).parameters
-    )
-    assert (
-        "extraction_payloads"
-        not in inspect.signature(run_statement_pipeline).parameters
-    )
-
-
-def test_llm_extraction_accepts_only_complete_cache_context() -> None:
-    parameters = inspect.signature(_run_llm_extraction).parameters
-
-    assert "cache_context" in parameters
-    assert "extraction_cache" not in parameters
-    assert "run_key" not in parameters
-
+def test_extraction_cache_context_requires_complete_cache_pair() -> None:
     class _Cache:
         async def load_parts(self, *, run_key, chunks):
             return {}

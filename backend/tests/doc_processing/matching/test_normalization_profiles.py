@@ -266,7 +266,7 @@ def test_long_repeated_exact_token_evidence_bypasses_quadratic_dp(
     assert evidence.source_recall == evidence.candidate_precision == 1.0
 
 
-def test_numba_token_evidence_matches_tie_stable_python_reference() -> None:
+def test_numba_token_evidence_matches_tie_stable_python_parity() -> None:
     random_source = random.Random(20260805)
 
     for _case_index in range(2_000):
@@ -283,6 +283,21 @@ def test_numba_token_evidence_matches_tie_stable_python_reference() -> None:
             source,
             candidate,
         ) == ordered_match_and_edit_counts_python_reference(source, candidate)
+
+
+def test_token_evidence_is_invariant_under_bijective_token_renaming() -> None:
+    source = ("alpha", "beta", "alpha", "gamma")
+    candidate = ("noise", "alpha", "gamma", "beta")
+    vocabulary = sorted(set(source) | set(candidate))
+    renamed = {token: f"token-{index}" for index, token in enumerate(vocabulary)}
+
+    original = collect_token_evidence(source, candidate)
+    transformed = collect_token_evidence(
+        tuple(renamed[token] for token in source),
+        tuple(renamed[token] for token in candidate),
+    )
+
+    assert transformed == original
 
 
 def test_token_evidence_memo_reuses_equal_prepared_sequence_pairs() -> None:

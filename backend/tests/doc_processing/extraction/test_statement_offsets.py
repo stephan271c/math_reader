@@ -1,6 +1,6 @@
 import random
 import unittest
-from itertools import product
+from itertools import pairwise, product
 
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
@@ -221,7 +221,7 @@ class StatementOffsetsTests(unittest.TestCase):
         assert no_match is not None
         self.assertEqual(no_match.supported_pairs, ())
 
-    def test_numba_alignment_matches_reference_on_tie_heavy_inputs(self) -> None:
+    def test_numba_alignment_matches_python_parity_on_tie_heavy_inputs(self) -> None:
         random_source = random.Random(20260805)
 
         for _case_index in range(500):
@@ -237,6 +237,75 @@ class StatementOffsetsTests(unittest.TestCase):
             self.assertEqual(
                 align_token_sequences_semi_global(query, candidate),
                 align_token_sequences_semi_global_python_reference(query, candidate),
+            )
+
+    def test_semi_global_alignment_obeys_independent_sequence_properties(self) -> None:
+        query = ("alpha", "beta", "gamma", "delta")
+        exact = align_token_sequences_semi_global(query, query)
+        noisy = align_token_sequences_semi_global(
+            query,
+            ("prefix", *query, "suffix"),
+        )
+        renamed = align_token_sequences_semi_global(
+            tuple(f"renamed-{index}" for index in range(len(query))),
+            (
+                "noise-left",
+                *(f"renamed-{index}" for index in range(len(query))),
+                "noise-right",
+            ),
+        )
+
+        assert exact is not None and noisy is not None and renamed is not None
+        self.assertEqual((exact.token_start, exact.token_end), (0, len(query)))
+        self.assertEqual(exact.supported_pairs, tuple((i, i) for i in range(4)))
+        self.assertEqual((noisy.token_start, noisy.token_end), (1, 5))
+        self.assertEqual(
+            noisy.supported_pairs,
+            tuple((index, index + 1) for index in range(4)),
+        )
+        self.assertEqual(
+            (renamed.token_start, renamed.token_end, renamed.supported_pairs),
+            (1, 5, noisy.supported_pairs),
+        )
+
+    def test_supported_pairs_are_bounded_and_strictly_monotonic(self) -> None:
+        random_source = random.Random(1779)
+        for _case_index in range(200):
+            query = tuple(
+                random_source.choice("abcde")
+                for _index in range(random_source.randint(1, 12))
+            )
+            candidate = tuple(
+                random_source.choice("abcde")
+                for _index in range(random_source.randint(1, 18))
+            )
+            alignment = align_token_sequences_semi_global(query, candidate)
+            assert alignment is not None
+            self.assertLess(alignment.token_start, alignment.token_end)
+            self.assertLessEqual(alignment.token_end, len(candidate))
+            self.assertEqual(
+                list(alignment.supported_pairs),
+                sorted(set(alignment.supported_pairs)),
+            )
+            self.assertTrue(
+                all(
+                    previous_query_index < query_index
+                    and previous_candidate_index < candidate_index
+                    for (
+                        previous_query_index,
+                        previous_candidate_index,
+                    ), (
+                        query_index,
+                        candidate_index,
+                    ) in pairwise(alignment.supported_pairs)
+                )
+            )
+            self.assertTrue(
+                all(
+                    0 <= query_index < len(query)
+                    and alignment.token_start <= candidate_index < alignment.token_end
+                    for query_index, candidate_index in alignment.supported_pairs
+                )
             )
 
     def test_long_proof_short_circuits_on_full_exact_match(self) -> None:

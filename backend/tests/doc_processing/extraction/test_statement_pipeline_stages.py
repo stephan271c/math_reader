@@ -38,12 +38,12 @@ from tests.app.ingestion.tex_source.scenarios import (
     _reconciliation_summary,
     _tex_result,
 )
-from tests.doc_processing.references.test_tex_overlay import (
-    _final_statement,
-    _mention,
-    _reconciliation,
-    _target,
-    _tex_result as _overlay_tex_result,
+from tests.doc_processing.references.tex_overlay_scenarios import (
+    final_statement as _final_statement,
+    reconciliation_result as _reconciliation,
+    reference_mention as _mention,
+    reference_target as _target,
+    tex_extraction_result as _overlay_tex_result,
 )
 from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     _normalized_payload,

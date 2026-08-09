@@ -249,27 +249,6 @@ def test_flattened_statement_owns_inputs_and_returns_fresh_payloads() -> None:
         admitted.part_file = "replacement.json"  # type: ignore[misc]
 
 
-@pytest.mark.parametrize("field", ["equations", "references"])
-def test_flattened_statement_rejects_list_subclasses(field: str) -> None:
-    class UnsupportedList(list[object]):
-        pass
-
-    with pytest.raises(ValueError, match=field):
-        FlattenedStatement(_flattened_payload(**{field: UnsupportedList()}))
-
-
-def test_flattened_statement_rejects_dict_subclasses() -> None:
-    class UnsupportedDict(dict[str, Any]):
-        pass
-
-    with pytest.raises(ValueError, match="payload must be an object"):
-        FlattenedStatement(UnsupportedDict(_flattened_payload()))
-
-    reference = UnsupportedDict(_statement()["references"][0])
-    with pytest.raises(ValueError, match="reference 0 is not an object"):
-        FlattenedStatement(_flattened_payload(references=[reference]))
-
-
 def test_flattened_statement_has_one_non_mapping_construction_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

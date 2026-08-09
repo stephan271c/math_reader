@@ -6,13 +6,13 @@ from doc_processing.tex_source.contracts import (
     ProofOwnershipResolution,
     TexProofCandidate,
 )
-from tests.doc_processing.references.test_tex_overlay import (
-    _mention,
-    _project,
-    _reconciliation,
-    _span,
-    _target,
-    _tex_result,
+from tests.doc_processing.references.tex_overlay_scenarios import (
+    project_overlay as _project,
+    reconciliation_result as _reconciliation,
+    reference_mention as _mention,
+    reference_target as _target,
+    source_span as _span,
+    tex_extraction_result as _tex_result,
 )
 
 

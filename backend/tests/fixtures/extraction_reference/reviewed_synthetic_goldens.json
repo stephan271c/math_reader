@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "source_note": "All wording and mathematical objects in this reviewed fixture are invented.",
+  "markdown": "Definition 1. A glim is regular when every face is blue.\n\nProof. Inspect each face in the synthetic tray.\n\nTheorem 2. Every regular glim has a blue face.\n\nBy Definition 1, the invented example has a blue face.",
+  "statements": [
+    {
+      "index": 0,
+      "type": "Definition",
+      "author_label": "1",
+      "system_number": "1",
+      "statement": "Definition 1. A glim is regular when every face is blue.",
+      "proof": "Proof. Inspect each face in the synthetic tray.",
+      "statement_span": [
+        0,
+        56
+      ],
+      "proof_span": [
+        58,
+        105
+      ],
+      "references": []
+    },
+    {
+      "index": 1,
+      "type": "Theorem",
+      "author_label": "2",
+      "system_number": "2",
+      "statement": "Theorem 2. Every regular glim has a blue face.",
+      "proof": null,
+      "statement_span": [
+        107,
+        153
+      ],
+      "proof_span": null,
+      "references": []
+    },
+    {
+      "index": 2,
+      "type": "Example",
+      "author_label": "3",
+      "system_number": "3",
+      "statement": "By Definition 1, the invented example has a blue face.",
+      "proof": null,
+      "statement_span": [
+        155,
+        209
+      ],
+      "proof_span": null,
+      "references": [
+        {
+          "raw": "Definition 1",
+          "kind": "absolute",
+          "target": "1"
+        }
+      ]
+    }
+  ],
+  "reference_edges": [
+    [
+      2,
+      0
+    ]
+  ]
+}

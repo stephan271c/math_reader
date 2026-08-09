@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-import ast
-import inspect
 import json
-import textwrap
-from dataclasses import fields, replace
-from typing import get_type_hints
+from dataclasses import replace
 
 import pytest
 
@@ -19,8 +15,6 @@ from doc_processing.extraction.location_evidence import (
 )
 from doc_processing.extraction.statement_location import (
     CanonicalStatementLocation,
-    _MonotonicSelectionState,
-    _select_monotonic,
     LocatedSpan,
     StatementLocationRequest,
     StatementRowLocationResult,
@@ -529,23 +523,6 @@ def test_crossing_unique_exact_anchors_degrade_monotonically() -> None:
     assert located[0].alternatives[0].start == len(first) + 2
     assert located[1].document_span == (0, len(first))
     assert located[1].location_method == "exact_raw"
-
-
-def test_monotonic_location_states_do_not_retain_suffix_paths() -> None:
-    tree = ast.parse(textwrap.dedent(inspect.getsource(_select_monotonic)))
-    solve = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "solve"
-    )
-
-    assert tuple(field.name for field in fields(_MonotonicSelectionState)) == (
-        "objective",
-        "candidate",
-        "next_offset",
-    )
-    assert get_type_hints(_MonotonicSelectionState)["objective"] == tuple[int, ...]
-    assert ast.unparse(solve.returns) == "_MonotonicSelectionState"
 
 
 def test_order_incompatible_strong_exact_evidence_vetoes_weaker_tiers() -> None:

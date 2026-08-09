@@ -10,14 +10,14 @@ from doc_processing.references.tex_overlay import (
     build_tex_edges,
     project_reconciled_tex_equation_evidence,
 )
-from tests.doc_processing.references.test_tex_overlay import (
-    _final_statement,
-    _mention,
-    _project,
-    _reconciliation,
-    _target,
-    _tex_result,
-    _tex_statement,
+from tests.doc_processing.references.tex_overlay_scenarios import (
+    final_statement as _final_statement,
+    project_overlay as _project,
+    reconciliation_result as _reconciliation,
+    reference_mention as _mention,
+    reference_target as _target,
+    tex_extraction_result as _tex_result,
+    tex_statement as _tex_statement,
 )
 
 

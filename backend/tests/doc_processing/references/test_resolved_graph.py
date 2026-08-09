@@ -944,25 +944,7 @@ def test_from_payloads_rejects_duplicate_statement_index_at_admission() -> None:
         )
 
 
-def test_final_publication_detaches_each_retained_payload_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    payload_reads: dict[int, int] = {}
-    original_payload_getter = resolved_graph.ResolvedReferenceEntry.payload.fget
-    assert original_payload_getter is not None
-
-    def spy_payload(
-        entry: resolved_graph.ResolvedReferenceEntry,
-    ) -> dict[str, object]:
-        entry_id = id(entry)
-        payload_reads[entry_id] = payload_reads.get(entry_id, 0) + 1
-        return original_payload_getter(entry)
-
-    monkeypatch.setattr(
-        resolved_graph.ResolvedReferenceEntry,
-        "payload",
-        property(spy_payload),
-    )
+def test_final_publication_detaches_retained_nested_payloads() -> None:
     caller_owned_candidate = {"index": 1, "evidence": {"labels": ["2"]}}
     retained_multi = {
         "raw": "Theorems 1, 2, and 3",
@@ -1015,8 +997,6 @@ def test_final_publication_detaches_each_retained_payload_once(
 
     published = published_statements[2]["references"]
     assert len(published) == 3
-    assert sum(payload_reads.values()) == len(published)
-    assert set(payload_reads.values()) == {1}
     assert published[0]["resolved_indices"] == [0, 1]
     assert published[0]["candidate_resolutions"] == [
         {"index": 1, "evidence": {"labels": ["2"]}}

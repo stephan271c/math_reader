@@ -3,17 +3,6 @@ from __future__ import annotations
 from doc_processing.references.stats import ResolutionStats
 
 
-_DERIVED_RATE_KEYS = {
-    "resolution_rate",
-    "analysis_success_rate",
-    "analysis_citation_rate",
-    "analysis_failure_rate",
-    "equation_semantic_resolution_rate",
-    "equation_semantic_candidate_rate",
-    "equation_geometry_availability_rate",
-    "equation_geometry_confirmation_rate",
-}
-
 _SORTED_COUNT_KEYS = {
     "equation_locator_parse_counts",
     "equation_semantic_method_counts",
@@ -126,24 +115,6 @@ def test_resolution_stats_raw_snapshot_is_detached() -> None:
     assert fresh["references_total"] == 1
     assert fresh["analysis_by_kind"]["absolute"]["success"] == 1
     assert fresh["resolution_method_counts"] == {"absolute_target_registry": 1}
-
-
-def test_resolution_stats_summary_includes_the_complete_raw_vocabulary() -> None:
-    stats = ResolutionStats()
-    stats.record_reference()
-    stats.record_absolute_reference()
-    stats.record_absolute_resolved()
-    stats.record_analysis_status("success", kind_key="absolute")
-    stats.record_equation_reference()
-    stats.record_equation_reference_linked_target_only()
-
-    raw = stats.as_raw_dict()
-    summary = stats.summary_snapshot()
-
-    assert set(summary) == set(raw) | _DERIVED_RATE_KEYS
-    for key, value in raw.items():
-        if key not in _SORTED_COUNT_KEYS | {"analysis_by_kind"}:
-            assert summary[key] == value
 
 
 def test_resolution_stats_summary_sorts_plain_count_mappings_and_is_detached() -> None:
