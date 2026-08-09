@@ -55,6 +55,21 @@ class OcrMarkdownBlockSpan:
     match_strategy: str
 
 
+@dataclass(frozen=True, slots=True)
+class OcrPageMarkdownSpan:
+    """One OCR page's mapped half-open interval in document Markdown."""
+
+    page_index: int
+    start: int
+    end: int
+
+    def __post_init__(self) -> None:
+        if self.page_index < 0:
+            raise ValueError("OcrPageMarkdownSpan requires a nonnegative page index")
+        if self.start < 0 or self.start >= self.end:
+            raise ValueError("OcrPageMarkdownSpan requires 0 <= start < end")
+
+
 class IndexedOcrBlock(TypedDict):
     paper_id: str
     page_index: int
@@ -289,6 +304,38 @@ def block_positions_for_markdown_span(
         overlaps.append(span.global_block_index)
         position += 1
     return tuple(overlaps)
+
+
+def project_ocr_pages_to_markdown_spans(
+    index: DocumentBboxIndex,
+) -> tuple[OcrPageMarkdownSpan, ...]:
+    """Project mapped retained blocks into ordered page-level Markdown spans.
+
+    A page with retained OCR blocks but no mapped Markdown block is omitted. The
+    interval for every other page encloses all of its mapped retained blocks,
+    including any provider-only Markdown between them.
+    """
+
+    markdown_span_by_block = {
+        span.global_block_index: span for span in index["markdown_block_spans"]
+    }
+    page_spans: list[OcrPageMarkdownSpan] = []
+    for page_index in sorted(index["page_to_blocks"]):
+        mapped_spans = tuple(
+            markdown_span_by_block[block_position]
+            for block_position in index["page_to_blocks"][page_index]
+            if block_position in markdown_span_by_block
+        )
+        if not mapped_spans:
+            continue
+        page_spans.append(
+            OcrPageMarkdownSpan(
+                page_index=page_index,
+                start=min(span.start for span in mapped_spans),
+                end=max(span.end for span in mapped_spans),
+            )
+        )
+    return tuple(page_spans)
 
 
 def prepare_statement_bbox_windows(

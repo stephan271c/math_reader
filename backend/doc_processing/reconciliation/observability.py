@@ -14,7 +14,11 @@ from doc_processing.references.tex_overlay import (
     classify_tex_reference_projection_outcome,
 )
 
-from .contracts import RECONCILIATION_POLICY_VERSION, ReconciliationResult
+from .contracts import (
+    RECONCILIATION_POLICY_VERSION,
+    PageHintSearchCounts,
+    ReconciliationResult,
+)
 
 
 def _validate_nonnegative_counts(value: object, *, context: str) -> None:
@@ -221,6 +225,9 @@ class ReconciliationObservabilitySummary:
         default_factory=CanonicalProofCounts
     )
     search_bound_counts: SearchBoundCounts = field(default_factory=SearchBoundCounts)
+    page_hint_search_counts: PageHintSearchCounts = field(
+        default_factory=PageHintSearchCounts
+    )
     reference_projection_outcome: TexReferenceProjectionOutcome = "no_tex"
     reference_projection_totals: TexReferenceProjectionTotals | None = None
     reference_projection_conflict_examples: tuple[
@@ -306,6 +313,7 @@ class ReconciliationObservabilitySummary:
                 ),
                 by_kind=tuple(sorted(bound_kinds.items())),
             ),
+            page_hint_search_counts=reconciliation.page_hint_search_counts,
             reference_projection_outcome=classify_tex_reference_projection_outcome(
                 projection.decisions if projection is not None else None
             ),
@@ -332,6 +340,10 @@ class ReconciliationObservabilitySummary:
             "proof_admission_counts": self.proof_admission_counts.to_payload(),
             "canonical_proof_counts": self.canonical_proof_counts.to_payload(),
             "search_bound_counts": self.search_bound_counts.to_payload(),
+            "page_hint_search_counts": {
+                item.name: getattr(self.page_hint_search_counts, item.name)
+                for item in fields(self.page_hint_search_counts)
+            },
             "residual_geometry_abstention_count": (
                 self.residual_geometry_abstention_count
             ),
@@ -373,6 +385,21 @@ class ReconciliationObservabilitySummary:
             "search_bound_kind_counts": dict(self.search_bound_counts.by_kind),
             "bounded_search_failure_count": self.search_bound_counts.bounded_failures,
             "order_conflicting_anchor_count": self.search_bound_counts.order_conflicts,
+            "synctex_hinted_search_count": (
+                self.page_hint_search_counts.hinted_searches
+            ),
+            "synctex_page_window_match_count": (
+                self.page_hint_search_counts.page_window_matches
+            ),
+            "synctex_widened_window_match_count": (
+                self.page_hint_search_counts.widened_window_matches
+            ),
+            "synctex_monotonic_fallback_count": (
+                self.page_hint_search_counts.monotonic_fallbacks
+            ),
+            "synctex_bound_conflict_count": (
+                self.page_hint_search_counts.bound_conflicts
+            ),
             "residual_geometry_abstention_count": (
                 self.residual_geometry_abstention_count
             ),

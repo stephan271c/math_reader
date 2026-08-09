@@ -8,6 +8,9 @@ from time import perf_counter
 from typing import Any
 
 from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
+from doc_processing.layout.artifacts.bbox_index import (
+    project_ocr_pages_to_markdown_spans,
+)
 from doc_processing.reconciliation import ReconciliationPolicy
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
@@ -243,6 +246,7 @@ async def run_post_extraction_pipeline_async(
 ) -> StatementPipelineResult:
     """Run deterministic processing from the typed extraction-stage boundary."""
 
+    bbox_index = getattr(layout_context, "bbox_index", None)
     structural = await observe_statement_stage(
         observer,
         stage=StatementTelemetryStage.STRUCTURAL_RECONCILIATION,
@@ -251,6 +255,11 @@ async def run_post_extraction_pipeline_async(
             extraction,
             markdown_text=markdown_text,
             tex_result=tex_result,
+            page_markdown_spans=(
+                project_ocr_pages_to_markdown_spans(bbox_index)
+                if bbox_index is not None
+                else ()
+            ),
             reconciliation_policy=reconciliation_policy,
             collect_matcher_diagnostics=collect_matcher_diagnostics,
         ),

@@ -4,6 +4,7 @@ from doc_processing.matching.content import ContentGateThresholds, ContentMatchS
 
 from .contracts import (
     CanonicalProofDecision,
+    PageHintSearchCounts,
     RECONCILIATION_POLICY_VERSION,
     RECONCILIATION_SCHEMA_VERSION,
     ReconciledStatementPayload,
@@ -24,6 +25,7 @@ __all__ = [
     "ContentGateThresholds",
     "ContentMatchScores",
     "CanonicalProofDecision",
+    "PageHintSearchCounts",
     "RECONCILIATION_POLICY_VERSION",
     "RECONCILIATION_SCHEMA_VERSION",
     "ReconciledStatementPayload",

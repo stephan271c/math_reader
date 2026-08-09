@@ -18,6 +18,7 @@ from doc_processing.layout.document_layout import (
     PdfBackedDocumentLayoutContext,
     resolve_span_regions,
 )
+from doc_processing.layout.artifacts.bbox_index import OcrPageMarkdownSpan
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.layout.geometry import line_regions_within_page_ratio
 from doc_processing.layout.geometry import page_meta_by_index
@@ -1467,6 +1468,7 @@ def run_structural_reconciliation_stage(
     *,
     markdown_text: str,
     tex_result: TexExtractionResult | None = None,
+    page_markdown_spans: tuple[OcrPageMarkdownSpan, ...] = (),
     reconciliation_policy: ReconciliationPolicy | None = None,
     collect_matcher_diagnostics: bool = False,
 ) -> StructuralReconciliationStageResult:
@@ -1487,6 +1489,7 @@ def run_structural_reconciliation_stage(
         statements,
         markdown_text=markdown_text,
         tex_result=tex_result,
+        page_markdown_spans=page_markdown_spans,
         llm_locations={
             index: result.canonical_location
             for index, result in llm_location_results.items()

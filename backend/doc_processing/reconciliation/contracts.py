@@ -334,6 +334,40 @@ class CanonicalProofDecision:
 
 
 @dataclass(frozen=True, slots=True)
+class PageHintSearchCounts:
+    """Aggregate page-hint search routes, emitted only for diagnostics."""
+
+    hinted_searches: int = 0
+    page_window_matches: int = 0
+    widened_window_matches: int = 0
+    monotonic_fallbacks: int = 0
+    bound_conflicts: int = 0
+
+    def __post_init__(self) -> None:
+        values = (
+            self.hinted_searches,
+            self.page_window_matches,
+            self.widened_window_matches,
+            self.monotonic_fallbacks,
+            self.bound_conflicts,
+        )
+        if any(
+            isinstance(value, bool) or not isinstance(value, int) or value < 0
+            for value in values
+        ):
+            raise ValueError("page-hint search counts must be nonnegative integers")
+        if (
+            self.page_window_matches
+            + self.widened_window_matches
+            + self.monotonic_fallbacks
+            != self.hinted_searches
+        ):
+            raise ValueError("page-hint search routes must reconcile to total")
+        if self.bound_conflicts > self.hinted_searches:
+            raise ValueError("page-hint bound conflicts exceed hinted searches")
+
+
+@dataclass(frozen=True, slots=True)
 class ReconciliationResult:
     """One validated final union and the decisions that produced it."""
 
@@ -347,6 +381,9 @@ class ReconciliationResult:
     source_order_search_decisions: tuple[SourceOrderSearchDecision, ...]
     statement_identity_decisions: tuple[StatementIdentityDecision, ...]
     tex_to_final_index: tuple[tuple[int, int], ...]
+    page_hint_search_counts: PageHintSearchCounts = field(
+        default_factory=PageHintSearchCounts
+    )
     statement_locations: tuple[tuple[int, CanonicalStatementLocation], ...] = field(
         default_factory=tuple,
         repr=False,
@@ -492,6 +529,7 @@ class ReconciliationResult:
 __all__ = [
     "CanonicalProofDecision",
     "CanonicalProofOrigin",
+    "PageHintSearchCounts",
     "RECONCILIATION_POLICY_VERSION",
     "RECONCILIATION_SCHEMA_VERSION",
     "ReconciledStatementPayload",

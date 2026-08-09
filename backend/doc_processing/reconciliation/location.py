@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass
 from math import ceil, floor
 import re
@@ -685,6 +686,7 @@ def locate_ocr_content(
     location_index: OcrLocationIndex | None = None,
     search_bound: SourceOrderSearchBound | None = None,
     location_hint: PairedLlmLocationHint | None = None,
+    allowed_intervals: Sequence[tuple[int, int]] | None = None,
 ) -> OcrLocationDecision:
     """Locate and grade the best OCR slice inside a bounded raw interval."""
 
@@ -697,7 +699,7 @@ def locate_ocr_content(
     ):
         raise ValueError("OCR location index belongs to a different Markdown document")
     if search_bound is not None:
-        if start != 0 or end is not None:
+        if start != 0 or end is not None or allowed_intervals is not None:
             raise ValueError("typed search bounds cannot be mixed with raw offsets")
         start = search_bound.lower_markdown_bound
         end = search_bound.upper_markdown_bound
@@ -717,40 +719,53 @@ def locate_ocr_content(
             )
     end = len(markdown_text) if end is None else min(len(markdown_text), max(0, end))
     start = min(end, max(0, start))
+    intervals = (
+        tuple(
+            (max(start, interval_start), min(end, interval_end))
+            for interval_start, interval_end in allowed_intervals
+            if max(start, interval_start) < min(end, interval_end)
+        )
+        if allowed_intervals is not None
+        else ((start, end),)
+    )
     source = PreparedStatementContent.from_text(source_text)
     if not source.tokens:
         return OcrLocationDecision(None, None, None, None, "empty_normalized_source")
 
-    candidates = structured_location_candidates(
-        markdown_text,
-        start=start,
-        end=end,
-        kind=kind,
-        canonical_type=canonical_type,
-        display_number=display_number,
-        location_index=location_index,
-    )
-    candidates.extend(
-        _edge_token_candidates(
-            source,
-            start=start,
-            end=end,
-            kind=kind,
-            policy=selected_policy,
-            location_index=location_index,
+    candidates: list[OcrLocationCandidate] = []
+    for interval_start, interval_end in intervals:
+        candidates.extend(
+            structured_location_candidates(
+                markdown_text,
+                start=interval_start,
+                end=interval_end,
+                kind=kind,
+                canonical_type=canonical_type,
+                display_number=display_number,
+                location_index=location_index,
+            )
         )
-    )
-    candidates.extend(
-        _internal_fragment_candidates(
-            markdown_text,
-            source,
-            start=start,
-            end=end,
-            kind=kind,
-            policy=selected_policy,
-            location_index=location_index,
+        candidates.extend(
+            _edge_token_candidates(
+                source,
+                start=interval_start,
+                end=interval_end,
+                kind=kind,
+                policy=selected_policy,
+                location_index=location_index,
+            )
         )
-    )
+        candidates.extend(
+            _internal_fragment_candidates(
+                markdown_text,
+                source,
+                start=interval_start,
+                end=interval_end,
+                kind=kind,
+                policy=selected_policy,
+                location_index=location_index,
+            )
+        )
     if search_bound is not None:
         candidates = [
             candidate

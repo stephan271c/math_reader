@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
@@ -17,6 +17,7 @@ from doc_processing.extraction.statement_location import (
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
 )
+from doc_processing.layout.artifacts.bbox_index import OcrPageMarkdownSpan
 from doc_processing.matching.content import PreparedStatementContent, score_content
 from doc_processing.references.identity import StructuredTargetIdentity
 from doc_processing.statement_span_validation import classify_statement_span_offsets
@@ -30,6 +31,7 @@ from doc_processing.tex_source.contracts import (
 
 from ._state import _AdmittedTexRow, _FinalRow, _LlmRow
 from .contracts import (
+    PageHintSearchCounts,
     ReconciledStatementPayload,
     ReconciliationPolicy,
     ReconciliationResult,
@@ -42,6 +44,7 @@ from .contracts import (
 )
 from .intervals import partition_overlapping_locations
 from .location import OcrLocationIndex, build_ocr_location_index, locate_ocr_content
+from .page_search import locate_with_page_hints
 from .proof_reconciliation import admit_tex_proofs, publish_canonical_proofs
 from .source_order import (
     PairedLlmLocationHint,
@@ -339,6 +342,8 @@ def _locate_admitted_tex(
     hints: Mapping[str, PairedLlmLocationHint],
     policy: ReconciliationPolicy,
     location_index: OcrLocationIndex,
+    page_markdown_spans: Sequence[OcrPageMarkdownSpan],
+    page_hint_outcome_counts: Counter[str] | None,
 ) -> tuple[list[_AdmittedTexRow], tuple[SourceOrderSearchDecision, ...]]:
     def document_position(row: _AdmittedTexRow) -> TexDocumentPosition:
         position = row.statement.document_position
@@ -364,16 +369,17 @@ def _locate_admitted_tex(
             anchors=(),
             markdown_length=len(markdown_text),
         )
-        bootstrap = locate_ocr_content(
+        bootstrap = locate_with_page_hints(
             markdown_text,
             row.display_text,
             kind="statement",
-            canonical_type=None,
-            display_number=None,
+            compiled_page_indices=row.statement.compiled_page_indices,
+            page_markdown_spans=page_markdown_spans,
             policy=policy,
             location_index=location_index,
             search_bound=bootstrap_bound,
             location_hint=hint,
+            outcome_counts=page_hint_outcome_counts,
         )
         if bootstrap.accepted is None:
             continue
@@ -404,16 +410,17 @@ def _locate_admitted_tex(
             anchors=tuple(anchors_by_id.values()),
             markdown_length=len(markdown_text),
         )
-        location_decision = locate_ocr_content(
+        location_decision = locate_with_page_hints(
             markdown_text,
             row.display_text,
             kind="statement",
-            canonical_type=None,
-            display_number=None,
+            compiled_page_indices=row.statement.compiled_page_indices,
+            page_markdown_spans=page_markdown_spans,
             policy=policy,
             location_index=location_index,
             search_bound=bound,
             location_hint=hints.get(row.statement.tex_id),
+            outcome_counts=page_hint_outcome_counts,
         )
         accepted = location_decision.accepted
         failure_reason = None if accepted is not None else location_decision.reason
@@ -855,6 +862,7 @@ def _reconcile_statements(
     policy: ReconciliationPolicy | None,
     collect_matcher_diagnostics: bool,
     locate_missing_llm: bool,
+    page_markdown_spans: Sequence[OcrPageMarkdownSpan],
 ) -> ReconciliationResult:
     selected_policy = policy or ReconciliationPolicy()
     admission_decisions, admitted_tex = _admit_tex(tex_result)
@@ -874,12 +882,17 @@ def _reconcile_statements(
         collect_diagnostics=collect_matcher_diagnostics,
     )
     pair_hints = _paired_location_hints(tex_rows, llm_rows, pairing)
+    page_hint_outcomes: Counter[str] | None = (
+        Counter() if collect_matcher_diagnostics else None
+    )
     tex_rows, statement_searches = _locate_admitted_tex(
         tex_rows,
         markdown_text=markdown_text,
         hints=pair_hints,
         policy=selected_policy,
         location_index=location_index,
+        page_markdown_spans=page_markdown_spans,
+        page_hint_outcome_counts=page_hint_outcomes,
     )
     pairing = _classify_paired_geometry(pairing, tex_rows, llm_rows)
     final_rows = _assemble_rows(markdown_text, tex_rows, llm_rows, pairing)
@@ -922,6 +935,8 @@ def _reconcile_statements(
         statement_spans={index: location.span for index, location in locations.items()},
         policy=selected_policy,
         location_index=location_index,
+        page_markdown_spans=page_markdown_spans,
+        page_hint_outcome_counts=page_hint_outcomes,
     )
     llm_to_final = {
         row.llm.index: index
@@ -957,6 +972,7 @@ def _reconcile_statements(
         if geometry.abstained_count
         else ()
     )
+    page_hint_counts = page_hint_outcomes or Counter()
     return ReconciliationResult(
         statements=tuple(payloads),
         statement_text_origins=tuple(row.origin for row in final_rows),
@@ -968,6 +984,13 @@ def _reconcile_statements(
         source_order_search_decisions=(*statement_searches, *proof_searches),
         statement_identity_decisions=tuple(row.identity for row in final_rows),
         tex_to_final_index=mapping,
+        page_hint_search_counts=PageHintSearchCounts(
+            hinted_searches=page_hint_counts["hinted_searches"],
+            page_window_matches=page_hint_counts["page_window_matches"],
+            widened_window_matches=page_hint_counts["widened_window_matches"],
+            monotonic_fallbacks=page_hint_counts["monotonic_fallbacks"],
+            bound_conflicts=page_hint_counts["bound_conflicts"],
+        ),
         statement_locations=tuple(sorted(locations.items())),
         statement_alignment_observation=pairing.observation,
         residual_geometry_abstention_count=geometry.abstained_count,
@@ -983,6 +1006,7 @@ def reconcile_statements(
     llm_spans: Mapping[int, tuple[int, int] | None] | None = None,
     policy: ReconciliationPolicy | None = None,
     collect_matcher_diagnostics: bool = False,
+    page_markdown_spans: Sequence[OcrPageMarkdownSpan] = (),
 ) -> ReconciliationResult:
     locations, diagnostics = _admit_raw_llm_locations(
         statements,
@@ -997,6 +1021,7 @@ def reconcile_statements(
         policy=policy,
         collect_matcher_diagnostics=collect_matcher_diagnostics,
         locate_missing_llm=True,
+        page_markdown_spans=page_markdown_spans,
     )
     if not diagnostics:
         return result
@@ -1011,6 +1036,7 @@ def reconcile_statements(
         source_order_search_decisions=result.source_order_search_decisions,
         statement_identity_decisions=result.statement_identity_decisions,
         tex_to_final_index=result.tex_to_final_index,
+        page_hint_search_counts=result.page_hint_search_counts,
         statement_locations=result.statement_locations,
         statement_alignment_observation=result.statement_alignment_observation,
         residual_geometry_abstention_count=(result.residual_geometry_abstention_count),
@@ -1027,6 +1053,7 @@ def _reconcile_admitted_statements(
     llm_location_results: Mapping[int, StatementRowLocationResult] | None = None,
     policy: ReconciliationPolicy | None = None,
     collect_matcher_diagnostics: bool = False,
+    page_markdown_spans: Sequence[OcrPageMarkdownSpan] = (),
 ) -> ReconciliationResult:
     del llm_location_results
     return _reconcile_statements(
@@ -1037,6 +1064,7 @@ def _reconcile_admitted_statements(
         policy=policy,
         collect_matcher_diagnostics=collect_matcher_diagnostics,
         locate_missing_llm=False,
+        page_markdown_spans=page_markdown_spans,
     )
 
 

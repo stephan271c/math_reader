@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 import re
@@ -85,6 +85,7 @@ from .reference_linking.target_index import (
     StatementReferenceFacts,
 )
 from .source_graph import SourceCoordinateIndex, _analyze_source_tree, _line_starts
+from .synctex import SynctexPageHints, SynctexSourceQuery
 
 
 _MAX_DIAGNOSTICS = 100
@@ -1547,6 +1548,8 @@ def _finalized_statement_reference_facts(
 def finalize_tex_analysis(
     prepared: PreparedTexAnalysis,
     aux: TexCompilationArtifacts,
+    *,
+    page_hints: SynctexPageHints | None = None,
 ) -> TexExtractionResult:
     """Build one public result from stable facts and one typed AUX outcome."""
 
@@ -1562,7 +1565,29 @@ def finalize_tex_analysis(
         number_labels=prepared.statement_number_labels,
         active_label_definition_counts=prepared.active_label_definition_counts,
     )
-    proofs = prepared.proof_candidates
+    if page_hints is not None:
+        statements = tuple(
+            replace(
+                statement,
+                compiled_page_indices=page_hints.statement_page_indices.get(
+                    statement.tex_id, ()
+                ),
+            )
+            for statement in statements
+        )
+    proofs = (
+        tuple(
+            replace(
+                proof,
+                compiled_page_indices=page_hints.proof_page_indices.get(
+                    proof.proof_id, ()
+                ),
+            )
+            for proof in prepared.proof_candidates
+        )
+        if page_hints is not None
+        else prepared.proof_candidates
+    )
     parser_source_texts = {
         **prepared.source_texts,
         **prepared.bibliography_source_texts,
@@ -1669,10 +1694,45 @@ def _run_optional_aux_compiler(
     return aux_compiler(source_root)
 
 
+SynctexPageHintProvider = Callable[..., SynctexPageHints]
+
+
+def _run_optional_page_hint_provider(
+    source_root: Path,
+    prepared: PreparedTexAnalysis,
+    compilation: TexCompilationArtifacts,
+    provider: SynctexPageHintProvider | None,
+) -> SynctexPageHints | None:
+    if provider is None:
+        return None
+    statements = _canonical_statements(
+        list(prepared.statement_facts),
+        prepared.source_texts,
+        prepared.source_line_starts,
+        compilation,
+        prepared.coordinates,
+        number_labels=prepared.statement_number_labels,
+        active_label_definition_counts=prepared.active_label_definition_counts,
+    )
+    return provider(
+        source_root=source_root,
+        selected_root=prepared.graph.selected_root,
+        statement_queries=tuple(
+            SynctexSourceQuery(statement.tex_id, statement.span)
+            for statement in statements
+        ),
+        proof_queries=tuple(
+            SynctexSourceQuery(proof.proof_id, proof.span)
+            for proof in prepared.proof_candidates
+        ),
+    )
+
+
 def extract_tex_directory(
     source_root: Path,
     *,
     aux_compiler: AuxCompiler | None = None,
+    page_hint_provider: SynctexPageHintProvider | None = None,
     reference_policy: ReferencePolicy | None = None,
 ) -> TexExtractionResult:
     """Prepare and AUX-enrich one explicit source tree."""
@@ -1692,7 +1752,13 @@ def extract_tex_directory(
                 ),
             )
         )
-    return finalize_tex_analysis(prepared, compilation)
+    page_hints = _run_optional_page_hint_provider(
+        source_root,
+        prepared,
+        compilation,
+        page_hint_provider,
+    )
+    return finalize_tex_analysis(prepared, compilation, page_hints=page_hints)
 
 
 def extract_tex_source(
@@ -1701,6 +1767,7 @@ def extract_tex_source(
     *,
     limits: ArchiveLimits | None = None,
     aux_compiler: AuxCompiler | None = None,
+    page_hint_provider: SynctexPageHintProvider | None = None,
     reference_policy: ReferencePolicy | None = None,
 ) -> TexExtractionResult:
     """Materialize, prepare, and AUX-enrich one source payload."""
@@ -1731,7 +1798,13 @@ def extract_tex_source(
                 ),
             )
         )
-    return finalize_tex_analysis(prepared, compilation)
+    page_hints = _run_optional_page_hint_provider(
+        materialized.source_root,
+        prepared,
+        compilation,
+        page_hint_provider,
+    )
+    return finalize_tex_analysis(prepared, compilation, page_hints=page_hints)
 
 
 __all__ = [

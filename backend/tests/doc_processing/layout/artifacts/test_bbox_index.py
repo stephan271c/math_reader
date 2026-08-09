@@ -9,12 +9,14 @@ import pytest
 from doc_processing.layout.artifacts.bbox_index import (
     GEOMETRY_OCR_NORMALIZATION_PROFILE_ID,
     STATEMENT_OCR_NORMALIZATION_PROFILE_ID,
+    OcrPageMarkdownSpan,
     block_positions_for_markdown_span,
     build_document_statement_bbox_index,
     build_selection_page_geometry_bbox_index,
     is_equation_like_bbox_block,
     is_formula_classified_bbox_block,
     prepare_statement_bbox_windows,
+    project_ocr_pages_to_markdown_spans,
 )
 from doc_processing.layout.artifacts.ocr_blocks import (
     iter_ocr_page_blocks,
@@ -112,6 +114,44 @@ def test_document_bbox_index_maps_markdown_offsets_across_provider_gaps() -> Non
         start=markdown.index(third),
         end=len(markdown),
     ) == (2,)
+
+
+def test_document_bbox_index_projects_mapped_blocks_to_page_markdown_spans() -> None:
+    first = "Page zero first."
+    last = "Page zero last."
+    provider_gap = "![Provider-only image](image.png)"
+    page_two = "Page two."
+    markdown = f"{first}\n\n{provider_gap}\n\n{last}\n\n{page_two}"
+    payload = [
+        [_block(index=0, content=first), _block(index=1, content=last)],
+        [_block(index=0, content="Unmapped page one.")],
+        [_block(index=0, content=page_two)],
+    ]
+    index = build_document_statement_bbox_index(
+        "doc-1",
+        payload,
+        markdown_text=markdown,
+    )
+
+    assert project_ocr_pages_to_markdown_spans(index) == (
+        OcrPageMarkdownSpan(
+            page_index=0,
+            start=markdown.index(first),
+            end=markdown.index(last) + len(last),
+        ),
+        OcrPageMarkdownSpan(
+            page_index=2,
+            start=markdown.index(page_two),
+            end=len(markdown),
+        ),
+    )
+
+
+def test_ocr_page_markdown_span_validates_indices_and_bounds() -> None:
+    with pytest.raises(ValueError, match="nonnegative page index"):
+        OcrPageMarkdownSpan(page_index=-1, start=0, end=1)
+    with pytest.raises(ValueError, match="0 <= start < end"):
+        OcrPageMarkdownSpan(page_index=0, start=1, end=1)
 
 
 def test_document_bbox_index_prepares_statement_windows_lazily_once() -> None:

@@ -30,6 +30,8 @@ _MAX_ARCHIVE_DIAGNOSTICS = 1
 _CANONICAL_STATEMENT_NUMBER_RE = re.compile(r"^(?:[A-Za-z]?\d+(?:\.\d+)*|[A-Za-z]+)$")
 _WARNING_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _MAX_COMPILATION_WARNING_CODES = 8
+MAX_COMPILED_PAGE_HINTS = 8
+MAX_COMPILED_PAGE_INDEX = 99_999
 DiagnosticSeverity = Literal["warning", "error"]
 ProofOwnershipStatus = Literal["none", "resolved", "failed"]
 ProofOwnershipClaimKind = Literal["none", "source_label", "structural"]
@@ -55,6 +57,23 @@ ReferenceTargetKind = Literal[
     "section",
     "item",
 ]
+
+
+def _validate_compiled_page_indices(page_indices: tuple[int, ...]) -> None:
+    if not isinstance(page_indices, tuple):
+        raise ValueError("compiled page indices must be a tuple")
+    if len(page_indices) > MAX_COMPILED_PAGE_HINTS:
+        raise ValueError("compiled page indices exceed the bounded policy")
+    if any(
+        not isinstance(page_index, int)
+        or isinstance(page_index, bool)
+        or page_index < 0
+        or page_index > MAX_COMPILED_PAGE_INDEX
+        for page_index in page_indices
+    ):
+        raise ValueError("compiled page indices must be bounded non-negative integers")
+    if page_indices != tuple(sorted(set(page_indices))):
+        raise ValueError("compiled page indices must be sorted and unique")
 
 
 def canonical_display_number(raw: object) -> str | None:
@@ -397,6 +416,10 @@ class TexProofCandidate:
     title: str | None
     ownership: ProofOwnershipResolution
     document_position: TexDocumentPosition | None = None
+    compiled_page_indices: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        _validate_compiled_page_indices(self.compiled_page_indices)
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,8 +446,10 @@ class TexStatement:
         "legacy_unknown"
     )
     source_numbering: Literal["numbered", "unnumbered", "unknown"] = "unknown"
+    compiled_page_indices: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
+        _validate_compiled_page_indices(self.compiled_page_indices)
         if self.canonical_type not in CANONICAL_STATEMENT_TYPES:
             raise ValueError("TeX statement canonical type is outside the vocabulary")
         source_environment = self.source_environment or self.environment_name
@@ -906,6 +931,8 @@ __all__ = [
     "ArchiveMaterializationResult",
     "AuxCompiler",
     "canonical_display_number",
+    "MAX_COMPILED_PAGE_HINTS",
+    "MAX_COMPILED_PAGE_INDEX",
     "ProofOwnershipClaimKind",
     "ProofOwnershipFailure",
     "ProofOwnershipMethod",

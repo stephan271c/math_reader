@@ -21,6 +21,7 @@ from doc_processing.tex_source import (
     compile_aux,
     extract_tex_source,
 )
+from doc_processing.tex_source.synctex import query_synctex_page_hints
 
 
 class PersistedTexSourceInvariantError(RuntimeError):
@@ -161,11 +162,21 @@ def _extract_source_archive(
                 if aux_compilation_enabled
                 else None
             )
+            page_hint_provider = (
+                partial(
+                    query_synctex_page_hints,
+                    timeout_seconds=min(aux_timeout_seconds, 20.0),
+                    cancellation_event=cancellation_event,
+                )
+                if aux_compilation_enabled
+                else None
+            )
             return _usable_tex_result(
                 extract_tex_source(
                     archive_path,
                     workspace,
                     aux_compiler=aux_compiler,
+                    page_hint_provider=page_hint_provider,
                 )
             )
     except OSError as exc:

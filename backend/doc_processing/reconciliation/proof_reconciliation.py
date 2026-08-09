@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
+from doc_processing.layout.artifacts.bbox_index import OcrPageMarkdownSpan
 from doc_processing.matching.content import PreparedStatementContent
 from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import TexExtractionResult, TexProofCandidate
@@ -18,7 +19,8 @@ from .contracts import (
     TexRenderAdmissionDecision,
 )
 from .intervals import spans_intersect
-from .location import OcrLocationIndex, locate_ocr_content
+from .location import OcrLocationDecision, OcrLocationIndex
+from .page_search import locate_with_page_hints
 from .source_order import (
     SourceOrderAnchor,
     SourceOrderSearchDecision,
@@ -137,6 +139,8 @@ def publish_canonical_proofs(
     statement_spans: Mapping[int, TextSpan],
     policy: ReconciliationPolicy,
     location_index: OcrLocationIndex,
+    page_markdown_spans: Sequence[OcrPageMarkdownSpan],
+    page_hint_outcome_counts: Counter[str] | None,
 ) -> tuple[
     tuple[CanonicalProofDecision, ...],
     tuple[SourceOrderSearchDecision, ...],
@@ -195,15 +199,30 @@ def publish_canonical_proofs(
             anchors=tuple(anchors),
             markdown_length=len(markdown_text),
         )
-        location = locate_ocr_content(
+
+        def outside_statement_spans(decision: OcrLocationDecision) -> bool:
+            accepted_decision = decision.accepted
+            if accepted_decision is None:
+                return False
+            candidate = accepted_decision.candidate
+            candidate_span = TextSpan(candidate.start, candidate.end)
+            return not any(
+                spans_intersect(candidate_span, statement_span)
+                for statement_span in statement_spans.values()
+            )
+
+        location = locate_with_page_hints(
             markdown_text,
             projection.markdown,
             kind="proof",
-            canonical_type=None,
-            display_number=None,
+            compiled_page_indices=proof.compiled_page_indices,
+            page_markdown_spans=page_markdown_spans,
             policy=policy,
             location_index=location_index,
             search_bound=bound,
+            accept_decision=outside_statement_spans,
+            excluded_spans=tuple(statement_spans.values()),
+            outcome_counts=page_hint_outcome_counts,
         )
         accepted = location.accepted
         failure_reason = location.reason

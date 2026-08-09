@@ -304,6 +304,9 @@ def _default_runner(
     termination_grace_seconds: float,
     max_output_bytes: int,
     cancellation_event: Event | None = None,
+    workspace_limit_root: Path | None = None,
+    max_workspace_bytes: int | None = None,
+    max_workspace_files: int | None = None,
 ) -> AuxProcessOutcome:
     """Run one pass without thread-unsafe ``preexec_fn`` hooks."""
 
@@ -339,8 +342,43 @@ def _default_runner(
     captured = bytearray()
     timed_out = False
     output_limited = False
+    workspace_limit: str | None = None
     cancelled = False
     return_code: int | None = None
+    next_workspace_check = 0.0
+
+    def workspace_limit_exceeded() -> str | None:
+        if workspace_limit_root is None:
+            return None
+        file_count = 0
+        total_bytes = 0
+        try:
+            for raw_directory, directory_names, file_names in os.walk(
+                workspace_limit_root,
+                topdown=True,
+                followlinks=False,
+            ):
+                directory_names.sort()
+                file_names.sort()
+                directory = Path(raw_directory)
+                for name in file_names:
+                    file_count += 1
+                    if (
+                        max_workspace_files is not None
+                        and file_count > max_workspace_files
+                    ):
+                        return "workspace_files"
+                    total_bytes += (
+                        (directory / name).stat(follow_symlinks=False).st_size
+                    )
+                    if (
+                        max_workspace_bytes is not None
+                        and total_bytes > max_workspace_bytes
+                    ):
+                        return "workspace_bytes"
+        except OSError:
+            return "workspace_scan"
+        return None
 
     try:
         if stdout is None:
@@ -350,6 +388,12 @@ def _default_runner(
         selector = selectors.DefaultSelector()
         selector.register(output_fd, selectors.EVENT_READ)
         while True:
+            now = time.monotonic()
+            if workspace_limit_root is not None and now >= next_workspace_check:
+                workspace_limit = workspace_limit_exceeded()
+                next_workspace_check = now + 0.05
+                if workspace_limit is not None:
+                    break
             if cancellation_event is not None and cancellation_event.is_set():
                 cancelled = True
                 break
@@ -398,12 +442,20 @@ def _default_runner(
                     stdout.close()
     if time.monotonic() >= deadline and return_code is None and not cancelled:
         timed_out = True
+    if workspace_limit is None:
+        workspace_limit = workspace_limit_exceeded()
     return AuxProcessOutcome(
         return_code=return_code,
         timed_out=timed_out,
         cancelled=cancelled,
         diagnostic=_diagnostic_text(bytes(captured), truncated=output_limited),
-        resource_limit="diagnostic_output_bytes" if output_limited else None,
+        resource_limit=(
+            workspace_limit
+            if workspace_limit is not None
+            else "diagnostic_output_bytes"
+            if output_limited
+            else None
+        ),
     )
 
 
