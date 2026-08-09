@@ -7,7 +7,7 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import type { Page } from "@playwright/test";
+import type { Page, Response as PlaywrightResponse } from "@playwright/test";
 
 import type {
   ChatAssistantHistoryMessageRead,
@@ -55,9 +55,18 @@ type ControlledRun = {
   threadId: string;
 };
 
+type ObservationResponseOwner = Readonly<{
+  end: () => Promise<void>;
+}>;
+
 export type ResumableChatLifecycleLog = {
   consumerDetached: Array<{ streamId: string; threadId: string }>;
   deleteOrder: string[];
+  observationSamples: Array<{
+    activity: "idle" | "running";
+    threadId: string;
+  }>;
+  observationResponseHeaders: Array<{ threadId: string }>;
   requestBodies: Array<{ body: ChatStreamRequest; threadId: string }>;
   resumeRequests: Array<{ streamId: string; threadId: string }>;
   staleMessageRequests: Array<{
@@ -211,10 +220,14 @@ export async function setupResumableChatLifecycleMocks(
   const runsByStream = new Map<string, ControlledRun>();
   const detachActions = new Map<string, "complete" | "lose">();
   const missingMessageFailureThreads = new Set<string>();
+  const observationPublishersByThread = new Map<string, Set<() => void>>();
+  const observationResponses = new Set<ObservationResponseOwner>();
   let nextRun = 1;
   const log: ResumableChatLifecycleLog = {
     consumerDetached: [],
     deleteOrder: [],
+    observationResponseHeaders: [],
+    observationSamples: [],
     requestBodies: [],
     resumeRequests: [],
     staleMessageRequests: [],
@@ -244,6 +257,12 @@ export async function setupResumableChatLifecycleMocks(
         if (action === "lose") lose(run.threadId);
       }
     });
+  };
+
+  const publishThreadObservation = (threadId: string): void => {
+    for (const publish of observationPublishersByThread.get(threadId) ?? []) {
+      publish();
+    }
   };
 
   const server = createServer(async (request, response) => {
@@ -321,6 +340,7 @@ export async function setupResumableChatLifecycleMocks(
         runsByStream.set(streamId, run);
         state.messagesByThread[threadId] = canonicalBase;
         log.startRequests.push({ streamId, threadId });
+        publishThreadObservation(threadId);
 
         response.writeHead(200, streamHeaders(streamId));
         attach(run, response);
@@ -402,6 +422,7 @@ export async function setupResumableChatLifecycleMocks(
         // stream ID. This controlled active branch fixes the Stop-wins outcome.
         if (run?.state === "active") {
           run.state = "stopped";
+          publishThreadObservation(threadId);
           endConsumers(run);
         }
         response.writeHead(204, { "access-control-allow-origin": "*" });
@@ -422,10 +443,13 @@ export async function setupResumableChatLifecycleMocks(
           "content-type": "text/event-stream",
         });
         const publishObservation = () => {
+          if (response.destroyed || response.writableEnded) return;
           const latestRun = runsByThread.get(threadId);
+          const activity = latestRun?.state === "active" ? "running" : "idle";
+          log.observationSamples.push({ activity, threadId });
           response.write(
             event({
-              activity: latestRun?.state === "active" ? "running" : "idle",
+              activity,
               canonical_revision: canonicalHistoryFixtureRevision(
                 state,
                 threadId,
@@ -433,8 +457,43 @@ export async function setupResumableChatLifecycleMocks(
             }),
           );
         };
-        const interval = setInterval(publishObservation, 100);
-        request.on("close", () => clearInterval(interval));
+        const publishers =
+          observationPublishersByThread.get(threadId) ?? new Set<() => void>();
+        publishers.add(publishObservation);
+        observationPublishersByThread.set(threadId, publishers);
+        let cleanedUp = false;
+        const observationResponse: ObservationResponseOwner = {
+          async end() {
+            if (cleanedUp) return;
+            if (response.destroyed || response.writableFinished) {
+              cleanup();
+              return;
+            }
+            await new Promise<void>((resolve) => {
+              const settle = () => {
+                response.off("close", settle);
+                response.off("finish", settle);
+                resolve();
+              };
+              response.once("close", settle);
+              response.once("finish", settle);
+              response.end();
+            });
+            cleanup();
+          },
+        };
+        const cleanup = () => {
+          if (cleanedUp) return;
+          cleanedUp = true;
+          publishers.delete(publishObservation);
+          if (publishers.size === 0) {
+            observationPublishersByThread.delete(threadId);
+          }
+          observationResponses.delete(observationResponse);
+        };
+        observationResponses.add(observationResponse);
+        request.once("aborted", cleanup);
+        response.once("close", cleanup);
         publishObservation();
         return;
       }
@@ -450,6 +509,17 @@ export async function setupResumableChatLifecycleMocks(
   await once(server, "listening");
   const address = server.address() as AddressInfo;
   const apiOrigin = `http://127.0.0.1:${address.port}`;
+  const onPageResponse = (pageResponse: PlaywrightResponse) => {
+    const url = new URL(pageResponse.url());
+    if (url.origin !== apiOrigin) return;
+    const observationMatch =
+      /^\/api\/v1\/chat\/threads\/([^/]+)\/observation$/.exec(url.pathname);
+    if (!observationMatch) return;
+    log.observationResponseHeaders.push({
+      threadId: decodeURIComponent(observationMatch[1]!),
+    });
+  };
+  page.on("response", onPageResponse);
 
   function complete(threadId: string): void {
     const run = runsByThread.get(threadId);
@@ -508,6 +578,7 @@ export async function setupResumableChatLifecycleMocks(
       ...(state.anchorsByDocument[DOC_INDEXED_ID] ?? []),
       persistedAnchor(run),
     ];
+    publishThreadObservation(threadId);
     endConsumers(run);
   }
 
@@ -515,6 +586,7 @@ export async function setupResumableChatLifecycleMocks(
     const run = runsByThread.get(threadId);
     if (!run || run.state !== "active") return;
     run.state = "lost";
+    publishThreadObservation(threadId);
     endConsumers(run);
   }
 
@@ -523,6 +595,7 @@ export async function setupResumableChatLifecycleMocks(
     if (run?.state === "active") {
       log.deleteOrder.push(`settle:${threadId}`);
       run.state = "stopped";
+      publishThreadObservation(threadId);
       endConsumers(run);
     }
     const thread = findThread(state, threadId);
@@ -612,6 +685,7 @@ export async function setupResumableChatLifecycleMocks(
       apiOrigin,
     );
   } catch (error) {
+    page.off("response", onPageResponse);
     await closeServer(server);
     throw error;
   }
@@ -619,10 +693,14 @@ export async function setupResumableChatLifecycleMocks(
   return {
     apiOrigin,
     async close() {
+      page.off("response", onPageResponse);
       for (const run of runsByThread.values()) {
         if (run.state === "active") run.state = "stopped";
         endConsumers(run);
       }
+      await Promise.all(
+        [...observationResponses].map((observation) => observation.end()),
+      );
       await closeServer(server);
     },
     complete,
@@ -656,6 +734,5 @@ async function closeServer(server: Server): Promise<void> {
   if (!server.listening) return;
   const closed = once(server, "close");
   server.close();
-  server.closeAllConnections();
   await closed;
 }

@@ -124,6 +124,7 @@ test("production provider remount preserves newer browser cache data", async (t)
   let observedProjects: ProjectRead[] | undefined;
   let firstBrowserClient: QueryClient | undefined;
   let remountedBrowserClient: QueryClient | undefined;
+  let remount: ReturnType<typeof render> | undefined;
   globalThis.fetch = async () => {
     throw new Error("Unexpected request during provider remount.");
   };
@@ -151,7 +152,7 @@ test("production provider remount preserves newer browser cache data", async (t)
     });
     firstMount.unmount();
 
-    const remount = render(
+    remount = render(
       createElement(
         WorkspaceQueryClientProvider,
         null,
@@ -176,12 +177,12 @@ test("production provider remount preserves newer browser cache data", async (t)
         ),
       ),
     );
-    t.after(() => remount.unmount());
     await waitFor(() => assert.deepEqual(observedProjects, browserProjects));
     assert.equal(remountedBrowserClient, browserClient);
     assert.deepEqual(browserClient.getQueryData(queryKey), browserProjects);
   } finally {
     firstMount.unmount();
+    remount?.unmount();
     firstBrowserClient?.clear();
     serverQueryClient.clear();
   }

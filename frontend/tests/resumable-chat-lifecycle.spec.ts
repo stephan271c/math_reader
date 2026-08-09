@@ -88,6 +88,13 @@ async function submitControlledQuestion(
       ),
     )
     .toBe(true);
+  await expect
+    .poll(() =>
+      fixture.log.observationResponseHeaders.some(
+        (response) => response.threadId === threadId,
+      ),
+    )
+    .toBe(true);
   const composer = page.getByPlaceholder("Ask about the open PDFs...");
   const streamResponse = page.waitForResponse(
     (response) =>
