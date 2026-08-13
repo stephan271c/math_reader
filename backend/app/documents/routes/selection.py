@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
-from app.documents.alignment.service import AlignmentUnavailableError
+from app.documents.alignment.reader import AlignmentUnavailableError
 from app.documents.exceptions import DocumentAlignmentUnavailableError
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.routes.helpers import require_alignment_read_source

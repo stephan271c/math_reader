@@ -20,6 +20,7 @@ from app.chat.streaming.protocol import (
 )
 from app.chat.streaming.response import stream_chat_run
 from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.chat_streaming_helpers import _message_stream_part
@@ -222,7 +223,7 @@ async def test_disconnect_after_annotation_commit_keeps_one_durable_owner(
         raise AssertionError("history must reuse the explicit durable annotation part")
 
     monkeypatch.setattr(
-        StatementIndexRepository,
+        StatementIndexQueries,
         "list_document_statement_records",
         unexpected_legacy_registry_load,
     )

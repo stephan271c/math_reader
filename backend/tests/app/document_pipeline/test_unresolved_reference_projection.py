@@ -4,7 +4,7 @@ from app.core.config import get_settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.ingestion.statements import StatementExtractionService
-from app.statement_index.service import StatementIndexService
+from app.statement_index.queries import StatementIndexQueries
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -77,7 +77,7 @@ async def test_statement_extraction_projects_unresolved_reference_losses(
     )
 
     async with session_factory() as session:
-        stored = await StatementIndexService(session).list_by_document(
+        stored = await StatementIndexQueries(session).list_by_document(
             document_id=document_id
         )
         assert [

@@ -25,10 +25,7 @@ from app.rag.config import app_rag_chunking_config
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.ownership import RAGExecutionFence, RAGWorkRepository
-from app.statement_index.repository import (
-    StatementIndexRepository,
-    serialize_statement_index_record,
-)
+from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.schemas import statement_source_span_offsets
 from doc_processing.extraction import extraction_runner
 from doc_processing.extraction.chunks import build_markdown_chunks
@@ -298,13 +295,12 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
     assert statement_count == len(expected_statements) == 3
 
     async with session_factory() as session:
-        rows = await StatementIndexRepository(session).list_all_by_document(
+        records = await StatementIndexQueries(session).list_by_document(
             document_id=document_id
         )
-        records = [serialize_statement_index_record(row) for row in rows]
-        rag_sources = await StatementIndexRepository(
-            session
-        ).list_rag_sources_by_document(document_id=document_id)
+        rag_sources = await StatementIndexQueries(session).list_rag_sources_by_document(
+            document_id=document_id
+        )
         cache_event = await session.scalar(
             select(ObservabilityEvent)
             .where(

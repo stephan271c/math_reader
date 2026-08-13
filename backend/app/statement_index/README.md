@@ -18,20 +18,22 @@ in their route/tool callers. This package begins at the app publication boundary
   estimated highlighting evidence distinct from canonical source spans.
 - `builder.py`: derives persistable row drafts, one-based lines and page coverage,
   normalized lookup labels, and inverse `used_by` edges from forward references.
-- `models.py` and `repository.py`: define the SQLAlchemy rows and the full-document
-  replacement/read boundary, including focused projections for catalogs, RAG, and
-  retrieval graph enrichment.
+- `models.py` and `repository.py`: define SQLAlchemy rows and the mutation-only
+  full-document replacement/deletion boundary used by publication transactions.
+- `queries.py`: owns all statement read SQL and hydration into detached validated
+  records or lean consumer-specific projections.
 - `schemas.py`, `types.py`, and `context.py`: mechanically hydrate detached records
   and build full detail, model-facing search, source-highlight, retrieval, and chat
   metadata payloads.
-- `service.py`: application read service for document-local lookup, catalog listing,
-  overlap queries, and named-statement search.
+- `name_search.py`: the named-statement search use case, combining queries with
+  parsing, normalization, deterministic resolution, relationship validation, and
+  fallback observability.
 - `names.py`, `normalization.py`, `resolution.py`, and `mentions.py`: canonical
   display names, label/type normalization and identifier projection,
   deterministic name resolution, and prose mention parsing.
 
-The package `__init__.py` intentionally exposes no facade. Import the narrow service,
-repository, schema, or resolution contract from its defining module.
+The package `__init__.py` intentionally exposes no facade. Import the narrow query,
+name-search, repository, schema, or resolution contract from its defining module.
 
 ## How it works
 
@@ -49,7 +51,8 @@ which claims the expected OCR revision before calling
 `StatementIndexRepository.replace_for_document`. Replacing statements also invalidates
 downstream RAG chunks in the same caller-owned transaction.
 
-Reads flow through `StatementIndexService` or a focused repository projection.
+Reads flow through `StatementIndexQueries`; ORM statement rows stay confined to
+the persistence/query implementation.
 Document routes read individual records for preferred citation targets, the
 statement-search tool resolves a named statement, chat resolves statement mentions
 in current-PDF prose, retrieval adds lean relationship names to selected chunks, and
@@ -62,10 +65,11 @@ Pipeline code should construct `AppResolvedStatements` with
 Tests and controlled storage callers may use `StatementIndexRepository` directly,
 but the caller must commit or roll back the session.
 
-Read callers should prefer `StatementIndexService`. Its statement search accepts
-document-local names such as `Theorem 2.3`; it is structured name resolution,
-not semantic search for arbitrary prose. Use `resolve_mentioned_statement_context()`
-when extracting bounded named-statement mentions from chat text.
+Read callers construct `StatementIndexQueries` with their `AsyncSession`. Named
+lookup callers use `StatementNameSearch`; it accepts document-local names such as
+`Theorem 2.3` and is structured resolution, not semantic search for arbitrary prose.
+Use `resolve_mentioned_statement_context()` when extracting bounded named-statement
+mentions from chat text.
 
 ## Key invariants
 
@@ -85,7 +89,7 @@ when extracting bounded named-statement mentions from chat text.
   structured normalized label rows support lookup. Name resolution is label-first,
   records fallback/ambiguity metadata, and uses the lowest statement index as the
   explicit duplicate tie-breaker.
-- Repository read models detach and validate persisted JSON. Malformed app-written
+- Query read models detach and validate persisted JSON. Malformed app-written
   collections, regions, or location payloads are storage invariant failures.
-- Repository methods flush but do not commit. Full replacements and related RAG
+- Repository mutation methods flush but do not commit. Full replacements and related RAG
   invalidation must remain inside the caller's source-fenced transaction.

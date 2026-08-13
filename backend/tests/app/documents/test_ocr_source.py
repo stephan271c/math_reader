@@ -7,7 +7,7 @@ from sqlalchemy.exc import InvalidRequestError
 
 import app.documents.ocr_source as ocr_source_module
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
-from app.documents.alignment.service import (
+from app.documents.alignment.reader import (
     AlignmentInvariantError,
     AlignmentUnavailableError,
 )
@@ -139,7 +139,7 @@ async def test_layout_source_selects_complete_persisted_alignment(
     document_id = uuid4()
     await seed_ocr_document(session_factory, document_id=document_id)
 
-    class FakeAlignmentIndexService:
+    class FakeAlignmentIndexReader:
         async def require_current_alignment_index(
             self,
             **_kwargs,
@@ -148,8 +148,8 @@ async def test_layout_source_selects_complete_persisted_alignment(
 
     monkeypatch.setattr(
         ocr_source_module,
-        "AlignmentIndexService",
-        FakeAlignmentIndexService,
+        "AlignmentIndexReader",
+        FakeAlignmentIndexReader,
     )
 
     layout_source = await load_pdf_backed_ocr_layout_source(
@@ -174,7 +174,7 @@ async def test_layout_source_uses_all_or_none_dynamic_alignment_fallback(
     document_id = uuid4()
     await seed_ocr_document(session_factory, document_id=document_id)
 
-    class UnavailableAlignmentIndexService:
+    class UnavailableAlignmentIndexReader:
         async def require_current_alignment_index(self, **_kwargs):
             raise AlignmentUnavailableError(
                 requested_page_indices=[0, 1],
@@ -184,8 +184,8 @@ async def test_layout_source_uses_all_or_none_dynamic_alignment_fallback(
 
     monkeypatch.setattr(
         ocr_source_module,
-        "AlignmentIndexService",
-        UnavailableAlignmentIndexService,
+        "AlignmentIndexReader",
+        UnavailableAlignmentIndexReader,
     )
 
     layout_source = await load_pdf_backed_ocr_layout_source(
@@ -204,14 +204,14 @@ async def test_layout_source_propagates_current_alignment_invariant_errors(
     document_id = uuid4()
     await seed_ocr_document(session_factory, document_id=document_id)
 
-    class InvalidAlignmentIndexService:
+    class InvalidAlignmentIndexReader:
         async def require_current_alignment_index(self, **_kwargs):
             raise AlignmentInvariantError("malformed current alignment")
 
     monkeypatch.setattr(
         ocr_source_module,
-        "AlignmentIndexService",
-        InvalidAlignmentIndexService,
+        "AlignmentIndexReader",
+        InvalidAlignmentIndexReader,
     )
 
     with pytest.raises(AlignmentInvariantError, match="malformed current alignment"):

@@ -12,7 +12,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.reader import AlignmentIndexReader
 from app.documents.alignment.sources import AlignmentReadSource
 from app.documents.exceptions import DocumentSelectionUnresolvableError
 from app.documents.schemas import ResolvedSelectionResponse, SelectionResolvePageRequest
@@ -96,7 +96,7 @@ class SelectionResolutionService:
                 details={"reason": str(exc)},
             ) from exc
 
-        alignment_index = await AlignmentIndexService().require_current_alignment_index(
+        alignment_index = await AlignmentIndexReader().require_current_alignment_index(
             source=source,
             page_indices=geometry.page_indices,
             session=session,

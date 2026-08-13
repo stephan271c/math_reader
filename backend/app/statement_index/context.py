@@ -37,7 +37,7 @@ from app.statement_index.types import (
 )
 
 if TYPE_CHECKING:
-    from app.statement_index.service import StatementIndexService
+    from app.statement_index.queries import StatementIndexQueries
 
 
 def statement_display_name(statement: StatementIndexRecord) -> str:
@@ -122,7 +122,7 @@ def _part_citation_targets(
 
 async def statement_metadata_for_retrieval_results(
     *,
-    service: StatementIndexService,
+    queries: StatementIndexQueries,
     results: Sequence[RetrievalResult],
 ) -> dict[tuple[UUID, str], list[StatementRetrievalMetadataResult]]:
     """Attach lean canonical statement graph metadata to retrieval chunks.
@@ -143,7 +143,7 @@ async def statement_metadata_for_retrieval_results(
     for document_id, statement_indices in indices_by_document.items():
         if not statement_indices:
             continue
-        statements = await service.get_retrieval_graph_by_indices(
+        statements = await queries.get_retrieval_graph_by_indices(
             document_id=document_id,
             statement_indices=statement_indices,
         )
@@ -174,7 +174,7 @@ async def statement_metadata_for_retrieval_results(
                     and pointer not in relationship_target_indices
                 ):
                     relationship_target_indices.append(pointer)
-        target_names = await service.get_display_names_by_indices(
+        target_names = await queries.get_display_names_by_indices(
             document_id=document_id,
             statement_indices=relationship_target_indices,
         )

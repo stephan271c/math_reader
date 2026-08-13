@@ -42,10 +42,10 @@ from app.rag.ownership import (
     RAGWorkRepository,
     rag_embedding_plan_key,
 )
-from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.schemas import RAGStatementSourceRecord
-from doc_processing.retrieval.contracts import RAGChunkingConfig
-from doc_processing.retrieval.rag_chunking import run_rag_chunking
+from app.rag.chunking.contracts import RAGChunkingConfig
+from app.rag.chunking.rag_chunking import run_rag_chunking
 
 
 class RAGIndexingService:
@@ -137,7 +137,7 @@ class RAGIndexingService:
                 ),
             )
             async with self.session_factory() as session:
-                statement_records = await StatementIndexRepository(
+                statement_records = await StatementIndexQueries(
                     session
                 ).list_rag_sources_by_document(document_id=document_id)
 

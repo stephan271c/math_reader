@@ -32,13 +32,13 @@ from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     build_pdf_line_index,
 )
-from doc_processing.retrieval.contracts import (
+from app.rag.chunking.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
     RagStatementSpanMatchCounts,
     RagStatementSpanValidationSnapshot,
 )
-from doc_processing.retrieval.rag_chunking import RAGChunkBuildResult
+from app.rag.chunking.rag_chunking import RAGChunkBuildResult
 from tests.app.factories import default_ocr_source_pdf
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload

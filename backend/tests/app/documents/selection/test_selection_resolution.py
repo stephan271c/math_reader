@@ -19,8 +19,8 @@ from uuid import uuid4
 import pytest
 
 import app.documents.selection.resolution as selection_resolution_module
-from app.documents.alignment.service import (
-    AlignmentIndexService,
+from app.documents.alignment.reader import (
+    AlignmentIndexReader,
     AlignmentInvariantError,
     AlignmentUnavailableError,
 )
@@ -198,7 +198,7 @@ async def test_selection_resolution_keeps_compact_geometry_without_expansion(
         )
 
     monkeypatch.setattr(
-        AlignmentIndexService,
+        AlignmentIndexReader,
         "require_current_alignment_index",
         fake_alignment_index,
     )
@@ -295,7 +295,7 @@ async def test_selection_resolution_expands_statement_and_proof(
         )
 
     monkeypatch.setattr(
-        AlignmentIndexService,
+        AlignmentIndexReader,
         "require_current_alignment_index",
         fake_alignment_index,
     )
@@ -345,7 +345,7 @@ async def test_resolve_with_alignment_rejects_empty_page_geometry(
         raise AssertionError("empty selection geometry should fail before alignment")
 
     monkeypatch.setattr(
-        AlignmentIndexService,
+        AlignmentIndexReader,
         "require_current_alignment_index",
         fail_alignment_index,
     )
@@ -378,7 +378,7 @@ async def test_resolve_with_alignment_rejects_duplicate_page_geometry(
         )
 
     monkeypatch.setattr(
-        AlignmentIndexService,
+        AlignmentIndexReader,
         "require_current_alignment_index",
         fail_alignment_index,
     )
@@ -422,7 +422,7 @@ async def test_resolve_with_alignment_propagates_unavailable_alignment_without_r
         )
 
     monkeypatch.setattr(
-        AlignmentIndexService,
+        AlignmentIndexReader,
         "require_current_alignment_index",
         unavailable_alignment_index,
     )
@@ -458,7 +458,7 @@ async def test_resolve_with_alignment_propagates_corrupt_alignment_without_raw_f
         raise AlignmentInvariantError("current alignment page is malformed")
 
     monkeypatch.setattr(
-        AlignmentIndexService,
+        AlignmentIndexReader,
         "require_current_alignment_index",
         corrupt_alignment_index,
     )
@@ -499,7 +499,7 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
         )
 
     monkeypatch.setattr(
-        AlignmentIndexService,
+        AlignmentIndexReader,
         "require_current_alignment_index",
         fake_alignment_index,
     )
@@ -560,7 +560,7 @@ async def test_same_generation_ocr_republish_invalidates_bounded_sentence_span_c
         counting_splitter,
     )
     monkeypatch.setattr(
-        AlignmentIndexService,
+        AlignmentIndexReader,
         "require_current_alignment_index",
         fake_alignment_index,
     )

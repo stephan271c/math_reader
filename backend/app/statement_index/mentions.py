@@ -26,7 +26,7 @@ from app.statement_index.resolution import (
     statement_name_identifiers,
     statement_name_registry_entry,
 )
-from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
     StatementIndexRecord,
@@ -166,7 +166,7 @@ async def resolve_mentioned_statement_context(
     if limit <= 0 or not text.strip():
         return ()
 
-    records = await StatementIndexRepository(session).list_document_statement_records(
+    records = await StatementIndexQueries(session).list_document_statement_records(
         document_id=document_id,
     )
     if not records:

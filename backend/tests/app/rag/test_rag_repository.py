@@ -21,7 +21,7 @@ from app.rag.repository import (
     _document_chunk_from_draft,
 )
 from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
-from doc_processing.retrieval.contracts import (
+from app.rag.chunking.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
     RagStatementSpanMatchCounts,
@@ -108,8 +108,7 @@ def _indexing_result(
         chunks=resolved_chunks,
     )
     return result.with_embeddings(
-        embeddings
-        or [[0.1] * _EMBEDDING_DIMENSIONS for _ in resolved_chunks],
+        embeddings or [[0.1] * _EMBEDDING_DIMENSIONS for _ in resolved_chunks],
         expected_dimensions=_EMBEDDING_DIMENSIONS,
     )
 
@@ -385,17 +384,13 @@ async def test_store_rag_result_rejects_same_id_stale_checkpoint_content(
         document_id,
         chunks=[_chunk(**final_overrides)],
         embeddings=(
-            [[0.9] * _EMBEDDING_DIMENSIONS]
-            if mismatch == "embedding"
-            else None
+            [[0.9] * _EMBEDDING_DIMENSIONS] if mismatch == "embedding" else None
         ),
     )
 
     async with session_factory() as session:
         session.add(_document(document_id))
-        session.add(
-            _ocr_artifact(document_id, rag_manifest_json={"chunk_count": 99})
-        )
+        session.add(_ocr_artifact(document_id, rag_manifest_json={"chunk_count": 99}))
         _seed_completed_checkpoints(session, checkpoint_result)
         await session.flush()
 

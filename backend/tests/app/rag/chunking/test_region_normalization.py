@@ -13,7 +13,7 @@ from doc_processing.layout.artifacts.pdf_line_index import (
     PdfLine,
     normalize_geometry_match_text,
 )
-from doc_processing.retrieval.region_normalization import (
+from app.rag.chunking.region_normalization import (
     normalize_region,
     normalize_regions,
     page_indices_from_regions,

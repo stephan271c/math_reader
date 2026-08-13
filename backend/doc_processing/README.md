@@ -2,8 +2,8 @@
 
 `doc_processing` contains the application-neutral document domain: source
 admission, text structure, LLM I/O, statements and references, PDF/OCR layout,
-selection alignment, and RAG chunks. Application and research tools share these
-evidence and transformation contracts.
+selection alignment, and generic lexical retrieval normalization. Application and
+research tools share these evidence and transformation contracts.
 
 The `app` package owns HTTP authorization, Celery lifecycle, SQL persistence,
 document status, provider composition, and source-freshness transactions.
@@ -27,9 +27,9 @@ SQLAlchemy, or application repositories.
   optional reconciled-TeX graph overlays.
 - `layout/` aligns admitted OCR/PDF artifacts and resolves spans to geometry;
   `selection/` maps persisted page shards and rectangles back to text.
-- `retrieval/` turns Markdown, statement metadata, and layout evidence into
-  deterministic RAG chunks and math-aware lexical text. Embedding, persistence,
-  project scope, and ranking stay in `app.rag`.
+- `retrieval/` owns math-aware lexical text normalization shared by runtime
+  retrieval and evaluation. Statement-aware RAG chunking, embedding, persistence,
+  project scope, and ranking live in `app.rag`.
 - `research_pipeline/` contains file-backed corpus stages and evaluation CLIs;
   it is not part of application ingestion.
 - `text_spans.py`, `statement_span_validation.py`, and
@@ -55,9 +55,9 @@ calls `run_statement_pipeline_async`, combining Markdown chunks, normalized LLM
 parts, optional TeX, reconciliation, geometry, and reference publication before
 the application validates and persists the result.
 
-Document services own selection-shard persistence. `RAGIndexingService` calls
-`run_rag_chunking`, then embeds and writes results. Research invokes the same
-cores against versioned filesystem artifacts.
+Document services own selection-shard persistence. `RAGIndexingService` composes
+the application-owned `app.rag.chunking` package, then embeds and writes results.
+Research invokes the same authoritative code against versioned filesystem artifacts.
 
 ## Usage
 
@@ -66,7 +66,7 @@ Production callers should normally enter through the owning application adapter:
 callers should import a concrete child boundary—for example
 `tex_source.extract_tex_source`, `extraction.statement_pipeline`,
 `layout.document_layout`, `selection.resolution`, or
-`retrieval.rag_chunking`—rather than importing from the package root.
+`retrieval.search_normalization`—rather than importing from the package root.
 
 ## Key invariants
 

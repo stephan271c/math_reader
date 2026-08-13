@@ -27,7 +27,7 @@ from app.ingestion.schemas import ExtractionPipelineConfig
 from app.documents.serialization.statements import (
     serialize_statement_citation_target,
 )
-from app.statement_index.service import StatementIndexService
+from app.statement_index.queries import StatementIndexQueries
 
 router = APIRouter()
 
@@ -102,8 +102,8 @@ async def get_document_statement_citation_target(
     repository = DocumentsRepository(session)
     await require_basic_document(repository, document_id)
 
-    service = StatementIndexService(session)
-    statement = await service.get_statement(
+    queries = StatementIndexQueries(session)
+    statement = await queries.get_statement(
         document_id=document_id,
         statement_index=statement_index,
     )

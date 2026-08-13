@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import unittest
 
-from doc_processing.retrieval.contracts import RAGChunkingConfig
-from doc_processing.retrieval.rag_chunking import build_rag_chunks
-from tests.doc_processing.retrieval.rag_chunking_scenarios import (
+from app.rag.chunking.contracts import RAGChunkingConfig
+from app.rag.chunking.rag_chunking import build_rag_chunks
+from tests.app.rag.chunking.rag_chunking_scenarios import (
     build_layout_context,
     make_statement_record,
 )

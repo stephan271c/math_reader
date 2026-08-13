@@ -4,16 +4,19 @@ This package turns current OCR, PDF-layout, and statement-index artifacts into
 validated, embedded `DocumentChunk` rows under durable document authority, then
 provides project-scoped hybrid retrieval over those rows.
 
-The deterministic chunking and search-normalization algorithms live in
-`doc_processing.retrieval`. OCR production, statement-index construction,
-Celery task wrapping, and chat-facing tool responses belong to their respective
-application subsystems; this package adapts and persists their shared facts.
+Application-specific deterministic chunking lives in `app.rag.chunking`; generic
+lexical search normalization remains in `doc_processing.retrieval`. OCR production,
+statement-index construction, Celery task wrapping, and chat-facing tool responses
+belong to their respective application subsystems; this package adapts and persists
+their shared facts.
 
 ## Structure
 
 - `indexing.py` and `config.py`: application orchestration for loading current
-  inputs, invoking the shared chunker, embedding batches, recording stage
+  inputs, invoking the application chunker, embedding batches, recording stage
   diagnostics, and atomically publishing the completed result.
+- `chunking/`: statement-aware chunk orchestration, configuration and diagnostics,
+  citation-region normalization, and statement-record interpretation.
 - `drafts.py` and `chunk_contracts.py`: immutable source, chunk, region,
   embedding, and manifest contracts between chunking and storage. They enforce
   coordinate domains, required region shapes, search text, and vector validity.

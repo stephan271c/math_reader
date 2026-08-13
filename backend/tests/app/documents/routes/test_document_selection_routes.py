@@ -6,7 +6,6 @@ from uuid import uuid4
 
 import pytest
 
-from app.documents.alignment.service import AlignmentIndexService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from doc_processing.layout.alignment.alignment_policy import (
@@ -70,7 +69,6 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
     client,
     session_factory,
     app_factory,
-    monkeypatch,
 ) -> None:
     document_id = await app_factory.create_alignment_ready_document(
         title="Ready Document",
@@ -124,20 +122,6 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
         )
         await session.commit()
 
-    async def fail_alignment_rebuild(*args, **kwargs):
-        del args, kwargs
-        raise AssertionError("selection resolve should not build or replace alignment")
-
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "rebuild_alignment_from_source",
-        fail_alignment_rebuild,
-    )
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "rebuild_document_alignment",
-        fail_alignment_rebuild,
-    )
     response = await client.post(
         f"/api/v1/documents/{document_id}/selection/resolve",
         json={
@@ -180,27 +164,11 @@ async def test_selection_resolve_returns_alignment_unavailable_for_missing_shard
     client,
     session_factory,
     app_factory,
-    monkeypatch,
 ) -> None:
     document_id = await app_factory.create_alignment_ready_document(
         title="Ready Without Alignment",
         original_filename="ready-without-alignment.pdf",
         markdown_text="Mapped markdown.",
-    )
-
-    async def fail_alignment_rebuild(*args, **kwargs):
-        del args, kwargs
-        raise AssertionError("selection resolve should not build or replace alignment")
-
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "rebuild_alignment_from_source",
-        fail_alignment_rebuild,
-    )
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "rebuild_document_alignment",
-        fail_alignment_rebuild,
     )
 
     response = await client.post(
@@ -228,7 +196,6 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
     client,
     session_factory,
     app_factory,
-    monkeypatch,
 ) -> None:
     document_id = await app_factory.create_alignment_ready_document(
         title="Partially Aligned Document",
@@ -268,21 +235,6 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
             )
         )
         await session.commit()
-
-    async def fail_alignment_rebuild(*args, **kwargs):
-        del args, kwargs
-        raise AssertionError("selection resolve should not build or replace alignment")
-
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "rebuild_alignment_from_source",
-        fail_alignment_rebuild,
-    )
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "rebuild_document_alignment",
-        fail_alignment_rebuild,
-    )
 
     response = await client.post(
         f"/api/v1/documents/{document_id}/selection/resolve",

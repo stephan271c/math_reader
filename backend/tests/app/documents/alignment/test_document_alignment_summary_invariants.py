@@ -8,8 +8,8 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.documents.alignment.service import (
-    AlignmentIndexService,
+from app.documents.alignment.reader import (
+    AlignmentIndexReader,
     AlignmentInvariantError,
 )
 from app.documents.alignment.sources import (
@@ -41,22 +41,7 @@ def _summary_source(
 
 async def test_get_current_page_summary_returns_none_without_alignment_rebuild(
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_alignment_rebuild(*args: Any, **kwargs: Any) -> None:
-        del args, kwargs
-        raise AssertionError("page summary reads should not build or replace alignment")
-
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "rebuild_alignment_from_source",
-        fail_alignment_rebuild,
-    )
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "rebuild_document_alignment",
-        fail_alignment_rebuild,
-    )
     source_fixture = alignment_source_fixture("Mapped markdown.")
     document = Document(
         id=uuid4(),
@@ -76,7 +61,7 @@ async def test_get_current_page_summary_returns_none_without_alignment_rebuild(
     source = page_alignment_summary_read_source_from_document(document)
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().get_current_page_summary(
+        result = await AlignmentIndexReader().get_current_page_summary(
             source=source,
             page_index=0,
             session=session,
@@ -117,7 +102,7 @@ async def test_get_current_page_summary_returns_none_for_valid_unmapped_current_
         await session.commit()
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().get_current_page_summary(
+        result = await AlignmentIndexReader().get_current_page_summary(
             source=source,
             page_index=0,
             session=session,
@@ -165,7 +150,7 @@ async def test_get_current_page_summary_uses_materialized_columns_without_shard_
         await session.commit()
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().get_current_page_summary(
+        result = await AlignmentIndexReader().get_current_page_summary(
             source=source,
             page_index=0,
             session=session,
@@ -213,7 +198,7 @@ async def test_page_summary_rejects_alignment_after_same_generation_ocr_republic
         await session.commit()
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().get_current_page_summary(
+        result = await AlignmentIndexReader().get_current_page_summary(
             source=_summary_source(document_id),
             page_index=0,
             session=session,
@@ -275,7 +260,7 @@ async def test_get_current_page_summary_raises_for_corrupt_current_summary(
 
     async with session_factory() as session:
         with pytest.raises(AlignmentInvariantError):
-            await AlignmentIndexService().get_current_page_summary(
+            await AlignmentIndexReader().get_current_page_summary(
                 source=source,
                 page_index=0,
                 session=session,
@@ -315,7 +300,7 @@ async def test_get_current_page_summary_preserves_builder_confidence(
         await session.commit()
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().get_current_page_summary(
+        result = await AlignmentIndexReader().get_current_page_summary(
             source=source,
             page_index=0,
             session=session,

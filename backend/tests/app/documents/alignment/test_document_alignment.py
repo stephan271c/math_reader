@@ -10,7 +10,7 @@ from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.db.models  # noqa: F401
-from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.reader import AlignmentIndexReader
 from app.documents.alignment.sources import (
     AlignmentSourceInvariantError,
     AlignmentReadSource,
@@ -56,7 +56,7 @@ async def test_empty_page_request_needs_no_artifact(
     )
     async with session_factory() as session:
         assert (
-            await AlignmentIndexService().get_current_page_shards(
+            await AlignmentIndexReader().get_current_page_shards(
                 source=source, page_indices=set(), session=session
             )
             == []

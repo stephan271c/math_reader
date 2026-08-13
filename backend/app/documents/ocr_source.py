@@ -12,8 +12,8 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
-from app.documents.alignment.service import (
-    AlignmentIndexService,
+from app.documents.alignment.reader import (
+    AlignmentIndexReader,
     AlignmentUnavailableError,
 )
 from app.documents.alignment.sources import (
@@ -274,7 +274,7 @@ async def _load_alignment_for_ocr_source(
             ocr_revision=ocr_source.ocr_revision,
             ocr_markdown=ocr_source.content.markdown,
         )
-        alignment_index = await AlignmentIndexService().require_current_alignment_index(
+        alignment_index = await AlignmentIndexReader().require_current_alignment_index(
             source=alignment_source,
             page_indices={page.page_index for page in ocr_source.pdf_line_index.pages},
             session=session,

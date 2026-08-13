@@ -24,8 +24,8 @@ from doc_processing.extraction.statement_pipeline import (
 from doc_processing.layout.artifacts.bbox_index import prepare_statement_bbox_windows
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.layout.document_layout import build_document_layout_context
-from doc_processing.retrieval.contracts import RAGChunkingConfig
-from doc_processing.retrieval.rag_chunking import run_rag_chunking
+from app.rag.chunking.contracts import RAGChunkingConfig
+from app.rag.chunking.rag_chunking import run_rag_chunking
 from doc_processing.selection.shards import (
     AlignmentFragmentReadModel,
     AlignmentLineReadModel,

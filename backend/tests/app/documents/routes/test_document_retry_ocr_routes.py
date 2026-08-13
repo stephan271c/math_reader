@@ -10,7 +10,8 @@ from sqlalchemy import JSON, select
 from app.core.config import get_settings
 from app.core.request_id import REQUEST_ID_HEADER
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
-from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.rebuild import AlignmentIndexRebuilder
+from app.documents.alignment.reader import AlignmentIndexReader
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.repositories.documents import DocumentsRepository
@@ -220,7 +221,7 @@ async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_gene
         assert artifact is not None
         assert artifact.pdf_line_index_json == expected_line_index
         generation_id = document.pipeline_generation_id
-        built = await AlignmentIndexService().rebuild_document_alignment(
+        built = await AlignmentIndexRebuilder().rebuild_document_alignment(
             document_id=document_id,
             session=session,
             commit_on_success=False,
@@ -289,7 +290,7 @@ async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_gene
             document_id
         )
         assert read_source is not None
-        selection_index = await AlignmentIndexService().require_current_alignment_index(
+        selection_index = await AlignmentIndexReader().require_current_alignment_index(
             source=read_source,
             page_indices={0},
             session=session,

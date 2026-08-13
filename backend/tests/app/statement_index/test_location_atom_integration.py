@@ -4,10 +4,8 @@ from uuid import uuid4
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
-from app.statement_index.repository import (
-    StatementIndexRepository,
-    serialize_statement_index_record,
-)
+from app.statement_index.queries import StatementIndexQueries
+from app.statement_index.repository import StatementIndexRepository
 from doc_processing.extraction.location_evidence import (
     StatementLocationAtom,
     statement_location_payload,
@@ -21,8 +19,8 @@ from doc_processing.extraction.statement_location import (
     StatementLocationRequest,
     locate_statement_rows_joint,
 )
-from doc_processing.retrieval.contracts import RAGChunkingConfig
-from doc_processing.retrieval.rag_chunking import run_rag_chunking
+from app.rag.chunking.contracts import RAGChunkingConfig
+from app.rag.chunking.rag_chunking import run_rag_chunking
 from doc_processing.statement_location_contracts import MAX_LOCATION_EVIDENCE_ATOMS
 from doc_processing.statement_span_validation import classify_statement_span_offsets
 from doc_processing.text_spans import TextSpan
@@ -36,7 +34,7 @@ from tests.app.document_pipeline.test_rag_indexing_service import (
     _rag_service,
 )
 from tests.app.factories import default_ocr_source_pdf
-from tests.doc_processing.retrieval.rag_chunking_scenarios import build_layout_context
+from tests.app.rag.chunking.rag_chunking_scenarios import build_layout_context
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -108,10 +106,8 @@ async def test_cross_part_locator_atoms_survive_repository_hydration_and_rag(
         await session.commit()
 
     async with session_factory() as session:
-        repository = StatementIndexRepository(session)
-        hydrated = await repository.list_rag_sources_by_document(
-            document_id=document_id
-        )
+        queries = StatementIndexQueries(session)
+        hydrated = await queries.list_rag_sources_by_document(document_id=document_id)
     assert [record.statement_location.atoms[0].span for record in hydrated] == [
         TextSpan(0, len(markdown)),
         TextSpan(0, len(markdown)),
@@ -208,9 +204,10 @@ async def test_atom_overflow_keeps_neighbor_reference_and_rag_result(
         await session.commit()
 
     async with session_factory() as session:
-        repository = StatementIndexRepository(session)
-        stored = await repository.list_all_by_document(document_id=document_id)
-    records = [serialize_statement_index_record(row) for row in stored]
+        stored = await StatementIndexQueries(session).list_by_document(
+            document_id=document_id
+        )
+    records = stored
     assert len(records[0].statement_location.atoms) == MAX_LOCATION_EVIDENCE_ATOMS
     assert records[1].references == [0]
     assert records[0].used_by == [1]

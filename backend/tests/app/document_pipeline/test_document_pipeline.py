@@ -35,7 +35,7 @@ from app.ingestion.statements import StatementExtractionService
 from app.projects.models import Project, ProjectDocument
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from app.statement_index.service import StatementIndexService
+from app.statement_index.queries import StatementIndexQueries
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
@@ -327,7 +327,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert statement_row.statement_text == "Statement text."
         assert statement_row.markdown_start_offset is None
         assert statement_row.markdown_end_offset is None
-        stored_statements = await StatementIndexService(session).list_by_document(
+        stored_statements = await StatementIndexQueries(session).list_by_document(
             document_id=document_id
         )
         assert stored_statements[0].statement_text == "Statement text."
@@ -461,7 +461,7 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
     )
 
     async with session_factory() as session:
-        stored = await StatementIndexService(session).list_by_document(
+        stored = await StatementIndexQueries(session).list_by_document(
             document_id=document_id
         )
         assert stored[0].statement_text == "Statement text."

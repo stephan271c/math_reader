@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.documents.alignment.service import AlignmentBuildOrReplaceResult
+from app.documents.alignment.rebuild import AlignmentBuildOrReplaceResult
 
 
 @pytest.mark.parametrize(

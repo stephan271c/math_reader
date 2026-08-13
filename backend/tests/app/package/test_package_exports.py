@@ -71,7 +71,7 @@ REMOVED_APPLICATION_CLI_MODULES = (
 )
 
 DOCUMENT_NAMESPACE_PACKAGES = {
-    "app.documents.alignment": {"service", "sources"},
+    "app.documents.alignment": {"reader", "rebuild", "sources"},
     "app.documents.chat_anchors": {"service"},
     "app.documents.repositories": {
         "alignment",
@@ -244,7 +244,8 @@ def test_domain_namespace_packages_do_not_reexport_symbols() -> None:
 
 def test_key_services_are_importable_from_concrete_modules() -> None:
     expected_classes = {
-        "app.documents.alignment.service": {"AlignmentIndexService"},
+        "app.documents.alignment.reader": {"AlignmentIndexReader"},
+        "app.documents.alignment.rebuild": {"AlignmentIndexRebuilder"},
         "app.ingestion.ingest": {"DocumentIngestService"},
         "app.ingestion.ocr": {"DocumentOcrService"},
         "app.ingestion.ocr_providers.glm_runtime": {"GlmOcrRuntimeManager"},

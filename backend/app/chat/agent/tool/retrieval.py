@@ -23,7 +23,7 @@ from app.rag.embeddings import EmbeddingRuntime
 from app.rag.retrieval import RetrievalService
 from app.rag.retrieval_results import RetrievalResult
 from app.statement_index.context import statement_metadata_for_retrieval_results
-from app.statement_index.service import StatementIndexService
+from app.statement_index.queries import StatementIndexQueries
 
 
 async def retrieve_project_context_impl(
@@ -61,7 +61,7 @@ async def retrieve_project_context_impl(
             results=retrieval_results,
         )
         statement_contexts = await statement_metadata_for_retrieval_results(
-            service=StatementIndexService(session),
+            queries=StatementIndexQueries(session),
             results=retrieval_results,
         )
         # Statement context enriches retrieved chunks for follow-up lookup; it

@@ -12,7 +12,7 @@ from app.chat.context.current_pdf import (
     CurrentPdfMarkdownLineWindow,
     CurrentPdfPage,
 )
-from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.reader import AlignmentIndexReader
 from app.documents.repositories.documents import DocumentsRepository
 from app.projects.snapshots import ProjectDocumentSnapshot
 
@@ -35,7 +35,7 @@ async def resolve_current_page_context(
     if source is None:
         return unmapped
 
-    summary = await AlignmentIndexService().get_current_page_summary(
+    summary = await AlignmentIndexReader().get_current_page_summary(
         source=source,
         page_index=page_index,
         session=session,

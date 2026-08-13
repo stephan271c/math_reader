@@ -9,8 +9,8 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import doc_processing.selection.shards as alignment_shards
-from app.documents.alignment.service import (
-    AlignmentIndexService,
+from app.documents.alignment.reader import (
+    AlignmentIndexReader,
     AlignmentInvariantError,
     AlignmentUnavailableError,
 )
@@ -31,7 +31,7 @@ async def test_require_current_page_shards_allows_empty_page_indices(
     source = _selection_read_source(uuid4())
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().require_current_page_shards(
+        result = await AlignmentIndexReader().require_current_page_shards(
             source=source,
             page_indices=set(),
             session=session,
@@ -46,7 +46,7 @@ async def test_require_current_alignment_index_allows_empty_page_indices(
     source = _selection_read_source(uuid4())
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().require_current_alignment_index(
+        result = await AlignmentIndexReader().require_current_alignment_index(
             source=source,
             page_indices=set(),
             session=session,
@@ -108,7 +108,7 @@ async def test_require_current_page_shards_raises_for_partial_coverage(
 
     async with session_factory() as session:
         with pytest.raises(AlignmentUnavailableError) as exc_info:
-            await AlignmentIndexService().require_current_page_shards(
+            await AlignmentIndexReader().require_current_page_shards(
                 source=source,
                 page_indices={0, 1},
                 session=session,
@@ -157,7 +157,7 @@ async def test_require_current_page_shards_validates_current_rows_before_partial
 
     async with session_factory() as session:
         with pytest.raises(AlignmentInvariantError, match="bbox_2d"):
-            await AlignmentIndexService().require_current_page_shards(
+            await AlignmentIndexReader().require_current_page_shards(
                 source=source,
                 page_indices={0, 1},
                 session=session,
@@ -237,7 +237,7 @@ async def test_require_current_page_shards_returns_current_page_json(
         await session.commit()
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().require_current_page_shards(
+        result = await AlignmentIndexReader().require_current_page_shards(
             source=source,
             page_indices={0},
             session=session,
@@ -280,7 +280,7 @@ async def test_alignment_read_rejects_pages_after_same_generation_ocr_republicat
 
     async with session_factory() as session:
         assert (
-            await AlignmentIndexService().get_current_page_shards(
+            await AlignmentIndexReader().get_current_page_shards(
                 source=source,
                 page_indices={0},
                 session=session,
@@ -332,7 +332,7 @@ async def test_alignment_read_refreshes_an_identity_mapped_page(
             await writing_session.commit()
 
         assert cached_page.alignment_json == original_json
-        result = await AlignmentIndexService().get_current_page_shards(
+        result = await AlignmentIndexReader().get_current_page_shards(
             source=_selection_read_source(document_id),
             page_indices={0},
             session=reading_session,
@@ -386,7 +386,7 @@ async def test_current_page_shard_rejects_stale_or_mismatched_policy_metadata(
 
     async with session_factory() as session:
         with pytest.raises(AlignmentInvariantError, match=match):
-            await AlignmentIndexService().require_current_page_shards(
+            await AlignmentIndexReader().require_current_page_shards(
                 source=source,
                 page_indices={0},
                 session=session,
@@ -419,7 +419,7 @@ async def test_require_current_alignment_index_returns_typed_current_lines(
         await session.commit()
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().require_current_alignment_index(
+        result = await AlignmentIndexReader().require_current_alignment_index(
             source=source,
             page_indices={0},
             session=session,
@@ -466,7 +466,7 @@ async def test_current_alignment_hydration_enforces_markdown_bounds(
 
     async with session_factory() as session:
         with pytest.raises(AlignmentInvariantError, match="markdown length"):
-            await AlignmentIndexService().require_current_alignment_index(
+            await AlignmentIndexReader().require_current_alignment_index(
                 source=source,
                 page_indices={0},
                 session=session,
@@ -555,7 +555,7 @@ async def test_require_current_page_shards_raises_for_malformed_current_page_jso
 
     async with session_factory() as session:
         with pytest.raises(AlignmentInvariantError):
-            await AlignmentIndexService().require_current_page_shards(
+            await AlignmentIndexReader().require_current_page_shards(
                 source=source,
                 page_indices={0},
                 session=session,
@@ -590,7 +590,7 @@ async def test_require_current_alignment_index_raises_for_malformed_current_page
 
     async with session_factory() as session:
         with pytest.raises(AlignmentInvariantError):
-            await AlignmentIndexService().require_current_alignment_index(
+            await AlignmentIndexReader().require_current_alignment_index(
                 source=source,
                 page_indices={0},
                 session=session,
@@ -627,7 +627,7 @@ async def test_require_current_page_shards_requires_pdf_line_identity_fields(
 
     async with session_factory() as session:
         with pytest.raises(AlignmentInvariantError, match="global_line_index"):
-            await AlignmentIndexService().require_current_page_shards(
+            await AlignmentIndexReader().require_current_page_shards(
                 source=source,
                 page_indices={0},
                 session=session,
@@ -654,7 +654,7 @@ async def _call_required_current_alignment_method(
     page_indices: set[int],
     session: AsyncSession,
 ) -> object:
-    service = AlignmentIndexService()
+    service = AlignmentIndexReader()
     if method_name == "require_current_page_shards":
         return await service.require_current_page_shards(
             source=source,

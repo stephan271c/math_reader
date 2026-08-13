@@ -35,14 +35,14 @@ from doc_processing.markdown.planning import (
     ProtectedSpan,
     build_chunk_plan,
 )
-from doc_processing.retrieval.parsed_statement_metadata import (
+from app.rag.chunking.parsed_statement_metadata import (
     ParsedStatementMetadata,
     ProtectedLocationAtom,
     parse_statement_metadata_from_records,
     statement_record_proof_source_offsets,
     statement_record_source_offsets,
 )
-from doc_processing.retrieval.region_normalization import (
+from app.rag.chunking.region_normalization import (
     normalize_regions,
     page_indices_from_regions,
 )

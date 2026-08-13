@@ -19,7 +19,7 @@ from tests.app.ingestion.document_ocr.scenarios import (
     _FakeProvider,
     _ocr_service_with,
     _payload_subset,
-    _SuccessfulAlignmentIndexService,
+    _SuccessfulAlignmentIndexRebuilder,
 )
 from tests.app.observability.logging_helpers import capture_app_logger
 
@@ -40,8 +40,8 @@ async def test_document_ocr_service_records_success_stage_events(
     document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService",
-        _SuccessfulAlignmentIndexService,
+        "app.ingestion.ocr.AlignmentIndexRebuilder",
+        _SuccessfulAlignmentIndexRebuilder,
     )
     service = DocumentOcrService(
         session_factory,
@@ -137,8 +137,8 @@ async def test_document_ocr_service_standard_retains_terminal_stage_events(
             raise AssertionError("standard OCR built verbose runtime fields")
 
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService",
-        _SuccessfulAlignmentIndexService,
+        "app.ingestion.ocr.AlignmentIndexRebuilder",
+        _SuccessfulAlignmentIndexRebuilder,
     )
     service = DocumentOcrService(
         session_factory,
@@ -213,7 +213,7 @@ async def test_document_ocr_service_standard_retains_failed_alignment_event(
         raise RuntimeError("alignment failed")
 
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService.rebuild_alignment_from_source",
+        "app.ingestion.ocr.AlignmentIndexRebuilder.rebuild_alignment_from_source",
         fail_alignment,
     )
     service = DocumentOcrService(
@@ -257,7 +257,7 @@ async def test_document_ocr_service_off_skips_optional_observability_work(
             del verify_generation
             raise AssertionError("off OCR built a runtime payload")
 
-    class _OffAlignmentIndexService(_SuccessfulAlignmentIndexService):
+    class _OffAlignmentIndexRebuilder(_SuccessfulAlignmentIndexRebuilder):
         async def rebuild_alignment_from_source(self, **kwargs):
             nonlocal alignment_calls
             alignment_calls += 1
@@ -268,8 +268,8 @@ async def test_document_ocr_service_off_skips_optional_observability_work(
         raise AssertionError("off OCR performed optional observability work")
 
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService",
-        _OffAlignmentIndexService,
+        "app.ingestion.ocr.AlignmentIndexRebuilder",
+        _OffAlignmentIndexRebuilder,
     )
     monkeypatch.setattr(
         OcrProviderIdentity,
@@ -546,7 +546,7 @@ async def test_document_ocr_service_off_retains_unsupported_alignment_warning(
         raise AssertionError("off warning constructed provider fields")
 
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService.rebuild_alignment_from_source",
+        "app.ingestion.ocr.AlignmentIndexRebuilder.rebuild_alignment_from_source",
         reject_unsupported_source,
     )
     monkeypatch.setattr(

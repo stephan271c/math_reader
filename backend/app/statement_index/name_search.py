@@ -1,4 +1,4 @@
-"""Service API for statement-index ingestion, lookup, and search responses."""
+"""Named-statement search policy over the statement query boundary."""
 
 from __future__ import annotations
 
@@ -23,15 +23,9 @@ from app.statement_index.resolution import (
     statement_name_identifiers,
     statement_name_registry_entry,
 )
-from app.statement_index.repository import (
-    StatementIndexRepository,
-    serialize_statement_index_record,
-    serialize_statement_index_records,
-)
+from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.schemas import (
-    StatementDisplayNameRecord,
     StatementIndexRecord,
-    StatementRetrievalGraphRecord,
     StatementSearchRecord,
 )
 from app.statement_index.types import (
@@ -55,112 +49,11 @@ _FALLBACK_METHODS = frozenset(
 logger = logging.getLogger(__name__)
 
 
-class StatementIndexService:
-    """App service that exposes serialized statement-index records and responses."""
+class StatementNameSearch:
+    """Resolve document-local statement names and assemble search responses."""
 
     def __init__(self, session: AsyncSession) -> None:
-        self.repository = StatementIndexRepository(session)
-
-    async def get_statement(
-        self,
-        *,
-        document_id: UUID,
-        statement_index: int,
-    ) -> StatementIndexRecord | None:
-        statement = await self.repository.get_statement(
-            document_id=document_id,
-            statement_index=statement_index,
-        )
-        if statement is None:
-            return None
-        return serialize_statement_index_record(statement)
-
-    async def get_retrieval_graph_by_indices(
-        self,
-        *,
-        document_id: UUID,
-        statement_indices: Sequence[int],
-    ) -> list[StatementRetrievalGraphRecord]:
-        return await self.repository.list_retrieval_graph_by_indices(
-            document_id=document_id,
-            statement_indices=statement_indices,
-        )
-
-    async def get_display_names_by_indices(
-        self,
-        *,
-        document_id: UUID,
-        statement_indices: Sequence[int],
-    ) -> list[StatementDisplayNameRecord]:
-        return await self.repository.list_display_names_by_indices(
-            document_id=document_id,
-            statement_indices=statement_indices,
-        )
-
-    async def get_statements_by_indices(
-        self,
-        *,
-        document_id: UUID,
-        statement_indices: Sequence[int],
-    ) -> list[StatementIndexRecord]:
-        """Return found statements in caller-requested index order."""
-
-        requested_indices = list(dict.fromkeys(statement_indices))
-        if not requested_indices:
-            return []
-        statements = await self.repository.list_by_indices(
-            document_id=document_id,
-            statement_indices=requested_indices,
-        )
-        records = serialize_statement_index_records(statements)
-        serialized_by_index = {record.statement_index: record for record in records}
-        return [
-            serialized_by_index[index]
-            for index in requested_indices
-            if index in serialized_by_index
-        ]
-
-    async def find_by_label(
-        self,
-        *,
-        document_id: UUID,
-        statement_type: str,
-        label: str,
-    ) -> list[StatementIndexRecord]:
-        statements = await self.repository.find_by_label(
-            document_id=document_id,
-            statement_type=statement_type,
-            label=label,
-        )
-        if not statements:
-            return []
-        return serialize_statement_index_records(statements)
-
-    async def find_overlapping_offsets(
-        self,
-        *,
-        document_id: UUID,
-        start: int,
-        end: int,
-    ) -> list[StatementIndexRecord]:
-        statements = await self.repository.find_overlapping_offsets(
-            document_id=document_id,
-            start=start,
-            end=end,
-        )
-        if not statements:
-            return []
-        return serialize_statement_index_records(statements)
-
-    async def list_by_document(
-        self,
-        *,
-        document_id: UUID,
-    ) -> list[StatementIndexRecord]:
-        statements = await self.repository.list_all_by_document(document_id=document_id)
-        if not statements:
-            return []
-        return serialize_statement_index_records(statements)
+        self.queries = StatementIndexQueries(session)
 
     async def search_document_statement(
         self,
@@ -214,7 +107,7 @@ class StatementIndexService:
                 parent_label=parsed_name.parent_label,
             )
         )
-        matches = await self.repository.find_by_labels(
+        matches = await self.queries.find_by_labels(
             document_id=document_id,
             labels=normalized_labels,
         )
@@ -232,16 +125,7 @@ class StatementIndexService:
                 ),
                 author_label=candidate.author_label,
                 system_number=candidate.system_number,
-                identifiers=statement_name_identifiers(
-                    tuple(
-                        {
-                            "kind": label.label_kind,
-                            "type": label.normalized_type,
-                            "label": label.normalized_label,
-                        }
-                        for label in candidate.labels
-                    )
-                ),
+                identifiers=statement_name_identifiers(tuple(candidate.labels)),
             )
             for candidate in matches
         )
@@ -251,24 +135,19 @@ class StatementIndexService:
         _log_resolution_fallback(resolution.to_metadata(), consumer="search")
 
         matched = resolution.target
-        statement = serialize_statement_index_record(matched)
+        statement = matched
         target_indices = list(
             dict.fromkeys((*statement.references, *statement.used_by))
         )
-        relationship_statements = await self.repository.list_by_indices(
+        relationship_records = await self.queries.get_statements_by_indices(
             document_id=document_id,
             statement_indices=target_indices,
-        )
-        relationship_records = serialize_statement_index_records(
-            relationship_statements
         )
         by_key = {
             (record.document_id, record.statement_index): record
             for record in relationship_records
         }
-        document_title = await self.repository.get_document_title(
-            document_id=document_id
-        )
+        document_title = await self.queries.get_document_title(document_id=document_id)
         if document_title is None:
             raise StatementIndexContractError(
                 "Matched statement document title does not resolve for "

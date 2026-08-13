@@ -12,7 +12,7 @@ from app.document_pipeline.state import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from app.documents.alignment.service import AlignmentUnavailableError
+from app.documents.alignment.reader import AlignmentUnavailableError
 from app.documents.ocr_source import (
     clear_ocr_layout_source_cache,
     load_pdf_backed_ocr_layout_source,
@@ -172,14 +172,14 @@ async def test_dynamic_layout_cache_misses_when_persisted_alignment_appears(
         )
         await session.commit()
 
-    class PersistedAlignmentIndexService:
+    class PersistedAlignmentIndexReader:
         async def require_current_alignment_index(self, **_kwargs):
             return SelectionAlignmentIndex(lines=())
 
     monkeypatch.setattr(
         ocr_source_module,
-        "AlignmentIndexService",
-        PersistedAlignmentIndexService,
+        "AlignmentIndexReader",
+        PersistedAlignmentIndexReader,
     )
     persisted = await load_pdf_backed_ocr_layout_source(
         session_factory,
@@ -259,7 +259,7 @@ async def test_persisted_layout_cache_invalidates_alignment_version_and_generati
 
     persisted_available = True
 
-    class ControlledAlignmentIndexService:
+    class ControlledAlignmentIndexReader:
         async def require_current_alignment_index(self, **_kwargs):
             if persisted_available:
                 return SelectionAlignmentIndex(lines=())
@@ -271,8 +271,8 @@ async def test_persisted_layout_cache_invalidates_alignment_version_and_generati
 
     monkeypatch.setattr(
         ocr_source_module,
-        "AlignmentIndexService",
-        ControlledAlignmentIndexService,
+        "AlignmentIndexReader",
+        ControlledAlignmentIndexReader,
     )
     persisted = await load_pdf_backed_ocr_layout_source(
         session_factory,

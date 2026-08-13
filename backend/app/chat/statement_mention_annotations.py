@@ -22,7 +22,7 @@ from app.statement_index.mentions import (
     resolve_statement_name_occurrences,
     statement_name_registry_from_document_records,
 )
-from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.resolution import StatementNameRegistryEntry
 from app.statement_index.schemas import DocumentStatementIndexRecord
 
@@ -84,7 +84,7 @@ async def append_statement_mention_annotations(
 ) -> tuple[tuple[AssistantUiPartV3, ...], AssistantStatementMentionAnnotationsPart]:
     """Load one registry and append its completed resolution result."""
 
-    records = await StatementIndexRepository(session).list_document_statement_records(
+    records = await StatementIndexQueries(session).list_document_statement_records(
         document_id=document_id
     )
     annotation_part = build_mention_annotations(

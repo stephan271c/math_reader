@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.core.config import Settings
-from doc_processing.retrieval.contracts import RAGChunkingConfig
+from app.rag.chunking.contracts import RAGChunkingConfig
 
 
 def app_rag_chunking_config(settings: Settings) -> RAGChunkingConfig:

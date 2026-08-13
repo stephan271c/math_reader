@@ -10,12 +10,13 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-import app.documents.alignment.service as document_alignment_module
-from app.documents.alignment.service import (
+import app.documents.alignment.rebuild as document_alignment_rebuild_module
+from app.documents.alignment.rebuild import (
     AlignmentBuildSourceStaleError,
-    AlignmentIndexService,
-    AlignmentInvariantError,
+    AlignmentIndexRebuilder,
+    AlignmentRebuildInvariantError,
 )
+from app.documents.alignment.reader import AlignmentIndexReader
 from app.documents.alignment.sources import (
     AlignmentPageBuildSource,
     AlignmentReadSource,
@@ -100,7 +101,7 @@ async def _assert_single_current_alignment_page(
         ocr_markdown=markdown_text,
         pipeline_generation_id=pipeline_generation_id,
     )
-    assert await AlignmentIndexService().get_current_page_shards(
+    assert await AlignmentIndexReader().get_current_page_shards(
         source=read_source,
         page_indices={0},
         session=session,
@@ -108,7 +109,7 @@ async def _assert_single_current_alignment_page(
 
     stale_generation_id = uuid4()
     assert (
-        await AlignmentIndexService().get_current_page_shards(
+        await AlignmentIndexReader().get_current_page_shards(
             source=AlignmentReadSource(
                 ocr_revision=0,
                 document_id=document_id,
@@ -328,7 +329,7 @@ def _patch_page_shard_producer(
     producer_factory: Any,
 ) -> None:
     monkeypatch.setattr(
-        document_alignment_module,
+        document_alignment_rebuild_module,
         "_PageShardProducer",
         producer_factory,
     )
@@ -429,7 +430,7 @@ async def test_rebuild_alignment_from_source_replaces_stale_pages(
         await session.commit()
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().rebuild_alignment_from_source(
+        result = await AlignmentIndexRebuilder().rebuild_alignment_from_source(
             source=AlignmentPageBuildSource(
                 document_id=document_id,
                 ocr_revision=0,
@@ -509,7 +510,7 @@ async def test_alignment_json_db_boundary_strips_nul_from_generated_line_text(
         _single_shard_factory(generated_text="Generated\x00 text"),
     )
     async with session_factory() as session:
-        await AlignmentIndexService().rebuild_alignment_from_source(
+        await AlignmentIndexRebuilder().rebuild_alignment_from_source(
             source=AlignmentPageBuildSource(
                 document_id=document_id,
                 ocr_revision=0,
@@ -574,7 +575,7 @@ async def test_rebuild_document_alignment_uses_loaded_source(
         await session.commit()
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().rebuild_document_alignment(
+        result = await AlignmentIndexRebuilder().rebuild_document_alignment(
             document_id=document_id,
             session=session,
         )
@@ -599,7 +600,7 @@ async def test_rebuild_document_alignment_returns_noop_result_for_missing_docume
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
-        result = await AlignmentIndexService().rebuild_document_alignment(
+        result = await AlignmentIndexRebuilder().rebuild_document_alignment(
             document_id=uuid4(),
             session=session,
         )
@@ -636,7 +637,7 @@ async def test_rebuild_document_alignment_caller_owned_failure_rolls_back_hashes
 
     async with session_factory() as session:
         with pytest.raises(RuntimeError, match="builder broke after hash update"):
-            await AlignmentIndexService().rebuild_document_alignment(
+            await AlignmentIndexRebuilder().rebuild_document_alignment(
                 document_id=document_id,
                 session=session,
                 commit_on_success=False,
@@ -680,7 +681,7 @@ async def test_rebuild_document_alignment_owned_failure_rolls_back_hashes_and_pa
             RuntimeError,
             match="owned builder broke after hash update",
         ):
-            await AlignmentIndexService().rebuild_document_alignment(
+            await AlignmentIndexRebuilder().rebuild_document_alignment(
                 document_id=document_id,
                 session=session,
             )
@@ -722,10 +723,10 @@ async def test_rebuild_document_alignment_zero_pages_rolls_back_hashes_and_pages
 
     async with session_factory() as session:
         with pytest.raises(
-            AlignmentInvariantError,
+            AlignmentRebuildInvariantError,
             match=f"Alignment build for document {document_id} produced no page shards.",
         ):
-            await AlignmentIndexService().rebuild_document_alignment(
+            await AlignmentIndexRebuilder().rebuild_document_alignment(
                 document_id=document_id,
                 session=session,
                 commit_on_success=commit_on_success,
@@ -775,7 +776,7 @@ async def test_rebuild_alignment_from_source_propagates_builder_failure(
             )
         )
         with pytest.raises(RuntimeError, match="builder broke"):
-            await AlignmentIndexService().rebuild_alignment_from_source(
+            await AlignmentIndexRebuilder().rebuild_alignment_from_source(
                 source=AlignmentPageBuildSource(
                     document_id=document.id,
                     ocr_revision=0,
@@ -810,7 +811,7 @@ async def test_rebuild_alignment_from_source_propagates_insert_failure(
     producer_factory = _single_shard_factory()
     _patch_page_shard_producer(monkeypatch, producer_factory)
     monkeypatch.setattr(
-        document_alignment_module.DocumentAlignmentRepository,
+        document_alignment_rebuild_module.DocumentAlignmentRepository,
         "add_alignment_page",
         fail_add_alignment_page,
     )
@@ -835,7 +836,7 @@ async def test_rebuild_alignment_from_source_propagates_insert_failure(
             )
         )
         with pytest.raises(RuntimeError, match="insert broke"):
-            await AlignmentIndexService().rebuild_alignment_from_source(
+            await AlignmentIndexRebuilder().rebuild_alignment_from_source(
                 source=AlignmentPageBuildSource(
                     document_id=document.id,
                     ocr_revision=0,
@@ -889,7 +890,7 @@ async def test_rebuild_alignment_from_source_rolls_back_owned_commit_failure(
 
     async with session_factory() as session:
         with pytest.raises(RuntimeError, match="commit broke"):
-            await AlignmentIndexService().rebuild_alignment_from_source(
+            await AlignmentIndexRebuilder().rebuild_alignment_from_source(
                 source=AlignmentPageBuildSource(
                     document_id=document_id,
                     ocr_revision=0,
@@ -941,7 +942,7 @@ async def test_rebuild_alignment_from_source_preserves_caller_transaction_on_fai
             )
         )
         with pytest.raises(RuntimeError, match="builder broke"):
-            await AlignmentIndexService().rebuild_alignment_from_source(
+            await AlignmentIndexRebuilder().rebuild_alignment_from_source(
                 source=AlignmentPageBuildSource(
                     document_id=document.id,
                     ocr_revision=0,
@@ -1020,7 +1021,7 @@ async def test_repair_rejects_source_loaded_before_same_generation_ocr_republica
     _patch_page_shard_producer(monkeypatch, fail_if_producer_is_constructed)
     async with session_factory() as session:
         with pytest.raises(AlignmentBuildSourceStaleError, match="revision 0"):
-            await AlignmentIndexService().rebuild_alignment_from_source(
+            await AlignmentIndexRebuilder().rebuild_alignment_from_source(
                 source=stale_source,
                 session=session,
             )
@@ -1068,7 +1069,7 @@ async def test_rebuild_alignment_stops_producer_on_cancellation(
         _patch_page_shard_producer(monkeypatch, producer_factory)
 
         task = asyncio.create_task(
-            AlignmentIndexService().rebuild_alignment_from_source(
+            AlignmentIndexRebuilder().rebuild_alignment_from_source(
                 source=AlignmentPageBuildSource(
                     document_id=document.id,
                     ocr_revision=0,

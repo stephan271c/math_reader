@@ -33,18 +33,18 @@ from app.statement_index.location_evidence import (
     LocationEvidenceAtom,
     StatementLocationEvidence,
 )
-from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.queries import StatementIndexQueries
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 from doc_processing.text_spans import TextSpan
-from doc_processing.retrieval.contracts import (
+from app.rag.chunking.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
     RagStatementSpanMatchCounts,
     RagStatementSpanValidationSnapshot,
 )
-from doc_processing.retrieval.rag_chunking import RAGChunkBuildResult
+from app.rag.chunking.rag_chunking import RAGChunkBuildResult
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
@@ -1090,9 +1090,9 @@ async def test_rag_statement_source_query_selects_only_consumed_columns(
             session.bind.sync_engine, "before_cursor_execute", capture_statement
         )
         try:
-            records = await StatementIndexRepository(
-                session
-            ).list_rag_sources_by_document(document_id=document_id)
+            records = await StatementIndexQueries(session).list_rag_sources_by_document(
+                document_id=document_id
+            )
         finally:
             event.remove(
                 session.bind.sync_engine,

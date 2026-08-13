@@ -49,10 +49,11 @@ and returns `None` when no alignment line intersects the selection.
 
 ## Usage
 
-Application code normally builds and loads shards through
-`app.documents.alignment.service.AlignmentIndexService`, which verifies persisted
-coverage and the current pipeline generation. It then calls selection resolution
-through `app.documents.selection.resolution.SelectionResolutionService`.
+Application code builds shards through
+`app.documents.alignment.rebuild.AlignmentIndexRebuilder` and loads current shards
+through `app.documents.alignment.reader.AlignmentIndexReader`. It then calls
+selection resolution through
+`app.documents.selection.resolution.SelectionResolutionService`.
 
 Framework-neutral callers with validated artifacts can use the lower-level API:
 

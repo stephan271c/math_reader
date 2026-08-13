@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 import doc_processing.layout.resolution.resolver as layout_regions_module
 from app.core.config import Settings
-from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.rebuild import AlignmentIndexRebuilder
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage
 from app.ingestion.statements import StatementExtractionService
@@ -21,7 +21,7 @@ from app.rag.ownership import (
 from app.statement_index.models import DocumentStatement
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
-from doc_processing.retrieval.contracts import RAGChunkingConfig
+from app.rag.chunking.contracts import RAGChunkingConfig
 from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
@@ -62,7 +62,7 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
         document = await session.get(Document, document_id)
         assert document is not None
         document.status = DocumentStatus.statements_pending
-        build_result = await AlignmentIndexService().rebuild_document_alignment(
+        build_result = await AlignmentIndexRebuilder().rebuild_document_alignment(
             document_id=document_id,
             session=session,
         )

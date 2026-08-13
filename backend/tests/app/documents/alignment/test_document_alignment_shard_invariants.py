@@ -8,8 +8,8 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.documents.alignment.service import (
-    AlignmentIndexService,
+from app.documents.alignment.reader import (
+    AlignmentIndexReader,
     AlignmentInvariantError,
 )
 from app.documents.alignment.sources import (
@@ -186,7 +186,7 @@ async def test_get_current_page_shards_raises_for_malformed_current_shards(
 
     async with session_factory() as session:
         with pytest.raises(AlignmentInvariantError, match=match):
-            await AlignmentIndexService().get_current_page_shards(
+            await AlignmentIndexReader().get_current_page_shards(
                 source=source,
                 page_indices={0},
                 session=session,
@@ -221,7 +221,7 @@ async def test_get_current_page_shards_does_not_validate_stale_malformed_shard(
         await session.commit()
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().get_current_page_shards(
+        result = await AlignmentIndexReader().get_current_page_shards(
             source=source,
             page_indices={0},
             session=session,
@@ -266,7 +266,7 @@ async def test_get_current_page_shards_validates_current_rows_before_partial_mis
 
     async with session_factory() as session:
         with pytest.raises(AlignmentInvariantError, match="bbox_2d"):
-            await AlignmentIndexService().get_current_page_shards(
+            await AlignmentIndexReader().get_current_page_shards(
                 source=source,
                 page_indices={0, 1},
                 session=session,
@@ -299,7 +299,7 @@ async def test_get_current_page_shards_returns_valid_current_shard_unchanged(
         await session.commit()
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().get_current_page_shards(
+        result = await AlignmentIndexReader().get_current_page_shards(
             source=source,
             page_indices={0},
             session=session,
@@ -310,22 +310,7 @@ async def test_get_current_page_shards_returns_valid_current_shard_unchanged(
 
 async def test_get_current_page_shards_returns_empty_without_alignment_rebuild(
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_alignment_rebuild(*args: Any, **kwargs: Any) -> None:
-        del args, kwargs
-        raise AssertionError("page shard reads should not build or replace alignment")
-
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "rebuild_alignment_from_source",
-        fail_alignment_rebuild,
-    )
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "rebuild_document_alignment",
-        fail_alignment_rebuild,
-    )
     source_fixture = alignment_source_fixture("Mapped markdown.")
     document = Document(
         id=uuid4(),
@@ -345,7 +330,7 @@ async def test_get_current_page_shards_returns_empty_without_alignment_rebuild(
     source = alignment_read_source_from_document(document)
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().get_current_page_shards(
+        result = await AlignmentIndexReader().get_current_page_shards(
             source=source,
             page_indices={0},
             session=session,

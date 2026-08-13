@@ -11,7 +11,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.tool.document_access import require_project_document
-from app.statement_index.service import StatementIndexService
+from app.statement_index.name_search import StatementNameSearch
 from app.statement_index.types import (
     StatementSearchResult,
     StatementSearchSourceArtifact,
@@ -33,9 +33,7 @@ async def statement_search_impl(
             project_id=project_id,
             document_id=document_id,
         )
-        return await StatementIndexService(
-            session
-        ).search_document_statement_with_source(
+        return await StatementNameSearch(session).search_document_statement_with_source(
             query=query,
             document_id=requested_document_id,
         )

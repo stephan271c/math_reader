@@ -11,9 +11,9 @@ from sqlalchemy import event, select
 
 from app.core.config import PipelineDiagnosticDetail, Settings, get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
-from app.documents.alignment.service import (
+from app.documents.alignment.rebuild import (
     AlignmentBuildOrReplaceResult,
-    AlignmentIndexService,
+    AlignmentIndexRebuilder,
 )
 from app.documents.alignment.sources import AlignmentPageBuildSource
 from app.documents.enums import DocumentStatus
@@ -45,7 +45,7 @@ from tests.app.ingestion.document_ocr.scenarios import (
     _events_for_document,
     _FakeGlmRuntimeManager,
     _FakeProvider,
-    _SuccessfulAlignmentIndexService,
+    _SuccessfulAlignmentIndexRebuilder,
     _SuccessfulGlmParser,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -211,8 +211,8 @@ async def test_document_ocr_service_persists_results(
     document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService",
-        _SuccessfulAlignmentIndexService,
+        "app.ingestion.ocr.AlignmentIndexRebuilder",
+        _SuccessfulAlignmentIndexRebuilder,
     )
     provider = _FakeProvider()
     service = DocumentOcrService(
@@ -262,8 +262,8 @@ async def test_ocr_builds_pdf_line_index_once_and_downstream_layout_reuses_it(
 
     monkeypatch.setattr("app.ingestion.ocr.build_pdf_line_index", build_once)
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService",
-        _SuccessfulAlignmentIndexService,
+        "app.ingestion.ocr.AlignmentIndexRebuilder",
+        _SuccessfulAlignmentIndexRebuilder,
     )
 
     await DocumentOcrService(
@@ -394,7 +394,7 @@ async def test_glm_provider_service_preserves_artifacts_and_alignment_fixture(
         _SuccessfulGlmParser,
     )
     monkeypatch.setattr(
-        AlignmentIndexService,
+        AlignmentIndexRebuilder,
         "rebuild_alignment_from_source",
         capture_alignment_inputs,
     )
@@ -589,7 +589,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence(
         return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
 
     monkeypatch.setattr(
-        AlignmentIndexService,
+        AlignmentIndexRebuilder,
         "rebuild_alignment_from_source",
         stub_alignment_build,
     )
@@ -807,8 +807,8 @@ async def test_document_ocr_service_does_not_reselect_source_pdf_during_storage(
     document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService",
-        _SuccessfulAlignmentIndexService,
+        "app.ingestion.ocr.AlignmentIndexRebuilder",
+        _SuccessfulAlignmentIndexRebuilder,
     )
     source_pdf_selects: list[str] = []
     engine = session_factory.kw["bind"]

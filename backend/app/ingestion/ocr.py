@@ -21,7 +21,7 @@ from app.document_pipeline.state import (
     DocumentPipelineStateService,
     OcrPublicationSourceStaleError,
 )
-from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.rebuild import AlignmentIndexRebuilder
 from app.documents.alignment.sources import (
     AlignmentPageBuildSource,
 )
@@ -332,7 +332,7 @@ class DocumentOcrService:
                     session=session,
                 )
             try:
-                await AlignmentIndexService().rebuild_alignment_from_source(
+                await AlignmentIndexRebuilder().rebuild_alignment_from_source(
                     source=AlignmentPageBuildSource(
                         document_id=document_id,
                         source=source,

@@ -22,7 +22,7 @@ from app.statement_index.location_evidence import (
     StatementLocationEvidence,
 )
 from app.statement_index.sanitization import AppResolvedStatements
-from app.statement_index.repository import serialize_statement_index_record
+from app.statement_index.queries import _hydrate_statement_index_record
 from app.statement_index.sanitization import validate_statement_location_payload
 from doc_processing.extraction.location_evidence import (
     StatementLocationAtom,
@@ -695,7 +695,7 @@ def test_repository_rejects_old_compact_schema() -> None:
     )
 
     with pytest.raises(StatementIndexStorageInvariantError) as exc_info:
-        serialize_statement_index_record(row)
+        _hydrate_statement_index_record(row)
 
     assert isinstance(exc_info.value.__cause__, ValueError)
     assert "Unsupported canonical statement_location schema" in str(
@@ -752,7 +752,7 @@ def test_repository_hydrates_canonical_compact_v4_idempotently() -> None:
         used_by=[],
     )
 
-    record = serialize_statement_index_record(row)
+    record = _hydrate_statement_index_record(row)
 
     assert record.statement_location is not None
     assert record.statement_location.atoms == (canonical,)

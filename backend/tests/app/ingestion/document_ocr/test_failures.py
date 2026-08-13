@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.core.config import PipelineDiagnosticDetail, Settings, get_settings
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
-from app.documents.alignment.service import AlignmentInvariantError
+from app.documents.alignment.rebuild import AlignmentRebuildInvariantError
 from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
@@ -24,7 +24,7 @@ from tests.app.ingestion.document_ocr.scenarios import (
     _FakeProvider,
     _ocr_service_with,
     _parser_returning_json_result,
-    _SourceContractFailingAlignmentIndexService,
+    _SourceContractFailingAlignmentIndexRebuilder,
 )
 from tests.app.observability.logging_helpers import capture_app_logger
 
@@ -220,7 +220,9 @@ async def test_document_ocr_service_skips_when_document_disappears_during_storag
     ("failure", "expected_exception"),
     [
         pytest.param("runtime", RuntimeError, id="runtime alignment failure"),
-        pytest.param("invariant", AlignmentInvariantError, id="alignment invariant"),
+        pytest.param(
+            "invariant", AlignmentRebuildInvariantError, id="alignment invariant"
+        ),
     ],
 )
 async def test_document_ocr_service_fails_on_unexpected_alignment_error(
@@ -236,7 +238,7 @@ async def test_document_ocr_service_fails_on_unexpected_alignment_error(
         del self, kwargs
         if failure == "runtime":
             raise RuntimeError("alignment failed")
-        raise AlignmentInvariantError(
+        raise AlignmentRebuildInvariantError(
             f"Alignment build for document {document_id} produced no page shards."
         )
 
@@ -267,8 +269,8 @@ async def test_document_ocr_service_fails_on_alignment_source_contract_error(
     document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService",
-        _SourceContractFailingAlignmentIndexService,
+        "app.ingestion.ocr.AlignmentIndexRebuilder",
+        _SourceContractFailingAlignmentIndexRebuilder,
     )
     service = DocumentOcrService(
         session_factory,

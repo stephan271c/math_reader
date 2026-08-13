@@ -24,7 +24,7 @@ from app.statement_index.schemas import (
     StatementIndexRecord,
     statement_source_span_offsets,
 )
-from app.statement_index.service import StatementIndexService
+from app.statement_index.queries import StatementIndexQueries
 from doc_processing.layout.geometry import bbox_overlap_ratio_by_smaller_area
 from doc_processing.markdown.parsing import MarkdownSentenceSpan
 from doc_processing.selection.resolution import (
@@ -191,8 +191,8 @@ async def expand_selection_to_statements(
     if isinstance(start, int) and isinstance(end, int) and start < end:
         # Offset scoring is the precise path: offsets are zero-based, half-open
         # markdown spans carried forward from alignment resolution.
-        service = StatementIndexService(session)
-        candidates = await service.find_overlapping_offsets(
+        queries = StatementIndexQueries(session)
+        candidates = await queries.find_overlapping_offsets(
             document_id=document_id,
             start=start,
             end=end,
@@ -207,8 +207,8 @@ async def expand_selection_to_statements(
         line_regions = result.line_regions
         if not line_regions:
             return result
-        service = StatementIndexService(session)
-        candidates = await service.list_by_document(document_id=document_id)
+        queries = StatementIndexQueries(session)
+        candidates = await queries.list_by_document(document_id=document_id)
         scored = [
             _score_statement_by_line_regions(
                 statement,

@@ -15,7 +15,7 @@ from app.rag.drafts import (
     rag_embedded_chunks_from_embeddings,
     rag_line_regions_to_payload,
 )
-from doc_processing.retrieval.contracts import (
+from app.rag.chunking.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
     RagLocationAtomDiagnosticsSnapshot,
@@ -542,13 +542,16 @@ def test_rag_chunk_draft_rejects_non_bool_oversized() -> None:
 
 
 def test_rag_chunk_draft_accepts_bool_oversized() -> None:
-    assert RagChunkDraft(
-        chunk_id="chunk_001",
-        text="A chunk.",
-        oversized=True,
-        pdf_regions=[],
-        line_regions=[],
-    ).oversized is True
+    assert (
+        RagChunkDraft(
+            chunk_id="chunk_001",
+            text="A chunk.",
+            oversized=True,
+            pdf_regions=[],
+            line_regions=[],
+        ).oversized
+        is True
+    )
 
 
 def test_rag_chunk_draft_accepts_strict_internal_metadata_and_integer_bbox() -> None:

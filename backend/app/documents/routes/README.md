@@ -67,7 +67,7 @@ OpenAPI schema.
 Route handlers receive sessions and pipeline dispatchers through
 `app.api.dependencies`. They delegate persistence to repositories, workflow
 admission to `DocumentIngestService` or RAG ownership services, statement reads
-to `StatementIndexService`, selection mapping to
+to `StatementIndexQueries`, selection mapping to
 `SelectionResolutionService`, and anchor reads and scope checks to the document,
 chat, and project repositories.
 

@@ -20,7 +20,7 @@ from app.rag.ownership import (
 )
 from app.rag.repository import RAGCheckpointRepository
 import app.rag.repository as rag_repository
-from doc_processing.retrieval.contracts import (
+from app.rag.chunking.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
     RagStatementSpanMatchCounts,

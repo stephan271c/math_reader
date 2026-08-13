@@ -21,15 +21,17 @@ from app.statement_index.contracts import (
 )
 from app.statement_index.mentions import resolve_mentioned_statement_context
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
-from app.statement_index.repository import (
-    StatementIndexRepository,
-    serialize_statement_index_record,
-)
+from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.schemas import (
     CanonicalStatementSpan,
     StatementPageCoverage,
+    StatementIndexRecord,
 )
-from app.statement_index.service import StatementIndexService
+from app.statement_index.name_search import StatementNameSearch
+from app.statement_index.queries import (
+    StatementIndexQueries,
+    _hydrate_statement_index_record,
+)
 from tests.app.statement_index.statement_index_test_support import (
     OCR_MARKDOWN,
     app_resolved as _app_resolved,
@@ -217,8 +219,8 @@ async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
         )
         await session.commit()
 
-    class RecordingStatementIndexService:
-        def __init__(self, service: StatementIndexService) -> None:
+    class RecordingStatementIndexQueries:
+        def __init__(self, service: StatementIndexQueries) -> None:
             self.service = service
             self.graph_requests: list[list[int]] = []
             self.name_requests: list[list[int]] = []
@@ -265,9 +267,9 @@ async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
     ]
 
     async with session_factory() as session:
-        service = RecordingStatementIndexService(StatementIndexService(session))
+        service = RecordingStatementIndexQueries(StatementIndexQueries(session))
         contexts = await statement_metadata_for_retrieval_results(
-            service=service,
+            queries=service,
             results=retrieval_results,
         )
 
@@ -295,10 +297,10 @@ async def test_statement_metadata_for_retrieval_results_rejects_unresolved_indic
     document_id = uuid4()
     await _seed_document(session_factory, document_id=document_id)
     async with session_factory() as session:
-        service = StatementIndexService(session)
+        service = StatementIndexQueries(session)
         with pytest.raises(StatementIndexContractError) as exc_info:
             await statement_metadata_for_retrieval_results(
-                service=service,
+                queries=service,
                 results=[
                     RetrievalResult(
                         document_id=document_id,
@@ -362,7 +364,7 @@ async def test_statement_metadata_rejects_missing_relationship_target(
     async with session_factory() as session:
         with pytest.raises(StatementIndexContractError) as exc_info:
             await statement_metadata_for_retrieval_results(
-                service=StatementIndexService(session),
+                queries=StatementIndexQueries(session),
                 results=[result],
             )
 
@@ -393,7 +395,7 @@ async def test_statement_metadata_for_retrieval_results_skips_empty_indices_read
         math_spans=[],
     )
 
-    class RejectingStatementIndexService:
+    class RejectingStatementIndexQueries:
         async def get_retrieval_graph_by_indices(self, **kwargs):
             del kwargs
             raise AssertionError("empty chunks must not read statement graph rows")
@@ -403,7 +405,7 @@ async def test_statement_metadata_for_retrieval_results_skips_empty_indices_read
             raise AssertionError("empty chunks must not read statement name rows")
 
     contexts = await statement_metadata_for_retrieval_results(
-        service=RejectingStatementIndexService(),
+        queries=RejectingStatementIndexQueries(),
         results=[result],
     )
 
@@ -426,12 +428,12 @@ async def test_statement_index_replace_persists_locations_and_relationships(
         await session.commit()
 
     async with session_factory() as session:
-        service = StatementIndexService(session)
-        lemma = await service.get_statement(
+        queries = StatementIndexQueries(session)
+        lemma = await queries.get_statement(
             document_id=document_id,
             statement_index=0,
         )
-        listed_statements = await service.list_by_document(document_id=document_id)
+        listed_statements = await queries.list_by_document(document_id=document_id)
         stored_lemma = await session.scalar(
             select(DocumentStatement).where(
                 DocumentStatement.document_id == document_id,
@@ -440,6 +442,12 @@ async def test_statement_index_replace_persists_locations_and_relationships(
         )
 
     payload_statement = listed_statements[0]
+    assert isinstance(lemma, StatementIndexRecord)
+    assert isinstance(payload_statement, StatementIndexRecord)
+    assert not isinstance(payload_statement, DocumentStatement)
+    # Read models, including their copied collections, remain usable after the
+    # session and ORM identity map have been closed.
+    assert payload_statement.labels[0]["label"] == "1"
     assert [item.statement_index for item in listed_statements] == [0, 1]
     assert listed_statements[1].proof_text is None
     assert listed_statements[1].proof_source_span is None
@@ -576,7 +584,7 @@ async def test_statement_index_find_overlapping_offsets_uses_half_open_boundarie
     )
 
     async with session_factory() as session:
-        service = StatementIndexService(session)
+        service = StatementIndexQueries(session)
         statement_overlap = await service.find_overlapping_offsets(
             document_id=document_id,
             start=10,
@@ -636,7 +644,7 @@ async def test_statement_index_hydration_failure_reports_canonical_row_identity(
 
     async with session_factory() as session:
         with pytest.raises(StatementIndexStorageInvariantError) as exc_info:
-            await StatementIndexService(session).get_statement(
+            await StatementIndexQueries(session).get_statement(
                 document_id=document_id,
                 statement_index=0,
             )
@@ -705,7 +713,7 @@ def test_statement_index_scalar_hydration_failure_reports_row_identity(
     statement = DocumentStatement(**values)  # type: ignore[arg-type]
 
     with pytest.raises(StatementIndexStorageInvariantError) as exc_info:
-        serialize_statement_index_record(statement)
+        _hydrate_statement_index_record(statement)
 
     message = str(exc_info.value)
     assert "durable scalar invariant" in message
@@ -744,7 +752,7 @@ def test_statement_index_hydration_does_not_revalidate_or_repair_pointer_members
         used_by=used_by,
     )
 
-    record = serialize_statement_index_record(statement)
+    record = _hydrate_statement_index_record(statement)
 
     assert record.page_coverage == StatementPageCoverage(indices=(1, 3))
     assert record.proof_page_coverage == StatementPageCoverage(indices=(2, 5))
@@ -825,7 +833,7 @@ async def test_statement_index_round_trips_valid_pointer_payload(
                 .order_by(DocumentStatement.statement_index.asc())
             )
         ).all()
-        service = StatementIndexService(session)
+        service = StatementIndexQueries(session)
         first_export = await service.list_by_document(document_id=document_id)
 
     async with session_factory() as session:
@@ -845,7 +853,7 @@ async def test_statement_index_round_trips_valid_pointer_payload(
                 .order_by(DocumentStatement.statement_index.asc())
             )
         ).all()
-        service = StatementIndexService(session)
+        service = StatementIndexQueries(session)
         second_export = await service.list_by_document(document_id=document_id)
 
     rows_by_index = {row.statement_index: row for row in rows}
@@ -969,7 +977,7 @@ async def test_statement_index_replacement_is_idempotent_and_dedupes_label_resul
         assert statement_count == 2
         assert label_count == 4
 
-        by_label = await StatementIndexService(session).find_by_label(
+        by_label = await StatementIndexQueries(session).find_by_label(
             document_id=document_id,
             statement_type="Lemma",
             label="1",
@@ -1391,39 +1399,39 @@ async def test_statement_search_exact_lookup_returns_statement_relationships_and
     first_document_id, _, _ = await _seed_statement_search_index(session_factory)
     label_lookups: list[tuple[object, tuple[object, ...]]] = []
     relationship_lookups: list[list[int]] = []
-    original_find_by_labels = StatementIndexRepository.find_by_labels
-    original_list_by_indices = StatementIndexRepository.list_by_indices
+    original_find_by_labels = StatementIndexQueries.find_by_labels
+    original_get_statements_by_indices = StatementIndexQueries.get_statements_by_indices
 
     async def record_find_by_labels(self, **kwargs):
         label_lookups.append((kwargs["document_id"], tuple(kwargs["labels"])))
         return await original_find_by_labels(self, **kwargs)
 
-    async def record_list_by_indices(self, **kwargs):
+    async def record_get_statements_by_indices(self, **kwargs):
         relationship_lookups.append(list(kwargs["statement_indices"]))
-        return await original_list_by_indices(self, **kwargs)
+        return await original_get_statements_by_indices(self, **kwargs)
 
     async def reject_full_document_scan(self, **kwargs):
         del self, kwargs
         raise AssertionError("exact statement search must not scan full document rows")
 
     monkeypatch.setattr(
-        StatementIndexRepository,
+        StatementIndexQueries,
         "find_by_labels",
         record_find_by_labels,
     )
     monkeypatch.setattr(
-        StatementIndexRepository,
-        "list_by_indices",
-        record_list_by_indices,
+        StatementIndexQueries,
+        "get_statements_by_indices",
+        record_get_statements_by_indices,
     )
     monkeypatch.setattr(
-        StatementIndexRepository,
+        StatementIndexQueries,
         "list_document_statement_records",
         reject_full_document_scan,
     )
 
     async with session_factory() as session:
-        exact = await StatementIndexService(session).search_document_statement(
+        exact = await StatementNameSearch(session).search_document_statement(
             document_id=first_document_id,
             query="THEOREM 2",
         )
@@ -1474,7 +1482,7 @@ async def test_statement_search_normalizes_case_whitespace_and_limited_type_typo
     ]
 
     async with session_factory() as session:
-        service = StatementIndexService(session)
+        service = StatementNameSearch(session)
         for query, expected_name in cases:
             result = await service.search_document_statement(
                 document_id=first_document_id,
@@ -1495,7 +1503,7 @@ async def test_statement_search_scopes_results_to_document(session_factory) -> N
     ) = await _seed_statement_search_index(session_factory)
 
     async with session_factory() as session:
-        service = StatementIndexService(session)
+        service = StatementNameSearch(session)
         first_result = await service.search_document_statement(
             document_id=first_document_id,
             query="Theorem 2",
@@ -1532,7 +1540,7 @@ async def test_statement_search_distinguishes_parenthesized_labels(
     first_document_id, _, _ = await _seed_statement_search_index(session_factory)
 
     async with session_factory() as session:
-        service = StatementIndexService(session)
+        service = StatementNameSearch(session)
         parent_result = await service.search_document_statement(
             document_id=first_document_id,
             query="Theorem 1",
@@ -1566,7 +1574,7 @@ async def test_statement_search_returns_none_for_invalid_or_missing_queries(
     ]
 
     async with session_factory() as session:
-        service = StatementIndexService(session)
+        service = StatementNameSearch(session)
         for query in queries:
             assert (
                 await service.search_document_statement(
@@ -1583,7 +1591,7 @@ async def test_statement_search_with_source_returns_compact_statement_artifact(
     first_document_id, _, _ = await _seed_statement_search_index(session_factory)
 
     async with session_factory() as session:
-        service = StatementIndexService(session)
+        service = StatementNameSearch(session)
         exact = await service.search_document_statement(
             document_id=first_document_id,
             query="THEOREM 2",
@@ -1635,7 +1643,7 @@ async def test_statement_search_rejects_dangling_relationship_pointers(
         with pytest.raises(
             StatementIndexContractError, match="target_statement_index=999"
         ):
-            await StatementIndexService(session).search_document_statement(
+            await StatementNameSearch(session).search_document_statement(
                 document_id=document_id,
                 query="Lemma 1",
             )

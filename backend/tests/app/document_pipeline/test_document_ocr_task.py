@@ -502,7 +502,7 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
     _patch_task_session_factory_context(monkeypatch, session_factory)
     monkeypatch.setattr(MineruProvider, "parse_pdf", parse)
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService.rebuild_alignment_from_source",
+        "app.ingestion.ocr.AlignmentIndexRebuilder.rebuild_alignment_from_source",
         no_op_alignment,
     )
     monkeypatch.setattr(document_pipeline_tasks, "DocumentPipelineFlow", _Flow)

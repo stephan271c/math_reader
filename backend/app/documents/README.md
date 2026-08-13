@@ -21,9 +21,9 @@ their full workflows or algorithms.
   statements, selection resolution, and chat anchors. See `routes/README.md`.
 - `repositories/`: focused SQLAlchemy query and mutation boundaries for documents,
   artifacts, alignment pages, and anchors. See `repositories/README.md`.
-- `alignment/`: source DTOs and `AlignmentIndexService`, which build and serve
-  page-sharded alignment data fenced by format version, pipeline generation, and
-  OCR revision.
+- `alignment/`: separate `AlignmentIndexReader` and `AlignmentIndexRebuilder`
+  entry points over page-sharded data fenced by format version, pipeline generation,
+  and OCR revision. See `alignment/README.md`.
 - `selection/`: turns PDF rectangle selections into app response drafts, optionally
   enriching a resolved span with statement context.
 - `ocr_source.py`: hydrates canonical OCR/PDF-line snapshots and a bounded shared
@@ -62,8 +62,9 @@ fallback mode.
 
 The public HTTP entry point is `app.documents.routes.router`, included by
 `app.api.router`. Programmatic callers should import the narrow interface they need
-from its defining module: repositories for persistence, `AlignmentIndexService` for
-alignment cache operations, `SelectionResolutionService` for PDF selections,
+from its defining module: repositories for persistence, `AlignmentIndexReader` for
+current cache reads, `AlignmentIndexRebuilder` for cache mutation,
+`SelectionResolutionService` for PDF selections,
 `DocumentChatAnchorService` for anchor scope, or the `ocr_source` loaders for
 statement/RAG layout input.
 

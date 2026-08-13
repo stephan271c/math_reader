@@ -35,7 +35,7 @@ from app.rag.chunk_contracts import (
     validate_chunk_location_spans,
 )
 from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
-from doc_processing.retrieval import contracts as rag_contracts
+from app.rag.chunking import contracts as rag_contracts
 
 
 class RagSourceOffsets(BaseModel):

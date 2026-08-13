@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
-from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.rebuild import AlignmentIndexRebuilder
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.ingestion.ingest import DocumentIngestService
@@ -36,7 +36,7 @@ from app.rag.repository import (
 )
 from app.statement_index.models import DocumentStatement
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
-from doc_processing.retrieval.contracts import (
+from app.rag.chunking.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
     RagStatementSpanMatchCounts,
@@ -769,14 +769,14 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
                 )
             )
 
-    original_build = AlignmentIndexService.rebuild_alignment_from_source
+    original_build = AlignmentIndexRebuilder.rebuild_alignment_from_source
 
     async def build_then_fail(self, **kwargs):
         await original_build(self, **kwargs)
         raise RuntimeError("fail after real alignment replacement")
 
     monkeypatch.setattr(
-        AlignmentIndexService,
+        AlignmentIndexRebuilder,
         "rebuild_alignment_from_source",
         build_then_fail,
     )

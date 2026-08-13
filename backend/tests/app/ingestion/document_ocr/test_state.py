@@ -21,7 +21,7 @@ from tests.app.ingestion.document_ocr.scenarios import (
     _events_for_document,
     _FakeProvider,
     _PausedParseProvider,
-    _SuccessfulAlignmentIndexService,
+    _SuccessfulAlignmentIndexRebuilder,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
 
@@ -68,8 +68,8 @@ async def test_document_ocr_service_clears_stale_statement_index(
         await session.commit()
 
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService",
-        _SuccessfulAlignmentIndexService,
+        "app.ingestion.ocr.AlignmentIndexRebuilder",
+        _SuccessfulAlignmentIndexRebuilder,
     )
     service = DocumentOcrService(
         session_factory,

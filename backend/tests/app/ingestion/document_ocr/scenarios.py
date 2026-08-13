@@ -9,9 +9,9 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.core.config import get_settings
-from app.documents.alignment.service import (
+from app.documents.alignment.rebuild import (
     AlignmentBuildOrReplaceResult,
-    AlignmentIndexService,
+    AlignmentIndexRebuilder,
 )
 from app.documents.alignment.sources import (
     AlignmentSourceOcrNotReadyError,
@@ -64,7 +64,7 @@ class _FailingGlmParser(_SuccessfulGlmParser):
         raise RuntimeError("ocr failed")
 
 
-class _SuccessfulAlignmentIndexService:
+class _SuccessfulAlignmentIndexRebuilder:
     async def rebuild_alignment_from_source(
         self, **kwargs
     ) -> AlignmentBuildOrReplaceResult:
@@ -78,7 +78,7 @@ class _SuccessfulAlignmentIndexService:
         return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
 
 
-class _SourceContractFailingAlignmentIndexService:
+class _SourceContractFailingAlignmentIndexRebuilder:
     async def rebuild_alignment_from_source(
         self, **kwargs
     ) -> AlignmentBuildOrReplaceResult:
@@ -217,7 +217,7 @@ def _ocr_service_with(
 ) -> DocumentOcrService:
     if alignment_rebuild is not None:
         monkeypatch.setattr(
-            AlignmentIndexService,
+            AlignmentIndexRebuilder,
             "rebuild_alignment_from_source",
             alignment_rebuild,
         )
@@ -243,8 +243,8 @@ __all__ = (
     "_FakeProvider",
     "_PausedParseProvider",
     "_SOURCE_PDF_SELECT_RE",
-    "_SourceContractFailingAlignmentIndexService",
-    "_SuccessfulAlignmentIndexService",
+    "_SourceContractFailingAlignmentIndexRebuilder",
+    "_SuccessfulAlignmentIndexRebuilder",
     "_SuccessfulGlmParser",
     "_assert_document_status",
     "_event_by_type",

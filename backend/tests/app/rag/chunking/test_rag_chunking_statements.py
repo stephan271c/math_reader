@@ -9,16 +9,16 @@ from app.statement_index.location_evidence import (
     StatementLocationEvidence,
 )
 from app.statement_index.schemas import StatementIndexRecord
-from doc_processing.retrieval.contracts import RAGChunkingConfig
-from doc_processing.retrieval.parsed_statement_metadata import ParsedStatementMetadata
-from doc_processing.retrieval.rag_chunking import build_rag_chunks, run_rag_chunking
+from app.rag.chunking.contracts import RAGChunkingConfig
+from app.rag.chunking.parsed_statement_metadata import ParsedStatementMetadata
+from app.rag.chunking.rag_chunking import build_rag_chunks, run_rag_chunking
 from doc_processing.selection.shards import (
     AlignmentFragmentReadModel,
     AlignmentLineReadModel,
     SelectionAlignmentIndex,
 )
 from doc_processing.text_spans import TextSpan
-from tests.doc_processing.retrieval.rag_chunking_scenarios import (
+from tests.app.rag.chunking.rag_chunking_scenarios import (
     build_layout_context,
     build_pdf,
     make_ocr_block,
