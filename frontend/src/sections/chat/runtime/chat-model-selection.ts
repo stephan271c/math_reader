@@ -1,9 +1,9 @@
 import type { LlmRouteRefSchema } from "@/lib/api-client/types.gen";
 import {
-  listLlmCredentials,
+  getLlmProviderConnection,
   listLlmModels,
   listLlmProviders,
-  type CredentialStatusRead,
+  type ConnectionStatusRead,
   type ModelRead,
   type ProviderRead,
 } from "@/lib/api/llm-registry";
@@ -16,9 +16,6 @@ export const DEFAULT_CHAT_MODEL_KEY = "task-default";
 
 export type ChatModelOption = Readonly<{
   available: boolean;
-  credentialId: string | null;
-  credentialLabel: string;
-  discoverySupported: boolean;
   key: string;
   modelName: string;
   providerId: string | null;
@@ -36,37 +33,33 @@ export type ChatModelSelection = Readonly<{
   isLoading: boolean;
   isLocked: boolean;
   options: readonly ChatModelOption[];
-  refresh: (providerId: string, credentialId: string) => Promise<void>;
+  refetch: () => Promise<void>;
   select: (key: string) => void;
   selected: ChatModelOption | null;
 }>;
 
 export function chatModelRouteKey(route: LlmRouteRefSchema | null): string {
   return route
-    ? `${route.providerId}:${route.credentialId}:${route.modelId}`
+    ? `${route.providerId}:${route.modelId}`
     : DEFAULT_CHAT_MODEL_KEY;
 }
 
 function connectedModelOption(
   provider: ProviderRead,
-  credential: CredentialStatusRead,
+  connection: ConnectionStatusRead,
   model: ModelRead,
 ): ChatModelOption {
   const route = {
-    credentialId: credential.id,
     modelId: model.id,
     providerId: provider.id,
   } satisfies LlmRouteRefSchema;
   return {
     available:
       provider.enabled &&
-      credential.enabled &&
-      credential.configured !== false &&
+      connection.enabled &&
+      connection.configured !== false &&
       model.enabled &&
       model.available,
-    credentialId: credential.id,
-    credentialLabel: credential.label,
-    discoverySupported: provider.discovery_capability === "remote",
     key: chatModelRouteKey(route),
     modelName: model.display_name,
     providerId: provider.id,
@@ -78,9 +71,6 @@ function connectedModelOption(
 function taskDefaultOption(task: TaskSelectionRead): ChatModelOption {
   return {
     available: task.available && task.configured,
-    credentialId: task.route?.credentialId ?? null,
-    credentialLabel: task.credentialLabel ?? "Default connection",
-    discoverySupported: false,
     key: chatModelRouteKey(task.route),
     modelName: task.modelDisplayName ?? task.remoteModelId ?? "Default model",
     providerId: task.route?.providerId ?? null,
@@ -96,25 +86,24 @@ export async function loadChatModelCatalog(
     listLlmProviders(apiUrl),
     listLlmTaskSelections(apiUrl),
   ]);
-  const credentialsByProvider = await Promise.all(
+  const connectionsByProvider = await Promise.all(
     providers.map(async (provider) => ({
-      credentials: await listLlmCredentials(apiUrl, provider.id),
+      connection: await getLlmProviderConnection(apiUrl, provider.id),
       provider,
     })),
   );
   const connectedOptions = (
     await Promise.all(
-      credentialsByProvider.flatMap(({ credentials, provider }) =>
-        credentials.map(async (credential) => {
-          const catalog = await listLlmModels(
-            apiUrl,
-            provider.id,
-            credential.id,
-          );
-          return catalog.models.map((model) =>
-            connectedModelOption(provider, credential, model),
-          );
-        }),
+      connectionsByProvider.flatMap(({ connection, provider }) =>
+        connection
+          ? [
+              listLlmModels(apiUrl, provider.id).then((catalog) =>
+                catalog.models.map((model) =>
+                  connectedModelOption(provider, connection, model),
+                ),
+              ),
+            ]
+          : [],
       ),
     )
   ).flat();

@@ -908,33 +908,26 @@ export function renderRuntimeHarness(
     }
     if (
       request.method === "GET" &&
-      url.pathname === "/api/v1/llm/providers/provider-test/credentials"
+      url.pathname === "/api/v1/llm/providers/provider-test/connection"
     ) {
-      return Response.json([
-        {
-          authentication_kind: "api_key",
-          base_url_override: null,
-          configured: true,
-          enabled: true,
-          id: "credential-test",
-          label: "Test connection",
-          provider_id: "provider-test",
-        },
-      ]);
+      return Response.json({
+        authenticationKind: "api_key",
+        baseUrlOverride: null,
+        configured: true,
+        enabled: true,
+        providerId: "provider-test",
+      });
     }
     if (
       request.method === "GET" &&
-      url.pathname ===
-        "/api/v1/llm/providers/provider-test/credentials/credential-test/models"
+      url.pathname === "/api/v1/llm/providers/provider-test/models"
     ) {
       return Response.json({
-        credential_id: "credential-test",
         models: [
           {
             available: true,
             capability_hints: {},
             context_limit: null,
-            credential_id: "credential-test",
             discovered_at: null,
             discovery_source: "test",
             display_name: "Test Model",
@@ -948,7 +941,6 @@ export function renderRuntimeHarness(
             available: true,
             capability_hints: {},
             context_limit: null,
-            credential_id: "credential-test",
             discovered_at: null,
             discovery_source: "test",
             display_name: "Alternate Test Model",
@@ -970,13 +962,11 @@ export function renderRuntimeHarness(
         {
           available: true,
           configured: true,
-          credentialLabel: "Test connection",
           modelDisplayName: "Test Model",
           providerDisplayName: "Test Provider",
           reasoningEffort: null,
           remoteModelId: "model-test-remote",
           route: {
-            credentialId: "credential-test",
             modelId: "model-test",
             providerId: "provider-test",
           },

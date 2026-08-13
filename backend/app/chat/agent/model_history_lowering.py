@@ -59,7 +59,7 @@ def lower_model_history(
 ) -> list[AnyMessage]:
     """Return a detached, provider-compatible request history.
 
-    Compatibility is an adapter protocol fact. Model and credential identities
+    Compatibility is an adapter protocol fact. Provider and model identities
     deliberately do not participate: two models using the same adapter protocol
     version and effective reasoning mode can reuse that adapter's native history.
     Unknown legacy origins are always lowered conservatively.

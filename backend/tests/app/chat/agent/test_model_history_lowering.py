@@ -48,7 +48,6 @@ def _execution_ref(
     ).compatibility.model_copy(update={"adapter_version": version})
     return ModelExecutionRef(
         provider_id=uuid4(),
-        credential_id=uuid4(),
         model_id=uuid4(),
         remote_model_id=model,
         adapter_family=family,

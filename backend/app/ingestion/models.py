@@ -25,7 +25,6 @@ class ExtractionPipelineConfigRecord(UUIDPrimaryKeyMixin, Base):
     )
     source: Mapped[str] = mapped_column(NulStrippingString(32), nullable=False)
     provider_id: Mapped[UUID | None] = mapped_column(nullable=True)
-    credential_id: Mapped[UUID | None] = mapped_column(nullable=True)
     model_id: Mapped[UUID | None] = mapped_column(nullable=True)
     api_key: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
     model: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)

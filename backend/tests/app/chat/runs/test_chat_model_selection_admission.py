@@ -15,12 +15,10 @@ from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.core.exceptions import ConflictError, NotFoundError
 from app.llm_registry.models import (
-    LlmCredentialModelAvailability,
     LlmProvider,
+    LlmProviderConnection,
     LlmProviderModel,
 )
-from app.llm_registry.schemas import CredentialCreate
-from app.llm_registry.service import LlmRegistryService
 from app.llm_registry.task_routing import LlmRouteRef
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat_streaming_helpers import (
@@ -68,22 +66,21 @@ async def _seed_registry_routes(
                 ),
             ]
         )
-        await session.commit()
-
-        registry = LlmRegistryService(session)
-        primary_credential = await registry.create_credential(
-            primary_provider_id,
-            CredentialCreate(
-                label="chat-primary",
-                secret_json={"api_key": "primary-secret"},
-            ),
-        )
-        other_credential = await registry.create_credential(
-            other_provider_id,
-            CredentialCreate(
-                label="chat-other-provider",
-                secret_json={"api_key": "other-secret"},
-            ),
+        session.add_all(
+            [
+                LlmProviderConnection(
+                    provider_id=primary_provider_id,
+                    authentication_kind="api_key",
+                    secret_json={"api_key": "primary-secret"},
+                    enabled=True,
+                ),
+                LlmProviderConnection(
+                    provider_id=other_provider_id,
+                    authentication_kind="api_key",
+                    secret_json={"api_key": "other-secret"},
+                    enabled=True,
+                ),
+            ]
         )
         primary_model_id = uuid4()
         other_model_id = uuid4()
@@ -96,6 +93,7 @@ async def _seed_registry_routes(
                     display_name="Chat Primary Model",
                     capability_hints={},
                     discovery_source="remote",
+                    available=primary_available,
                     enabled=True,
                 ),
                 LlmProviderModel(
@@ -105,26 +103,8 @@ async def _seed_registry_routes(
                     display_name="Chat Other Model",
                     capability_hints={},
                     discovery_source="remote",
-                    enabled=True,
-                ),
-            ]
-        )
-        await session.flush()
-        session.add_all(
-            [
-                LlmCredentialModelAvailability(
-                    provider_id=primary_provider_id,
-                    credential_id=primary_credential.id,
-                    model_id=primary_model_id,
-                    available=primary_available,
-                    source="remote",
-                ),
-                LlmCredentialModelAvailability(
-                    provider_id=other_provider_id,
-                    credential_id=other_credential.id,
-                    model_id=other_model_id,
                     available=True,
-                    source="remote",
+                    enabled=True,
                 ),
             ]
         )
@@ -133,12 +113,10 @@ async def _seed_registry_routes(
     return _RegistryRoutes(
         primary=LlmRouteRef(
             provider_id=primary_provider_id,
-            credential_id=primary_credential.id,
             model_id=primary_model_id,
         ),
         other_provider=LlmRouteRef(
             provider_id=other_provider_id,
-            credential_id=other_credential.id,
             model_id=other_model_id,
         ),
     )
@@ -147,7 +125,6 @@ async def _seed_registry_routes(
 def _model_route_payload(route: LlmRouteRef) -> dict[str, str]:
     return {
         "providerId": str(route.provider_id),
-        "credentialId": str(route.credential_id),
         "modelId": str(route.model_id),
     }
 
@@ -204,12 +181,10 @@ async def test_valid_idle_model_route_is_resolved_with_canonical_action_admissio
         assert admitted_route is not None
         assert (
             admitted_route.provider_id,
-            admitted_route.credential_id,
             admitted_route.model_id,
             admitted_route.remote_model_id,
         ) == (
             routes.primary.provider_id,
-            routes.primary.credential_id,
             routes.primary.model_id,
             "chat-primary-model",
         )
@@ -251,13 +226,11 @@ async def test_invalid_model_route_is_rejected_before_canonical_mutation(
     if route_case == "missing":
         rejected_route = LlmRouteRef(
             provider_id=routes.primary.provider_id,
-            credential_id=routes.primary.credential_id,
             model_id=uuid4(),
         )
     elif route_case == "cross_provider":
         rejected_route = LlmRouteRef(
             provider_id=routes.primary.provider_id,
-            credential_id=routes.primary.credential_id,
             model_id=routes.other_provider.model_id,
         )
     else:

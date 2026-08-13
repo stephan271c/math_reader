@@ -188,7 +188,7 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
     ]
 
 
-async def test_edit_selects_target_ancestry_not_raw_latest_or_sql_history(
+async def test_edit_selects_target_ancestry_not_raw_latest(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -298,9 +298,6 @@ async def test_edit_selects_target_ancestry_not_raw_latest_or_sql_history(
 
     assert prepared.canonical_base == CanonicalRunBase.checkpoint(first_ref)
     assert prepared.canonical_base.checkpoint_ref != rogue_ref
-    assert "FIRST_SQL_UI_ONLY" not in repr(prepared.agent_input["messages"])
-    assert "SECOND_SQL_UI_ONLY" not in repr(prepared.agent_input["messages"])
-    assert "ROGUE_EDIT_BRANCH" not in repr(prepared.agent_input["messages"])
 
 
 async def test_edit_admission_atomically_replaces_workspace_snapshot(

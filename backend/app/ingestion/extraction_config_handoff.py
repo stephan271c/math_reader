@@ -77,7 +77,7 @@ class ExtractionConfigHandoffPlan:
         return cls(config)
 
     @property
-    def credential_source(self) -> ExtractionConfigSource:
+    def config_source(self) -> ExtractionConfigSource:
         return self.resolved_config.source
 
     @property
@@ -248,17 +248,12 @@ class ExtractionConfigResolver:
 
             source = _extraction_config_source(record.source)
             if source == "registry":
-                if (
-                    record.provider_id is None
-                    or record.credential_id is None
-                    or record.model_id is None
-                ):
+                if record.provider_id is None or record.model_id is None:
                     raise ValueError(
                         "Registry extraction config is missing route references."
                     )
-                api_key = await LlmRegistryService(session).resolve_credential_api_key(
+                api_key = await LlmRegistryService(session).resolve_connection_api_key(
                     provider_id=record.provider_id,
-                    credential_id=record.credential_id,
                 )
             elif source == "environment":
                 api_key = self.settings.app_extraction_llm_api_key
@@ -276,7 +271,6 @@ class ExtractionConfigResolver:
                 source=source,
                 handoff="database",
                 provider_id=record.provider_id,
-                credential_id=record.credential_id,
                 model_id=record.model_id,
             )
             # Consumption records that the worker observed the handoff; expiry

@@ -5,8 +5,9 @@ import pytest
 
 from app.core.config import Settings
 from app.llm_registry.schemas import (
-    CredentialCreate,
-    CredentialUpdate,
+    ConnectionUpdate,
+    ConnectionUpsert,
+    ManualModelCreate,
     TaskSelectionUpdate,
 )
 from app.llm_registry.service import LlmRegistryService
@@ -32,17 +33,16 @@ async def test_task_selections_validate_complete_available_routes(
         provider = next(
             row for row in await service.list_providers() if row.slug == "openai"
         )
-        credential = await service.create_credential(
+        await service.put_connection(
             provider.id,
-            CredentialCreate(label="primary", secret_json={"api_key": "secret"}),
+            ConnectionUpsert(secret_json={"api_key": "secret"}),
         )
-        catalog = await service.refresh_models(provider.id, credential.id)
+        catalog = await service.refresh_models(provider.id)
         model = catalog.models[0]
         selected = await service.update_task_selection(
             LlmTaskKind.AGENT_CHAT,
             TaskSelectionUpdate(
                 providerId=provider.id,
-                credentialId=credential.id,
                 modelId=model.id,
                 reasoningEffort="high",
             ),
@@ -63,7 +63,6 @@ async def test_task_selections_validate_complete_available_routes(
             "/api/v1/llm/task-selections/agent_chat",
             json={
                 "providerId": str(provider.id),
-                "credentialId": str(credential.id),
                 "modelId": str(model.id),
                 "reasoningEffort": "extreme",
             },
@@ -80,13 +79,9 @@ async def test_task_selections_validate_complete_available_routes(
         assert unchanged.route == selected.route
         assert unchanged.reasoning_effort == "high"
 
-        with pytest.raises(Exception, match="still referenced"):
-            await service.delete_credential(provider.id, credential.id)
-
-        await service.update_credential(
+        await service.update_connection(
             provider.id,
-            credential.id,
-            CredentialUpdate(enabled=False),
+            ConnectionUpdate(enabled=False),
         )
         with pytest.raises(Exception, match="disabled or unavailable"):
             await service.resolve_route(
@@ -151,7 +146,6 @@ async def test_resolve_route_normalizes_environment_fallback(
 
     assert route.source == "environment"
     assert route.provider_id is None
-    assert route.credential_id is None
     assert route.model_id is None
     assert route.adapter_family == expected["provider_slug"]
     assert route.provider_slug == expected["provider_slug"]
@@ -171,3 +165,34 @@ async def test_task_selection_api_exposes_reserved_subagent_kind(client) -> None
         "statement_extraction",
         "subagent_default",
     }
+
+
+@pytest.mark.asyncio
+async def test_task_selection_rejects_connection_without_base_url(
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        service = LlmRegistryService(session)
+        provider = next(
+            row
+            for row in await service.list_providers()
+            if row.slug == "openai-compatible"
+        )
+        await service.put_connection(
+            provider.id,
+            ConnectionUpsert(secret_json={"api_key": "secret"}),
+        )
+        model = await service.create_manual_model(
+            provider.id,
+            ManualModelCreate(remote_model_id="manual-model"),
+        )
+
+        with pytest.raises(Exception, match="disabled or unavailable"):
+            await service.update_task_selection(
+                LlmTaskKind.AGENT_CHAT,
+                TaskSelectionUpdate(
+                    providerId=provider.id,
+                    modelId=model.id,
+                ),
+                settings=Settings(_env_file=None),
+            )

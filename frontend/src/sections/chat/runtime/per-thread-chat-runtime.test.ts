@@ -110,7 +110,6 @@ const canonicalRequestThreadId = canonicalThreadId(
 );
 const requestRunContext: MathReaderRunContext = {
   modelRoute: {
-    credentialId: "credential-test",
     modelId: "model-test",
     providerId: "provider-test",
   },
@@ -127,7 +126,6 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const defaultRoute = {
-      credentialId: "credential-test",
       modelId: "model-test",
       providerId: "provider-test",
     };

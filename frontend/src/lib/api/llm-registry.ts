@@ -1,21 +1,20 @@
 import {
-  createLlmCredential as createLlmCredentialRequest,
   createManualLlmModel as createManualLlmModelRequest,
-  deleteLlmCredential as deleteLlmCredentialRequest,
-  getLlmCredentialStatus as getLlmCredentialStatusRequest,
-  listLlmCredentials as listLlmCredentialsRequest,
+  deleteLlmProviderConnection as deleteLlmProviderConnectionRequest,
+  getLlmProviderConnection as getLlmProviderConnectionRequest,
   listLlmModels as listLlmModelsRequest,
   listLlmProviders as listLlmProvidersRequest,
+  putLlmProviderConnection as putLlmProviderConnectionRequest,
   refreshLlmModels as refreshLlmModelsRequest,
   tryDiscoverLlmModels as tryDiscoverLlmModelsRequest,
-  updateLlmCredential as updateLlmCredentialRequest,
+  updateLlmProviderConnection as updateLlmProviderConnectionRequest,
   updateManualLlmModel as updateManualLlmModelRequest,
 } from "@/lib/api-client/sdk.gen";
 import type {
   CatalogRead,
-  CredentialCreateWritable,
-  CredentialStatusRead,
-  CredentialUpdate,
+  ConnectionStatusRead,
+  ConnectionUpdate,
+  ConnectionUpsertWritable,
   ManualModelCreate,
   ManualModelUpdate,
   ModelRead,
@@ -25,9 +24,9 @@ import { backendClient } from "@/lib/api/client";
 
 export type {
   CatalogRead,
-  CredentialCreateWritable,
-  CredentialStatusRead,
-  CredentialUpdate,
+  ConnectionStatusRead,
+  ConnectionUpdate,
+  ConnectionUpsertWritable,
   ManualModelCreate,
   ManualModelUpdate,
   ModelRead,
@@ -38,123 +37,101 @@ export function listLlmProviders(apiUrl: string): Promise<ProviderRead[]> {
   return listLlmProvidersRequest({ client: backendClient(apiUrl) });
 }
 
-export function listLlmCredentials(
+export function getLlmProviderConnection(
   apiUrl: string,
   providerId: string,
-): Promise<CredentialStatusRead[]> {
-  return listLlmCredentialsRequest({
+): Promise<ConnectionStatusRead | null> {
+  return getLlmProviderConnectionRequest({
     client: backendClient(apiUrl),
     path: { provider_id: providerId },
   });
 }
 
-export function createLlmCredential(
+export function putLlmProviderConnection(
   apiUrl: string,
   providerId: string,
-  body: CredentialCreateWritable,
-): Promise<CredentialStatusRead> {
-  return createLlmCredentialRequest({
+  body: ConnectionUpsertWritable,
+): Promise<ConnectionStatusRead> {
+  return putLlmProviderConnectionRequest({
+    body,
     client: backendClient(apiUrl),
     path: { provider_id: providerId },
+  });
+}
+
+export function updateLlmProviderConnection(
+  apiUrl: string,
+  providerId: string,
+  body: ConnectionUpdate,
+): Promise<ConnectionStatusRead> {
+  return updateLlmProviderConnectionRequest({
     body,
-  });
-}
-
-export function getLlmCredentialStatus(
-  apiUrl: string,
-  providerId: string,
-  credentialId: string,
-): Promise<CredentialStatusRead> {
-  return getLlmCredentialStatusRequest({
     client: backendClient(apiUrl),
-    path: { provider_id: providerId, credential_id: credentialId },
+    path: { provider_id: providerId },
   });
 }
 
-export function updateLlmCredential(
+export async function deleteLlmProviderConnection(
   apiUrl: string,
   providerId: string,
-  credentialId: string,
-  body: CredentialUpdate,
-): Promise<CredentialStatusRead> {
-  return updateLlmCredentialRequest({
-    client: backendClient(apiUrl),
-    path: { provider_id: providerId, credential_id: credentialId },
-    body,
-  });
-}
-
-export async function deleteLlmCredential(
-  apiUrl: string,
-  providerId: string,
-  credentialId: string,
 ): Promise<void> {
-  await deleteLlmCredentialRequest({
+  await deleteLlmProviderConnectionRequest({
     client: backendClient(apiUrl),
-    path: { provider_id: providerId, credential_id: credentialId },
+    path: { provider_id: providerId },
   });
 }
 
 export function listLlmModels(
   apiUrl: string,
   providerId: string,
-  credentialId: string,
 ): Promise<CatalogRead> {
   return listLlmModelsRequest({
     client: backendClient(apiUrl),
-    path: { provider_id: providerId, credential_id: credentialId },
+    path: { provider_id: providerId },
   });
 }
 
 export function refreshLlmModels(
   apiUrl: string,
   providerId: string,
-  credentialId: string,
 ): Promise<CatalogRead> {
   return refreshLlmModelsRequest({
     client: backendClient(apiUrl),
-    path: { provider_id: providerId, credential_id: credentialId },
+    path: { provider_id: providerId },
   });
 }
 
 export function tryDiscoverLlmModels(
   apiUrl: string,
   providerId: string,
-  credentialId: string,
 ): Promise<CatalogRead> {
   return tryDiscoverLlmModelsRequest({
     client: backendClient(apiUrl),
-    path: { provider_id: providerId, credential_id: credentialId },
+    path: { provider_id: providerId },
   });
 }
 
 export function createManualLlmModel(
   apiUrl: string,
   providerId: string,
-  credentialId: string,
   body: ManualModelCreate,
 ): Promise<ModelRead> {
   return createManualLlmModelRequest({
-    client: backendClient(apiUrl),
-    path: { provider_id: providerId, credential_id: credentialId },
     body,
+    client: backendClient(apiUrl),
+    path: { provider_id: providerId },
   });
 }
 
 export function updateManualLlmModel(
   apiUrl: string,
   providerId: string,
-  credentialId: string,
   modelId: string,
   body: ManualModelUpdate,
 ): Promise<ModelRead> {
   return updateManualLlmModelRequest({
-    client: backendClient(apiUrl),
-    path: {
-      provider_id: providerId,
-      credential_id: credentialId,
-      model_id: modelId,
-    },
     body,
+    client: backendClient(apiUrl),
+    path: { model_id: modelId, provider_id: providerId },
   });
 }

@@ -36,6 +36,7 @@ from app.chat.public_metadata import (
 )
 from app.llm_registry.provenance import ModelExecutionRef, model_route_summary
 from app.llm_registry.adapter_compatibility import normalize_model_adapter_request
+from app.llm_registry.schemas import LlmRouteRefSchema
 
 
 def _checkpoint() -> AssistantCheckpointRef:
@@ -429,7 +430,6 @@ def test_statement_mention_annotations_project_as_closed_public_contract() -> No
 
 def test_registry_requested_route_projects_without_execution_details() -> None:
     provider_id = uuid4()
-    credential_id = uuid4()
     model_id = uuid4()
     compatibility = normalize_model_adapter_request(
         adapter_family="openai_compatible",
@@ -438,7 +438,6 @@ def test_registry_requested_route_projects_without_execution_details() -> None:
     ).compatibility
     route = ModelExecutionRef(
         provider_id=provider_id,
-        credential_id=credential_id,
         model_id=model_id,
         remote_model_id="private-remote-id",
         adapter_family="openai_compatible",
@@ -453,23 +452,24 @@ def test_registry_requested_route_projects_without_execution_details() -> None:
     assert _public_dump(metadata) == {
         "model_route": {
             "providerId": str(provider_id),
-            "credentialId": str(credential_id),
             "modelId": str(model_id),
         }
     }
 
 
-def test_environment_requested_route_cannot_project_as_registry_identity() -> None:
+def test_environment_requested_route_projects_deterministic_identity() -> None:
     route = ModelExecutionRef(
         schema_version=1,
         provider_id=uuid4(),
-        credential_id="environment",
         model_id=uuid4(),
         remote_model_id="environment-model",
         adapter_family="openai_compatible",
     )
 
-    assert project_public_model_route_ref(route) is None
+    assert project_public_model_route_ref(route) == LlmRouteRefSchema(
+        providerId=route.provider_id,
+        modelId=route.model_id,
+    )
 
 
 def test_typed_future_internal_fields_never_leak() -> None:

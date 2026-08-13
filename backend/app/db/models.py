@@ -16,9 +16,8 @@ from app.documents.models import (
 )
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.llm_registry.models import (
-    LlmCredential,
-    LlmCredentialModelAvailability,
     LlmProvider,
+    LlmProviderConnection,
     LlmProviderModel,
     LlmTaskSelection,
 )
@@ -39,9 +38,8 @@ __all__ = [
     "DocumentChunk",
     "DocumentStatementExtractionPart",
     "ExtractionPipelineConfigRecord",
-    "LlmCredential",
-    "LlmCredentialModelAvailability",
     "LlmProvider",
+    "LlmProviderConnection",
     "LlmProviderModel",
     "LlmTaskSelection",
     "DocumentStatement",

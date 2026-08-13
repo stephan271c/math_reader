@@ -312,8 +312,15 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
     source = await _create_thread(client, project["id"], title="Reasoning source")
     await _run(client, app, source["id"], "Trace this first")
     await _run(client, app, source["id"], "Trace this second")
+    await _run(client, app, source["id"], "Later source suffix")
     source_messages = await _messages(client, source["id"])
-    source_assistant = source_messages[-1]
+    source_assistant = source_messages[-3]
+    source_selected_prefix = source_messages[:-2]
+    source_later_suffix = source_messages[-2:]
+    assert [message["content"] for message in source_later_suffix] == [
+        "Later source suffix",
+        "Answer with trace",
+    ]
     expected_ui_parts = [
         {"type": "reasoning", "text": "Plan exactly.", "state": "done"},
         {"type": "text", "text": "Answer with trace", "state": "done"},
@@ -332,15 +339,22 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
         source_metadata_before = [
             deepcopy(row.metadata_json) for row in source_rows[1::2]
         ]
+        source_target_assistant_row = source_rows[-3]
+        source_target_human_row = source_rows[-4]
         source_target_metadata = assistant_metadata_from_storage(
+            source_target_assistant_row.metadata_json,
+            message_id=source_target_assistant_row.id,
+        )
+        source_admitted = TurnContextSnapshot.from_metadata(
+            source_target_human_row.turn_context_json
+        ).requested_model_route
+        source_latest_metadata = assistant_metadata_from_storage(
             source_rows[-1].metadata_json,
             message_id=source_rows[-1].id,
         )
-        source_admitted = TurnContextSnapshot.from_metadata(
-            source_rows[-2].turn_context_json
-        ).requested_model_route
     assert source_target_metadata.canonical_checkpoint is not None
     assert source_target_metadata.model_route is not None
+    assert source_latest_metadata.canonical_checkpoint is not None
     source_checkpoint = (
         await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
             pdf_chat_agent_config(
@@ -357,15 +371,48 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
     )
     source_actual = model_execution_refs_from_checkpoint_messages(
         source_checkpoint_messages,
-        after_human_message_id=source_rows[-2].id,
+        after_human_message_id=source_target_human_row.id,
     )
     assert source_target_metadata.model_route.requested == source_admitted
     assert source_target_metadata.model_route.actual == source_actual
+    source_latest_checkpoint = (
+        await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
+            pdf_chat_agent_config(
+                source["id"],
+                checkpoint_id=(
+                    source_latest_metadata.canonical_checkpoint.checkpoint_id
+                ),
+            )
+        )
+    )
+    assert source_latest_checkpoint is not None
+    source_latest_checkpoint_messages = deepcopy(
+        source_latest_checkpoint.checkpoint["channel_values"]["messages"]
+    )
+    source_provenance = [
+        (message.id, model_execution_ref_from_message(message))
+        for message in source_checkpoint_messages
+        if isinstance(message, AIMessage)
+    ]
+    source_latest_provenance = [
+        (message.id, model_execution_ref_from_message(message))
+        for message in source_latest_checkpoint_messages
+        if isinstance(message, AIMessage)
+    ]
+    assert source_latest_provenance[:-1] == source_provenance
+    assert source_latest_provenance[-1][0] not in {
+        message_id for message_id, _ in source_provenance
+    }
+    assert source_latest_provenance[-1][1] is not None
 
     forked = await _fork(client, source["id"], source_assistant["id"])
     fork_messages = await _messages(client, forked["id"])
     copied_assistant = fork_messages[-1]
     assert copied_assistant["id"] != source_assistant["id"]
+    assert [message["content"] for message in fork_messages] == [
+        message["content"] for message in source_selected_prefix
+    ]
+    assert all(message["content"] != "Later source suffix" for message in fork_messages)
     assert all(
         assistant["metadata_json"] == {"ui_parts": expected_ui_parts}
         for assistant in fork_messages[1::2]
@@ -385,7 +432,6 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
             fork_rows[-2].turn_context_json
         ).requested_model_route
     assert copied_target_metadata.canonical_checkpoint is not None
-    assert copied_target_metadata.model_route == source_target_metadata.model_route
     copied_checkpoint = (
         await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
             pdf_chat_agent_config(
@@ -400,6 +446,15 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
     copied_checkpoint_messages = copied_checkpoint.checkpoint["channel_values"][
         "messages"
     ]
+    assert [
+        (message.type, message.content)
+        for message in copied_checkpoint_messages
+        if isinstance(message, (HumanMessage, AIMessage))
+    ] == [
+        (message.type, message.content)
+        for message in source_checkpoint_messages
+        if isinstance(message, (HumanMessage, AIMessage))
+    ]
     copied_refs = [
         model_execution_ref_from_message(message)
         for message in copied_checkpoint_messages
@@ -412,6 +467,7 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
     ]
     assert all(ref is not None for ref in copied_refs)
     assert copied_refs == source_refs
+    assert len(copied_refs) + 1 == len(source_latest_provenance)
     assert copied_target_metadata.model_route is not None
     copied_actual = model_execution_refs_from_checkpoint_messages(
         copied_checkpoint_messages,
@@ -431,6 +487,10 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
     regenerated = await _messages(client, forked["id"])
     assert regenerated[-1]["id"] != copied_assistant["id"]
     assert regenerated[-1]["metadata_json"] == {"ui_parts": expected_ui_parts}
+    assert [message["content"] for message in regenerated[:-1]] == [
+        message["content"] for message in source_selected_prefix[:-1]
+    ]
+    assert all(message["content"] != "Later source suffix" for message in regenerated)
 
     async with session_factory() as session:
         regenerated_rows = await list_persisted_chat_messages(
@@ -485,6 +545,9 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
         )
         == copied_refs[0]
     )
+    assert sum(
+        isinstance(message, AIMessage) for message in regenerated_checkpoint_messages
+    ) == len(copied_refs)
     actual = model_execution_refs_from_checkpoint_messages(
         regenerated_checkpoint_messages,
         after_human_message_id=regenerated_human.id,
@@ -513,6 +576,21 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
     assert source_checkpoint_after is not None
     assert source_checkpoint_after.checkpoint["channel_values"]["messages"] == (
         source_checkpoint_messages
+    )
+    source_latest_checkpoint_after = (
+        await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
+            pdf_chat_agent_config(
+                source["id"],
+                checkpoint_id=(
+                    source_latest_metadata.canonical_checkpoint.checkpoint_id
+                ),
+            )
+        )
+    )
+    assert source_latest_checkpoint_after is not None
+    assert (
+        source_latest_checkpoint_after.checkpoint["channel_values"]["messages"]
+        == source_latest_checkpoint_messages
     )
 
 

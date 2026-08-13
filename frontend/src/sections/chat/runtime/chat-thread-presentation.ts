@@ -16,7 +16,7 @@ export type ChatThreadPresentation = Readonly<{
 }>;
 
 const loadNoOlderMessages = () => Promise.resolve();
-const refreshNoModels = () => Promise.resolve();
+const refetchNoModels = () => Promise.resolve();
 
 const IDLE_PRESENTATION: ChatThreadPresentation = {
   activity: "idle",
@@ -28,7 +28,7 @@ const IDLE_PRESENTATION: ChatThreadPresentation = {
     isLoading: true,
     isLocked: false,
     options: [],
-    refresh: refreshNoModels,
+    refetch: refetchNoModels,
     select: () => undefined,
     selected: null,
   },

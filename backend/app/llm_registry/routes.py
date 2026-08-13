@@ -11,9 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import get_session
 from app.llm_registry.schemas import (
     CatalogRead,
-    CredentialCreate,
-    CredentialStatusRead,
-    CredentialUpdate,
+    ConnectionStatusRead,
+    ConnectionUpdate,
+    ConnectionUpsert,
     ManualModelCreate,
     ManualModelUpdate,
     ModelRead,
@@ -40,131 +40,108 @@ async def list_providers(session: Session) -> list[ProviderRead]:
 
 
 @router.get(
-    "/providers/{provider_id}/credentials",
-    response_model=list[CredentialStatusRead],
-    operation_id="listLlmCredentials",
+    "/providers/{provider_id}/connection",
+    response_model=ConnectionStatusRead | None,
+    operation_id="getLlmProviderConnection",
 )
-async def list_credentials(
+async def get_connection(
     provider_id: UUID, session: Session
-) -> list[CredentialStatusRead]:
-    return await LlmRegistryService(session).list_credentials(provider_id)
+) -> ConnectionStatusRead | None:
+    return await LlmRegistryService(session).get_connection_status(provider_id)
 
 
-@router.post(
-    "/providers/{provider_id}/credentials",
-    response_model=CredentialStatusRead,
-    status_code=status.HTTP_201_CREATED,
-    operation_id="createLlmCredential",
+@router.put(
+    "/providers/{provider_id}/connection",
+    response_model=ConnectionStatusRead,
+    operation_id="putLlmProviderConnection",
 )
-async def create_credential(
-    provider_id: UUID, payload: CredentialCreate, session: Session
-) -> CredentialStatusRead:
-    return await LlmRegistryService(session).create_credential(provider_id, payload)
-
-
-@router.get(
-    "/providers/{provider_id}/credentials/{credential_id}",
-    response_model=CredentialStatusRead,
-    operation_id="getLlmCredentialStatus",
-)
-async def get_credential(
-    provider_id: UUID, credential_id: UUID, session: Session
-) -> CredentialStatusRead:
-    return await LlmRegistryService(session).get_credential_status(
-        provider_id, credential_id
-    )
+async def put_connection(
+    provider_id: UUID,
+    payload: ConnectionUpsert,
+    request: Request,
+    session: Session,
+) -> ConnectionStatusRead:
+    connection = await LlmRegistryService(session).put_connection(provider_id, payload)
+    request.app.state.llm_catalog_refresher.request_refresh(provider_id)
+    return connection
 
 
 @router.patch(
-    "/providers/{provider_id}/credentials/{credential_id}",
-    response_model=CredentialStatusRead,
-    operation_id="updateLlmCredential",
+    "/providers/{provider_id}/connection",
+    response_model=ConnectionStatusRead,
+    operation_id="updateLlmProviderConnection",
 )
-async def update_credential(
-    provider_id: UUID, credential_id: UUID, payload: CredentialUpdate, session: Session
-) -> CredentialStatusRead:
-    return await LlmRegistryService(session).update_credential(
-        provider_id, credential_id, payload
-    )
+async def update_connection(
+    provider_id: UUID, payload: ConnectionUpdate, session: Session
+) -> ConnectionStatusRead:
+    return await LlmRegistryService(session).update_connection(provider_id, payload)
 
 
 @router.delete(
-    "/providers/{provider_id}/credentials/{credential_id}",
+    "/providers/{provider_id}/connection",
     status_code=status.HTTP_204_NO_CONTENT,
-    operation_id="deleteLlmCredential",
+    operation_id="deleteLlmProviderConnection",
 )
-async def delete_credential(
-    provider_id: UUID, credential_id: UUID, session: Session
-) -> Response:
-    await LlmRegistryService(session).delete_credential(provider_id, credential_id)
+async def delete_connection(provider_id: UUID, session: Session) -> Response:
+    await LlmRegistryService(session).delete_connection(provider_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get(
-    "/providers/{provider_id}/credentials/{credential_id}/models",
+    "/providers/{provider_id}/models",
     response_model=CatalogRead,
     operation_id="listLlmModels",
 )
-async def list_models(
-    provider_id: UUID, credential_id: UUID, session: Session
-) -> CatalogRead:
-    return await LlmRegistryService(session).list_models(provider_id, credential_id)
+async def list_models(provider_id: UUID, session: Session) -> CatalogRead:
+    return await LlmRegistryService(session).list_models(provider_id)
 
 
 @router.post(
-    "/providers/{provider_id}/credentials/{credential_id}/models",
+    "/providers/{provider_id}/models",
     response_model=ModelRead,
     status_code=status.HTTP_201_CREATED,
     operation_id="createManualLlmModel",
 )
 async def create_manual_model(
     provider_id: UUID,
-    credential_id: UUID,
     payload: ManualModelCreate,
     session: Session,
 ) -> ModelRead:
-    return await LlmRegistryService(session).create_manual_model(
-        provider_id, credential_id, payload
-    )
+    return await LlmRegistryService(session).create_manual_model(provider_id, payload)
 
 
 @router.patch(
-    "/providers/{provider_id}/credentials/{credential_id}/models/{model_id}",
+    "/providers/{provider_id}/models/{model_id}",
     response_model=ModelRead,
     operation_id="updateManualLlmModel",
 )
 async def update_manual_model(
     provider_id: UUID,
-    credential_id: UUID,
     model_id: UUID,
     payload: ManualModelUpdate,
     session: Session,
 ) -> ModelRead:
     return await LlmRegistryService(session).update_manual_model(
-        provider_id, credential_id, model_id, payload
+        provider_id, model_id, payload
     )
 
 
 @router.post(
-    "/providers/{provider_id}/credentials/{credential_id}/models/refresh",
+    "/providers/{provider_id}/models/refresh",
     response_model=CatalogRead,
     operation_id="refreshLlmModels",
 )
-async def refresh_models(
-    provider_id: UUID, credential_id: UUID, session: Session
-) -> CatalogRead:
-    return await LlmRegistryService(session).refresh_models(provider_id, credential_id)
+async def refresh_models(provider_id: UUID, session: Session) -> CatalogRead:
+    return await LlmRegistryService(session).refresh_models(provider_id)
 
 
 @router.post(
-    "/providers/{provider_id}/credentials/{credential_id}/models/try-discovery",
+    "/providers/{provider_id}/models/try-discovery",
     response_model=CatalogRead,
     operation_id="tryDiscoverLlmModels",
 )
-async def try_models(
-    provider_id: UUID, credential_id: UUID, session: Session
-) -> CatalogRead:
-    return await LlmRegistryService(session).try_models(provider_id, credential_id)
+async def try_models(provider_id: UUID, session: Session) -> CatalogRead:
+    return await LlmRegistryService(session).try_models(provider_id)
 
 
 @router.get(

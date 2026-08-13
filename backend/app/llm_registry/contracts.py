@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -12,6 +13,42 @@ import httpx
 AdapterFamily = Literal["zai", "openai", "openai_compatible", "openrouter", "anthropic"]
 DiscoveryCapability = Literal["remote", "manual"]
 _MAX_REMOTE_MODEL_ID_LENGTH = 512
+_MAX_BASE_URL_LENGTH = 2048
+
+
+def admit_http_base_url(value: object) -> str | None:
+    """Admit a secret-free HTTP(S) base URL after the established outer trim."""
+
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("base URL must be a string")
+    admitted = value.strip()
+    if not admitted:
+        return None
+    if (
+        "\x00" in admitted
+        or len(admitted) > _MAX_BASE_URL_LENGTH
+        or any(character.isspace() for character in admitted)
+    ):
+        raise ValueError("base URL is invalid")
+    try:
+        parsed = urlsplit(admitted)
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("base URL is invalid") from None
+    if (
+        parsed.scheme not in {"http", "https"}
+        or parsed.hostname is None
+        or parsed.username is not None
+        or parsed.password is not None
+        or bool(parsed.query)
+        or bool(parsed.fragment)
+    ):
+        raise ValueError(
+            "base URL must be HTTP(S) without credentials, query, or fragment"
+        )
+    return admitted
 
 
 def admit_remote_model_id(value: object) -> str:
@@ -31,10 +68,9 @@ def admit_remote_model_id(value: object) -> str:
 
 @dataclass(frozen=True, slots=True)
 class LlmRouteIdentity:
-    """Globally unambiguous registry route selected by three stable IDs."""
+    """Globally unambiguous registry route selected by two stable IDs."""
 
     provider_id: UUID
-    credential_id: UUID
     model_id: UUID
 
 

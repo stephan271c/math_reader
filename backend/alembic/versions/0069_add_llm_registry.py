@@ -1,4 +1,4 @@
-"""add backend-owned LLM provider, credential, and model registry
+"""add backend-owned LLM provider, connection, and model registry
 
 Revision ID: 0069_add_llm_registry
 Revises: 0068_statement_extraction_lease
@@ -70,6 +70,7 @@ def upgrade() -> None:
         sa.Column("adapter_family", sa.String(64), nullable=False),
         sa.Column("default_base_url", sa.String(2048)),
         sa.Column("discovery_capability", sa.String(32), nullable=False),
+        sa.Column("catalog_refreshed_at", sa.DateTime(timezone=True)),
         sa.Column("enabled", sa.Boolean(), server_default=sa.true(), nullable=False),
         sa.Column(
             "created_at",
@@ -87,10 +88,8 @@ def upgrade() -> None:
         sa.UniqueConstraint("slug"),
     )
     op.create_table(
-        "llm_credentials",
-        sa.Column("id", sa.Uuid(), nullable=False),
+        "llm_provider_connections",
         sa.Column("provider_id", sa.Uuid(), nullable=False),
-        sa.Column("label", sa.String(128), nullable=False),
         sa.Column("base_url_override", sa.String(2048)),
         sa.Column("authentication_kind", sa.String(64), nullable=False),
         sa.Column("secret_json", sa.JSON(), nullable=False),
@@ -110,16 +109,7 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(
             ["provider_id"], ["llm_providers.id"], ondelete="CASCADE"
         ),
-        sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint(
-            "provider_id", "id", name="uq_llm_credentials_provider_id_id"
-        ),
-        sa.UniqueConstraint(
-            "provider_id", "label", name="uq_llm_credentials_provider_label"
-        ),
-    )
-    op.create_index(
-        "ix_llm_credentials_provider_id", "llm_credentials", ["provider_id"]
+        sa.PrimaryKeyConstraint("provider_id"),
     )
     op.create_table(
         "llm_provider_models",
@@ -132,6 +122,8 @@ def upgrade() -> None:
         sa.Column("output_limit", sa.Integer()),
         sa.Column("discovery_source", sa.String(32), nullable=False),
         sa.Column("discovered_at", sa.DateTime(timezone=True)),
+        sa.Column("available", sa.Boolean(), server_default=sa.true(), nullable=False),
+        sa.Column("last_seen_at", sa.DateTime(timezone=True)),
         sa.Column("enabled", sa.Boolean(), server_default=sa.true(), nullable=False),
         sa.Column(
             "created_at",
@@ -159,44 +151,6 @@ def upgrade() -> None:
     op.create_index(
         "ix_llm_provider_models_provider_id", "llm_provider_models", ["provider_id"]
     )
-    op.create_table(
-        "llm_credential_model_availability",
-        sa.Column("provider_id", sa.Uuid(), nullable=False),
-        sa.Column("credential_id", sa.Uuid(), nullable=False),
-        sa.Column("model_id", sa.Uuid(), nullable=False),
-        sa.Column("available", sa.Boolean(), server_default=sa.true(), nullable=False),
-        sa.Column("source", sa.String(32), nullable=False),
-        sa.Column("last_seen_at", sa.DateTime(timezone=True)),
-        sa.Column(
-            "created_at",
-            sa.DateTime(timezone=True),
-            server_default=sa.func.now(),
-            nullable=False,
-        ),
-        sa.Column(
-            "updated_at",
-            sa.DateTime(timezone=True),
-            server_default=sa.func.now(),
-            nullable=False,
-        ),
-        sa.ForeignKeyConstraint(
-            ["provider_id", "credential_id"],
-            ["llm_credentials.provider_id", "llm_credentials.id"],
-            ondelete="CASCADE",
-        ),
-        sa.ForeignKeyConstraint(
-            ["provider_id", "model_id"],
-            ["llm_provider_models.provider_id", "llm_provider_models.id"],
-            ondelete="CASCADE",
-        ),
-        sa.PrimaryKeyConstraint("provider_id", "credential_id", "model_id"),
-    )
-    op.create_index(
-        "ix_llm_credential_model_availability_model_id",
-        "llm_credential_model_availability",
-        ["model_id"],
-    )
-
     providers = sa.table(
         "llm_providers",
         sa.column("id", sa.Uuid()),
@@ -226,14 +180,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_index(
-        "ix_llm_credential_model_availability_model_id",
-        table_name="llm_credential_model_availability",
-    )
-    op.drop_table("llm_credential_model_availability")
-    op.drop_index(
         "ix_llm_provider_models_provider_id", table_name="llm_provider_models"
     )
     op.drop_table("llm_provider_models")
-    op.drop_index("ix_llm_credentials_provider_id", table_name="llm_credentials")
-    op.drop_table("llm_credentials")
+    op.drop_table("llm_provider_connections")
     op.drop_table("llm_providers")

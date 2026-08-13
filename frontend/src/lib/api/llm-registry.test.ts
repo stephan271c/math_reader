@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import {
-  createLlmCredential,
   createManualLlmModel,
+  getLlmProviderConnection,
   listLlmModels,
+  putLlmProviderConnection,
   refreshLlmModels,
   updateManualLlmModel,
 } from "@/lib/api/llm-registry";
@@ -15,96 +17,115 @@ import {
   type RecordedFetchRequest,
 } from "@/test/fetch";
 
-test("registry requests keep provider and credential route identity explicit", async () => {
+test("generated public API types contain no credential route fields", async () => {
+  const generatedTypes = await readFile(
+    new URL("../api-client/types.gen.ts", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    generatedTypes,
+    /credential(?:Id|_id|Label|_label)/,
+  );
+});
+
+test("registry requests use singular connections and provider/model route identity", async () => {
   const requests: RecordedFetchRequest[] = [];
   await withMockFetch(
     async (input) => {
       const request = await captureFetchRequest(input);
       requests.push(request);
-      if (request.url.endsWith("/credentials")) {
+      if (request.url.endsWith("/connection")) {
         return jsonResponse({
-          id: "credential-a",
-          provider_id: "provider-a",
-          label: "Primary",
-          base_url_override: null,
           authentication_kind: "api_key",
-          enabled: true,
+          base_url_override: null,
           configured: true,
+          enabled: true,
+          provider_id: "provider-a",
         });
       }
-      return jsonResponse({
-        provider_id: "provider-a",
-        credential_id: "credential-a",
-        models: [],
-      });
+      if (request.method === "PATCH") {
+        return jsonResponse({
+          available: true,
+          capability_hints: {},
+          context_limit: null,
+          discovered_at: null,
+          discovery_source: "manual",
+          display_name: "Renamed model",
+          enabled: true,
+          id: "model-a",
+          output_limit: null,
+          provider_id: "provider-a",
+          remote_model_id: "local/model-a",
+        });
+      }
+      if (request.method === "POST" && request.url.endsWith("/models")) {
+        return jsonResponse({
+          available: true,
+          capability_hints: {},
+          context_limit: null,
+          discovered_at: null,
+          discovery_source: "manual",
+          display_name: "Model A",
+          enabled: true,
+          id: "model-a",
+          output_limit: null,
+          provider_id: "provider-a",
+          remote_model_id: "local/model-a",
+        });
+      }
+      return jsonResponse({ provider_id: "provider-a", models: [] });
     },
     async () => {
-      const status = await createLlmCredential(
+      const status = await putLlmProviderConnection(
         "http://api.test",
         "provider-a",
         {
-          label: "Primary",
           authentication_kind: "api_key",
           secret_json: { api_key: "write-only" },
         },
       );
       assert.equal(status.configured, true);
       assert.equal("secret_json" in status, false);
-      await listLlmModels("http://api.test", "provider-a", "credential-a");
-      await refreshLlmModels("http://api.test", "provider-a", "credential-a");
-      await createManualLlmModel(
-        "http://api.test",
-        "provider-a",
-        "credential-a",
-        {
-          remote_model_id: "local/model-a",
-          display_name: "Model A",
-        },
-      );
-      await updateManualLlmModel(
-        "http://api.test",
-        "provider-a",
-        "credential-a",
-        "model-a",
-        { display_name: "Renamed model" },
-      );
+      await getLlmProviderConnection("http://api.test", "provider-a");
+      await listLlmModels("http://api.test", "provider-a");
+      await refreshLlmModels("http://api.test", "provider-a");
+      await createManualLlmModel("http://api.test", "provider-a", {
+        remote_model_id: "local/model-a",
+        display_name: "Model A",
+      });
+      await updateManualLlmModel("http://api.test", "provider-a", "model-a", {
+        display_name: "Renamed model",
+      });
     },
   );
 
   assert.deepEqual(
     requests.map(({ method, url }) => [method, url]),
     [
-      ["POST", "http://api.test/api/v1/llm/providers/provider-a/credentials"],
-      [
-        "GET",
-        "http://api.test/api/v1/llm/providers/provider-a/credentials/credential-a/models",
-      ],
+      ["PUT", "http://api.test/api/v1/llm/providers/provider-a/connection"],
+      ["GET", "http://api.test/api/v1/llm/providers/provider-a/connection"],
+      ["GET", "http://api.test/api/v1/llm/providers/provider-a/models"],
       [
         "POST",
-        "http://api.test/api/v1/llm/providers/provider-a/credentials/credential-a/models/refresh",
+        "http://api.test/api/v1/llm/providers/provider-a/models/refresh",
       ],
-      [
-        "POST",
-        "http://api.test/api/v1/llm/providers/provider-a/credentials/credential-a/models",
-      ],
+      ["POST", "http://api.test/api/v1/llm/providers/provider-a/models"],
       [
         "PATCH",
-        "http://api.test/api/v1/llm/providers/provider-a/credentials/credential-a/models/model-a",
+        "http://api.test/api/v1/llm/providers/provider-a/models/model-a",
       ],
     ],
   );
   assert.deepEqual(requests[0].jsonBody, {
-    label: "Primary",
     authentication_kind: "api_key",
     secret_json: { api_key: "write-only" },
   });
   assert.equal(requests[1].bodyText, "");
   assert.equal(requests[2].bodyText, "");
-  assert.deepEqual(requests[3].jsonBody, {
+  assert.equal(requests[3].bodyText, "");
+  assert.deepEqual(requests[4].jsonBody, {
     remote_model_id: "local/model-a",
     display_name: "Model A",
   });
-  assert.deepEqual(requests[4].jsonBody, {
-    display_name: "Renamed model",
-  });
+  assert.deepEqual(requests[5].jsonBody, { display_name: "Renamed model" });
 });

@@ -8,34 +8,37 @@ from uuid import UUID
 
 import httpx
 from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
+from app.core.config import Settings
 from app.core.exceptions import (
     ConflictError,
     NotFoundError,
     ServiceUnavailableError,
     UnprocessableEntityError,
 )
-from app.llm_registry.contracts import DiscoveryCredential, ModelDiscoveryAdapter
+from app.llm_registry.contracts import (
+    admit_http_base_url,
+    DiscoveryCredential,
+    ModelDiscoveryAdapter,
+)
 from app.llm_registry.discovery import UnsupportedDiscoveryError, adapters
 from app.llm_registry.models import (
-    LlmCredential,
-    LlmCredentialModelAvailability,
     LlmProvider,
+    LlmProviderConnection,
     LlmProviderModel,
     LlmTaskSelection,
 )
 from app.llm_registry.schemas import (
     CatalogRead,
-    CredentialCreate,
-    CredentialStatusRead,
-    CredentialUpdate,
+    ConnectionStatusRead,
+    ConnectionUpdate,
+    ConnectionUpsert,
+    LlmRouteRefSchema,
     ManualModelCreate,
     ManualModelUpdate,
     ModelRead,
-    LlmRouteRefSchema,
     TaskSelectionRead,
     TaskSelectionUpdate,
 )
@@ -44,16 +47,7 @@ from app.llm_registry.task_routing import (
     LlmTaskKind,
     ResolvedLlmRoute,
 )
-from app.core.config import Settings
-from app.ingestion.models import ExtractionPipelineConfigRecord
 from doc_processing.llm_io.reasoning import validate_reasoning_effort
-
-
-_CREDENTIAL_LABEL_CONSTRAINT = "uq_llm_credentials_provider_label"
-_CREDENTIAL_REFERENCE_CONSTRAINTS = {
-    "fk_extraction_pipeline_configs_registry_credential",
-    "llm_task_selections_provider_id_credential_id_fkey",
-}
 
 
 class LlmRegistryService:
@@ -74,155 +68,86 @@ class LlmRegistryService:
             ).all()
         )
 
-    async def list_credentials(self, provider_id: UUID) -> list[CredentialStatusRead]:
+    async def get_connection(
+        self, provider_id: UUID, *, with_secret: bool = False
+    ) -> LlmProviderConnection:
         await self._provider(provider_id)
-        rows = (
-            await self.session.scalars(
-                select(LlmCredential)
-                .options(undefer(LlmCredential.secret_json))
-                .where(LlmCredential.provider_id == provider_id)
-                .order_by(LlmCredential.label, LlmCredential.id)
-            )
-        ).all()
-        return [self._credential_status(row) for row in rows]
+        connection = await self._connection_or_none(
+            provider_id, with_secret=with_secret
+        )
+        if connection is None:
+            raise NotFoundError("LLM provider connection was not found.")
+        return connection
 
-    async def create_credential(
-        self, provider_id: UUID, payload: CredentialCreate
-    ) -> CredentialStatusRead:
-        await self._provider(provider_id)
+    async def get_connection_status(
+        self, provider_id: UUID
+    ) -> ConnectionStatusRead | None:
+        provider = await self._provider(provider_id)
+        connection = await self._connection_or_none(provider_id, with_secret=True)
+        return (
+            None
+            if connection is None
+            else self._connection_status(provider, connection)
+        )
+
+    async def put_connection(
+        self, provider_id: UUID, payload: ConnectionUpsert
+    ) -> ConnectionStatusRead:
+        provider = await self._provider(provider_id)
         secret = {
             key: value.get_secret_value() for key, value in payload.secret_json.items()
         }
-        if not _is_supported_credential(payload.authentication_kind, secret):
+        if not _is_supported_connection(payload.authentication_kind, secret):
             raise UnprocessableEntityError(
-                "Credential authentication material is incomplete."
+                "Connection authentication material is incomplete."
             )
-        record = LlmCredential(
-            provider_id=provider_id,
-            label=payload.label,
-            base_url_override=payload.base_url_override,
-            authentication_kind=payload.authentication_kind,
-            secret_json=secret,
-        )
-        self.session.add(record)
-        try:
-            await self.session.commit()
-        except IntegrityError as exc:
-            await self.session.rollback()
-            if _is_credential_label_conflict(exc):
-                raise ConflictError(
-                    "A credential with this label already exists."
-                ) from exc
-            raise
-        return self._credential_status(record)
+        connection = await self._connection_or_none(provider_id, with_secret=True)
+        if connection is None:
+            connection = LlmProviderConnection(provider_id=provider_id)
+            self.session.add(connection)
+        connection.base_url_override = payload.base_url_override
+        connection.authentication_kind = payload.authentication_kind
+        connection.secret_json = secret
+        connection.enabled = payload.enabled
+        await self.session.commit()
+        return self._connection_status(provider, connection)
 
-    async def get_credential(
-        self, provider_id: UUID, credential_id: UUID, *, with_secret: bool = False
-    ) -> LlmCredential:
-        query = select(LlmCredential).where(
-            LlmCredential.provider_id == provider_id, LlmCredential.id == credential_id
-        )
-        if with_secret:
-            query = query.options(undefer(LlmCredential.secret_json))
-        record = await self.session.scalar(query)
-        if record is None:
-            raise NotFoundError("LLM credential was not found.")
-        return record
+    async def update_connection(
+        self, provider_id: UUID, payload: ConnectionUpdate
+    ) -> ConnectionStatusRead:
+        provider = await self._provider(provider_id)
+        connection = await self.get_connection(provider_id, with_secret=True)
+        connection.enabled = payload.enabled
+        await self.session.commit()
+        return self._connection_status(provider, connection)
 
-    async def get_credential_status(
-        self, provider_id: UUID, credential_id: UUID
-    ) -> CredentialStatusRead:
-        return self._credential_status(
-            await self.get_credential(provider_id, credential_id, with_secret=True)
-        )
+    async def delete_connection(self, provider_id: UUID) -> None:
+        connection = await self.get_connection(provider_id)
+        await self.session.delete(connection)
+        await self.session.commit()
 
-    async def update_credential(
-        self, provider_id: UUID, credential_id: UUID, payload: CredentialUpdate
-    ) -> CredentialStatusRead:
-        record = await self.get_credential(provider_id, credential_id, with_secret=True)
-        if payload.label is not None:
-            record.label = payload.label
-        if payload.enabled is not None:
-            record.enabled = payload.enabled
-        try:
-            await self.session.commit()
-        except IntegrityError as exc:
-            await self.session.rollback()
-            if _is_credential_label_conflict(exc):
-                raise ConflictError(
-                    "A credential with this label already exists."
-                ) from exc
-            raise
-        return self._credential_status(record)
-
-    async def delete_credential(self, provider_id: UUID, credential_id: UUID) -> None:
-        record = await self.get_credential(provider_id, credential_id)
-        if await self._credential_is_referenced(provider_id, credential_id):
-            raise ConflictError(
-                "The credential cannot be deleted while it is still referenced."
-            )
-        await self.session.delete(record)
-        try:
-            await self.session.commit()
-        except IntegrityError as exc:
-            await self.session.rollback()
-            if _integrity_constraint_name(exc) in _CREDENTIAL_REFERENCE_CONSTRAINTS:
-                raise ConflictError(
-                    "The credential cannot be deleted while it is still referenced."
-                ) from exc
-            raise
-
-    async def list_models(self, provider_id: UUID, credential_id: UUID) -> CatalogRead:
-        await self.get_credential(provider_id, credential_id)
+    async def list_models(self, provider_id: UUID) -> CatalogRead:
+        await self._provider(provider_id)
         rows = (
-            await self.session.execute(
-                select(LlmProviderModel, LlmCredentialModelAvailability)
-                .join(
-                    LlmCredentialModelAvailability,
-                    (
-                        LlmCredentialModelAvailability.provider_id
-                        == LlmProviderModel.provider_id
-                    )
-                    & (LlmCredentialModelAvailability.model_id == LlmProviderModel.id),
-                )
-                .where(
-                    LlmProviderModel.provider_id == provider_id,
-                    LlmCredentialModelAvailability.credential_id == credential_id,
-                )
+            await self.session.scalars(
+                select(LlmProviderModel)
+                .where(LlmProviderModel.provider_id == provider_id)
                 .order_by(LlmProviderModel.display_name, LlmProviderModel.id)
             )
         ).all()
         return CatalogRead(
             provider_id=provider_id,
-            credential_id=credential_id,
-            models=[
-                ModelRead(
-                    id=model.id,
-                    provider_id=model.provider_id,
-                    credential_id=credential_id,
-                    remote_model_id=model.remote_model_id,
-                    display_name=model.display_name,
-                    capability_hints=model.capability_hints,
-                    context_limit=model.context_limit,
-                    output_limit=model.output_limit,
-                    discovery_source=model.discovery_source,
-                    discovered_at=model.discovered_at,
-                    enabled=model.enabled,
-                    available=availability.available,
-                )
-                for model, availability in rows
-            ],
+            models=[self._model_read(model) for model in rows],
         )
 
     async def create_manual_model(
         self,
         provider_id: UUID,
-        credential_id: UUID,
         payload: ManualModelCreate,
     ) -> ModelRead:
         provider = await self._provider(provider_id)
-        credential = await self.get_credential(provider_id, credential_id)
-        self._require_manual_catalog(provider, credential)
+        connection = await self.get_connection(provider_id)
+        self._require_manual_catalog(provider, connection)
         model = await self.session.scalar(
             select(LlmProviderModel).where(
                 LlmProviderModel.provider_id == provider_id,
@@ -240,88 +165,67 @@ class LlmRegistryService:
                 output_limit=None,
                 discovery_source="manual",
                 discovered_at=None,
+                available=True,
+                last_seen_at=now,
                 enabled=True,
             )
             self.session.add(model)
-            await self.session.flush()
-        availability = await self.session.get(
-            LlmCredentialModelAvailability,
-            (provider_id, credential_id, model.id),
-        )
-        if availability is not None and availability.available:
-            raise ConflictError("This model already exists for the credential.")
-        model.display_name = payload.display_name or model.display_name
-        model.enabled = True
-        if availability is None:
-            availability = LlmCredentialModelAvailability(
-                provider_id=provider_id,
-                credential_id=credential_id,
-                model_id=model.id,
-                available=True,
-                source="manual",
-                last_seen_at=now,
-            )
-            self.session.add(availability)
+        elif model.available:
+            raise ConflictError("This model already exists for the provider.")
         else:
-            availability.available = True
-            availability.source = "manual"
-            availability.last_seen_at = now
+            model.display_name = payload.display_name or model.display_name
+            model.discovery_source = "manual"
+            model.discovered_at = None
+            model.available = True
+            model.last_seen_at = now
+            model.enabled = True
         await self.session.commit()
-        return self._model_read(model, availability)
+        return self._model_read(model)
 
     async def update_manual_model(
         self,
         provider_id: UUID,
-        credential_id: UUID,
         model_id: UUID,
         payload: ManualModelUpdate,
     ) -> ModelRead:
         provider = await self._provider(provider_id)
-        credential = await self.get_credential(provider_id, credential_id)
-        self._require_manual_catalog(provider, credential)
+        connection = await self.get_connection(provider_id)
+        self._require_manual_catalog(provider, connection)
         model = await self.session.scalar(
             select(LlmProviderModel).where(
                 LlmProviderModel.provider_id == provider_id,
                 LlmProviderModel.id == model_id,
+                LlmProviderModel.discovery_source == "manual",
             )
         )
-        availability = await self.session.get(
-            LlmCredentialModelAvailability,
-            (provider_id, credential_id, model_id),
-        )
-        if model is None or availability is None:
-            raise NotFoundError("LLM model was not found for this credential.")
+        if model is None:
+            raise NotFoundError("Manual LLM model was not found for this provider.")
         model.display_name = payload.display_name
         await self.session.commit()
-        return self._model_read(model, availability)
+        return self._model_read(model)
 
-    async def refresh_models(
-        self, provider_id: UUID, credential_id: UUID
-    ) -> CatalogRead:
-        return await self._discover_models(
-            provider_id, credential_id, allow_openai_compatible=False
-        )
+    async def refresh_models(self, provider_id: UUID) -> CatalogRead:
+        return await self._discover_models(provider_id, allow_openai_compatible=False)
 
-    async def try_models(self, provider_id: UUID, credential_id: UUID) -> CatalogRead:
-        return await self._discover_models(
-            provider_id, credential_id, allow_openai_compatible=True
-        )
+    async def try_models(self, provider_id: UUID) -> CatalogRead:
+        return await self._discover_models(provider_id, allow_openai_compatible=True)
 
     async def _discover_models(
         self,
         provider_id: UUID,
-        credential_id: UUID,
         *,
         allow_openai_compatible: bool,
     ) -> CatalogRead:
         provider = await self._provider(provider_id)
-        credential = await self.get_credential(
-            provider_id, credential_id, with_secret=True
-        )
-        if not provider.enabled or not credential.enabled:
+        connection = await self.get_connection(provider_id, with_secret=True)
+        if not provider.enabled or not connection.enabled:
             raise ConflictError(
-                "Disabled providers or credentials cannot be refreshed."
+                "Disabled providers or connections cannot be refreshed."
             )
+        if not _is_supported_connection(
+            connection.authentication_kind, connection.secret_json
+        ):
+            raise ConflictError("The provider connection is malformed or unsupported.")
         compatible_attempt = (
             allow_openai_compatible and provider.slug == "openai-compatible"
         )
@@ -329,10 +233,10 @@ class LlmRegistryService:
             raise UnprocessableEntityError(
                 "This provider does not support model discovery."
             )
-        base_url = credential.base_url_override or provider.default_base_url
+        base_url = _effective_base_url(provider, connection)
         if not base_url:
             raise UnprocessableEntityError(
-                "Credential requires a base URL for discovery."
+                "Connection requires a base URL for discovery."
             )
         adapter = cast(ModelDiscoveryAdapter, adapters()[provider.slug])
         owned_client = self.client is None
@@ -342,8 +246,8 @@ class LlmRegistryService:
                 DiscoveryCredential(
                     provider.slug,
                     base_url,
-                    credential.authentication_kind,
-                    credential.secret_json,
+                    connection.authentication_kind,
+                    connection.secret_json,
                 ),
                 client=client,
             )
@@ -361,11 +265,11 @@ class LlmRegistryService:
             if owned_client:
                 await client.aclose()
         try:
-            await self._replace_catalog(provider_id, credential_id, discovered)
+            await self._replace_catalog(provider_id, discovered)
         except Exception:
             await self.session.rollback()
             raise
-        return await self.list_models(provider_id, credential_id)
+        return await self.list_models(provider_id)
 
     async def list_task_selections(
         self, *, settings: Settings
@@ -381,20 +285,23 @@ class LlmRegistryService:
         selection = await self.session.get(LlmTaskSelection, task_kind.value)
         if selection is None:
             return self._environment_selection(task_kind, settings=settings)
-        provider, credential, model, availability = await self._route_records(
+        provider, connection, model = await self._route_records(
             LlmRouteRef(
                 provider_id=selection.provider_id,
-                credential_id=selection.credential_id,
                 model_id=selection.model_id,
             ),
             require_available=False,
         )
         available = bool(
             provider.enabled
-            and credential.enabled
+            and connection is not None
+            and connection.enabled
+            and _is_supported_connection(
+                connection.authentication_kind, connection.secret_json
+            )
+            and _effective_base_url(provider, connection) is not None
             and model.enabled
-            and availability is not None
-            and availability.available
+            and model.available
         )
         return TaskSelectionRead(
             taskKind=task_kind.value,
@@ -403,11 +310,9 @@ class LlmRegistryService:
             available=available,
             route=LlmRouteRefSchema(
                 providerId=provider.id,
-                credentialId=credential.id,
                 modelId=model.id,
             ),
             providerDisplayName=provider.display_name,
-            credentialLabel=credential.label,
             modelDisplayName=model.display_name,
             remoteModelId=model.remote_model_id,
             reasoningEffort=validate_reasoning_effort(
@@ -424,7 +329,6 @@ class LlmRegistryService:
     ) -> TaskSelectionRead:
         route_ref = LlmRouteRef(
             provider_id=payload.provider_id,
-            credential_id=payload.credential_id,
             model_id=payload.model_id,
         )
         await self._route_records(route_ref, require_available=True)
@@ -433,7 +337,6 @@ class LlmRegistryService:
             selection = LlmTaskSelection(task_kind=task_kind.value)
             self.session.add(selection)
         selection.provider_id = route_ref.provider_id
-        selection.credential_id = route_ref.credential_id
         selection.model_id = route_ref.model_id
         selection.options_json = {"reasoning_effort": payload.reasoning_effort}
         await self.session.commit()
@@ -453,76 +356,59 @@ class LlmRegistryService:
                 return self._environment_route(task_kind, settings=settings)
             route_ref = LlmRouteRef(
                 provider_id=selection.provider_id,
-                credential_id=selection.credential_id,
                 model_id=selection.model_id,
             )
             reasoning_effort = validate_reasoning_effort(
                 selection.options_json.get("reasoning_effort")
             )
-        provider, credential, model, _ = await self._route_records(
-            route_ref, require_available=True, with_secret=True
+        provider, connection, model = await self._route_records(
+            route_ref, require_available=True
         )
-        base_url = credential.base_url_override or provider.default_base_url
+        assert connection is not None
+        base_url = _effective_base_url(provider, connection)
         if not base_url:
             raise ConflictError("Selected LLM route does not have a base URL.")
         return ResolvedLlmRoute(
             provider_id=provider.id,
-            credential_id=credential.id,
             model_id=model.id,
             provider_slug=provider.slug,
             adapter_family=provider.adapter_family,
             remote_model_id=model.remote_model_id,
             base_url=base_url,
-            authentication_kind=credential.authentication_kind,
-            secret_json=credential.secret_json,
+            authentication_kind=connection.authentication_kind,
+            secret_json=connection.secret_json,
             reasoning_effort=reasoning_effort,
         )
 
-    async def resolve_credential_api_key(
-        self,
-        *,
-        provider_id: UUID,
-        credential_id: UUID,
-    ) -> str:
-        """Resolve only the exact credential secret retained by admitted work."""
+    async def resolve_connection_api_key(self, *, provider_id: UUID) -> str:
+        """Resolve the current connection secret for previously admitted work."""
 
-        credential = await self.session.scalar(
-            select(LlmCredential)
-            .options(undefer(LlmCredential.secret_json))
-            .where(
-                LlmCredential.provider_id == provider_id,
-                LlmCredential.id == credential_id,
-            )
-        )
-        if credential is None:
+        connection = await self._connection_or_none(provider_id, with_secret=True)
+        if connection is None:
+            raise ConflictError("Referenced LLM provider connection was deleted.")
+        if not connection.enabled:
+            raise ConflictError("Referenced LLM provider connection is disabled.")
+        if connection.authentication_kind != "api_key":
             raise ConflictError(
-                "Referenced LLM credential was deleted or does not belong to the "
-                "admitted provider."
+                "Referenced LLM provider connection authentication kind is unsupported."
             )
-        if not credential.enabled:
-            raise ConflictError("Referenced LLM credential is disabled.")
-        if credential.authentication_kind != "api_key":
-            raise ConflictError(
-                "Referenced LLM credential authentication kind is unsupported."
-            )
-        secret_json = credential.secret_json
-        if not _is_supported_credential(
-            credential.authentication_kind,
-            secret_json,
+        if not _is_supported_connection(
+            connection.authentication_kind, connection.secret_json
         ):
-            raise ConflictError("Referenced LLM credential API key is unavailable.")
-        return cast(dict[str, str], secret_json)["api_key"]
+            raise ConflictError(
+                "Referenced LLM provider connection API key is unavailable."
+            )
+        return cast(dict[str, str], connection.secret_json)["api_key"]
 
     async def _route_records(
         self,
         route_ref: LlmRouteRef,
         *,
         require_available: bool,
-        with_secret: bool = False,
-    ):
+    ) -> tuple[LlmProvider, LlmProviderConnection | None, LlmProviderModel]:
         provider = await self._provider(route_ref.provider_id)
-        credential = await self.get_credential(
-            route_ref.provider_id, route_ref.credential_id, with_secret=with_secret
+        connection = await self._connection_or_none(
+            route_ref.provider_id, with_secret=True
         )
         model = await self.session.scalar(
             select(LlmProviderModel).where(
@@ -532,19 +418,19 @@ class LlmRegistryService:
         )
         if model is None:
             raise NotFoundError("LLM model was not found for this provider.")
-        availability = await self.session.get(
-            LlmCredentialModelAvailability,
-            (route_ref.provider_id, route_ref.credential_id, route_ref.model_id),
-        )
         if require_available and not (
             provider.enabled
-            and credential.enabled
+            and connection is not None
+            and connection.enabled
+            and _is_supported_connection(
+                connection.authentication_kind, connection.secret_json
+            )
+            and _effective_base_url(provider, connection) is not None
             and model.enabled
-            and availability is not None
-            and availability.available
+            and model.available
         ):
             raise ConflictError("Selected LLM route is disabled or unavailable.")
-        return provider, credential, model, availability
+        return provider, connection, model
 
     def _environment_selection(
         self, task_kind: LlmTaskKind, *, settings: Settings
@@ -557,7 +443,6 @@ class LlmRegistryService:
             available=route is not None,
             route=None,
             providerDisplayName=None if route is None else route.provider_slug,
-            credentialLabel=None,
             modelDisplayName=None if route is None else route.remote_model_id,
             remoteModelId=None if route is None else route.remote_model_id,
             reasoningEffort=None if route is None else route.reasoning_effort,
@@ -582,7 +467,6 @@ class LlmRegistryService:
             return None
         return ResolvedLlmRoute(
             provider_id=None,
-            credential_id=None,
             model_id=None,
             provider_slug=str(provider),
             adapter_family=str(provider),
@@ -602,17 +486,15 @@ class LlmRegistryService:
             raise ConflictError(f"No LLM route is configured for {task_kind.value}.")
         return route
 
-    async def _replace_catalog(
-        self, provider_id: UUID, credential_id: UUID, discovered: tuple
-    ) -> None:
+    async def _replace_catalog(self, provider_id: UUID, discovered: tuple) -> None:
         now = datetime.now(UTC)
         await self.session.execute(
-            update(LlmCredentialModelAvailability)
+            update(LlmProviderModel)
             .where(
-                LlmCredentialModelAvailability.provider_id == provider_id,
-                LlmCredentialModelAvailability.credential_id == credential_id,
+                LlmProviderModel.provider_id == provider_id,
+                LlmProviderModel.discovery_source == "remote",
             )
-            .values(available=False)
+            .values(available=False, discovered_at=now)
         )
         for item in discovered:
             model = await self.session.scalar(
@@ -631,36 +513,23 @@ class LlmRegistryService:
                     output_limit=item.output_limit,
                     discovery_source="remote",
                     discovered_at=now,
+                    available=True,
+                    last_seen_at=now,
                     enabled=True,
                 )
                 self.session.add(model)
-                await self.session.flush()
-            else:
+            elif model.discovery_source == "remote":
                 model.display_name = item.display_name
                 model.capability_hints = item.capability_hints
                 model.context_limit = item.context_limit
                 model.output_limit = item.output_limit
                 model.discovery_source = "remote"
                 model.discovered_at = now
+                model.available = True
+                model.last_seen_at = now
                 model.enabled = True
-            availability = await self.session.get(
-                LlmCredentialModelAvailability, (provider_id, credential_id, model.id)
-            )
-            if availability is None:
-                self.session.add(
-                    LlmCredentialModelAvailability(
-                        provider_id=provider_id,
-                        credential_id=credential_id,
-                        model_id=model.id,
-                        available=True,
-                        source="remote",
-                        last_seen_at=now,
-                    )
-                )
-            else:
-                availability.available = True
-                availability.source = "remote"
-                availability.last_seen_at = now
+        provider = await self._provider(provider_id)
+        provider.catalog_refreshed_at = now
         await self.session.commit()
 
     async def _provider(self, provider_id: UUID) -> LlmProvider:
@@ -669,65 +538,50 @@ class LlmRegistryService:
             raise NotFoundError("LLM provider was not found.")
         return provider
 
-    async def _credential_is_referenced(
-        self, provider_id: UUID, credential_id: UUID
-    ) -> bool:
-        task_reference = await self.session.scalar(
-            select(LlmTaskSelection.task_kind)
-            .where(
-                LlmTaskSelection.provider_id == provider_id,
-                LlmTaskSelection.credential_id == credential_id,
-            )
-            .limit(1)
+    async def _connection_or_none(
+        self, provider_id: UUID, *, with_secret: bool
+    ) -> LlmProviderConnection | None:
+        query = select(LlmProviderConnection).where(
+            LlmProviderConnection.provider_id == provider_id
         )
-        if task_reference is not None:
-            return True
-        extraction_reference = await self.session.scalar(
-            select(ExtractionPipelineConfigRecord.id)
-            .where(
-                ExtractionPipelineConfigRecord.provider_id == provider_id,
-                ExtractionPipelineConfigRecord.credential_id == credential_id,
-            )
-            .limit(1)
-        )
-        return extraction_reference is not None
+        if with_secret:
+            query = query.options(undefer(LlmProviderConnection.secret_json))
+        return await self.session.scalar(query)
 
     @staticmethod
-    def _credential_status(record: LlmCredential) -> CredentialStatusRead:
-        return CredentialStatusRead(
-            id=record.id,
-            provider_id=record.provider_id,
-            label=record.label,
-            base_url_override=record.base_url_override,
-            authentication_kind=record.authentication_kind,
-            enabled=record.enabled,
-            configured=_is_supported_credential(
-                record.authentication_kind, record.secret_json
-            ),
+    def _connection_status(
+        provider: LlmProvider,
+        connection: LlmProviderConnection,
+    ) -> ConnectionStatusRead:
+        return ConnectionStatusRead(
+            provider_id=connection.provider_id,
+            base_url_override=_valid_base_url_or_none(connection.base_url_override),
+            authentication_kind=connection.authentication_kind,
+            enabled=connection.enabled,
+            configured=_is_supported_connection(
+                connection.authentication_kind, connection.secret_json
+            )
+            and _effective_base_url(provider, connection) is not None,
         )
 
     @staticmethod
     def _require_manual_catalog(
-        provider: LlmProvider, credential: LlmCredential
+        provider: LlmProvider, connection: LlmProviderConnection
     ) -> None:
         if provider.discovery_capability != "manual":
             raise UnprocessableEntityError(
                 "This provider does not accept manual model entries."
             )
-        if not provider.enabled or not credential.enabled:
+        if not provider.enabled or not connection.enabled:
             raise ConflictError(
-                "Disabled providers or credentials cannot add manual models."
+                "Disabled providers or connections cannot add manual models."
             )
 
     @staticmethod
-    def _model_read(
-        model: LlmProviderModel,
-        availability: LlmCredentialModelAvailability,
-    ) -> ModelRead:
+    def _model_read(model: LlmProviderModel) -> ModelRead:
         return ModelRead(
             id=model.id,
             provider_id=model.provider_id,
-            credential_id=availability.credential_id,
             remote_model_id=model.remote_model_id,
             display_name=model.display_name,
             capability_hints=model.capability_hints,
@@ -736,11 +590,11 @@ class LlmRegistryService:
             discovery_source=model.discovery_source,
             discovered_at=model.discovered_at,
             enabled=model.enabled,
-            available=availability.available,
+            available=model.available,
         )
 
 
-def _is_supported_credential(authentication_kind: str, secret_json: object) -> bool:
+def _is_supported_connection(authentication_kind: str, secret_json: object) -> bool:
     return (
         authentication_kind == "api_key"
         and isinstance(secret_json, dict)
@@ -750,32 +604,20 @@ def _is_supported_credential(authentication_kind: str, secret_json: object) -> b
     )
 
 
-def _integrity_constraint_name(exc: IntegrityError) -> str | None:
-    if not isinstance(exc.orig, BaseException):
+def _valid_base_url_or_none(value: object) -> str | None:
+    try:
+        return admit_http_base_url(value)
+    except ValueError:
         return None
-    pending: list[BaseException] = [exc.orig]
-    visited: set[int] = set()
-    for _ in range(8):
-        if not pending:
-            break
-        current = pending.pop(0)
-        if id(current) in visited:
-            continue
-        visited.add(id(current))
-        diagnostic = getattr(current, "diag", None)
-        for owner in (diagnostic, current):
-            name = getattr(owner, "constraint_name", None)
-            if isinstance(name, str):
-                return name
-        for chained in (current.__cause__, current.__context__):
-            if isinstance(chained, BaseException):
-                pending.append(chained)
-    return None
 
 
-def _is_credential_label_conflict(exc: IntegrityError) -> bool:
-    if _integrity_constraint_name(exc) == _CREDENTIAL_LABEL_CONSTRAINT:
-        return True
-    return (
-        "UNIQUE constraint failed: llm_credentials.provider_id, llm_credentials.label"
-    ) in str(exc.orig)
+def _effective_base_url(
+    provider: LlmProvider,
+    connection: LlmProviderConnection,
+) -> str | None:
+    candidate = (
+        connection.base_url_override
+        if connection.base_url_override is not None
+        else provider.default_base_url
+    )
+    return _valid_base_url_or_none(candidate)

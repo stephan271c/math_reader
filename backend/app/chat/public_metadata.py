@@ -514,11 +514,10 @@ def project_public_model_route_ref(
 ) -> LlmRouteRefSchema | None:
     """Project one admitted execution snapshot to its registry-owned identity."""
 
-    if route is None or not isinstance(route.credential_id, UUID):
+    if route is None:
         return None
     return LlmRouteRefSchema(
         providerId=route.provider_id,
-        credentialId=route.credential_id,
         modelId=route.model_id,
     )
 

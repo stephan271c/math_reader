@@ -15,7 +15,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type RefObject,
 } from "react";
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
@@ -37,7 +36,6 @@ import {
 } from "@/lib/chat/threads/selection-highlight-cache";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
-import { refreshLlmModels } from "@/lib/api/llm-registry";
 import {
   buildMathReaderStreamAction,
   canonicalMessageRepository,
@@ -237,7 +235,8 @@ export function usePerThreadChatRuntime(
     ? chatModelRouteKey(messagesQuery.data.lastAdmittedModelRoute)
     : null;
   useEffect(() => {
-    const historyReady = observedCanonicalId === null || messagesQuery.isSuccess;
+    const historyReady =
+      observedCanonicalId === null || messagesQuery.isSuccess;
     const catalog = chatModelCatalogQuery.data;
     if (!catalog || !historyReady || hasLocalPendingModelChoiceRef.current)
       return;
@@ -250,8 +249,7 @@ export function usePerThreadChatRuntime(
       (lastAdmittedModelKey && availableKeys.has(lastAdmittedModelKey)
         ? lastAdmittedModelKey
         : null) ??
-        (catalog.defaultOptionKey &&
-        availableKeys.has(catalog.defaultOptionKey)
+        (catalog.defaultOptionKey && availableKeys.has(catalog.defaultOptionKey)
           ? catalog.defaultOptionKey
           : null),
     );
@@ -509,24 +507,21 @@ export function usePerThreadChatRuntime(
     },
     [chatModelCatalogQuery.data?.options, modelPickerLocked],
   );
-  const refreshModels = useCallback(
-    async (providerId: string, credentialId: string) => {
-      if (modelPickerLocked) return;
-      await refreshLlmModels(ownedApiUrl, providerId, credentialId);
-      await queryClient.invalidateQueries({
-        exact: true,
-        queryKey: queryKeys.llmChatModelCatalog(ownedApiUrl),
-      });
-    },
-    [modelPickerLocked, ownedApiUrl, queryClient],
-  );
+  const refetchModels = useCallback(async () => {
+    if (modelPickerLocked) return;
+    await queryClient.refetchQueries({
+      exact: true,
+      queryKey: queryKeys.llmChatModelCatalog(ownedApiUrl),
+      type: "active",
+    });
+  }, [modelPickerLocked, ownedApiUrl, queryClient]);
   const modelSelection = useMemo(
     () => ({
       error: chatModelCatalogQuery.isError,
       isLoading: chatModelCatalogQuery.isPending,
       isLocked: modelPickerLocked,
       options: chatModelCatalogQuery.data?.options ?? [],
-      refresh: refreshModels,
+      refetch: refetchModels,
       select: selectModel,
       selected: selectedModel,
     }),
@@ -535,7 +530,7 @@ export function usePerThreadChatRuntime(
       chatModelCatalogQuery.isError,
       chatModelCatalogQuery.isPending,
       modelPickerLocked,
-      refreshModels,
+      refetchModels,
       selectModel,
       selectedModel,
     ],

@@ -47,7 +47,6 @@ class ModelExecutionRef(BaseModel):
 
     schema_version: Literal[1, 2] = 2
     provider_id: UUID
-    credential_id: UUID | Literal["environment"]
     model_id: UUID
     remote_model_id: _BoundedIdentity
     adapter_family: Annotated[StrictStr, Field(min_length=1, max_length=64)]
@@ -118,12 +117,8 @@ def model_execution_ref_from_route(
         provider_id,
         f"model:{route.remote_model_id}",
     )
-    credential_id: UUID | Literal["environment"] = (
-        route.credential_id if route.credential_id is not None else "environment"
-    )
     return ModelExecutionRef(
         provider_id=provider_id,
-        credential_id=credential_id,
         model_id=model_id,
         remote_model_id=route.remote_model_id,
         adapter_family=family,
@@ -158,7 +153,6 @@ def environment_model_execution_ref(
     )
     return ModelExecutionRef(
         provider_id=provider_id,
-        credential_id="environment",
         model_id=uuid5(provider_id, f"model:{remote_model_id}"),
         remote_model_id=remote_model_id,
         adapter_family=family,

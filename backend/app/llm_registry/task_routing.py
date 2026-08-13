@@ -19,14 +19,12 @@ class LlmTaskKind(StrEnum):
 @dataclass(frozen=True, slots=True)
 class LlmRouteRef:
     provider_id: UUID
-    credential_id: UUID
     model_id: UUID
 
 
 @dataclass(frozen=True, slots=True)
 class ResolvedLlmRoute:
     provider_id: UUID | None
-    credential_id: UUID | None
     model_id: UUID | None
     provider_slug: str
     adapter_family: str

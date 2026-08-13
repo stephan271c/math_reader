@@ -35,7 +35,6 @@ class ResolvedExtractionPipelineConfig(BaseModel):
     source: ExtractionConfigSource = Field(default="registry", exclude=True)
     handoff: ExtractionConfigHandoff = Field(default="database", exclude=True)
     provider_id: UUID | None = Field(default=None, exclude=True)
-    credential_id: UUID | None = Field(default=None, exclude=True)
     model_id: UUID | None = Field(default=None, exclude=True)
 
     @field_validator("api_key", "model", "base_url", "reasoning_effort", mode="before")

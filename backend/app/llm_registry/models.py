@@ -33,27 +33,24 @@ class LlmProvider(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     discovery_capability: Mapped[str] = mapped_column(
         NulStrippingString(32), nullable=False
     )
+    catalog_refreshed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
-    credentials: Mapped[list["LlmCredential"]] = relationship(back_populates="provider")
+    connection: Mapped["LlmProviderConnection | None"] = relationship(
+        back_populates="provider", cascade="all, delete-orphan", single_parent=True
+    )
     models: Mapped[list["LlmProviderModel"]] = relationship(back_populates="provider")
 
 
-class LlmCredential(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    __tablename__ = "llm_credentials"
-    __table_args__ = (
-        UniqueConstraint(
-            "provider_id", "label", name="uq_llm_credentials_provider_label"
-        ),
-        UniqueConstraint("provider_id", "id", name="uq_llm_credentials_provider_id_id"),
-        Index("ix_llm_credentials_provider_id", "provider_id"),
-    )
+class LlmProviderConnection(TimestampMixin, Base):
+    __tablename__ = "llm_provider_connections"
 
     provider_id: Mapped[UUID] = mapped_column(
-        ForeignKey("llm_providers.id", ondelete="CASCADE"), nullable=False
+        ForeignKey("llm_providers.id", ondelete="CASCADE"), primary_key=True
     )
-    label: Mapped[str] = mapped_column(NulStrippingString(128), nullable=False)
     base_url_override: Mapped[str | None] = mapped_column(NulStrippingString(2048))
     authentication_kind: Mapped[str] = mapped_column(
         NulStrippingString(64), nullable=False
@@ -64,7 +61,7 @@ class LlmCredential(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
-    provider: Mapped[LlmProvider] = relationship(back_populates="credentials")
+    provider: Mapped[LlmProvider] = relationship(back_populates="connection")
 
 
 class LlmProviderModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -95,36 +92,14 @@ class LlmProviderModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingString(32), nullable=False
     )
     discovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    available: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
     provider: Mapped[LlmProvider] = relationship(back_populates="models")
-
-
-class LlmCredentialModelAvailability(TimestampMixin, Base):
-    __tablename__ = "llm_credential_model_availability"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["provider_id", "credential_id"],
-            ["llm_credentials.provider_id", "llm_credentials.id"],
-            ondelete="CASCADE",
-        ),
-        ForeignKeyConstraint(
-            ["provider_id", "model_id"],
-            ["llm_provider_models.provider_id", "llm_provider_models.id"],
-            ondelete="CASCADE",
-        ),
-        Index("ix_llm_credential_model_availability_model_id", "model_id"),
-    )
-
-    provider_id: Mapped[UUID] = mapped_column(primary_key=True)
-    credential_id: Mapped[UUID] = mapped_column(primary_key=True)
-    model_id: Mapped[UUID] = mapped_column(primary_key=True)
-    available: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default="true", nullable=False
-    )
-    source: Mapped[str] = mapped_column(NulStrippingString(32), nullable=False)
-    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class LlmTaskSelection(TimestampMixin, Base):
@@ -132,11 +107,6 @@ class LlmTaskSelection(TimestampMixin, Base):
 
     __tablename__ = "llm_task_selections"
     __table_args__ = (
-        ForeignKeyConstraint(
-            ["provider_id", "credential_id"],
-            ["llm_credentials.provider_id", "llm_credentials.id"],
-            ondelete="RESTRICT",
-        ),
         ForeignKeyConstraint(
             ["provider_id", "model_id"],
             ["llm_provider_models.provider_id", "llm_provider_models.id"],
@@ -146,7 +116,6 @@ class LlmTaskSelection(TimestampMixin, Base):
 
     task_kind: Mapped[str] = mapped_column(NulStrippingString(64), primary_key=True)
     provider_id: Mapped[UUID] = mapped_column(nullable=False)
-    credential_id: Mapped[UUID] = mapped_column(nullable=False)
     model_id: Mapped[UUID] = mapped_column(nullable=False)
     options_json: Mapped[dict[str, Any]] = mapped_column(
         NulStrippingJSON(), default=dict, nullable=False

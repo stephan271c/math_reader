@@ -48,7 +48,7 @@ async def resolve_request_extraction_config(
         )
         api_key = route.api_key
         if api_key is None:
-            raise ValueError("Statement extraction requires an API-key credential.")
+            raise ValueError("Statement extraction requires an API-key connection.")
         chunk_override = None if config is None else config.chunk_limit
         has_chunk_override = chunk_override is not None
         return ResolvedExtractionPipelineConfig(
@@ -69,7 +69,6 @@ async def resolve_request_extraction_config(
                 else "database"
             ),
             provider_id=route.provider_id,
-            credential_id=route.credential_id,
             model_id=route.model_id,
         )
     except ValidationError as exc:

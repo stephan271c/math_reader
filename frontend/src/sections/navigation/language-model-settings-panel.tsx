@@ -11,17 +11,17 @@ import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  createLlmCredential,
   createManualLlmModel,
-  deleteLlmCredential,
-  listLlmCredentials,
+  deleteLlmProviderConnection,
+  getLlmProviderConnection,
   listLlmModels,
   listLlmProviders,
+  putLlmProviderConnection,
   refreshLlmModels,
   tryDiscoverLlmModels,
-  updateLlmCredential,
+  updateLlmProviderConnection,
   updateManualLlmModel,
-  type CredentialStatusRead,
+  type ConnectionStatusRead,
   type ModelRead,
   type ProviderRead,
 } from "@/lib/api/llm-registry";
@@ -38,8 +38,6 @@ const SELECT_CLASS_NAME =
   "h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
 type RouteOption = Readonly<{
-  credentialId: string;
-  credentialLabel: string;
   enabled: boolean;
   label: string;
   modelId: string;
@@ -48,33 +46,34 @@ type RouteOption = Readonly<{
 
 async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
   const providers = await listLlmProviders(apiUrl);
-  const credentials = (
-    await Promise.all(
-      providers.map(async (provider) => ({
-        provider,
-        credentials: await listLlmCredentials(apiUrl, provider.id),
-      })),
-    )
-  ).flatMap(({ provider, credentials }) =>
-    credentials.map((credential) => ({ provider, credential })),
-  );
-  const catalogs = await Promise.all(
-    credentials.map(async ({ provider, credential }) => ({
+  const connections = await Promise.all(
+    providers.map(async (provider) => ({
       provider,
-      credential,
-      catalog: await listLlmModels(apiUrl, provider.id, credential.id),
+      connection: await getLlmProviderConnection(apiUrl, provider.id),
     })),
   );
-  return catalogs.flatMap(({ provider, credential, catalog }) =>
+  const catalogs = await Promise.all(
+    connections.flatMap(({ provider, connection }) =>
+      connection
+        ? [
+            listLlmModels(apiUrl, provider.id).then((catalog) => ({
+              catalog,
+              connection,
+              provider,
+            })),
+          ]
+        : [],
+    ),
+  );
+  return catalogs.flatMap(({ provider, connection, catalog }) =>
     catalog.models.map((model) => ({
-      credentialId: credential.id,
-      credentialLabel: credential.label,
       enabled:
         provider.enabled &&
-        credential.enabled &&
+        connection?.enabled === true &&
+        connection.configured &&
         model.enabled &&
         model.available,
-      label: `${provider.display_name} / ${credential.label} / ${model.display_name}`,
+      label: `${provider.display_name} / ${model.display_name}`,
       modelId: model.id,
       providerId: provider.id,
     })),
@@ -102,7 +101,6 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
     }) =>
       updateLlmTaskSelection(apiUrl, taskKind, {
         providerId: route.providerId,
-        credentialId: route.credentialId,
         modelId: route.modelId,
       }),
     onSuccess: async () => {
@@ -148,7 +146,7 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
           (candidate) => candidate.taskKind === taskKind,
         );
         const selected = selection?.route
-          ? `${selection.route.providerId}:${selection.route.credentialId}:${selection.route.modelId}`
+          ? `${selection.route.providerId}:${selection.route.modelId}`
           : "";
         return (
           <div className="grid gap-2" key={taskKind}>
@@ -161,7 +159,7 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
               onChange={(event) => {
                 const route = routeOptions.find(
                   (candidate) =>
-                    `${candidate.providerId}:${candidate.credentialId}:${candidate.modelId}` ===
+                    `${candidate.providerId}:${candidate.modelId}` ===
                     event.currentTarget.value,
                 );
                 if (route) updateSelection.mutate({ taskKind, route });
@@ -174,8 +172,8 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
               </option>
               {routeOptions.map((route) => (
                 <option
-                  key={`${taskKind}:${route.providerId}:${route.credentialId}:${route.modelId}`}
-                  value={`${route.providerId}:${route.credentialId}:${route.modelId}`}
+                  key={`${taskKind}:${route.providerId}:${route.modelId}`}
+                  value={`${route.providerId}:${route.modelId}`}
                   disabled={!route.enabled}
                 >
                   {route.label}
@@ -196,50 +194,47 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
   );
 }
 
-function CredentialRow({
+function ConnectionRow({
   apiUrl,
-  credential,
+  connection,
   provider,
 }: {
   apiUrl: string;
-  credential: CredentialStatusRead;
+  connection: ConnectionStatusRead;
   provider: ProviderRead;
 }) {
   const queryClient = useQueryClient();
   const catalog = useQuery({
-    queryKey: queryKeys.llmModels(apiUrl, provider.id, credential.id),
-    queryFn: () => listLlmModels(apiUrl, provider.id, credential.id),
+    queryKey: queryKeys.llmModels(apiUrl, provider.id),
+    queryFn: () => listLlmModels(apiUrl, provider.id),
   });
   const invalidate = async () => {
     await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-      queryKeys.llmCredentials(apiUrl, provider.id),
+      queryKeys.llmConnection(apiUrl, provider.id),
       queryKeys.llmTaskSelections(apiUrl),
     ]);
   };
   const toggle = useMutation({
-    mutationKey: mutationKeys.llmCredential(apiUrl),
+    mutationKey: mutationKeys.llmConnection(apiUrl),
     mutationFn: () =>
-      updateLlmCredential(apiUrl, provider.id, credential.id, {
-        enabled: !credential.enabled,
+      updateLlmProviderConnection(apiUrl, provider.id, {
+        enabled: !connection.enabled,
       }),
     onSuccess: invalidate,
     onError: () => toast.error("Unable to update the connection."),
   });
   const remove = useMutation({
-    mutationKey: mutationKeys.llmCredential(apiUrl),
-    mutationFn: () => deleteLlmCredential(apiUrl, provider.id, credential.id),
+    mutationKey: mutationKeys.llmConnection(apiUrl),
+    mutationFn: () => deleteLlmProviderConnection(apiUrl, provider.id),
     onSuccess: invalidate,
-    onError: () =>
-      toast.error("Unable to delete the connection.", {
-        description: "A selected or admitted route may still reference it.",
-      }),
+    onError: () => toast.error("Unable to delete the connection."),
   });
   const refresh = useMutation({
     mutationKey: mutationKeys.llmModelCatalog(apiUrl),
-    mutationFn: () => refreshLlmModels(apiUrl, provider.id, credential.id),
+    mutationFn: () => refreshLlmModels(apiUrl, provider.id),
     onSuccess: async () => {
       await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmModels(apiUrl, provider.id, credential.id),
+        queryKeys.llmModels(apiUrl, provider.id),
         queryKeys.llmTaskSelections(apiUrl),
       ]);
     },
@@ -255,10 +250,10 @@ function CredentialRow({
   });
   const tryDiscovery = useMutation({
     mutationKey: mutationKeys.llmModelCatalog(apiUrl),
-    mutationFn: () => tryDiscoverLlmModels(apiUrl, provider.id, credential.id),
+    mutationFn: () => tryDiscoverLlmModels(apiUrl, provider.id),
     onSuccess: async () => {
       await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmModels(apiUrl, provider.id, credential.id),
+        queryKeys.llmModels(apiUrl, provider.id),
         queryKeys.llmTaskSelections(apiUrl),
       ]);
     },
@@ -278,10 +273,14 @@ function CredentialRow({
     <div className="rounded-lg border p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <p className="text-sm font-medium">{credential.label}</p>
+          <p className="text-sm font-medium">{provider.display_name}</p>
           <p className="text-xs text-muted-foreground">
-            {credential.enabled ? "Connected" : "Disabled"} ·{" "}
-            {catalog.data?.models.length ?? 0} models
+            {!connection.enabled
+              ? "Disabled"
+              : connection.configured
+                ? "Connected"
+                : "Malformed"}{" "}
+            · {catalog.data?.models.length ?? 0} models
           </p>
         </div>
         <div className="flex items-center gap-1">
@@ -290,7 +289,9 @@ function CredentialRow({
               type="button"
               size="sm"
               variant="outline"
-              disabled={pending || !credential.enabled}
+              disabled={
+                pending || !connection.enabled || !connection.configured
+              }
               onClick={() => refresh.mutate()}
             >
               <RefreshCw className={refresh.isPending ? "animate-spin" : ""} />
@@ -302,7 +303,9 @@ function CredentialRow({
               type="button"
               size="sm"
               variant="outline"
-              disabled={pending || !credential.enabled}
+              disabled={
+                pending || !connection.enabled || !connection.configured
+              }
               onClick={() => tryDiscovery.mutate()}
             >
               <RefreshCw
@@ -318,13 +321,13 @@ function CredentialRow({
             disabled={pending}
             onClick={() => toggle.mutate()}
           >
-            {credential.enabled ? "Disable" : "Enable"}
+            {connection.enabled ? "Disable" : "Enable"}
           </Button>
           <Button
             type="button"
             size="icon"
             variant="ghost"
-            aria-label={`Delete ${credential.label}`}
+            aria-label={`Delete ${provider.display_name} connection`}
             disabled={pending}
             onClick={() => remove.mutate()}
           >
@@ -335,7 +338,7 @@ function CredentialRow({
       {provider.discovery_capability === "manual" ? (
         <ManualModelManager
           apiUrl={apiUrl}
-          credential={credential}
+          connection={connection}
           models={catalog.data?.models ?? []}
           provider={provider}
         />
@@ -346,12 +349,12 @@ function CredentialRow({
 
 function ManualModelNameEditor({
   apiUrl,
-  credential,
+  connection,
   model,
   provider,
 }: {
   apiUrl: string;
-  credential: CredentialStatusRead;
+  connection: ConnectionStatusRead;
   model: ModelRead;
   provider: ProviderRead;
 }) {
@@ -360,18 +363,18 @@ function ManualModelNameEditor({
   const update = useMutation({
     mutationKey: mutationKeys.llmModelCatalog(apiUrl),
     mutationFn: () =>
-      updateManualLlmModel(apiUrl, provider.id, credential.id, model.id, {
+      updateManualLlmModel(apiUrl, provider.id, model.id, {
         display_name: displayName.trim(),
       }),
     onSuccess: async () => {
       await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmModels(apiUrl, provider.id, credential.id),
+        queryKeys.llmModels(apiUrl, provider.id),
         queryKeys.llmTaskSelections(apiUrl),
       ]);
     },
     onError: () => toast.error("Unable to update the model name."),
   });
-  const inputId = `llm-model-name-${credential.id}-${model.id}`;
+  const inputId = `llm-model-name-${provider.id}-${model.id}`;
 
   return (
     <form
@@ -403,7 +406,8 @@ function ManualModelNameEditor({
           aria-label={`Save ${model.remote_model_id}`}
           disabled={
             update.isPending ||
-            !credential.enabled ||
+            !connection.enabled ||
+            !connection.configured ||
             !displayName.trim() ||
             displayName.trim() === model.display_name
           }
@@ -418,12 +422,12 @@ function ManualModelNameEditor({
 
 function ManualModelManager({
   apiUrl,
-  credential,
+  connection,
   models,
   provider,
 }: {
   apiUrl: string;
-  credential: CredentialStatusRead;
+  connection: ConnectionStatusRead;
   models: ModelRead[];
   provider: ProviderRead;
 }) {
@@ -433,7 +437,7 @@ function ManualModelManager({
   const create = useMutation({
     mutationKey: mutationKeys.llmModelCatalog(apiUrl),
     mutationFn: () =>
-      createManualLlmModel(apiUrl, provider.id, credential.id, {
+      createManualLlmModel(apiUrl, provider.id, {
         remote_model_id: remoteModelId.trim(),
         ...(displayName.trim() ? { display_name: displayName.trim() } : {}),
       }),
@@ -441,14 +445,17 @@ function ManualModelManager({
       setRemoteModelId("");
       setDisplayName("");
       await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmModels(apiUrl, provider.id, credential.id),
+        queryKeys.llmModels(apiUrl, provider.id),
         queryKeys.llmTaskSelections(apiUrl),
       ]);
     },
     onError: () => toast.error("Unable to add the model."),
   });
-  const remoteModelIdInput = `llm-model-id-${credential.id}`;
-  const displayNameInput = `llm-model-display-name-${credential.id}`;
+  const remoteModelIdInput = `llm-model-id-${provider.id}`;
+  const displayNameInput = `llm-model-display-name-${provider.id}`;
+  const manualModels = models.filter(
+    (model) => model.discovery_source === "manual",
+  );
 
   return (
     <div className="mt-3 space-y-3 border-t pt-3">
@@ -494,19 +501,22 @@ function ManualModelManager({
           size="sm"
           variant="secondary"
           disabled={
-            create.isPending || !credential.enabled || !remoteModelId.trim()
+            create.isPending ||
+            !connection.enabled ||
+            !connection.configured ||
+            !remoteModelId.trim()
           }
         >
           {create.isPending ? <LoaderCircle className="animate-spin" /> : null}
           Add model
         </Button>
       </form>
-      {models.length > 0 ? (
+      {manualModels.length > 0 ? (
         <div className="space-y-2">
-          {models.map((model) => (
+          {manualModels.map((model) => (
             <ManualModelNameEditor
               apiUrl={apiUrl}
-              credential={credential}
+              connection={connection}
               key={`${model.id}:${model.display_name}`}
               model={model}
               provider={provider}
@@ -532,35 +542,50 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
   const selectedProvider =
     enabledProviders.find((provider) => provider.id === providerId) ??
     enabledProviders[0];
-  const credentials = useQuery({
-    queryKey: queryKeys.llmCredentials(apiUrl, selectedProvider?.id ?? "none"),
-    queryFn: () => listLlmCredentials(apiUrl, selectedProvider!.id),
+  const connection = useQuery({
+    queryKey: queryKeys.llmConnection(apiUrl, selectedProvider?.id ?? "none"),
+    queryFn: () => getLlmProviderConnection(apiUrl, selectedProvider!.id),
     enabled: selectedProvider !== undefined,
   });
-  const [label, setLabel] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
+  const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
+  const [baseUrls, setBaseUrls] = useState<Record<string, string>>({});
   const [isConnecting, setIsConnecting] = useState(false);
+  const requiresBaseUrl = selectedProvider?.default_base_url === null;
+  const selectedProviderId = selectedProvider?.id ?? "";
+  const apiKey = apiKeys[selectedProviderId] ?? "";
+  const baseUrl =
+    baseUrls[selectedProviderId] ?? connection.data?.base_url_override ?? "";
 
   async function connect() {
-    if (!selectedProvider || !label.trim() || !apiKey.trim() || isConnecting)
+    if (
+      !selectedProvider ||
+      !apiKey.trim() ||
+      (requiresBaseUrl && !baseUrl.trim()) ||
+      isConnecting
+    )
       return;
     setIsConnecting(true);
     try {
-      await createLlmCredential(apiUrl, selectedProvider.id, {
-        label: label.trim(),
+      await putLlmProviderConnection(apiUrl, selectedProvider.id, {
         authentication_kind: "api_key",
         secret_json: { api_key: apiKey },
-        ...(baseUrl.trim() ? { base_url_override: baseUrl.trim() } : {}),
+        enabled: true,
+        ...(requiresBaseUrl
+          ? { base_url_override: baseUrl.trim() }
+          : {}),
       });
-      setLabel("");
-      setApiKey("");
-      setBaseUrl("");
+      setApiKeys((current) => ({ ...current, [selectedProvider.id]: "" }));
+      setBaseUrls((current) => {
+        const next = { ...current };
+        delete next[selectedProvider.id];
+        return next;
+      });
       await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmCredentials(apiUrl, selectedProvider.id),
+        queryKeys.llmConnection(apiUrl, selectedProvider.id),
+        queryKeys.llmTaskSelections(apiUrl),
       ]);
     } catch {
-      toast.error("Unable to connect the credential.");
+      toast.error("Unable to connect the provider.");
     } finally {
       setIsConnecting(false);
     }
@@ -580,8 +605,8 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
       <div>
         <h4 className="text-sm font-medium">Provider connections</h4>
         <p className="text-sm text-muted-foreground">
-          Credentials are stored by the backend and are never returned to this
-          browser.
+          Connection secrets are stored by the backend and are never returned to
+          this browser.
         </p>
       </div>
       <div className="grid gap-2">
@@ -601,56 +626,67 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
       </div>
       <div className="grid gap-3 rounded-lg border p-3">
         <div className="grid gap-2">
-          <Label htmlFor="llm-credential-label">Connection name</Label>
+          <Label htmlFor="llm-connection-secret">API key</Label>
           <Input
-            id="llm-credential-label"
-            value={label}
-            placeholder="Primary"
-            onChange={(event) => setLabel(event.currentTarget.value)}
-          />
-        </div>
-        <div className="grid gap-2">
-          <Label htmlFor="llm-credential-secret">API key</Label>
-          <Input
-            id="llm-credential-secret"
+            id="llm-connection-secret"
             type="password"
             autoComplete="off"
             value={apiKey}
-            onChange={(event) => setApiKey(event.currentTarget.value)}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              setApiKeys((current) => ({
+                ...current,
+                [selectedProvider.id]: value,
+              }));
+            }}
           />
         </div>
-        {selectedProvider.default_base_url === null ? (
+        {requiresBaseUrl ? (
           <div className="grid gap-2">
-            <Label htmlFor="llm-credential-base-url">Base URL</Label>
+            <Label htmlFor="llm-connection-base-url">Base URL</Label>
             <Input
-              id="llm-credential-base-url"
+              id="llm-connection-base-url"
               value={baseUrl}
               placeholder="https://provider.example/v1"
-              onChange={(event) => setBaseUrl(event.currentTarget.value)}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setBaseUrls((current) => ({
+                  ...current,
+                  [selectedProvider.id]: value,
+                }));
+              }}
             />
           </div>
         ) : null}
         <Button
           type="button"
-          disabled={isConnecting || !label.trim() || !apiKey.trim()}
+          disabled={
+            isConnecting ||
+            !apiKey.trim() ||
+            (requiresBaseUrl && !baseUrl.trim())
+          }
           onClick={() => void connect()}
         >
           {isConnecting ? <LoaderCircle className="animate-spin" /> : null}
-          Connect
+          {connection.data ? "Replace connection" : "Connect"}
         </Button>
       </div>
       <div className="space-y-2">
-        {credentials.data?.map((credential) => (
-          <CredentialRow
+        {connection.data ? (
+          <ConnectionRow
             apiUrl={apiUrl}
-            credential={credential}
+            connection={connection.data}
             provider={selectedProvider}
-            key={credential.id}
           />
-        ))}
-        {credentials.data?.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No connections yet.</p>
-        ) : null}
+        ) : connection.isPending ? (
+          <LoaderCircle className="h-4 w-4 animate-spin" />
+        ) : connection.isError ? (
+          <p className="text-sm text-destructive">
+            Unable to load the provider connection.
+          </p>
+        ) : (
+          <p className="text-sm text-muted-foreground">Not connected.</p>
+        )}
       </div>
     </div>
   );

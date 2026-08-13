@@ -108,7 +108,6 @@ def _submit_context_payload() -> dict[str, object]:
         ],
         "modelRoute": {
             "providerId": str(uuid4()),
-            "credentialId": str(uuid4()),
             "modelId": str(uuid4()),
         },
         "workspaceState": _workspace_payload(),
@@ -131,7 +130,6 @@ def _edit_stream_payload() -> dict[str, object]:
         "workspaceState": _workspace_payload(),
         "modelRoute": {
             "providerId": str(uuid4()),
-            "credentialId": str(uuid4()),
             "modelId": str(uuid4()),
         },
     }
@@ -143,7 +141,6 @@ def _regenerate_stream_payload() -> dict[str, object]:
         "targetMessageId": str(uuid4()),
         "modelRoute": {
             "providerId": str(uuid4()),
-            "credentialId": str(uuid4()),
             "modelId": str(uuid4()),
         },
     }

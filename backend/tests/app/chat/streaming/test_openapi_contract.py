@@ -427,7 +427,6 @@ def test_representative_chat_history_validates_against_openapi_response_schema(
         "canonical_revision": 8,
         "last_admitted_model_route": {
             "providerId": "00000000-0000-0000-0000-000000000010",
-            "credentialId": "00000000-0000-0000-0000-000000000011",
             "modelId": "00000000-0000-0000-0000-000000000012",
         },
         "has_more": False,

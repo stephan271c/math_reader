@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
-from app.llm_registry.contracts import admit_remote_model_id
+from app.llm_registry.contracts import admit_http_base_url, admit_remote_model_id
 from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_effort
 
 
@@ -30,21 +30,21 @@ class ProviderRead(BaseModel):
     enabled: bool
 
 
-class CredentialCreate(BaseModel):
+class ConnectionUpsert(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    label: str = Field(min_length=1, max_length=128)
     base_url_override: str | None = Field(default=None, max_length=2048)
     authentication_kind: Literal["api_key"] = "api_key"
+    enabled: bool = True
     secret_json: dict[str, SecretStr] = Field(
         min_length=1,
         repr=False,
         json_schema_extra={"writeOnly": True},
     )
 
-    @field_validator("label")
+    @field_validator("base_url_override", mode="before")
     @classmethod
-    def strip_required(cls, value: str) -> str:
-        return _trimmed_non_blank(value)
+    def validate_base_url_override(cls, value: object) -> str | None:
+        return admit_http_base_url(value)
 
     @field_validator("secret_json", mode="before")
     @classmethod
@@ -55,26 +55,18 @@ class CredentialCreate(BaseModel):
             or not isinstance(value.get("api_key"), str)
             or not value["api_key"].strip()
         ):
-            raise ValueError("credential must contain exactly one non-blank api_key")
+            raise ValueError("connection must contain exactly one non-blank api_key")
         return value
 
 
-class CredentialUpdate(BaseModel):
+class ConnectionUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    label: str | None = Field(default=None, min_length=1, max_length=128)
-    enabled: bool | None = None
-
-    @field_validator("label")
-    @classmethod
-    def strip_label(cls, value: str | None) -> str | None:
-        return None if value is None else _trimmed_non_blank(value)
+    enabled: bool
 
 
-class CredentialStatusRead(BaseModel):
+class ConnectionStatusRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-    id: UUID
     provider_id: UUID
-    label: str
     base_url_override: str | None
     authentication_kind: str
     enabled: bool
@@ -110,7 +102,6 @@ class ManualModelUpdate(BaseModel):
 class ModelRead(BaseModel):
     id: UUID
     provider_id: UUID
-    credential_id: UUID
     remote_model_id: str
     display_name: str
     capability_hints: dict[str, Any]
@@ -124,14 +115,12 @@ class ModelRead(BaseModel):
 
 class CatalogRead(BaseModel):
     provider_id: UUID
-    credential_id: UUID
     models: list[ModelRead]
 
 
 class LlmRouteRefSchema(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     provider_id: UUID = Field(alias="providerId")
-    credential_id: UUID = Field(alias="credentialId")
     model_id: UUID = Field(alias="modelId")
 
 
@@ -157,7 +146,6 @@ class TaskSelectionRead(BaseModel):
     available: bool
     route: LlmRouteRefSchema | None
     provider_display_name: str | None = Field(alias="providerDisplayName")
-    credential_label: str | None = Field(alias="credentialLabel")
     model_display_name: str | None = Field(alias="modelDisplayName")
     remote_model_id: str | None = Field(alias="remoteModelId")
     reasoning_effort: ReasoningEffort | None = Field(alias="reasoningEffort")

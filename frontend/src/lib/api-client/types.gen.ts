@@ -127,10 +127,6 @@ export type ArxivDocumentImportRequest = {
  */
 export type CatalogRead = {
     /**
-     * Credential Id
-     */
-    credential_id: string;
-    /**
      * Models
      */
     models: Array<ModelRead>;
@@ -496,27 +492,9 @@ export type ChatThreadWorkspaceStateUpdate = {
 };
 
 /**
- * CredentialCreate
+ * ConnectionStatusRead
  */
-export type CredentialCreate = {
-    /**
-     * Authentication Kind
-     */
-    authentication_kind?: 'api_key';
-    /**
-     * Base Url Override
-     */
-    base_url_override?: string | null;
-    /**
-     * Label
-     */
-    label: string;
-};
-
-/**
- * CredentialStatusRead
- */
-export type CredentialStatusRead = {
+export type ConnectionStatusRead = {
     /**
      * Authentication Kind
      */
@@ -534,31 +512,37 @@ export type CredentialStatusRead = {
      */
     enabled: boolean;
     /**
-     * Id
-     */
-    id: string;
-    /**
-     * Label
-     */
-    label: string;
-    /**
      * Provider Id
      */
     provider_id: string;
 };
 
 /**
- * CredentialUpdate
+ * ConnectionUpdate
  */
-export type CredentialUpdate = {
+export type ConnectionUpdate = {
     /**
      * Enabled
      */
-    enabled?: boolean | null;
+    enabled: boolean;
+};
+
+/**
+ * ConnectionUpsert
+ */
+export type ConnectionUpsert = {
     /**
-     * Label
+     * Authentication Kind
      */
-    label?: string | null;
+    authentication_kind?: 'api_key';
+    /**
+     * Base Url Override
+     */
+    base_url_override?: string | null;
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
 };
 
 /**
@@ -794,10 +778,6 @@ export type LineRegion = {
  */
 export type LlmRouteRefSchema = {
     /**
-     * Credentialid
-     */
-    credentialId: string;
-    /**
      * Modelid
      */
     modelId: string;
@@ -870,10 +850,6 @@ export type ModelRead = {
      * Context Limit
      */
     context_limit: number | null;
-    /**
-     * Credential Id
-     */
-    credential_id: string;
     /**
      * Discovered At
      */
@@ -2068,10 +2044,6 @@ export type TaskSelectionRead = {
      */
     configured: boolean;
     /**
-     * Credentiallabel
-     */
-    credentialLabel: string | null;
-    /**
      * Modeldisplayname
      */
     modelDisplayName: string | null;
@@ -2102,10 +2074,6 @@ export type TaskSelectionRead = {
  * TaskSelectionUpdate
  */
 export type TaskSelectionUpdate = {
-    /**
-     * Credentialid
-     */
-    credentialId: string;
     /**
      * Modelid
      */
@@ -2150,9 +2118,9 @@ export type ThreadSelectionHighlightRead = {
 };
 
 /**
- * CredentialCreate
+ * ConnectionUpsert
  */
-export type CredentialCreateWritable = {
+export type ConnectionUpsertWritable = {
     /**
      * Authentication Kind
      */
@@ -2162,9 +2130,9 @@ export type CredentialCreateWritable = {
      */
     base_url_override?: string | null;
     /**
-     * Label
+     * Enabled
      */
-    label: string;
+    enabled?: boolean;
     /**
      * Secret Json
      */
@@ -3266,7 +3234,7 @@ export type ListLlmProvidersResponses = {
 
 export type ListLlmProvidersResponse = ListLlmProvidersResponses[keyof ListLlmProvidersResponses];
 
-export type ListLlmCredentialsData = {
+export type DeleteLlmProviderConnectionData = {
     body?: never;
     path: {
         /**
@@ -3275,10 +3243,10 @@ export type ListLlmCredentialsData = {
         provider_id: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/credentials';
+    url: '/api/v1/llm/providers/{provider_id}/connection';
 };
 
-export type ListLlmCredentialsErrors = {
+export type DeleteLlmProviderConnectionErrors = {
     /**
      * Bad Request
      */
@@ -3309,148 +3277,30 @@ export type ListLlmCredentialsErrors = {
     503: ErrorResponse;
 };
 
-export type ListLlmCredentialsError = ListLlmCredentialsErrors[keyof ListLlmCredentialsErrors];
+export type DeleteLlmProviderConnectionError = DeleteLlmProviderConnectionErrors[keyof DeleteLlmProviderConnectionErrors];
 
-export type ListLlmCredentialsResponses = {
-    /**
-     * Response Listllmcredentials
-     *
-     * Successful Response
-     */
-    200: Array<CredentialStatusRead>;
-};
-
-export type ListLlmCredentialsResponse = ListLlmCredentialsResponses[keyof ListLlmCredentialsResponses];
-
-export type CreateLlmCredentialData = {
-    body: CredentialCreateWritable;
-    path: {
-        /**
-         * Provider Id
-         */
-        provider_id: string;
-    };
-    query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/credentials';
-};
-
-export type CreateLlmCredentialErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type CreateLlmCredentialError = CreateLlmCredentialErrors[keyof CreateLlmCredentialErrors];
-
-export type CreateLlmCredentialResponses = {
-    /**
-     * Successful Response
-     */
-    201: CredentialStatusRead;
-};
-
-export type CreateLlmCredentialResponse = CreateLlmCredentialResponses[keyof CreateLlmCredentialResponses];
-
-export type DeleteLlmCredentialData = {
-    body?: never;
-    path: {
-        /**
-         * Provider Id
-         */
-        provider_id: string;
-        /**
-         * Credential Id
-         */
-        credential_id: string;
-    };
-    query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}';
-};
-
-export type DeleteLlmCredentialErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type DeleteLlmCredentialError = DeleteLlmCredentialErrors[keyof DeleteLlmCredentialErrors];
-
-export type DeleteLlmCredentialResponses = {
+export type DeleteLlmProviderConnectionResponses = {
     /**
      * Successful Response
      */
     204: void;
 };
 
-export type DeleteLlmCredentialResponse = DeleteLlmCredentialResponses[keyof DeleteLlmCredentialResponses];
+export type DeleteLlmProviderConnectionResponse = DeleteLlmProviderConnectionResponses[keyof DeleteLlmProviderConnectionResponses];
 
-export type GetLlmCredentialStatusData = {
+export type GetLlmProviderConnectionData = {
     body?: never;
     path: {
         /**
          * Provider Id
          */
         provider_id: string;
-        /**
-         * Credential Id
-         */
-        credential_id: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}';
+    url: '/api/v1/llm/providers/{provider_id}/connection';
 };
 
-export type GetLlmCredentialStatusErrors = {
+export type GetLlmProviderConnectionErrors = {
     /**
      * Bad Request
      */
@@ -3481,34 +3331,32 @@ export type GetLlmCredentialStatusErrors = {
     503: ErrorResponse;
 };
 
-export type GetLlmCredentialStatusError = GetLlmCredentialStatusErrors[keyof GetLlmCredentialStatusErrors];
+export type GetLlmProviderConnectionError = GetLlmProviderConnectionErrors[keyof GetLlmProviderConnectionErrors];
 
-export type GetLlmCredentialStatusResponses = {
+export type GetLlmProviderConnectionResponses = {
     /**
+     * Response Getllmproviderconnection
+     *
      * Successful Response
      */
-    200: CredentialStatusRead;
+    200: ConnectionStatusRead | null;
 };
 
-export type GetLlmCredentialStatusResponse = GetLlmCredentialStatusResponses[keyof GetLlmCredentialStatusResponses];
+export type GetLlmProviderConnectionResponse = GetLlmProviderConnectionResponses[keyof GetLlmProviderConnectionResponses];
 
-export type UpdateLlmCredentialData = {
-    body: CredentialUpdate;
+export type UpdateLlmProviderConnectionData = {
+    body: ConnectionUpdate;
     path: {
         /**
          * Provider Id
          */
         provider_id: string;
-        /**
-         * Credential Id
-         */
-        credential_id: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}';
+    url: '/api/v1/llm/providers/{provider_id}/connection';
 };
 
-export type UpdateLlmCredentialErrors = {
+export type UpdateLlmProviderConnectionErrors = {
     /**
      * Bad Request
      */
@@ -3539,16 +3387,70 @@ export type UpdateLlmCredentialErrors = {
     503: ErrorResponse;
 };
 
-export type UpdateLlmCredentialError = UpdateLlmCredentialErrors[keyof UpdateLlmCredentialErrors];
+export type UpdateLlmProviderConnectionError = UpdateLlmProviderConnectionErrors[keyof UpdateLlmProviderConnectionErrors];
 
-export type UpdateLlmCredentialResponses = {
+export type UpdateLlmProviderConnectionResponses = {
     /**
      * Successful Response
      */
-    200: CredentialStatusRead;
+    200: ConnectionStatusRead;
 };
 
-export type UpdateLlmCredentialResponse = UpdateLlmCredentialResponses[keyof UpdateLlmCredentialResponses];
+export type UpdateLlmProviderConnectionResponse = UpdateLlmProviderConnectionResponses[keyof UpdateLlmProviderConnectionResponses];
+
+export type PutLlmProviderConnectionData = {
+    body: ConnectionUpsertWritable;
+    path: {
+        /**
+         * Provider Id
+         */
+        provider_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_id}/connection';
+};
+
+export type PutLlmProviderConnectionErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type PutLlmProviderConnectionError = PutLlmProviderConnectionErrors[keyof PutLlmProviderConnectionErrors];
+
+export type PutLlmProviderConnectionResponses = {
+    /**
+     * Successful Response
+     */
+    200: ConnectionStatusRead;
+};
+
+export type PutLlmProviderConnectionResponse = PutLlmProviderConnectionResponses[keyof PutLlmProviderConnectionResponses];
 
 export type ListLlmModelsData = {
     body?: never;
@@ -3557,13 +3459,9 @@ export type ListLlmModelsData = {
          * Provider Id
          */
         provider_id: string;
-        /**
-         * Credential Id
-         */
-        credential_id: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models';
+    url: '/api/v1/llm/providers/{provider_id}/models';
 };
 
 export type ListLlmModelsErrors = {
@@ -3615,13 +3513,9 @@ export type CreateManualLlmModelData = {
          * Provider Id
          */
         provider_id: string;
-        /**
-         * Credential Id
-         */
-        credential_id: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models';
+    url: '/api/v1/llm/providers/{provider_id}/models';
 };
 
 export type CreateManualLlmModelErrors = {
@@ -3673,13 +3567,9 @@ export type RefreshLlmModelsData = {
          * Provider Id
          */
         provider_id: string;
-        /**
-         * Credential Id
-         */
-        credential_id: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models/refresh';
+    url: '/api/v1/llm/providers/{provider_id}/models/refresh';
 };
 
 export type RefreshLlmModelsErrors = {
@@ -3731,13 +3621,9 @@ export type TryDiscoverLlmModelsData = {
          * Provider Id
          */
         provider_id: string;
-        /**
-         * Credential Id
-         */
-        credential_id: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models/try-discovery';
+    url: '/api/v1/llm/providers/{provider_id}/models/try-discovery';
 };
 
 export type TryDiscoverLlmModelsErrors = {
@@ -3790,16 +3676,12 @@ export type UpdateManualLlmModelData = {
          */
         provider_id: string;
         /**
-         * Credential Id
-         */
-        credential_id: string;
-        /**
          * Model Id
          */
         model_id: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models/{model_id}';
+    url: '/api/v1/llm/providers/{provider_id}/models/{model_id}';
 };
 
 export type UpdateManualLlmModelErrors = {

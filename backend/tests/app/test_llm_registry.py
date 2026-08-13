@@ -1,17 +1,13 @@
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
-from uuid import uuid4
-
 import httpx
 import pytest
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import undefer
 
-from app.core.exceptions import ConflictError
-from app.llm_registry.models import LlmCredential, LlmProviderModel
+from app.llm_registry.models import LlmProviderConnection, LlmProviderModel
 from app.llm_registry.schemas import (
-    CredentialCreate,
+    ConnectionUpsert,
     ManualModelCreate,
     ManualModelUpdate,
 )
@@ -19,13 +15,12 @@ from app.llm_registry.service import LlmRegistryService
 
 
 @pytest.mark.asyncio
-async def test_registry_keeps_credentials_secret_and_catalogs_account_scoped(
+async def test_registry_replaces_one_secret_safe_provider_connection(
     session_factory,
 ) -> None:
     responses = iter(
         [
             {"data": [{"id": "shared"}, {"id": "only-a"}]},
-            {"data": [{"id": "shared"}, {"id": "only-b"}]},
             {"data": [{"id": "shared"}]},
         ]
     )
@@ -41,45 +36,45 @@ async def test_registry_keeps_credentials_secret_and_catalogs_account_scoped(
         provider = next(
             row for row in await service.list_providers() if row.slug == "openai"
         )
-        first = await service.create_credential(
+        first = await service.put_connection(
             provider.id,
-            CredentialCreate(label="first", secret_json={"api_key": "secret-a"}),
-        )
-        second = await service.create_credential(
-            provider.id,
-            CredentialCreate(label="second", secret_json={"api_key": "secret-b"}),
+            ConnectionUpsert(secret_json={"api_key": "secret-a"}),
         )
         assert "secret" not in repr(first).lower()
         assert not hasattr(first, "secret_json")
 
-        first_catalog = await service.refresh_models(provider.id, first.id)
-        second_catalog = await service.refresh_models(provider.id, second.id)
+        first_catalog = await service.refresh_models(provider.id)
         assert {model.remote_model_id for model in first_catalog.models} == {
             "shared",
             "only-a",
         }
-        assert {model.remote_model_id for model in second_catalog.models} == {
-            "shared",
-            "only-b",
-        }
-
-        refreshed = await service.refresh_models(provider.id, first.id)
-        by_id = {model.remote_model_id: model for model in refreshed.models}
-        assert by_id["shared"].available is True
-        assert by_id["only-a"].available is False
-        second_after = await service.list_models(provider.id, second.id)
-        assert (
-            next(
-                model
-                for model in second_after.models
-                if model.remote_model_id == "only-b"
-            ).available
-            is True
+        stable_id = next(
+            model.id
+            for model in first_catalog.models
+            if model.remote_model_id == "shared"
         )
 
+        second = await service.put_connection(
+            provider.id,
+            ConnectionUpsert(secret_json={"api_key": "secret-b"}),
+        )
+        assert second.provider_id == first.provider_id
+        refreshed = await service.refresh_models(provider.id)
+        by_id = {model.remote_model_id: model for model in refreshed.models}
+        assert by_id["shared"].available is True
+        assert by_id["shared"].id == stable_id
+        assert by_id["only-a"].available is False
+
     async with session_factory() as session:
-        stored = (await session.scalars(select(LlmCredential))).all()
-        assert {row.label for row in stored} == {"first", "second"}
+        stored = (
+            await session.scalars(
+                select(LlmProviderConnection).options(
+                    undefer(LlmProviderConnection.secret_json)
+                )
+            )
+        ).all()
+        assert len(stored) == 1
+        assert stored[0].secret_json == {"api_key": "secret-b"}
 
 
 @pytest.mark.asyncio
@@ -101,22 +96,22 @@ async def test_failed_discovery_retains_cached_catalog(session_factory) -> None:
         provider = next(
             row for row in await service.list_providers() if row.slug == "openai"
         )
-        credential = await service.create_credential(
+        await service.put_connection(
             provider.id,
-            CredentialCreate(label="primary", secret_json={"api_key": "do-not-log"}),
+            ConnectionUpsert(secret_json={"api_key": "do-not-log"}),
         )
-        await service.refresh_models(provider.id, credential.id)
+        await service.refresh_models(provider.id)
         with pytest.raises(Exception, match="cached catalog was retained") as captured:
-            await service.refresh_models(provider.id, credential.id)
+            await service.refresh_models(provider.id)
         assert "do-not-log" not in repr(captured.value)
-        catalog = await service.list_models(provider.id, credential.id)
+        catalog = await service.list_models(provider.id)
         assert [
             (model.remote_model_id, model.available) for model in catalog.models
         ] == [("stable", True)]
 
 
 @pytest.mark.asyncio
-async def test_openai_compatible_explicit_refresh_uses_credential_base_url(
+async def test_openai_compatible_explicit_refresh_uses_connection_base_url(
     session_factory,
 ) -> None:
     requests: list[httpx.Request] = []
@@ -149,16 +144,15 @@ async def test_openai_compatible_explicit_refresh_uses_credential_base_url(
             for row in await service.list_providers()
             if row.slug == "openai-compatible"
         )
-        credential = await service.create_credential(
+        await service.put_connection(
             provider.id,
-            CredentialCreate(
-                label="local",
+            ConnectionUpsert(
                 base_url_override="https://models.example.test/v1/",
                 secret_json={"api_key": "compatible-secret"},
             ),
         )
 
-        catalog = await service.try_models(provider.id, credential.id)
+        catalog = await service.try_models(provider.id)
 
         assert [request.url for request in requests] == [
             httpx.URL("https://models.example.test/v1/models")
@@ -196,10 +190,9 @@ async def test_manual_catalog_survives_unavailable_compatible_discovery(
             for row in await service.list_providers()
             if row.slug == "openai-compatible"
         )
-        credential = await service.create_credential(
+        await service.put_connection(
             provider.id,
-            CredentialCreate(
-                label="manual-only",
+            ConnectionUpsert(
                 base_url_override="https://manual.example.test/v1",
                 secret_json={"api_key": "secret"},
             ),
@@ -207,14 +200,12 @@ async def test_manual_catalog_survives_unavailable_compatible_discovery(
         assert calls == 0
         created = await service.create_manual_model(
             provider.id,
-            credential.id,
             ManualModelCreate(
                 remote_model_id="private-model", display_name="Private Model"
             ),
         )
         updated = await service.update_manual_model(
             provider.id,
-            credential.id,
             created.id,
             ManualModelUpdate(display_name="Friendly Private Model"),
         )
@@ -222,13 +213,62 @@ async def test_manual_catalog_survives_unavailable_compatible_discovery(
         assert updated.discovery_source == "manual"
 
         with pytest.raises(Exception, match="discovery is unavailable"):
-            await service.try_models(provider.id, credential.id)
+            await service.try_models(provider.id)
 
-        catalog = await service.list_models(provider.id, credential.id)
+        catalog = await service.list_models(provider.id)
         assert calls == 1
         assert [
             (model.remote_model_id, model.available) for model in catalog.models
         ] == [("private-model", True)]
+
+
+@pytest.mark.asyncio
+async def test_compatible_discovery_preserves_matching_manual_model_ownership(
+    session_factory,
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"data": [{"id": "private-model", "name": "Remote Name"}]},
+        )
+
+    async with (
+        session_factory() as session,
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client,
+    ):
+        service = LlmRegistryService(session, client=client)
+        provider = next(
+            row
+            for row in await service.list_providers()
+            if row.slug == "openai-compatible"
+        )
+        await service.put_connection(
+            provider.id,
+            ConnectionUpsert(
+                base_url_override="https://manual.example.test/v1",
+                secret_json={"api_key": "secret"},
+            ),
+        )
+        manual = await service.create_manual_model(
+            provider.id,
+            ManualModelCreate(
+                remote_model_id="private-model",
+                display_name="User Name",
+            ),
+        )
+
+        catalog = await service.try_models(provider.id)
+        retained = catalog.models[0]
+        assert retained.id == manual.id
+        assert retained.display_name == "User Name"
+        assert retained.discovery_source == "manual"
+
+        updated = await service.update_manual_model(
+            provider.id,
+            retained.id,
+            ManualModelUpdate(display_name="Updated User Name"),
+        )
+        assert updated.display_name == "Updated User Name"
 
 
 @pytest.mark.asyncio
@@ -259,16 +299,16 @@ async def test_malformed_multi_item_refresh_retains_complete_previous_catalog(
         provider = next(
             row for row in await service.list_providers() if row.slug == "openai"
         )
-        credential = await service.create_credential(
+        await service.put_connection(
             provider.id,
-            CredentialCreate(label="primary", secret_json={"api_key": "secret"}),
+            ConnectionUpsert(secret_json={"api_key": "secret"}),
         )
-        await service.refresh_models(provider.id, credential.id)
+        await service.refresh_models(provider.id)
 
         with pytest.raises(Exception, match="cached catalog was retained"):
-            await service.refresh_models(provider.id, credential.id)
+            await service.refresh_models(provider.id)
 
-        catalog = await service.list_models(provider.id, credential.id)
+        catalog = await service.list_models(provider.id)
         assert [
             (model.remote_model_id, model.available) for model in catalog.models
         ] == [("stable", True)]
@@ -306,16 +346,16 @@ async def test_nul_remote_identity_retains_complete_previous_catalog(
         provider = next(
             row for row in await service.list_providers() if row.slug == "openai"
         )
-        credential = await service.create_credential(
+        await service.put_connection(
             provider.id,
-            CredentialCreate(label="primary", secret_json={"api_key": "secret"}),
+            ConnectionUpsert(secret_json={"api_key": "secret"}),
         )
-        await service.refresh_models(provider.id, credential.id)
+        await service.refresh_models(provider.id)
 
         with pytest.raises(Exception, match="cached catalog was retained"):
-            await service.refresh_models(provider.id, credential.id)
+            await service.refresh_models(provider.id)
 
-        catalog = await service.list_models(provider.id, credential.id)
+        catalog = await service.list_models(provider.id)
         assert [
             (model.remote_model_id, model.available) for model in catalog.models
         ] == [("stable", True)]
@@ -325,105 +365,3 @@ async def test_nul_remote_identity_retains_complete_previous_catalog(
             )
         )
         assert list(stored_ids) == ["stable"]
-
-
-class _AsyncpgWrapperError(Exception):
-    pass
-
-
-class _AsyncpgOriginError(Exception):
-    def __init__(self, constraint_name: str) -> None:
-        super().__init__("originating asyncpg failure")
-        self.constraint_name = constraint_name
-
-
-def _asyncpg_shaped_integrity_error(constraint_name: str) -> IntegrityError:
-    origin = _AsyncpgOriginError(constraint_name)
-    wrapper = _AsyncpgWrapperError("SQLAlchemy asyncpg wrapper")
-    wrapper.__cause__ = origin
-    return IntegrityError("statement", {}, wrapper)
-
-
-class _CommitFailureSession:
-    def __init__(self, error: IntegrityError) -> None:
-        self.error = error
-        self.rolled_back = False
-        self.deleted = False
-
-    def add(self, _record: object) -> None:
-        pass
-
-    async def delete(self, _record: object) -> None:
-        self.deleted = True
-
-    async def commit(self) -> None:
-        raise self.error
-
-    async def rollback(self) -> None:
-        self.rolled_back = True
-
-
-@pytest.mark.asyncio
-async def test_asyncpg_label_constraint_becomes_typed_credential_conflict(
-    monkeypatch,
-) -> None:
-    session = _CommitFailureSession(
-        _asyncpg_shaped_integrity_error("uq_llm_credentials_provider_label")
-    )
-    service = LlmRegistryService(session)  # type: ignore[arg-type]
-    monkeypatch.setattr(service, "_provider", AsyncMock(return_value=object()))
-
-    with pytest.raises(
-        ConflictError, match="A credential with this label already exists"
-    ):
-        await service.create_credential(
-            uuid4(),
-            CredentialCreate(label="duplicate", secret_json={"api_key": "secret"}),
-        )
-
-    assert session.rolled_back is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "constraint_name",
-    [
-        "fk_extraction_pipeline_configs_registry_credential",
-        "llm_task_selections_provider_id_credential_id_fkey",
-    ],
-)
-async def test_asyncpg_reference_constraint_becomes_typed_delete_conflict(
-    monkeypatch,
-    constraint_name,
-) -> None:
-    session = _CommitFailureSession(_asyncpg_shaped_integrity_error(constraint_name))
-    service = LlmRegistryService(session)  # type: ignore[arg-type]
-    monkeypatch.setattr(service, "get_credential", AsyncMock(return_value=object()))
-    monkeypatch.setattr(
-        service, "_credential_is_referenced", AsyncMock(return_value=False)
-    )
-
-    with pytest.raises(
-        ConflictError, match="cannot be deleted while it is still referenced"
-    ):
-        await service.delete_credential(uuid4(), uuid4())
-
-    assert session.deleted is True
-    assert session.rolled_back is True
-
-
-@pytest.mark.asyncio
-async def test_unknown_asyncpg_constraint_is_not_mislabeled(monkeypatch) -> None:
-    expected = _asyncpg_shaped_integrity_error("unrelated_integrity_constraint")
-    session = _CommitFailureSession(expected)
-    service = LlmRegistryService(session)  # type: ignore[arg-type]
-    monkeypatch.setattr(service, "_provider", AsyncMock(return_value=object()))
-
-    with pytest.raises(IntegrityError) as captured:
-        await service.create_credential(
-            uuid4(),
-            CredentialCreate(label="valid", secret_json={"api_key": "secret"}),
-        )
-
-    assert captured.value is expected
-    assert session.rolled_back is True

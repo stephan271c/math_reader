@@ -214,7 +214,6 @@ class _AgentRuntimeOverrideRequest(BaseModel):
                 if route is None
                 else LlmRouteRef(
                     provider_id=route.provider_id,
-                    credential_id=route.credential_id,
                     model_id=route.model_id,
                 )
             )

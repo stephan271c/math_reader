@@ -1,13 +1,7 @@
 "use client";
 
 import { ComposerPrimitive, useAuiState } from "@assistant-ui/react";
-import {
-  Check,
-  ChevronDown,
-  LoaderCircle,
-  RefreshCw,
-  Search,
-} from "lucide-react";
+import { Check, ChevronDown, LoaderCircle, Search } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -37,7 +31,10 @@ import {
   isChatHumanMessageOverLimit,
 } from "@/sections/chat/runtime/stream-request";
 import type { WorkspaceCaptureReadiness } from "@/sections/chat/run/chat-surface-context";
-import type { ChatModelSelection } from "@/sections/chat/runtime/chat-model-selection";
+import type {
+  ChatModelOption,
+  ChatModelSelection,
+} from "@/sections/chat/runtime/chat-model-selection";
 import { openLanguageModelSettings } from "@/sections/navigation/language-model-settings-event";
 
 interface ChatComposerProps {
@@ -216,12 +213,12 @@ export function ChatModelPicker({
   const listboxRef = useRef<HTMLDivElement>(null);
   const grouped = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
-    const groups = new Map<string, typeof selection.options>();
+    const groups = new Map<string, ChatModelOption[]>();
     for (const option of selection.options) {
       const searchable =
-        `${option.modelName} ${option.providerName} ${option.credentialLabel}`.toLocaleLowerCase();
+        `${option.modelName} ${option.providerName}`.toLocaleLowerCase();
       if (query && !searchable.includes(query)) continue;
-      const groupKey = `${option.providerId ?? option.providerName}\u0000${option.credentialId ?? option.credentialLabel}`;
+      const groupKey = option.providerId ?? option.providerName;
       groups.set(groupKey, [...(groups.get(groupKey) ?? []), option]);
     }
     return [...groups.entries()];
@@ -232,12 +229,15 @@ export function ChatModelPicker({
     : (selection.selected?.modelName ?? "Choose model");
 
   useEffect(() => {
+    // Radix is controlled here; a newly locked picker must retire its popup.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (disabled) setOpen(false);
   }, [disabled]);
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen && disabled) return;
     setOpen(nextOpen);
+    if (nextOpen) void selection.refetch();
     if (!nextOpen) setSearch("");
   };
 
@@ -339,9 +339,7 @@ export function ChatModelPicker({
                     id={groupLabelId}
                     className="flex items-center justify-between gap-2 px-2 py-1 text-xs font-medium text-muted-foreground"
                   >
-                    <span className="truncate">
-                      {first.providerName} · {first.credentialLabel}
-                    </span>
+                    <span className="truncate">{first.providerName}</span>
                   </div>
                   {options.map((option) => (
                     <button
@@ -383,50 +381,6 @@ export function ChatModelPicker({
             </p>
           )}
         </div>
-        {grouped.some(([, options]) => {
-          const first = options[0];
-          return Boolean(
-            first?.discoverySupported &&
-              first.providerId &&
-              first.credentialId,
-          );
-        }) ? (
-          <div
-            aria-label="Model discovery actions"
-            className="flex flex-col gap-1 border-t p-2"
-          >
-            {grouped.map(([groupKey, options]) => {
-              const first = options[0];
-              if (
-                !first?.discoverySupported ||
-                !first.providerId ||
-                !first.credentialId
-              ) {
-                return null;
-              }
-              return (
-                <button
-                  type="button"
-                  key={groupKey}
-                  className="flex items-center gap-1.5 rounded px-2 py-1 text-left text-xs text-muted-foreground hover:bg-muted disabled:opacity-50"
-                  disabled={selection.isLocked}
-                  onClick={() => {
-                    void selection
-                      .refresh(first.providerId, first.credentialId)
-                      .catch(() =>
-                        toast.error("Unable to refresh models.", {
-                          description: "Check the connection and try again.",
-                        }),
-                      );
-                  }}
-                >
-                  <RefreshCw className="size-3.5" />
-                  Refresh {first.providerName} models
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
         <button
           type="button"
           className="border-t px-3 py-2 text-left text-sm font-medium hover:bg-muted"

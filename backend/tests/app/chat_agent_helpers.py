@@ -155,7 +155,6 @@ def _pdf_chat_context(
     else:
         route = ResolvedLlmRoute(
             provider_id=UUID(int=1),
-            credential_id=UUID(int=2),
             model_id=UUID(int=3),
             provider_slug=agent_provider,
             adapter_family=agent_provider,

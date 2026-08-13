@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING
 
@@ -284,6 +285,19 @@ async def app(
     monkeypatch.setattr("app.main._run_startup_maintenance", no_startup_maintenance)
     test_app = create_app()
     test_app.state.session_factory = test_session_factory
+
+    class NoOpCatalogRefresher:
+        def request_refresh(self, provider_id) -> None:
+            del provider_id
+            return None
+
+        async def run(self) -> None:
+            await asyncio.Event().wait()
+
+    # Request tests must not start real provider HTTP discovery. The owned loop,
+    # freshness logic, and connection wakeup are covered by focused maintenance
+    # tests instead.
+    test_app.state.llm_catalog_refresher = NoOpCatalogRefresher()
 
     async def override_get_session() -> AsyncIterator[AsyncSession]:
         async with session_factory() as session:

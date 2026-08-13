@@ -76,21 +76,19 @@ def _command(variant: RequestVariant, runtime_fields: Mapping[str, object]) -> C
 @pytest.mark.parametrize("variant", _REQUEST_VARIANTS)
 def test_secret_free_model_route_reaches_every_command(variant: RequestVariant) -> None:
     provider_id = uuid4()
-    credential_id = uuid4()
     model_id = uuid4()
     command = _command(
         variant,
         {
             "modelRoute": {
                 "providerId": str(provider_id),
-                "credentialId": str(credential_id),
                 "modelId": str(model_id),
             }
         },
     )
 
     assert command.agent_runtime_override == AgentRuntimeOverride(
-        route_ref=LlmRouteRef(provider_id, credential_id, model_id)
+        route_ref=LlmRouteRef(provider_id, model_id)
     )
 
 
@@ -126,7 +124,6 @@ def test_cross_provider_model_route_is_structurally_explicit(
                 {
                     "modelRoute": {
                         "providerId": str(uuid4()),
-                        "credentialId": str(uuid4()),
                     }
                 },
             )

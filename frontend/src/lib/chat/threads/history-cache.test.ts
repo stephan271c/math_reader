@@ -73,7 +73,6 @@ test("older pages prepend without changing a newer canonical suffix", () => {
 test("a newer canonical route projection cannot be replaced by a stale page", () => {
   const admittedRoute = {
     providerId: "provider-b",
-    credentialId: "credential-b",
     modelId: "model-b",
   };
   const newer = {

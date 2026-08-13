@@ -23,7 +23,6 @@ def upgrade() -> None:
         "llm_task_selections",
         sa.Column("task_kind", sa.String(64), nullable=False),
         sa.Column("provider_id", sa.Uuid(), nullable=False),
-        sa.Column("credential_id", sa.Uuid(), nullable=False),
         sa.Column("model_id", sa.Uuid(), nullable=False),
         sa.Column("options_json", options_type, nullable=False),
         sa.Column(
@@ -43,58 +42,29 @@ def upgrade() -> None:
             name="ck_llm_task_selections_task_kind",
         ),
         sa.ForeignKeyConstraint(
-            ["provider_id", "credential_id"],
-            ["llm_credentials.provider_id", "llm_credentials.id"],
-            ondelete="RESTRICT",
-        ),
-        sa.ForeignKeyConstraint(
             ["provider_id", "model_id"],
             ["llm_provider_models.provider_id", "llm_provider_models.id"],
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("task_kind"),
     )
-    op.add_column(
-        "extraction_pipeline_configs",
-        sa.Column("provider_id", sa.Uuid(), nullable=True),
-    )
-    op.add_column(
-        "extraction_pipeline_configs",
-        sa.Column("credential_id", sa.Uuid(), nullable=True),
-    )
-    op.add_column(
-        "extraction_pipeline_configs", sa.Column("model_id", sa.Uuid(), nullable=True)
-    )
-    op.create_foreign_key(
-        "fk_extraction_pipeline_configs_registry_credential",
-        "extraction_pipeline_configs",
-        "llm_credentials",
-        ["provider_id", "credential_id"],
-        ["provider_id", "id"],
-        ondelete="RESTRICT",
-    )
-    op.create_foreign_key(
-        "fk_extraction_pipeline_configs_registry_model",
-        "extraction_pipeline_configs",
-        "llm_provider_models",
-        ["provider_id", "model_id"],
-        ["provider_id", "id"],
-        ondelete="RESTRICT",
-    )
+    with op.batch_alter_table("extraction_pipeline_configs") as batch_op:
+        batch_op.add_column(sa.Column("provider_id", sa.Uuid(), nullable=True))
+        batch_op.add_column(sa.Column("model_id", sa.Uuid(), nullable=True))
+        batch_op.create_foreign_key(
+            "fk_extraction_pipeline_configs_registry_model",
+            "llm_provider_models",
+            ["provider_id", "model_id"],
+            ["provider_id", "id"],
+            ondelete="RESTRICT",
+        )
 
 
 def downgrade() -> None:
-    op.drop_constraint(
-        "fk_extraction_pipeline_configs_registry_model",
-        "extraction_pipeline_configs",
-        type_="foreignkey",
-    )
-    op.drop_constraint(
-        "fk_extraction_pipeline_configs_registry_credential",
-        "extraction_pipeline_configs",
-        type_="foreignkey",
-    )
-    op.drop_column("extraction_pipeline_configs", "model_id")
-    op.drop_column("extraction_pipeline_configs", "credential_id")
-    op.drop_column("extraction_pipeline_configs", "provider_id")
+    with op.batch_alter_table("extraction_pipeline_configs") as batch_op:
+        batch_op.drop_constraint(
+            "fk_extraction_pipeline_configs_registry_model", type_="foreignkey"
+        )
+        batch_op.drop_column("model_id")
+        batch_op.drop_column("provider_id")
     op.drop_table("llm_task_selections")

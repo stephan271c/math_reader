@@ -36,9 +36,18 @@ class _NoOpChatRuntime:
         return None
 
 
+class _NoOpCatalogRefresher:
+    def request_refresh(self, provider_id) -> None:
+        del provider_id
+
+    async def run(self) -> None:
+        await asyncio.Event().wait()
+
+
 def _install_noop_chat_runtime(app: FastAPI) -> None:
     app.state.chat_mutation_authority = _NoOpChatRuntime()
     app.state.retained_chat_run_manager = _NoOpChatRuntime()
+    app.state.llm_catalog_refresher = _NoOpCatalogRefresher()
 
 
 def test_create_app_does_not_compose_or_probe_an_ocr_provider() -> None:
@@ -281,6 +290,7 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
         app.state.chat_mutation_authority
     )
     app.state.retained_chat_run_manager = retained_manager
+    app.state.llm_catalog_refresher = _NoOpCatalogRefresher()
 
     manager = main_module._lifespan(app)
     entered = False

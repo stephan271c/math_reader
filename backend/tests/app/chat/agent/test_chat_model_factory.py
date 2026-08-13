@@ -35,7 +35,6 @@ def _resolved_route(
 ) -> ResolvedLlmRoute:
     return ResolvedLlmRoute(
         provider_id=None,
-        credential_id=None,
         model_id=None,
         provider_slug=provider,
         adapter_family=adapter_family or provider,

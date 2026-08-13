@@ -2061,3 +2061,79 @@ def test_document_content_type_migration_drops_column(
         assert "content_type" in {
             column["name"] for column in inspect(engine).get_columns("documents")
         }
+
+
+def test_llm_registry_migrations_create_only_two_part_provider_routes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migration_database(
+        tmp_path, monkeypatch, "llm-registry-two-part-routes.sqlite3"
+    ) as (_, config, engine):
+        # Revision 0068 adds a PostgreSQL check constraint with ALTER TABLE,
+        # which SQLite cannot emulate outside batch mode. Its new lease columns
+        # are unrelated to the registry schema exercised here.
+        command.upgrade(config, "0067_stable_thread_anchor")
+        command.stamp(config, "0068_statement_extraction_lease")
+        command.upgrade(config, "0070_llm_task_selections")
+
+        inspector = inspect(engine)
+        tables = set(inspector.get_table_names())
+        assert "llm_provider_connections" in tables
+        assert "llm_provider_models" in tables
+        assert "llm_task_selections" in tables
+        assert "llm_credentials" not in tables
+        assert "llm_credential_model_availability" not in tables
+
+        assert "catalog_refreshed_at" in {
+            column["name"] for column in inspector.get_columns("llm_providers")
+        }
+
+        assert {
+            column["name"]
+            for column in inspector.get_columns("llm_provider_connections")
+        } == {
+            "provider_id",
+            "base_url_override",
+            "authentication_kind",
+            "secret_json",
+            "enabled",
+            "created_at",
+            "updated_at",
+        }
+        model_columns = {
+            column["name"] for column in inspector.get_columns("llm_provider_models")
+        }
+        assert {
+            "available",
+            "last_seen_at",
+            "discovery_source",
+            "discovered_at",
+        } <= model_columns
+        assert "credential_id" not in model_columns
+
+        selection_columns = {
+            column["name"] for column in inspector.get_columns("llm_task_selections")
+        }
+        assert selection_columns == {
+            "task_kind",
+            "provider_id",
+            "model_id",
+            "options_json",
+            "created_at",
+            "updated_at",
+        }
+        extraction_columns = {
+            column["name"]
+            for column in inspector.get_columns("extraction_pipeline_configs")
+        }
+        assert {"provider_id", "model_id"} <= extraction_columns
+        assert "credential_id" not in extraction_columns
+
+        command.downgrade(config, "0068_statement_extraction_lease")
+        downgraded = inspect(engine)
+        assert "llm_provider_connections" not in downgraded.get_table_names()
+        assert "provider_id" not in {
+            column["name"]
+            for column in downgraded.get_columns("extraction_pipeline_configs")
+        }

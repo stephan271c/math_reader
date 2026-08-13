@@ -46,7 +46,6 @@ def _execution_ref(*, model: str = "model-a") -> ModelExecutionRef:
     ).compatibility
     return ModelExecutionRef(
         provider_id=uuid4(),
-        credential_id=uuid4(),
         model_id=uuid4(),
         remote_model_id=model,
         adapter_family="openai_compatible",
@@ -71,7 +70,6 @@ def test_model_execution_ref_snapshots_registry_route_without_secrets() -> None:
     secret = "provenance-secret-sentinel"
     route = ResolvedLlmRoute(
         provider_id=uuid4(),
-        credential_id=uuid4(),
         model_id=uuid4(),
         provider_slug="openai-compatible",
         adapter_family="openai_compatible",
@@ -86,7 +84,6 @@ def test_model_execution_ref_snapshots_registry_route_without_secrets() -> None:
     rendered = repr(ref) + ref.model_dump_json()
 
     assert ref.provider_id == route.provider_id
-    assert ref.credential_id == route.credential_id
     assert ref.model_id == route.model_id
     assert ref.remote_model_id == route.remote_model_id
     assert ref.compatibility is not None
@@ -99,7 +96,6 @@ def test_model_execution_ref_snapshots_registry_route_without_secrets() -> None:
 def test_compatibility_tracks_reasoning_and_thinking_independently() -> None:
     route = ResolvedLlmRoute(
         provider_id=uuid4(),
-        credential_id=uuid4(),
         model_id=uuid4(),
         provider_slug="openai",
         adapter_family="openai",
@@ -125,7 +121,6 @@ def test_compatibility_tracks_reasoning_and_thinking_independently() -> None:
 def test_environment_and_registry_routes_share_effective_adapter_semantics() -> None:
     route = ResolvedLlmRoute(
         provider_id=uuid4(),
-        credential_id=uuid4(),
         model_id=uuid4(),
         provider_slug="openai",
         adapter_family="openai",
@@ -177,6 +172,18 @@ def test_legacy_ai_message_origin_is_unknown_but_malformed_present_ref_fails() -
         pass
     else:
         raise AssertionError("Malformed present provenance must not become unknown.")
+
+
+def test_unshipped_credential_bearing_execution_ref_is_not_decode_compatible() -> None:
+    raw = _execution_ref().model_dump(mode="json")
+    raw["credential_id"] = str(uuid4())
+    message = AIMessage(
+        content="bad",
+        response_metadata={MODEL_EXECUTION_REF_METADATA_KEY: raw},
+    )
+
+    with pytest.raises(ModelExecutionRefDecodeError):
+        model_execution_ref_from_message(message)
 
 
 @tool

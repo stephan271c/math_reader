@@ -97,7 +97,6 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
             available: false,
             route: null,
             providerDisplayName: null,
-            credentialLabel: null,
             modelDisplayName: null,
             remoteModelId: null,
             reasoningEffort: null,
@@ -105,7 +104,7 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
         ),
       );
     }
-    if (request.url.endsWith("/credentials")) return Response.json([]);
+    if (request.url.endsWith("/connection")) return Response.json(null);
     throw new Error(`Unexpected settings request: ${request.url}`);
   };
   const user = userEvent.setup();
@@ -144,8 +143,8 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
     within(languagePanel).getByRole("tab", { name: "Connections" }),
   );
   await waitFor(() => {
-    assert.ok(within(languagePanel).getByLabelText("Connection name"));
     assert.ok(within(languagePanel).getByLabelText("API key"));
+    assert.ok(within(languagePanel).getByText("Not connected."));
   });
 
   languageTab.focus();
@@ -173,7 +172,10 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
 test("manual connections use manual models without remote refresh", async (t) => {
   const client = createQueryClient();
   const composerCatalogKey = queryKeys.llmChatModelCatalog(apiUrl);
-  client.setQueryData(composerCatalogKey, { defaultOptionKey: null, options: [] });
+  client.setQueryData(composerCatalogKey, {
+    defaultOptionKey: null,
+    options: [],
+  });
   const originalFetch = globalThis.fetch;
   const requests: Array<{ method: string; url: string; body?: unknown }> = [];
   const providers = [
@@ -196,20 +198,16 @@ test("manual connections use manual models without remote refresh", async (t) =>
       enabled: true,
     },
   ];
-  const credentials = {
+  const connections = {
     "provider-compatible": {
-      id: "credential-compatible",
       provider_id: "provider-compatible",
-      label: "Local server",
       base_url_override: "http://localhost:8000/v1",
       authentication_kind: "api_key",
       enabled: true,
       configured: true,
     },
     "provider-openai": {
-      id: "credential-openai",
       provider_id: "provider-openai",
-      label: "Hosted account",
       base_url_override: null,
       authentication_kind: "api_key",
       enabled: true,
@@ -219,7 +217,6 @@ test("manual connections use manual models without remote refresh", async (t) =>
   const manualModel = {
     id: "model-compatible",
     provider_id: "provider-compatible",
-    credential_id: "credential-compatible",
     remote_model_id: "local/model-v1",
     display_name: "Local model",
     capability_hints: {},
@@ -229,6 +226,14 @@ test("manual connections use manual models without remote refresh", async (t) =>
     discovered_at: null,
     enabled: true,
     available: true,
+  };
+  const discoveredModel = {
+    ...manualModel,
+    id: "model-discovered",
+    remote_model_id: "discovered/model-v2",
+    display_name: "Discovered model",
+    discovery_source: "remote",
+    discovered_at: "2026-08-13T12:00:00Z",
   };
 
   globalThis.fetch = async (input, init) => {
@@ -259,7 +264,6 @@ test("manual connections use manual models without remote refresh", async (t) =>
             available: false,
             route: null,
             providerDisplayName: null,
-            credentialLabel: null,
             modelDisplayName: null,
             remoteModelId: null,
             reasoningEffort: null,
@@ -270,7 +274,6 @@ test("manual connections use manual models without remote refresh", async (t) =>
     if (request.url.endsWith("/models/refresh")) {
       return Response.json({
         provider_id: "provider-compatible",
-        credential_id: "credential-compatible",
         models: [manualModel],
       });
     }
@@ -298,24 +301,21 @@ test("manual connections use manual models without remote refresh", async (t) =>
       const compatible = request.url.includes("provider-compatible");
       return Response.json({
         provider_id: compatible ? "provider-compatible" : "provider-openai",
-        credential_id: compatible
-          ? "credential-compatible"
-          : "credential-openai",
-        models: compatible ? [manualModel] : [],
+        models: compatible ? [manualModel, discoveredModel] : [],
       });
     }
-    if (request.url.endsWith("/credentials")) {
-      if (request.method === "POST") {
-        return Response.json(credentials["provider-compatible"], {
-          status: 201,
-        });
-      }
+    if (request.url.endsWith("/connection")) {
       const providerId = request.url.includes("provider-compatible")
         ? "provider-compatible"
         : "provider-openai";
-      return Response.json([credentials[providerId]]);
+      if (request.method === "PUT") {
+        return Response.json(connections[providerId]);
+      }
+      return Response.json(connections[providerId]);
     }
-    throw new Error(`Unexpected settings request: ${request.method} ${request.url}`);
+    throw new Error(
+      `Unexpected settings request: ${request.method} ${request.url}`,
+    );
   };
   t.after(() => {
     client.clear();
@@ -328,23 +328,28 @@ test("manual connections use manual models without remote refresh", async (t) =>
   await user.click(view.getByRole("tab", { name: "Connections" }));
 
   await view.findByLabelText("Remote model ID");
+  assert.equal(
+    view.queryByLabelText("Friendly name for discovered/model-v2"),
+    null,
+  );
   assert.equal(view.queryByRole("button", { name: "Refresh" }), null);
   assert.ok(
     view.getByText(/does not expose \/models, add its exact model ID here/),
   );
-
-  await user.type(view.getByLabelText("Connection name"), "Another local");
-  await user.type(view.getByLabelText("API key"), "write-only");
-  await user.type(
-    view.getByLabelText("Base URL"),
-    "http://localhost:9000/v1",
+  assert.equal(
+    (view.getByLabelText("Base URL") as HTMLInputElement).value,
+    "http://localhost:8000/v1",
   );
-  await user.click(view.getByRole("button", { name: "Connect" }));
+
+  await user.type(view.getByLabelText("API key"), "write-only");
+  await user.clear(view.getByLabelText("Base URL"));
+  await user.type(view.getByLabelText("Base URL"), "http://localhost:9000/v1");
+  await user.click(view.getByRole("button", { name: "Replace connection" }));
   await waitFor(() => {
     assert.ok(
       requests.some(
         ({ method, url }) =>
-          method === "POST" && url.endsWith("provider-compatible/credentials"),
+          method === "PUT" && url.endsWith("provider-compatible/connection"),
       ),
     );
     assert.equal(client.getQueryState(composerCatalogKey)?.isInvalidated, true);
@@ -367,7 +372,7 @@ test("manual connections use manual models without remote refresh", async (t) =>
       requests.some(
         ({ method, url, body }) =>
           method === "POST" &&
-          url.endsWith("credential-compatible/models") &&
+          url.endsWith("provider-compatible/models") &&
           JSON.stringify(body) ===
             JSON.stringify({
               remote_model_id: "local/new-model",
@@ -396,6 +401,21 @@ test("manual connections use manual models without remote refresh", async (t) =>
   await user.selectOptions(view.getByLabelText("Provider"), "provider-openai");
   assert.ok(await view.findByRole("button", { name: "Refresh" }));
   assert.equal(view.queryByLabelText("Remote model ID"), null);
+  assert.equal(view.queryByLabelText("Base URL"), null);
+
+  await user.type(view.getByLabelText("API key"), "openai-write-only");
+  await user.click(view.getByRole("button", { name: "Replace connection" }));
+  await waitFor(() => {
+    const openaiPut = requests.find(
+      ({ method, url }) =>
+        method === "PUT" && url.endsWith("provider-openai/connection"),
+    );
+    assert.deepEqual(openaiPut?.body, {
+      authentication_kind: "api_key",
+      secret_json: { api_key: "openai-write-only" },
+      enabled: true,
+    });
+  });
   assert.equal(
     requests.some(
       ({ method, url }) => method === "POST" && url.endsWith("models/refresh"),

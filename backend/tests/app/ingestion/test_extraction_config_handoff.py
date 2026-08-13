@@ -7,8 +7,14 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select
 
+from app.api.extraction_config import resolve_request_extraction_config
 from app.core.config import Settings
 from app.core.exceptions import ConflictError
+from app.document_pipeline.publication import EnqueuedPipelineTask
+from app.documents.models import Document
+from app.ingestion.extraction_config_dispatcher import (
+    ExtractionConfigHandoffDispatcher,
+)
 from app.ingestion.extraction_config_handoff import (
     DatabaseExtractionConfigReference,
     EnvironmentExtractionConfigReference,
@@ -20,9 +26,8 @@ from app.ingestion.extraction_config_handoff import (
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 from app.llm_registry.models import (
-    LlmCredential,
-    LlmCredentialModelAvailability,
     LlmProvider,
+    LlmProviderConnection,
     LlmProviderModel,
     LlmTaskSelection,
 )
@@ -33,54 +38,52 @@ from app.llm_registry.service import LlmRegistryService
 class _RegistryHandoff:
     config_id: UUID
     provider_id: UUID
-    credential_id: UUID
     model_id: UUID
-    alternate_credential_id: UUID
     alternate_model_id: UUID
 
 
-async def _seed_registry_handoff(
-    session_factory, *, document_id: UUID
-) -> _RegistryHandoff:
-    provider_id = uuid4()
-    credential_id = uuid4()
+@dataclass(frozen=True, slots=True)
+class _RegistryRoute:
+    provider_id: UUID
+    model_id: UUID
+    alternate_provider_id: UUID
+    alternate_model_id: UUID
+
+
+async def _seed_registry_route(session_factory) -> _RegistryRoute:
     model_id = uuid4()
-    alternate_credential_id = uuid4()
     alternate_model_id = uuid4()
     async with session_factory() as session:
+        provider = await session.scalar(
+            select(LlmProvider).where(LlmProvider.slug == "openrouter")
+        )
+        alternate_provider = await session.scalar(
+            select(LlmProvider).where(LlmProvider.slug == "openai")
+        )
+        assert provider is not None
+        assert alternate_provider is not None
+        provider_id = provider.id
+        alternate_provider_id = alternate_provider.id
+        provider.display_name = "Admitted Provider"
+        provider.default_base_url = "https://live-provider.test/v1"
+        provider.enabled = True
         session.add(
-            LlmProvider(
-                id=provider_id,
-                slug=f"handoff-{provider_id}",
-                display_name="Admitted Provider",
-                adapter_family="openrouter",
-                default_base_url="https://live-provider.test/v1",
-                discovery_capability="remote",
+            LlmProviderConnection(
+                provider_id=provider_id,
+                base_url_override="https://live-connection.test/v1",
+                authentication_kind="api_key",
+                secret_json={"api_key": "admitted-secret"},
                 enabled=True,
             )
         )
-        await session.flush()
-        session.add_all(
-            [
-                LlmCredential(
-                    id=credential_id,
-                    provider_id=provider_id,
-                    label="admitted",
-                    base_url_override="https://live-credential.test/v1",
-                    authentication_kind="api_key",
-                    secret_json={"api_key": "admitted-secret"},
-                    enabled=True,
-                ),
-                LlmCredential(
-                    id=alternate_credential_id,
-                    provider_id=provider_id,
-                    label="alternate",
-                    base_url_override="https://alternate.test/v1",
-                    authentication_kind="api_key",
-                    secret_json={"api_key": "alternate-secret"},
-                    enabled=True,
-                ),
-            ]
+        session.add(
+            LlmProviderConnection(
+                provider_id=alternate_provider_id,
+                base_url_override=None,
+                authentication_kind="api_key",
+                secret_json={"api_key": "current-default-secret"},
+                enabled=True,
+            )
         )
         await session.flush()
         session.add_all(
@@ -92,44 +95,48 @@ async def _seed_registry_handoff(
                     display_name="Live Admitted Model",
                     capability_hints={},
                     discovery_source="remote",
+                    available=True,
                     enabled=True,
                 ),
                 LlmProviderModel(
                     id=alternate_model_id,
-                    provider_id=provider_id,
+                    provider_id=alternate_provider_id,
                     remote_model_id="alternate-model",
                     display_name="Alternate Model",
                     capability_hints={},
                     discovery_source="remote",
+                    available=True,
                     enabled=True,
                 ),
             ]
         )
-        await session.flush()
-        session.add_all(
-            [
-                LlmCredentialModelAvailability(
-                    provider_id=provider_id,
-                    credential_id=credential_id,
-                    model_id=model_id,
-                    available=True,
-                    source="remote",
-                ),
-                LlmCredentialModelAvailability(
-                    provider_id=provider_id,
-                    credential_id=alternate_credential_id,
-                    model_id=alternate_model_id,
-                    available=True,
-                    source="remote",
-                ),
-            ]
+        session.add(
+            LlmTaskSelection(
+                task_kind="statement_extraction",
+                provider_id=provider_id,
+                model_id=model_id,
+                options_json={"reasoning_effort": "high"},
+            )
         )
+        await session.commit()
+    return _RegistryRoute(
+        provider_id=provider_id,
+        model_id=model_id,
+        alternate_provider_id=alternate_provider_id,
+        alternate_model_id=alternate_model_id,
+    )
+
+
+async def _seed_registry_handoff(
+    session_factory, *, document_id: UUID
+) -> _RegistryHandoff:
+    route = await _seed_registry_route(session_factory)
+    async with session_factory() as session:
         record = ExtractionPipelineConfigRecord(
             document_id=document_id,
             source="registry",
-            provider_id=provider_id,
-            credential_id=credential_id,
-            model_id=model_id,
+            provider_id=route.provider_id,
+            model_id=route.model_id,
             api_key=None,
             model="admitted-model-snapshot",
             provider="openrouter",
@@ -143,11 +150,9 @@ async def _seed_registry_handoff(
         config_id = UUID(str(record.id))
     return _RegistryHandoff(
         config_id=config_id,
-        provider_id=provider_id,
-        credential_id=credential_id,
-        model_id=model_id,
-        alternate_credential_id=alternate_credential_id,
-        alternate_model_id=alternate_model_id,
+        provider_id=route.provider_id,
+        model_id=route.model_id,
+        alternate_model_id=route.alternate_model_id,
     )
 
 
@@ -246,83 +251,130 @@ async def test_resolver_replaces_env_sourced_record_secret_and_marks_consumed(
     assert record.consumed_at is not None
 
 
-async def test_registry_handoff_uses_admitted_snapshot_and_only_exact_secret(
+async def test_registry_handoff_uses_admitted_snapshot_and_current_connection_secret(
     session_factory,
     app_factory,
 ) -> None:
     document_id = await app_factory.create_ocr_ready_document()
-    handoff = await _seed_registry_handoff(
-        session_factory,
-        document_id=document_id,
+    route = await _seed_registry_route(session_factory)
+    settings = Settings(
+        _env_file=None,
+        app_extraction_chunk_max_chars=12345,
+        app_extraction_llm_api_key="environment-fallback-secret",
+        app_extraction_llm_model="environment-fallback-model",
+        app_extraction_llm_provider="openai",
+        app_extraction_llm_base_url="https://environment-fallback.test/v1",
     )
+
     async with session_factory() as session:
-        provider = await session.get(LlmProvider, handoff.provider_id)
-        credential = await session.get(LlmCredential, handoff.credential_id)
-        model = await session.get(LlmProviderModel, handoff.model_id)
-        availability = await session.get(
-            LlmCredentialModelAvailability,
-            (handoff.provider_id, handoff.credential_id, handoff.model_id),
+        admitted_config = await resolve_request_extraction_config(
+            None,
+            session=session,
+            settings=settings,
         )
+        document = await session.get(Document, document_id)
+    assert admitted_config is not None
+    assert document is not None
+
+    queued_reference: DatabaseExtractionConfigReference | None = None
+
+    class _Publisher:
+        async def dispatch_statements(
+            self,
+            dispatched_document_id,
+            extraction_config_reference,
+            *,
+            expected_generation_id,
+            parent_request_id,
+        ) -> EnqueuedPipelineTask:
+            nonlocal queued_reference
+            assert dispatched_document_id == document_id
+            assert expected_generation_id == document.pipeline_generation_id
+            assert parent_request_id == "admission-request"
+            assert isinstance(
+                extraction_config_reference,
+                DatabaseExtractionConfigReference,
+            )
+            queued_reference = extraction_config_reference
+            return EnqueuedPipelineTask(
+                pipeline_phase="statement_extraction",
+                document_id=document_id,
+                celery_task_id="statement-task",
+                parent_request_id=parent_request_id,
+            )
+
+    await ExtractionConfigHandoffDispatcher(
+        session_factory,
+        settings=settings,
+        publisher=_Publisher(),
+    ).dispatch_statements(
+        document_id,
+        extraction_config=admitted_config,
+        expected_generation_id=document.pipeline_generation_id,
+        parent_request_id="admission-request",
+    )
+    assert queued_reference is not None
+
+    async with session_factory() as session:
+        admitted_record = await session.get(
+            ExtractionPipelineConfigRecord,
+            queued_reference.config_id,
+        )
+        provider = await session.get(LlmProvider, route.provider_id)
+        connection = await session.get(LlmProviderConnection, route.provider_id)
+        model = await session.get(LlmProviderModel, route.model_id)
+        selection = await session.get(LlmTaskSelection, "statement_extraction")
+        assert admitted_record is not None
+        assert admitted_record.api_key is None
         assert provider is not None
-        assert credential is not None
+        assert connection is not None
         assert model is not None
-        assert availability is not None
+        assert selection is not None
 
         provider.enabled = False
+        provider.slug = "custom_openai"
         provider.default_base_url = "https://changed-provider.test/v1"
-        credential.base_url_override = "https://changed-credential.test/v1"
+        connection.base_url_override = "https://changed-connection.test/v1"
+        connection.secret_json = {"api_key": "replacement-secret"}
         model.enabled = False
         model.remote_model_id = "changed-live-model"
-        availability.available = False
-        session.add(
-            LlmTaskSelection(
-                task_kind="statement_extraction",
-                provider_id=handoff.provider_id,
-                credential_id=handoff.alternate_credential_id,
-                model_id=handoff.alternate_model_id,
-                options_json={"reasoning_effort": "low"},
-            )
-        )
+        model.available = False
+        selection.provider_id = route.alternate_provider_id
+        selection.model_id = route.alternate_model_id
+        selection.options_json = {"reasoning_effort": "low"}
         await session.commit()
 
     config = await ExtractionConfigResolver(
         session_factory,
-        settings=Settings(
-            _env_file=None,
-            app_extraction_llm_api_key="environment-fallback-secret",
-            app_extraction_llm_model="environment-fallback-model",
-            app_extraction_llm_provider="openai",
-            app_extraction_llm_base_url="https://environment-fallback.test/v1",
-        ),
+        settings=settings,
     ).resolve_task_reference(
-        DatabaseExtractionConfigReference(handoff.config_id).to_task_arg(),
+        queued_reference.to_task_arg(),
         document_id=document_id,
     )
 
-    assert config.api_key == "admitted-secret"
-    assert config.model == "admitted-model-snapshot"
+    assert config.api_key == "replacement-secret"
+    assert config.model == "live-admitted-model"
     assert config.provider == "openrouter"
-    assert config.base_url == "https://admitted-snapshot.test/v1"
+    assert config.base_url == "https://live-connection.test/v1"
     assert config.chunk_limit == 12345
     assert config.reasoning_effort == "high"
-    assert config.provider_id == handoff.provider_id
-    assert config.credential_id == handoff.credential_id
-    assert config.model_id == handoff.model_id
+    assert config.provider_id == route.provider_id
+    assert config.model_id == route.model_id
 
 
 @pytest.mark.parametrize(
-    ("credential_state", "match"),
+    ("connection_state", "match"),
     (
-        ("disabled", "credential is disabled"),
+        ("disabled", "connection is disabled"),
         ("unsupported_auth", "authentication kind is unsupported"),
         ("blank_secret", "API key is unavailable"),
         ("extra_secret_field", "API key is unavailable"),
     ),
 )
-async def test_registry_handoff_never_substitutes_an_unusable_exact_credential(
+async def test_registry_handoff_rejects_an_unusable_current_connection(
     session_factory,
     app_factory,
-    credential_state: str,
+    connection_state: str,
     match: str,
 ) -> None:
     document_id = await app_factory.create_ocr_ready_document()
@@ -331,18 +383,18 @@ async def test_registry_handoff_never_substitutes_an_unusable_exact_credential(
         document_id=document_id,
     )
     async with session_factory() as session:
-        credential = await session.get(LlmCredential, handoff.credential_id)
+        connection = await session.get(LlmProviderConnection, handoff.provider_id)
         record = await session.get(ExtractionPipelineConfigRecord, handoff.config_id)
-        assert credential is not None
+        assert connection is not None
         assert record is not None
-        if credential_state == "disabled":
-            credential.enabled = False
-        elif credential_state == "unsupported_auth":
-            credential.authentication_kind = "oauth"
-        elif credential_state == "blank_secret":
-            credential.secret_json = {"api_key": "   "}
+        if connection_state == "disabled":
+            connection.enabled = False
+        elif connection_state == "unsupported_auth":
+            connection.authentication_kind = "oauth"
+        elif connection_state == "blank_secret":
+            connection.secret_json = {"api_key": "   "}
         else:
-            credential.secret_json = {
+            connection.secret_json = {
                 "api_key": "admitted-secret",
                 "unexpected": "corrupt",
             }
@@ -371,7 +423,7 @@ async def test_registry_handoff_never_substitutes_an_unusable_exact_credential(
 
 
 @pytest.mark.parametrize("failure_kind", ("deleted", "wrong_provider"))
-async def test_exact_credential_lookup_rejects_missing_composite_identity(
+async def test_connection_lookup_rejects_missing_provider_connection(
     session_factory,
     app_factory,
     failure_kind: str,
@@ -388,12 +440,12 @@ async def test_exact_credential_lookup_rejects_missing_composite_identity(
                 ExtractionPipelineConfigRecord,
                 handoff.config_id,
             )
-            credential = await session.get(LlmCredential, handoff.credential_id)
+            connection = await session.get(LlmProviderConnection, handoff.provider_id)
             assert record is not None
-            assert credential is not None
+            assert connection is not None
             await session.delete(record)
             await session.flush()
-            await session.delete(credential)
+            await session.delete(connection)
         else:
             provider_id = uuid4()
             session.add(
@@ -411,11 +463,10 @@ async def test_exact_credential_lookup_rejects_missing_composite_identity(
 
         with pytest.raises(
             ConflictError,
-            match="credential was deleted or does not belong to the admitted provider",
+            match="provider connection was deleted",
         ):
-            await LlmRegistryService(session).resolve_credential_api_key(
+            await LlmRegistryService(session).resolve_connection_api_key(
                 provider_id=provider_id,
-                credential_id=handoff.credential_id,
             )
 
 
@@ -539,11 +590,11 @@ def test_handoff_plan_accepts_supported_combinations() -> None:
     )
 
     assert request_plan.requires_database_handoff is True
-    assert request_plan.credential_source == "request"
+    assert request_plan.config_source == "request"
     assert request_plan.task_handoff == "database"
     assert request_plan.api_key_for_record() == "key"
     assert env_task_plan.requires_database_handoff is False
-    assert env_task_plan.credential_source == "environment"
+    assert env_task_plan.config_source == "environment"
     assert env_task_plan.task_handoff == "environment"
     assert env_task_plan.api_key_for_record() is None
     assert env_database_plan.requires_database_handoff is True

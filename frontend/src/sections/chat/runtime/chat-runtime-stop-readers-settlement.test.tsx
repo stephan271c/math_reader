@@ -309,7 +309,7 @@ test(
 );
 
 test(
-  "ambiguous Stop keeps the mounted model picker locked until authoritative idle retirement",
+  "ambiguous Stop keeps the mounted model route owned until authoritative idle retirement",
   { timeout: 5_000 },
   async (t) => {
     const originalConsoleError = console.error;
@@ -319,6 +319,7 @@ test(
     });
     const harness = renderRuntimeHarness(t, {
       abortActiveOnStop: false,
+      assistantMessageIds: [threadA, "assistant-after-ambiguous-stop"],
       initialProjectId: projectA,
       initialThreadId: threadA,
       renderChatPanel: true,
@@ -333,9 +334,8 @@ test(
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     const panel = within(harness.container);
     const user = userEvent.setup();
-    const defaultModelKey = "provider-test:credential-test:model-test";
-    const alternateModelKey =
-      "provider-test:credential-test:model-alternate";
+    const defaultModelKey = "provider-test:model-test";
+    const alternateModelKey = "provider-test:model-alternate";
 
     await waitFor(() => {
       assert.equal(harness.pendingQueryCount(), 0);
@@ -376,22 +376,15 @@ test(
     }, boundedWait);
     assert.equal(harness.aborted.has(threadA), false);
     assert.equal(harness.streams.has(threadA), true);
-    assert.equal(
-      harness.snapshot().presentation.modelSelection.isLocked,
-      true,
-    );
+    assert.equal(harness.snapshot().presentation.modelSelection.isLocked, true);
 
-    const admittedStreamBodies = harness.streamBodies.length;
     act(() => {
-      harness
-        .snapshot()
-        .presentation.modelSelection.select(alternateModelKey);
+      harness.snapshot().presentation.modelSelection.select(alternateModelKey);
     });
     assert.equal(
       harness.snapshot().presentation.modelSelection.selected?.key,
       defaultModelKey,
     );
-    assert.equal(harness.streamBodies.length, admittedStreamBodies);
     await user.click(pickerTrigger);
     assert.equal(
       within(document.body).queryByRole("dialog", {
@@ -414,17 +407,21 @@ test(
       assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
     }, boundedWait);
 
-    act(() => {
-      harness
-        .snapshot()
-        .presentation.modelSelection.select(alternateModelKey);
-    });
-    await waitFor(() =>
-      assert.equal(
-        harness.snapshot().presentation.modelSelection.selected?.key,
-        alternateModelKey,
-      ),
+    await submitComposer(harness, "Follow up after ambiguous Stop");
+    await waitFor(
+      () => assert.equal(harness.streamBodies.length, 2),
+      boundedWait,
     );
+    assert.deepEqual(harness.streamBodies[1]?.modelRoute, {
+      providerId: "provider-test",
+      modelId: "model-test",
+    });
+    await waitForRunning(runtime, [threadA]);
+
+    await act(async () => {
+      harness.stream(threadA).finish();
+    });
+    await waitForStopped(runtime, [threadA]);
   },
 );
 

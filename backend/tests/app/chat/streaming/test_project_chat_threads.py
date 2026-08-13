@@ -278,7 +278,6 @@ async def test_public_history_projects_latest_admitted_route_on_every_page(
     first_route = ModelExecutionRef(
         schema_version=1,
         provider_id=uuid4(),
-        credential_id=uuid4(),
         model_id=uuid4(),
         remote_model_id="private-model-a",
         adapter_family="openai_compatible",
@@ -286,7 +285,6 @@ async def test_public_history_projects_latest_admitted_route_on_every_page(
     latest_route = ModelExecutionRef(
         schema_version=1,
         provider_id=uuid4(),
-        credential_id=uuid4(),
         model_id=uuid4(),
         remote_model_id="private-model-b",
         adapter_family="anthropic",
@@ -338,7 +336,6 @@ async def test_public_history_projects_latest_admitted_route_on_every_page(
 
     expected = {
         "providerId": str(latest_route.provider_id),
-        "credentialId": str(latest_route.credential_id),
         "modelId": str(latest_route.model_id),
     }
     assert newest_response.status_code == older_response.status_code == 200

@@ -352,7 +352,7 @@ async def test_later_new_run_uses_latest_canonical_assistant_base(
     )
 
 
-async def test_later_submit_selects_canonical_rich_head_not_raw_latest_or_sql(
+async def test_later_submit_selects_canonical_rich_head_not_raw_latest(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -426,8 +426,6 @@ async def test_later_submit_selects_canonical_rich_head_not_raw_latest_or_sql(
 
     assert prepared.canonical_base == CanonicalRunBase.checkpoint(canonical_ref)
     assert prepared.canonical_base.checkpoint_ref != rogue_ref
-    assert "SQL_UI_PROJECTION_ONLY" not in repr(prepared.agent_input["messages"])
-    assert "ROGUE_RAW_LATEST" not in repr(prepared.agent_input["messages"])
 
 
 async def test_prepare_new_run_creates_human_message_and_prepared_run(
