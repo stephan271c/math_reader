@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from copy import deepcopy
 from uuid import UUID, uuid4
 
 import pytest
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -15,6 +16,8 @@ from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
     pdf_chat_agent_config,
 )
+from app.chat.context.assistant_metadata import assistant_metadata_from_storage
+from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.forking import ChatForkService
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
@@ -22,6 +25,10 @@ from app.chat.runs.service import PreparedChatRun
 from app.chat.streaming.protocol import StartChunk
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
+from app.llm_registry.provenance import (
+    model_execution_ref_from_message,
+    model_execution_refs_from_checkpoint_messages,
+)
 from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat_streaming_helpers import (
@@ -296,26 +303,122 @@ async def test_fork_creates_named_thread_with_history_through_target(
 async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
     client,
     app,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     _install_test_pdf_chat_agent(app, model=_ReasoningStreamingChatModel())
     project = (
         await client.post("/api/v1/projects", json={"name": "Reasoning fork"})
     ).json()
     source = await _create_thread(client, project["id"], title="Reasoning source")
-    await _run(client, app, source["id"], "Trace this")
+    await _run(client, app, source["id"], "Trace this first")
+    await _run(client, app, source["id"], "Trace this second")
     source_messages = await _messages(client, source["id"])
     source_assistant = source_messages[-1]
     expected_ui_parts = [
         {"type": "reasoning", "text": "Plan exactly.", "state": "done"},
         {"type": "text", "text": "Answer with trace", "state": "done"},
     ]
-    assert source_assistant["metadata_json"] == {"ui_parts": expected_ui_parts}
+    assert all(
+        assistant["metadata_json"] == {"ui_parts": expected_ui_parts}
+        for assistant in source_messages[1::2]
+    )
+
+    async with session_factory() as session:
+        source_rows = await list_persisted_chat_messages(
+            session,
+            UUID(source["id"]),
+            include_turn_context=True,
+        )
+        source_metadata_before = [
+            deepcopy(row.metadata_json) for row in source_rows[1::2]
+        ]
+        source_target_metadata = assistant_metadata_from_storage(
+            source_rows[-1].metadata_json,
+            message_id=source_rows[-1].id,
+        )
+        source_admitted = TurnContextSnapshot.from_metadata(
+            source_rows[-2].turn_context_json
+        ).requested_model_route
+    assert source_target_metadata.canonical_checkpoint is not None
+    assert source_target_metadata.model_route is not None
+    source_checkpoint = (
+        await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
+            pdf_chat_agent_config(
+                source["id"],
+                checkpoint_id=(
+                    source_target_metadata.canonical_checkpoint.checkpoint_id
+                ),
+            )
+        )
+    )
+    assert source_checkpoint is not None
+    source_checkpoint_messages = deepcopy(
+        source_checkpoint.checkpoint["channel_values"]["messages"]
+    )
+    source_actual = model_execution_refs_from_checkpoint_messages(
+        source_checkpoint_messages,
+        after_human_message_id=source_rows[-2].id,
+    )
+    assert source_target_metadata.model_route.requested == source_admitted
+    assert source_target_metadata.model_route.actual == source_actual
 
     forked = await _fork(client, source["id"], source_assistant["id"])
     fork_messages = await _messages(client, forked["id"])
     copied_assistant = fork_messages[-1]
     assert copied_assistant["id"] != source_assistant["id"]
-    assert copied_assistant["metadata_json"] == {"ui_parts": expected_ui_parts}
+    assert all(
+        assistant["metadata_json"] == {"ui_parts": expected_ui_parts}
+        for assistant in fork_messages[1::2]
+    )
+
+    async with session_factory() as session:
+        fork_rows = await list_persisted_chat_messages(
+            session,
+            UUID(forked["id"]),
+            include_turn_context=True,
+        )
+        copied_target_metadata = assistant_metadata_from_storage(
+            fork_rows[-1].metadata_json,
+            message_id=fork_rows[-1].id,
+        )
+        copied_admitted = TurnContextSnapshot.from_metadata(
+            fork_rows[-2].turn_context_json
+        ).requested_model_route
+    assert copied_target_metadata.canonical_checkpoint is not None
+    assert copied_target_metadata.model_route == source_target_metadata.model_route
+    copied_checkpoint = (
+        await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
+            pdf_chat_agent_config(
+                forked["id"],
+                checkpoint_id=(
+                    copied_target_metadata.canonical_checkpoint.checkpoint_id
+                ),
+            )
+        )
+    )
+    assert copied_checkpoint is not None
+    copied_checkpoint_messages = copied_checkpoint.checkpoint["channel_values"][
+        "messages"
+    ]
+    copied_refs = [
+        model_execution_ref_from_message(message)
+        for message in copied_checkpoint_messages
+        if isinstance(message, AIMessage)
+    ]
+    source_refs = [
+        model_execution_ref_from_message(message)
+        for message in source_checkpoint_messages
+        if isinstance(message, AIMessage)
+    ]
+    assert all(ref is not None for ref in copied_refs)
+    assert copied_refs == source_refs
+    assert copied_target_metadata.model_route is not None
+    copied_actual = model_execution_refs_from_checkpoint_messages(
+        copied_checkpoint_messages,
+        after_human_message_id=fork_rows[-2].id,
+    )
+    assert copied_target_metadata.model_route.requested == copied_admitted
+    assert copied_target_metadata.model_route.actual == copied_actual
 
     regenerated_response = await client.post(
         f"/api/v1/chat/threads/{forked['id']}/stream",
@@ -328,7 +431,89 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
     regenerated = await _messages(client, forked["id"])
     assert regenerated[-1]["id"] != copied_assistant["id"]
     assert regenerated[-1]["metadata_json"] == {"ui_parts": expected_ui_parts}
+
+    async with session_factory() as session:
+        regenerated_rows = await list_persisted_chat_messages(
+            session,
+            UUID(forked["id"]),
+            include_turn_context=True,
+        )
+        regenerated_human = regenerated_rows[-2]
+        regenerated_assistant = regenerated_rows[-1]
+        regenerated_metadata = assistant_metadata_from_storage(
+            regenerated_assistant.metadata_json,
+            message_id=regenerated_assistant.id,
+        )
+        admitted = TurnContextSnapshot.from_metadata(
+            regenerated_human.turn_context_json
+        ).requested_model_route
+    assert regenerated_metadata.canonical_checkpoint is not None
+    assert regenerated_metadata.model_route is not None
+    regenerated_checkpoint = (
+        await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
+            pdf_chat_agent_config(
+                forked["id"],
+                checkpoint_id=regenerated_metadata.canonical_checkpoint.checkpoint_id,
+            )
+        )
+    )
+    assert regenerated_checkpoint is not None
+    regenerated_checkpoint_messages = regenerated_checkpoint.checkpoint[
+        "channel_values"
+    ]["messages"]
+    assert [
+        message.id
+        for message in regenerated_checkpoint_messages
+        if isinstance(message, HumanMessage)
+    ] == [str(fork_rows[0].id), str(regenerated_human.id)]
+    assert [
+        message.id
+        for message in regenerated_checkpoint_messages
+        if isinstance(message, AIMessage)
+    ][0] == next(
+        message.id
+        for message in copied_checkpoint_messages
+        if isinstance(message, AIMessage)
+    )
+    assert (
+        model_execution_ref_from_message(
+            next(
+                message
+                for message in regenerated_checkpoint_messages
+                if isinstance(message, AIMessage)
+            )
+        )
+        == copied_refs[0]
+    )
+    actual = model_execution_refs_from_checkpoint_messages(
+        regenerated_checkpoint_messages,
+        after_human_message_id=regenerated_human.id,
+    )
+    assert regenerated_metadata.model_route.requested == admitted
+    assert regenerated_metadata.model_route.actual == actual
+
     assert await _messages(client, source["id"]) == source_messages
+    async with session_factory() as session:
+        source_rows_after = await list_persisted_chat_messages(
+            session,
+            UUID(source["id"]),
+            include_turn_context=True,
+        )
+    assert [row.metadata_json for row in source_rows_after[1::2]] == (
+        source_metadata_before
+    )
+    source_checkpoint_after = (
+        await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
+            pdf_chat_agent_config(
+                source["id"],
+                checkpoint_id=source_target_metadata.canonical_checkpoint.checkpoint_id,
+            )
+        )
+    )
+    assert source_checkpoint_after is not None
+    assert source_checkpoint_after.checkpoint["channel_values"]["messages"] == (
+        source_checkpoint_messages
+    )
 
 
 async def test_fork_rejects_active_source_then_succeeds_after_settlement(

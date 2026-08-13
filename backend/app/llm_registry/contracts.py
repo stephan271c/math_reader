@@ -11,6 +11,22 @@ import httpx
 
 AdapterFamily = Literal["zai", "openai", "openai_compatible", "openrouter", "anthropic"]
 DiscoveryCapability = Literal["remote", "manual"]
+_MAX_REMOTE_MODEL_ID_LENGTH = 512
+
+
+def admit_remote_model_id(value: object) -> str:
+    """Return the exact durable remote identity accepted by the registry."""
+
+    if not isinstance(value, str):
+        raise ValueError("remote model ID must be a string")
+    admitted = value.strip()
+    if (
+        not admitted
+        or "\x00" in admitted
+        or len(admitted) > _MAX_REMOTE_MODEL_ID_LENGTH
+    ):
+        raise ValueError("remote model ID is invalid")
+    return admitted
 
 
 @dataclass(frozen=True, slots=True)

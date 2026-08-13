@@ -1,25 +1,39 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from copy import deepcopy
+from dataclasses import dataclass
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import tool
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.runnables import Runnable
 from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple
+from pydantic import PrivateAttr
 
 from app.chat.checkpoints import (
     CanonicalCheckpointError,
     CanonicalCheckpointRef,
 )
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.checkpoint_forking import PdfChatCheckpointForker
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.runtime_config import (
     CHAT_TURN_ID_METADATA_KEY,
     pdf_chat_agent_config,
 )
 from app.chat.models import ChatMessage
+from app.chat.context.types import PdfChatModelCallContext
+from app.chat.runs.agent_runtime import AgentRuntimeOverride
+from app.llm_registry.provenance import (
+    ModelExecutionRef,
+    environment_model_execution_ref,
+)
 
 
 from tests.app.chat.agent.checkpoint_test_support import (
@@ -31,6 +45,7 @@ from tests.app.chat.agent.checkpoint_test_support import (
 )
 from tests.app.chat_agent_helpers import (
     ScriptedToolChatModel,
+    compile_test_pdf_chat_agent,
     create_test_pdf_chat_agent,
 )
 
@@ -44,6 +59,64 @@ def checkpoint_lookup(query: str) -> str:
 
 class _CheckpointToolMiddleware(AgentMiddleware):
     tools = [checkpoint_lookup]
+
+
+class _HistoryCapturingChatModel(BaseChatModel):
+    response: AIMessage
+    _requests: list[list[BaseMessage]] = PrivateAttr(default_factory=list)
+
+    @property
+    def _llm_type(self) -> str:
+        return "checkpoint-history-capturing-model"
+
+    @property
+    def requests(self) -> list[list[BaseMessage]]:
+        return self._requests
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        del stop, run_manager, kwargs
+        self._requests.append([message.model_copy(deep=True) for message in messages])
+        return ChatResult(
+            generations=[ChatGeneration(message=self.response.model_copy(deep=True))]
+        )
+
+    def bind_tools(
+        self,
+        tools: Sequence[Any],
+        *,
+        tool_choice: str | None = None,
+        **kwargs: Any,
+    ) -> Runnable:
+        del tools, tool_choice, kwargs
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class _ExecutionRefModelResolver:
+    models: dict[str, BaseChatModel]
+
+    @property
+    def initial_model(self) -> BaseChatModel:
+        return next(iter(self.models.values()))
+
+    def resolve(self, context: PdfChatModelCallContext) -> BaseChatModel:
+        execution_ref = context["agentRuntimeOverride"].execution_ref
+        assert execution_ref is not None
+        return self.models[execution_ref.adapter_family]
+
+
+def _context_for_execution_ref(
+    execution_ref: ModelExecutionRef,
+) -> PdfChatModelCallContext:
+    context = _chat_context()
+    context["agentRuntimeOverride"] = AgentRuntimeOverride(execution_ref=execution_ref)
+    return context
 
 
 async def _run_tool_turn(
@@ -147,6 +220,222 @@ async def _two_turn_canonical_branch() -> tuple[
         first_ref.checkpoint_id,
         second_ref.checkpoint_id,
         assistant,
+    )
+
+
+async def test_branch_replay_lowers_the_exact_selected_rich_checkpoint() -> None:
+    checkpointer = create_memory_checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    route_a = environment_model_execution_ref(
+        provider="zai",
+        model="glm-a",
+        adapter_family="zai",
+    )
+    route_b = environment_model_execution_ref(
+        provider="anthropic",
+        model="claude-b",
+        adapter_family="anthropic",
+    )
+    model_a = _HistoryCapturingChatModel(
+        response=AIMessage(
+            content=[
+                {"type": "reasoning", "reasoning": "a-private"},
+                {"type": "text", "text": "A answer"},
+            ],
+            additional_kwargs={"reasoning_content": "a-private"},
+            response_metadata={"provider_response_id": "a-response"},
+        )
+    )
+    model_b = _HistoryCapturingChatModel(
+        response=AIMessage(
+            content=[
+                {"type": "thinking", "thinking": "b-private"},
+                {"type": "text", "text": "B answer"},
+            ],
+            additional_kwargs={"encrypted_content": "b-ciphertext"},
+            response_metadata={"provider_response_id": "b-response"},
+        )
+    )
+    agent = compile_test_pdf_chat_agent(
+        model_resolver=_ExecutionRefModelResolver(
+            {"zai": model_a, "anthropic": model_b}
+        ),
+        checkpointer=checkpointer,
+    )
+    thread_id = uuid4()
+
+    first_human_id = uuid4()
+    first_turn_id = uuid4()
+    first_assistant_id = uuid4()
+    await agent.ainvoke(
+        {"messages": [HumanMessage(content="First", id=str(first_human_id))]},
+        config=pdf_chat_agent_config(
+            str(thread_id),
+            turn_id=str(first_turn_id),
+            assistant_run_id=str(first_assistant_id),
+        ),
+        context=_context_for_execution_ref(route_a),
+    )
+    first_ref = await history.canonical_ref_for_completed_assistant(
+        thread_id=thread_id,
+        turn_id=first_turn_id,
+        assistant_run_id=first_assistant_id,
+    )
+
+    second_human_id = uuid4()
+    second_turn_id = uuid4()
+    second_assistant_id = uuid4()
+    await agent.ainvoke(
+        {"messages": [HumanMessage(content="Second", id=str(second_human_id))]},
+        config=pdf_chat_agent_config(
+            str(thread_id),
+            checkpoint_id=first_ref.checkpoint_id,
+            turn_id=str(second_turn_id),
+            assistant_run_id=str(second_assistant_id),
+        ),
+        context=_context_for_execution_ref(route_b),
+    )
+    second_ref = await history.canonical_ref_for_completed_assistant(
+        thread_id=thread_id,
+        turn_id=second_turn_id,
+        assistant_run_id=second_assistant_id,
+    )
+    selected_checkpoint = await _checkpoint_messages(
+        checkpointer,
+        thread_id=str(thread_id),
+        checkpoint_id=second_ref.checkpoint_id,
+    )
+    selected_before = deepcopy(selected_checkpoint)
+
+    third_turn_id = uuid4()
+    third_assistant_id = uuid4()
+    await agent.ainvoke(
+        {"messages": [HumanMessage(content="Third", id=str(uuid4()))]},
+        config=pdf_chat_agent_config(
+            str(thread_id),
+            checkpoint_id=second_ref.checkpoint_id,
+            turn_id=str(third_turn_id),
+            assistant_run_id=str(third_assistant_id),
+        ),
+        context=_context_for_execution_ref(route_a),
+    )
+
+    third_request = model_a.requests[-1]
+    assistant_history = [
+        message for message in third_request if isinstance(message, AIMessage)
+    ]
+    assert assistant_history[0].content == [
+        {"type": "reasoning", "reasoning": "a-private"},
+        {"type": "text", "text": "A answer"},
+    ]
+    assert assistant_history[0].additional_kwargs == {"reasoning_content": "a-private"}
+    assert assistant_history[1].content == [{"type": "text", "text": "B answer"}]
+    assert assistant_history[1].additional_kwargs == {}
+    assert [
+        message.content
+        for message in third_request
+        if isinstance(message, HumanMessage)
+    ] == [
+        "First",
+        "Second",
+        "Third",
+    ]
+    assert (
+        await _checkpoint_messages(
+            checkpointer,
+            thread_id=str(thread_id),
+            checkpoint_id=second_ref.checkpoint_id,
+        )
+        == selected_before
+    )
+
+    replay_turn_id = uuid4()
+    replay_assistant_id = uuid4()
+    await agent.ainvoke(
+        {"messages": [HumanMessage(content="Replace second", id=str(uuid4()))]},
+        config=pdf_chat_agent_config(
+            str(thread_id),
+            checkpoint_id=first_ref.checkpoint_id,
+            turn_id=str(replay_turn_id),
+            assistant_run_id=str(replay_assistant_id),
+        ),
+        context=_context_for_execution_ref(route_a),
+    )
+
+    replay_request = model_a.requests[-1]
+    assert [
+        message.content
+        for message in replay_request
+        if isinstance(message, HumanMessage)
+    ] == ["First", "Replace second"]
+    assert all(
+        message.content != [{"type": "text", "text": "B answer"}]
+        for message in replay_request
+        if isinstance(message, AIMessage)
+    )
+
+    fork_thread_id = uuid4()
+    copied_first_human_id = uuid4()
+    copied_first_assistant_id = uuid4()
+    copied_second_human_id = uuid4()
+    copied_second_assistant_id = uuid4()
+    fork_ref = await PdfChatCheckpointForker(
+        checkpointer=checkpointer
+    ).fork_thread_at_assistant_turn(
+        source_thread_id=thread_id,
+        target_thread_id=fork_thread_id,
+        canonical_ref=second_ref,
+        message_id_map={
+            first_human_id: copied_first_human_id,
+            first_assistant_id: copied_first_assistant_id,
+            second_human_id: copied_second_human_id,
+            second_assistant_id: copied_second_assistant_id,
+        },
+    )
+    assert fork_ref.producer_assistant_run_id == copied_second_assistant_id
+    fork_checkpoint = await _checkpoint_messages(
+        checkpointer,
+        thread_id=str(fork_thread_id),
+        checkpoint_id=fork_ref.checkpoint_id,
+    )
+    assert [message.content for message in fork_checkpoint] == [
+        message.content for message in selected_checkpoint
+    ]
+    assert [
+        message.id for message in fork_checkpoint if isinstance(message, HumanMessage)
+    ] == [
+        str(copied_first_human_id),
+        str(copied_second_human_id),
+    ]
+
+    fork_turn_id = uuid4()
+    fork_assistant_id = uuid4()
+    await agent.ainvoke(
+        {"messages": [HumanMessage(content="Fork continuation", id=str(uuid4()))]},
+        config=pdf_chat_agent_config(
+            str(fork_thread_id),
+            checkpoint_id=fork_ref.checkpoint_id,
+            turn_id=str(fork_turn_id),
+            assistant_run_id=str(fork_assistant_id),
+        ),
+        context=_context_for_execution_ref(route_a),
+    )
+    fork_request = model_a.requests[-1]
+    fork_assistant_history = [
+        message for message in fork_request if isinstance(message, AIMessage)
+    ]
+    assert fork_assistant_history[0].additional_kwargs == {
+        "reasoning_content": "a-private"
+    }
+    assert fork_assistant_history[1].content == [{"type": "text", "text": "B answer"}]
+    assert fork_assistant_history[1].additional_kwargs == {}
+    assert (
+        await _checkpoint_messages(
+            checkpointer,
+            thread_id=str(thread_id),
+            checkpoint_id=second_ref.checkpoint_id,
+        )
+        == selected_before
     )
 
 

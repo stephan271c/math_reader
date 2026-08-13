@@ -30,6 +30,7 @@ from app.projects.snapshots import ProjectDocumentSnapshot
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
+    chat_run_settings,
     chat_edit_command,
     checkpoint_history_dependency,
     workspace_command_fields,
@@ -362,6 +363,7 @@ async def test_prepare_edit_persists_workspace_without_parallel_current_pdf_stat
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+            settings=chat_run_settings(),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
@@ -401,6 +403,7 @@ async def test_prepare_edit_later_turn_replays_edited_human_payload(
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+            settings=chat_run_settings(),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=second_human_id,
@@ -635,6 +638,7 @@ async def _prepare_replay(
         checkpoint_history_dependency(
             checkpoint_history=checkpoint_history or _FakeCheckpointHistory()
         ),
+        settings=chat_run_settings(),
     )
     del assistant_id
     return await service.prepare_edit_for_streaming(

@@ -3,8 +3,13 @@ from __future__ import annotations
 from uuid import UUID
 
 import pytest
+from sqlalchemy import select
 
-from app.llm_registry.models import LlmCredential
+from app.llm_registry.models import (
+    LlmCredential,
+    LlmCredentialModelAvailability,
+    LlmProviderModel,
+)
 
 
 @pytest.mark.asyncio
@@ -107,6 +112,10 @@ async def test_blank_and_duplicate_credential_rename_are_stable_conflicts(
 
     first = await create("first")
     await create("second")
+    duplicate_create = await client.post(
+        f"/api/v1/llm/providers/{provider['id']}/credentials",
+        json={"label": " second ", "secret_json": {"api_key": "secret"}},
+    )
     blank = await client.patch(
         f"/api/v1/llm/providers/{provider['id']}/credentials/{first['id']}",
         json={"label": "   "},
@@ -117,6 +126,8 @@ async def test_blank_and_duplicate_credential_rename_are_stable_conflicts(
     )
 
     assert blank.status_code == 422
+    assert duplicate_create.status_code == 409
+    assert duplicate_create.json()["error"]["code"] == "conflict"
     assert duplicate.status_code == 409
     assert duplicate.json()["error"]["code"] == "conflict"
 
@@ -176,3 +187,40 @@ async def test_manual_model_create_and_update_routes(client) -> None:
     )
     assert updated.status_code == 200
     assert updated.json()["display_name"] == "Private Model"
+
+
+@pytest.mark.asyncio
+async def test_manual_model_rejects_nul_identity_without_persisting_rows(
+    client, session_factory
+) -> None:
+    providers = (await client.get("/api/v1/llm/providers")).json()
+    provider = next(row for row in providers if row["slug"] == "openai-compatible")
+    credential_response = await client.post(
+        f"/api/v1/llm/providers/{provider['id']}/credentials",
+        json={
+            "label": "manual-nul",
+            "base_url_override": "https://manual.example.test/v1",
+            "secret_json": {"api_key": "secret"},
+        },
+    )
+    credential = credential_response.json()
+
+    rejected = await client.post(
+        f"/api/v1/llm/providers/{provider['id']}/credentials/{credential['id']}/models",
+        json={"remote_model_id": "mo\x00del"},
+    )
+
+    assert rejected.status_code == 422
+    async with session_factory() as session:
+        provider_models = await session.scalars(
+            select(LlmProviderModel).where(
+                LlmProviderModel.provider_id == UUID(provider["id"])
+            )
+        )
+        availability = await session.scalars(
+            select(LlmCredentialModelAvailability).where(
+                LlmCredentialModelAvailability.credential_id == UUID(credential["id"])
+            )
+        )
+        assert list(provider_models) == []
+        assert list(availability) == []

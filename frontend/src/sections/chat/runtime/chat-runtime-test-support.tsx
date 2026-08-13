@@ -440,6 +440,7 @@ type RuntimeHarnessResponse = Readonly<{
 export function renderRuntimeHarness(
   t: TestContext,
   options: Readonly<{
+    abortActiveOnStop?: boolean;
     assistantMessageIds?: readonly string[];
     enablePreDispatchControl?: boolean;
     delayInitialization?: boolean;
@@ -664,6 +665,7 @@ export function renderRuntimeHarness(
   let latest: RuntimeSnapshot | undefined;
   const retainedStreamServer = createRetainedStreamTestServer({
     abortActive: (threadId) => streams.get(threadId)?.abort(),
+    abortActiveOnStop: options.abortActiveOnStop,
     events,
     onResumeRequest: options.onResumeRequest,
     readMessages: (threadId) => {

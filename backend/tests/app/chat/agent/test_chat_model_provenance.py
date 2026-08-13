@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
 from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import tool
 from langchain_core.messages import AIMessage, HumanMessage
 
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
+from app.chat.agent.model_history_lowering import model_routes_are_compatible
 from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.context.assistant_metadata import (
     AssistantMessageMetadataV3,
@@ -18,12 +20,15 @@ from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.llm_registry.provenance import (
     MODEL_EXECUTION_REF_METADATA_KEY,
+    MODEL_ROUTE_SUMMARY_MAX_ROUTES,
     ModelExecutionRef,
     ModelExecutionRefDecodeError,
     model_execution_ref_from_message,
     model_execution_ref_from_route,
+    environment_model_execution_ref,
     model_route_summary,
 )
+from app.llm_registry.adapter_compatibility import normalize_model_adapter_request
 from app.llm_registry.task_routing import ResolvedLlmRoute
 from tests.app.chat.agent.checkpoint_test_support import _checkpoint_messages
 from tests.app.chat_agent_helpers import (
@@ -34,13 +39,18 @@ from tests.app.chat_agent_helpers import (
 
 
 def _execution_ref(*, model: str = "model-a") -> ModelExecutionRef:
+    compatibility = normalize_model_adapter_request(
+        adapter_family="openai_compatible",
+        reasoning_effort="medium",
+        thinking_enabled=False,
+    ).compatibility
     return ModelExecutionRef(
         provider_id=uuid4(),
         credential_id=uuid4(),
         model_id=uuid4(),
         remote_model_id=model,
         adapter_family="openai_compatible",
-        reasoning_mode="medium",
+        compatibility=compatibility,
     )
 
 
@@ -79,9 +89,64 @@ def test_model_execution_ref_snapshots_registry_route_without_secrets() -> None:
     assert ref.credential_id == route.credential_id
     assert ref.model_id == route.model_id
     assert ref.remote_model_id == route.remote_model_id
-    assert ref.reasoning_mode == "high"
+    assert ref.compatibility is not None
+    assert ref.compatibility.reasoning_effort == "high"
+    assert ref.compatibility.thinking_mode is None
     assert secret not in rendered
     assert route.base_url not in rendered
+
+
+def test_compatibility_tracks_reasoning_and_thinking_independently() -> None:
+    route = ResolvedLlmRoute(
+        provider_id=uuid4(),
+        credential_id=uuid4(),
+        model_id=uuid4(),
+        provider_slug="openai",
+        adapter_family="openai",
+        remote_model_id="gpt-test",
+        base_url="https://api.openai.com/v1",
+        authentication_kind="api_key",
+        secret_json={"api_key": "secret"},
+        reasoning_effort="high",
+    )
+
+    thinking_off = model_execution_ref_from_route(route, thinking_enabled=False)
+    thinking_on = model_execution_ref_from_route(route, thinking_enabled=True)
+
+    assert thinking_off.compatibility is not None
+    assert thinking_on.compatibility is not None
+    assert thinking_off.compatibility.reasoning_effort == "high"
+    assert thinking_off.compatibility.thinking_mode is None
+    assert thinking_on.compatibility.reasoning_effort == "high"
+    assert thinking_on.compatibility.thinking_mode == "enabled"
+    assert not model_routes_are_compatible(thinking_off, thinking_on)
+
+
+def test_environment_and_registry_routes_share_effective_adapter_semantics() -> None:
+    route = ResolvedLlmRoute(
+        provider_id=uuid4(),
+        credential_id=uuid4(),
+        model_id=uuid4(),
+        provider_slug="openai",
+        adapter_family="openai",
+        remote_model_id="glm-test",
+        base_url="https://api.z.ai/api/paas/v4",
+        authentication_kind="api_key",
+        secret_json={"api_key": "secret"},
+        reasoning_effort=None,
+    )
+
+    registry_ref = model_execution_ref_from_route(route)
+    environment_ref = environment_model_execution_ref(
+        provider="openai",
+        model="glm-test",
+        adapter_family="openai",
+        base_url=route.base_url,
+    )
+
+    assert registry_ref.adapter_family == environment_ref.adapter_family == "zai"
+    assert registry_ref.compatibility == environment_ref.compatibility
+    assert model_routes_are_compatible(registry_ref, environment_ref)
 
 
 def test_turn_snapshot_decodes_legacy_route_as_unknown_and_writes_current_ref() -> None:
@@ -190,12 +255,13 @@ async def test_every_model_output_is_annotated_before_checkpointing() -> None:
     ) == (execution_ref, execution_ref)
 
 
-def test_sql_assistant_model_route_summary_is_bounded_and_round_trips() -> None:
-    requested = _execution_ref(model="requested")
-    actual = _execution_ref(model="fallback")
+def test_sql_route_summary_uses_admitted_route_and_round_trips() -> None:
+    admitted = _execution_ref(model="admitted")
+    # Provider retries stay on the admitted resolved route today, so each
+    # model-produced output is annotated with that same actual route.
     summary = model_route_summary(
-        requested=requested,
-        actual=(actual, actual, requested),
+        requested=admitted,
+        actual=(admitted, admitted),
     )
     producer_id = uuid4()
     turn_id = uuid4()
@@ -212,5 +278,24 @@ def test_sql_assistant_model_route_summary_is_bounded_and_round_trips() -> None:
     stored = assistant_metadata_to_storage(metadata)
     hydrated = assistant_metadata_from_storage(stored, message_id=producer_id)
 
-    assert summary.actual == (actual, requested)
+    assert summary.actual == (admitted,)
     assert hydrated.model_route == summary
+
+
+def test_model_route_summary_compacts_runtime_segments_and_enforces_bound() -> None:
+    segments = tuple(
+        _execution_ref(model=f"runtime-segment-{index}")
+        for index in range(MODEL_ROUTE_SUMMARY_MAX_ROUTES)
+    )
+
+    summary = model_route_summary(
+        requested=segments[0],
+        actual=tuple(segment for segment in segments for _ in range(2)),
+    )
+
+    assert summary.actual == segments
+    with pytest.raises(ValueError, match="exceeds its bound"):
+        model_route_summary(
+            requested=segments[0],
+            actual=(*segments, _execution_ref(model="runtime-segment-overflow")),
+        )

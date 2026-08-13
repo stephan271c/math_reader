@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from time import perf_counter
-from typing import Any, Awaitable, Protocol, TypeGuard, cast
+from typing import Any, Awaitable, Protocol, TypeGuard
 from uuid import UUID
 
 from app.chat.checkpoints import CanonicalCheckpointRef
@@ -104,6 +104,14 @@ class _CompletedAssistantCheckpointHistory(Protocol):
         turn_id: UUID,
         assistant_run_id: UUID,
     ) -> CanonicalCheckpointRef: ...
+
+    async def model_execution_refs_for_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        ref: CanonicalCheckpointRef,
+        human_message_id: UUID,
+    ) -> tuple[ModelExecutionRef, ...]: ...
 
 
 class ReaderStreamingResponse(StreamingResponse):
@@ -382,22 +390,11 @@ async def _completed_model_route_summary(
     if requested is None:
         return None
 
-    actual: tuple[ModelExecutionRef, ...]
-    route_reader = getattr(
-        checkpoint_history,
-        "model_execution_refs_for_checkpoint",
-        None,
+    actual = await checkpoint_history.model_execution_refs_for_checkpoint(
+        thread_id=prepared.thread_id,
+        ref=canonical_checkpoint,
+        human_message_id=prepared.human_message_id,
     )
-    if callable(route_reader):
-        actual = await cast(Any, route_reader)(
-            thread_id=prepared.thread_id,
-            ref=canonical_checkpoint,
-            human_message_id=prepared.human_message_id,
-        )
-    else:
-        # Narrow compatibility for checkpoint-history test doubles. Production
-        # history always derives actual calls from the selected checkpoint.
-        actual = (requested,)
     return model_route_summary(requested=requested, actual=actual)
 
 

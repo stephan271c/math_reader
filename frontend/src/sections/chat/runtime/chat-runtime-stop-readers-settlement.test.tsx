@@ -309,6 +309,126 @@ test(
 );
 
 test(
+  "ambiguous Stop keeps the mounted model picker locked until authoritative idle retirement",
+  { timeout: 5_000 },
+  async (t) => {
+    const originalConsoleError = console.error;
+    console.error = () => undefined;
+    t.after(() => {
+      console.error = originalConsoleError;
+    });
+    const harness = renderRuntimeHarness(t, {
+      abortActiveOnStop: false,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderChatPanel: true,
+      stopResponse: {
+        body: JSON.stringify({
+          error: { message: "The Stop command was not accepted." },
+        }),
+        headers: { "content-type": "application/json" },
+        status: 503,
+      },
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    const panel = within(harness.container);
+    const user = userEvent.setup();
+    const defaultModelKey = "provider-test:credential-test:model-test";
+    const alternateModelKey =
+      "provider-test:credential-test:model-alternate";
+
+    await waitFor(() => {
+      assert.equal(harness.pendingQueryCount(), 0);
+      assert.equal(
+        harness.snapshot().presentation.modelSelection.selected?.key,
+        defaultModelKey,
+      );
+    }, boundedWait);
+    const pickerTrigger = panel.getByRole("button", { name: /Test Model/ });
+    await user.click(pickerTrigger);
+    assert.ok(
+      within(document.body).getByRole("dialog", {
+        name: "Choose a chat model",
+      }),
+    );
+
+    await appendRun(runtime, "Keep the model route owned");
+    await waitForStream(harness, threadA);
+    await waitFor(() => {
+      assert.ok(window.sessionStorage.getItem(resumableKey(threadA)));
+      assert.equal(
+        within(document.body).queryByRole("dialog", {
+          name: "Choose a chat model",
+        }),
+        null,
+      );
+      assert.equal(pickerTrigger.getAttribute("disabled"), "");
+      assert.equal(
+        harness.snapshot().presentation.modelSelection.isLocked,
+        true,
+      );
+    }, boundedWait);
+
+    fireEvent.click(panel.getByRole("button", { name: "Stop" }));
+    await waitFor(() => {
+      assert.equal(harness.stopRequests.length, 1);
+      assert.equal(harness.pendingQueryCount(), 0);
+    }, boundedWait);
+    assert.equal(harness.aborted.has(threadA), false);
+    assert.equal(harness.streams.has(threadA), true);
+    assert.equal(
+      harness.snapshot().presentation.modelSelection.isLocked,
+      true,
+    );
+
+    const admittedStreamBodies = harness.streamBodies.length;
+    act(() => {
+      harness
+        .snapshot()
+        .presentation.modelSelection.select(alternateModelKey);
+    });
+    assert.equal(
+      harness.snapshot().presentation.modelSelection.selected?.key,
+      defaultModelKey,
+    );
+    assert.equal(harness.streamBodies.length, admittedStreamBodies);
+    await user.click(pickerTrigger);
+    assert.equal(
+      within(document.body).queryByRole("dialog", {
+        name: "Choose a chat model",
+      }),
+      null,
+    );
+
+    await act(async () => {
+      harness.stream(threadA).finish();
+    });
+    await waitFor(() => {
+      assert.equal(runtime.observation.getThread(threadA).isRunning, false);
+      assert.equal(harness.streams.has(threadA), false);
+      assert.equal(
+        harness.snapshot().presentation.modelSelection.isLocked,
+        false,
+      );
+      assert.equal(pickerTrigger.hasAttribute("disabled"), false);
+      assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+    }, boundedWait);
+
+    act(() => {
+      harness
+        .snapshot()
+        .presentation.modelSelection.select(alternateModelKey);
+    });
+    await waitFor(() =>
+      assert.equal(
+        harness.snapshot().presentation.modelSelection.selected?.key,
+        alternateModelKey,
+      ),
+    );
+  },
+);
+
+test(
   "cross-project A to C navigation retains concurrent streams",
   { timeout: 5_000 },
   async (t) => {

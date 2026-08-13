@@ -5,6 +5,7 @@ from typing import TypedDict
 from uuid import UUID
 
 from app.chat.checkpoints import CanonicalCheckpointRef
+from app.core.config import Settings
 from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatCheckpointHistory
 from app.chat.runs.commands import (
@@ -14,6 +15,19 @@ from app.chat.runs.commands import (
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.schemas import ActiveSelectionRequest
+
+
+def chat_run_settings(**overrides: object) -> Settings:
+    """Use the canonical environment route boundary in chat-run service tests."""
+
+    defaults: dict[str, object] = {
+        "_env_file": None,
+        "llm_api_key": "test-chat-api-key",
+        "llm_model": "test-chat-model",
+        "llm_provider": "openai",
+        "llm_base_url": "https://api.openai.com/v1",
+    }
+    return Settings(**(defaults | overrides))  # type: ignore[arg-type]
 
 
 def empty_workspace_state_payload() -> dict[str, object]:

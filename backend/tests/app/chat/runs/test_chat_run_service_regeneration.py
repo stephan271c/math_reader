@@ -29,8 +29,8 @@ from app.chat.runs.replacement import (
     UnansweredRegenerationReplacementPlan,
 )
 from app.chat.runs.commands import ChatSubmitCommand
-from app.chat.runs.agent_runtime import AgentRouteOverride, AgentRuntimeOverride
 from app.chat.runs.service import CanonicalRunBaseKind, ChatRunService, PreparedChatRun
+from app.core.config import Settings
 from app.projects.models import ProjectDocument
 from tests.app.chat_message_test_support import (
     list_persisted_chat_messages,
@@ -38,6 +38,7 @@ from tests.app.chat_message_test_support import (
 )
 from tests.app.chat_request_helpers import (
     chat_regenerate_command,
+    chat_run_settings,
     chat_submit_command,
     checkpoint_history_dependency,
     selection_requests,
@@ -61,11 +62,13 @@ async def _admit_turn(
     checkpoint_history: _FakeCheckpointHistory,
     payload: ChatSubmitCommand,
     answer: bool,
+    settings: Settings | None = None,
 ) -> _AdmittedTurn:
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=settings or chat_run_settings(),
         ).prepare_new_run_for_streaming(thread_id=thread_id, payload=payload)
         await session.commit()
 
@@ -123,6 +126,7 @@ async def test_prepare_answered_regeneration_targets_resolve_same_canonical_turn
         service = ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(),
         )
         prepared = await service.prepare_regeneration_for_streaming_target(
             thread_id=thread_id,
@@ -188,6 +192,7 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(),
         ).prepare_regeneration_for_streaming_target(
             thread_id=thread_id,
             target_message_id=admitted.prepared.human_message_id,
@@ -255,6 +260,7 @@ async def test_regeneration_uses_typed_baseline_getter_and_preserves_missing_out
         service = ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(),
         )
         with pytest.raises(
             ChatContextBaselineInvalidError,
@@ -326,13 +332,6 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
         payload=chat_submit_command(
             message="Explain this page",
             selections=selection_requests(*submitted_selections),
-            agent_runtime_override=AgentRuntimeOverride(
-                route=AgentRouteOverride(
-                    model="admitted-model",
-                    provider="openai",
-                    base_url="https://admitted.example.test/v1",
-                )
-            ),
             **workspace_command_fields(
                 open_document_ids=(original_document_id, second_document_id),
                 active_document_id=original_document_id,
@@ -343,11 +342,15 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
             ),
         ),
         answer=True,
+        settings=chat_run_settings(
+            llm_model="admitted-model",
+            llm_base_url="https://admitted.example.test/v1",
+        ),
     )
     assert admitted.assistant_id is not None
-    admitted_route = admitted.prepared.context.agent_runtime_override.route
+    admitted_route = admitted.prepared.context.agent_runtime_override.resolved_route
     assert admitted_route is not None
-    assert admitted_route.model == "admitted-model"
+    assert admitted_route.remote_model_id == "admitted-model"
 
     async with session_factory() as session:
         repository = ChatRepository(session)
@@ -440,18 +443,14 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
         regenerated = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(
+                llm_model="current-model",
+                llm_base_url="https://current.example.test/v1",
+            ),
         ).prepare_regeneration_for_streaming_target(
             thread_id=thread_id,
             target_message_id=admitted.assistant_id,
-            payload=chat_regenerate_command(
-                agent_runtime_override=AgentRuntimeOverride(
-                    route=AgentRouteOverride(
-                        model="current-model",
-                        provider="openai",
-                        base_url="https://current.example.test/v1",
-                    )
-                ),
-            ),
+            payload=chat_regenerate_command(),
         )
         thread = await ChatRepository(session).get_thread_basic(thread_id)
         assert thread is not None
@@ -507,9 +506,9 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
         "document_id": original_document_id_string,
         "page": frozen_page_context,
     }
-    regenerated_route = regenerated.context.agent_runtime_override.route
+    regenerated_route = regenerated.context.agent_runtime_override.resolved_route
     assert regenerated_route is not None
-    assert regenerated_route.model == "current-model"
+    assert regenerated_route.remote_model_id == "current-model"
     assert (
         regenerated.context.baseline.initial_current_pdf.to_metadata()["page"]
         == frozen_page_context
@@ -583,6 +582,7 @@ async def test_regeneration_rejects_missing_foreign_and_stale_targets(
         service = ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(),
         )
         canonical_messages = await list_persisted_chat_messages(
             service.repository.session, thread_id
@@ -671,6 +671,7 @@ async def test_noninitial_regeneration_rejects_missing_canonical_predecessor(
             await ChatRunService(
                 session,
                 checkpoint_history_dependency(checkpoint_history=missing_history),
+                settings=chat_run_settings(),
             ).prepare_regeneration_for_streaming_target(
                 thread_id=thread_id,
                 target_message_id=second.assistant_id,

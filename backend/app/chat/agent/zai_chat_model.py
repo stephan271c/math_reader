@@ -212,9 +212,13 @@ def _message_to_zai_payload(message: BaseMessage) -> dict[str, Any]:
         # Z.ai's interleaved/preserved thinking flow requires returning the
         # historical `reasoning_content` with assistant tool-call messages.
         # See: https://docs.z.ai/guides/capabilities/thinking-mode#interleaved-thinking
-        combined_reasoning = reasoning_content + extra_reasoning
-        if combined_reasoning:
-            payload["reasoning_content"] = combined_reasoning
+        # Parsed Z.ai responses retain the native value in additional_kwargs
+        # while also exposing a recognized reasoning content block. The native
+        # representation is authoritative for replay; content blocks are the
+        # fallback for messages that do not carry it.
+        serialized_reasoning = extra_reasoning or reasoning_content
+        if serialized_reasoning:
+            payload["reasoning_content"] = serialized_reasoning
         tool_calls = _zai_tool_calls_from_ai_message(message)
         if tool_calls:
             payload["tool_calls"] = tool_calls

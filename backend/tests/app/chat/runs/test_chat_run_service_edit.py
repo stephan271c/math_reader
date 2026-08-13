@@ -4,12 +4,14 @@ from typing import Any, cast
 from uuid import uuid4
 
 import pytest
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.repository as chat_repository_module
 import app.chat.runs.service as chat_run_service_module
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatWorkspaceStateInvalidError, InvalidChatEditError
 from app.chat.models import ChatMessage
@@ -21,16 +23,22 @@ from app.chat.context.turn_context_snapshot import TurnContextSnapshotDecodeErro
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
 from app.projects.models import ProjectDocument
 
-from tests.app.chat_message_test_support import list_persisted_chat_messages
+from tests.app.chat_message_test_support import (
+    list_persisted_chat_messages,
+    stage_synthetic_chat_message,
+)
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_edit_command,
+    chat_run_settings,
+    chat_submit_command,
     checkpoint_history_dependency,
     workspace_command_fields,
 )
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
     _selection,
+    seed_rich_checkpoint_turn,
 )
 
 
@@ -68,7 +76,9 @@ async def test_prepare_edit_rejects_wrong_role_and_accepts_early_human_message(
     async with session_factory() as session:
         with pytest.raises(InvalidChatEditError) as exc_info:
             await ChatRunService(
-                session, checkpoint_history_dependency()
+                session,
+                checkpoint_history_dependency(),
+                settings=chat_run_settings(),
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=message_ids[1],
@@ -81,6 +91,7 @@ async def test_prepare_edit_rejects_wrong_role_and_accepts_early_human_message(
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+            settings=chat_run_settings(),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=message_ids[0],
@@ -110,7 +121,9 @@ async def test_prepare_edit_preserves_missing_and_foreign_target_classification(
         async with session_factory() as session:
             with pytest.raises(InvalidChatEditError) as exc_info:
                 await ChatRunService(
-                    session, checkpoint_history_dependency()
+                    session,
+                    checkpoint_history_dependency(),
+                    settings=chat_run_settings(),
                 ).prepare_edit_for_streaming(
                     thread_id=thread_id,
                     human_message_id=target_message_id,
@@ -141,6 +154,7 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
@@ -172,6 +186,121 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
         (human_id, ChatMessageRole.human, "old question"),
         (assistant_id, ChatMessageRole.ai, "old answer"),
     ]
+
+
+async def test_edit_selects_target_ancestry_not_raw_latest_or_sql_history(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    checkpointer = create_memory_checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+
+    async with session_factory() as session:
+        first = await ChatRunService(
+            session, history, settings=chat_run_settings()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message="First canonical question"),
+        )
+        await session.commit()
+    first_assistant_id = uuid4()
+    first_ref = await seed_rich_checkpoint_turn(
+        checkpointer,
+        thread_id=thread_id,
+        turn_id=first.turn_id,
+        human_message_id=first.human_message_id,
+        assistant_message_id=first_assistant_id,
+        human_content="First canonical question",
+        assistant_message=AIMessage(
+            content=[
+                {"type": "reasoning", "reasoning": "FIRST_PRIVATE_REASONING"},
+                {"type": "text", "text": "FIRST_CHECKPOINT_ANSWER"},
+            ],
+            additional_kwargs={"reasoning_content": "FIRST_PRIVATE_REASONING"},
+        ),
+    )
+    async with session_factory() as session:
+        stage_synthetic_chat_message(
+            session,
+            message_id=first_assistant_id,
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="FIRST_SQL_UI_ONLY",
+            turn_id=first.turn_id,
+            canonical_index=1,
+            metadata_json={
+                "message_schema_version": 3,
+                "canonical_checkpoint": first_ref.model_dump(mode="json"),
+            },
+        )
+        await session.commit()
+    async with session_factory() as session:
+        second = await ChatRunService(
+            session, history, settings=chat_run_settings()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message="Second edit target"),
+        )
+        await session.commit()
+    second_assistant_id = uuid4()
+    second_ref = await seed_rich_checkpoint_turn(
+        checkpointer,
+        thread_id=thread_id,
+        turn_id=second.turn_id,
+        human_message_id=second.human_message_id,
+        assistant_message_id=second_assistant_id,
+        human_content="Second edit target",
+        assistant_message=AIMessage(
+            content=[
+                {"type": "thinking", "thinking": "SECOND_PRIVATE_THINKING"},
+                {"type": "text", "text": "SECOND_CHECKPOINT_ANSWER"},
+            ],
+            additional_kwargs={"encrypted_content": "SECOND_NATIVE_CIPHERTEXT"},
+        ),
+        checkpoint_ref=first_ref,
+    )
+    async with session_factory() as session:
+        stage_synthetic_chat_message(
+            session,
+            message_id=second_assistant_id,
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="SECOND_SQL_UI_ONLY",
+            turn_id=second.turn_id,
+            canonical_index=3,
+            metadata_json={
+                "message_schema_version": 3,
+                "canonical_checkpoint": second_ref.model_dump(mode="json"),
+            },
+        )
+        await session.commit()
+
+    rogue_ref = await seed_rich_checkpoint_turn(
+        checkpointer,
+        thread_id=thread_id,
+        turn_id=second.turn_id,
+        human_message_id=uuid4(),
+        assistant_message_id=uuid4(),
+        human_content="ROGUE_EDIT_BRANCH_QUESTION",
+        assistant_message=AIMessage(content="ROGUE_EDIT_BRANCH_ANSWER"),
+        checkpoint_ref=first_ref,
+    )
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, history, settings=chat_run_settings()
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=second.human_message_id,
+            payload=chat_edit_command(message="Edited second question"),
+        )
+
+    assert prepared.canonical_base == CanonicalRunBase.checkpoint(first_ref)
+    assert prepared.canonical_base.checkpoint_ref != rogue_ref
+    assert "FIRST_SQL_UI_ONLY" not in repr(prepared.agent_input["messages"])
+    assert "SECOND_SQL_UI_ONLY" not in repr(prepared.agent_input["messages"])
+    assert "ROGUE_EDIT_BRANCH" not in repr(prepared.agent_input["messages"])
 
 
 async def test_edit_admission_atomically_replaces_workspace_snapshot(
@@ -221,6 +350,7 @@ async def test_edit_admission_atomically_replaces_workspace_snapshot(
                     before_human_checkpoint_id="cp-before-edit"
                 )
             ),
+            settings=chat_run_settings(),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
@@ -281,7 +411,9 @@ async def test_invalid_edit_workspace_rolls_back_without_changing_snapshot(
     async with session_factory() as session:
         with pytest.raises(ChatWorkspaceStateInvalidError):
             await ChatRunService(
-                session, checkpoint_history_dependency()
+                session,
+                checkpoint_history_dependency(),
+                settings=chat_run_settings(),
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
@@ -324,6 +456,7 @@ async def test_prepare_edit_retries_dangling_human_without_checkpoint(
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
@@ -371,6 +504,7 @@ async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+            settings=chat_run_settings(),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
@@ -407,6 +541,7 @@ async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collecti
                 checkpoint_history_dependency(
                     checkpoint_history=_FakeCheckpointHistory()
                 ),
+                settings=chat_run_settings(),
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
@@ -444,6 +579,7 @@ async def test_prepare_edit_ignores_non_object_public_metadata(
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+            settings=chat_run_settings(),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
@@ -478,6 +614,7 @@ async def test_prepare_edit_omitted_selections_rejects_empty_rects(
                 checkpoint_history_dependency(
                     checkpoint_history=_FakeCheckpointHistory()
                 ),
+                settings=chat_run_settings(),
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,

@@ -3,6 +3,11 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID, uuid4
 
+from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
+
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.models import ChatMessage
 from doc_processing.layout.alignment.alignment_policy import (
@@ -15,6 +20,11 @@ from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSIO
 from doc_processing.selection.alignment import (
     ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION,
+)
+from tests.app.chat_agent_helpers import (
+    ScriptedToolChatModel,
+    _pdf_chat_model_call_context,
+    create_test_pdf_chat_agent,
 )
 
 
@@ -63,6 +73,53 @@ class _FakeCheckpointHistory:
             producer_assistant_run_id=UUID(str(assistant_message.id)),
         )
         return self.resolved_head_ref
+
+
+async def seed_rich_checkpoint_turn(
+    checkpointer: BaseCheckpointSaver,
+    *,
+    thread_id: UUID,
+    turn_id: UUID,
+    human_message_id: UUID,
+    assistant_message_id: UUID,
+    human_content: str,
+    assistant_message: AIMessage,
+    checkpoint_ref: CanonicalCheckpointRef | None = None,
+) -> CanonicalCheckpointRef:
+    """Run one genuine graph turn and resolve its exact canonical rich head."""
+
+    response = assistant_message.model_copy(
+        deep=True,
+        update={"id": str(assistant_message_id)},
+    )
+    agent = create_test_pdf_chat_agent(
+        model=ScriptedToolChatModel(responses=[response]),
+        checkpointer=checkpointer,
+    )
+    await agent.ainvoke(
+        {"messages": [HumanMessage(content=human_content, id=str(human_message_id))]},
+        config=pdf_chat_agent_config(
+            str(thread_id),
+            checkpoint_id=(
+                checkpoint_ref.checkpoint_id if checkpoint_ref is not None else None
+            ),
+            turn_id=str(turn_id),
+            assistant_run_id=str(assistant_message_id),
+        ),
+        context=_pdf_chat_model_call_context(
+            project_id=str(uuid4()),
+            correlation_thread_id=str(thread_id),
+            correlation_chat_message_id=str(assistant_message_id),
+            correlation_chat_turn_id=str(turn_id),
+        ),
+    )
+    return await PdfChatCheckpointHistory(
+        checkpointer=checkpointer
+    ).canonical_ref_for_completed_assistant(
+        thread_id=thread_id,
+        turn_id=turn_id,
+        assistant_run_id=assistant_message_id,
+    )
 
 
 def _page_alignment_json(

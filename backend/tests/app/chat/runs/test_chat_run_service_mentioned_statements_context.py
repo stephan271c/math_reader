@@ -13,6 +13,7 @@ from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
+    chat_run_settings,
     chat_submit_command,
     checkpoint_history_dependency,
     workspace_command_fields,
@@ -61,7 +62,9 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(
@@ -156,7 +159,9 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
 
     async with session_factory() as session:
         await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(
@@ -192,7 +197,9 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(

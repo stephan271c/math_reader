@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -19,6 +20,8 @@ from app.chat.agent.model_history_lowering import (
     lower_model_history,
 )
 from app.chat.agent.pdf_chat import SelectPdfChatModelMiddleware
+from app.chat.agent.zai_chat_model import messages_to_zai_payload
+from app.llm_registry.adapter_compatibility import normalize_model_adapter_request
 from app.llm_registry.provenance import (
     MODEL_EXECUTION_REF_METADATA_KEY,
     ModelExecutionRef,
@@ -38,14 +41,18 @@ def _execution_ref(
     reasoning: str | None = "medium",
     model: str = "model-a",
 ) -> ModelExecutionRef:
+    compatibility = normalize_model_adapter_request(
+        adapter_family=family,
+        reasoning_effort=reasoning,
+        thinking_enabled=False,
+    ).compatibility.model_copy(update={"adapter_version": version})
     return ModelExecutionRef(
         provider_id=uuid4(),
         credential_id=uuid4(),
         model_id=uuid4(),
         remote_model_id=model,
         adapter_family=family,
-        compatibility_version=version,
-        reasoning_mode=reasoning,
+        compatibility=compatibility,
     )
 
 
@@ -57,6 +64,12 @@ def _annotated(message: AIMessage, ref: ModelExecutionRef) -> AIMessage:
 
 def _serialized(messages: list[object]) -> list[dict[str, object]]:
     return [message_to_dict(message) for message in messages]  # type: ignore[arg-type]
+
+
+def _message_with_unvalidated_tool_call(call: object) -> AIMessage:
+    message = AIMessage(content="")
+    message.tool_calls = cast(Any, [call])
+    return message
 
 
 def test_homogeneous_compatible_history_retains_native_metadata_without_mutation() -> (
@@ -213,6 +226,60 @@ def test_unknown_legacy_origin_keeps_visible_text_and_summary_only() -> None:
     assert lowered[0].usage_metadata is None
 
 
+def test_unknown_assistant_role_analysis_block_cannot_become_visible_text() -> None:
+    message = AIMessage(
+        content=[
+            {
+                "type": "analysis",
+                "role": "assistant",
+                "text": "private chain",
+            },
+            {
+                "type": "future_provider_state",
+                "role": "assistant",
+                "content": "private continuation",
+            },
+            {"role": "assistant", "text": "untyped private value"},
+            {"type": "output_text", "text": "Visible answer."},
+        ]
+    )
+
+    lowered = lower_model_history([message], target=_execution_ref())
+
+    assert isinstance(lowered[0], AIMessage)
+    assert lowered[0].content == [{"type": "text", "text": "Visible answer."}]
+
+
+def test_reasoning_only_and_hosted_metadata_lower_to_empty_portable_message() -> None:
+    message = AIMessage(
+        content=[
+            {"type": "reasoning", "reasoning": "private chain"},
+            {"type": "server_tool_call", "id": "hosted-call"},
+            {"type": "server_tool_result", "id": "hosted-result"},
+        ],
+        additional_kwargs={
+            "reasoning_content": "private chain",
+            "encrypted_content": "ciphertext",
+            "continuation_id": "continuation-secret",
+        },
+        response_metadata={
+            "id": "provider-response",
+            "usage": {"input_tokens": 12},
+        },
+        usage_metadata={"input_tokens": 12, "output_tokens": 4, "total_tokens": 16},
+    )
+    before = deepcopy(_serialized([message]))
+
+    lowered = lower_model_history([message], target=_execution_ref())
+
+    assert _serialized([message]) == before
+    assert isinstance(lowered[0], AIMessage)
+    assert lowered[0].content == []
+    assert lowered[0].additional_kwargs == {}
+    assert lowered[0].response_metadata == {}
+    assert lowered[0].usage_metadata is None
+
+
 def test_multiple_local_tool_calls_results_and_errors_are_preserved() -> None:
     calls = _annotated(
         AIMessage(
@@ -231,6 +298,8 @@ def test_multiple_local_tool_calls_results_and_errors_are_preserved() -> None:
             tool_call_id="call-one",
             name="lookup",
             artifact={"nested": [1, 2]},
+            additional_kwargs={"hosted_result_id": "remove-me"},
+            response_metadata={"transport_id": "remove-me"},
         ),
         ToolMessage(
             content="lookup failed",
@@ -253,8 +322,49 @@ def test_multiple_local_tool_calls_results_and_errors_are_preserved() -> None:
     assert isinstance(lowered[1], ToolMessage)
     assert lowered[1].artifact == {"nested": [1, 2]}
     assert lowered[1].artifact is not results[0].artifact
+    assert lowered[1].additional_kwargs == {}
+    assert lowered[1].response_metadata == {}
     assert isinstance(lowered[2], ToolMessage)
     assert lowered[2].status == "error"
+
+
+def test_repeated_tool_call_id_after_completed_group_is_valid() -> None:
+    first_call = AIMessage(
+        content="",
+        tool_calls=[{"id": "reused", "name": "lookup", "args": {"page": 1}}],
+    )
+    first_result = ToolMessage(
+        content="first",
+        tool_call_id="reused",
+        name="lookup",
+    )
+    second_call = AIMessage(
+        content="",
+        tool_calls=[{"id": "reused", "name": "lookup", "args": {"page": 2}}],
+    )
+    second_result = ToolMessage(
+        content="second",
+        tool_call_id="reused",
+        name="lookup",
+    )
+    messages = [first_call, first_result, second_call, second_result]
+
+    lowered = lower_model_history(messages, target=_execution_ref())
+
+    assert _serialized(lowered) == _serialized(messages)
+
+
+def test_duplicate_tool_call_id_within_pending_group_is_rejected() -> None:
+    message = AIMessage(
+        content="",
+        tool_calls=[
+            {"id": "duplicate", "name": "lookup", "args": {"page": 1}},
+            {"id": "duplicate", "name": "lookup", "args": {"page": 2}},
+        ],
+    )
+
+    with pytest.raises(ModelHistoryLoweringError, match="one pending group"):
+        lower_model_history([message], target=_execution_ref())
 
 
 @pytest.mark.parametrize(
@@ -287,15 +397,47 @@ def test_multiple_local_tool_calls_results_and_errors_are_preserved() -> None:
             [
                 AIMessage(
                     content="",
-                    tool_calls=[{"id": "same", "name": "lookup", "args": {}}],
+                    tool_calls=[{"id": "open", "name": "lookup", "args": {}}],
                 ),
-                ToolMessage(content="ok", tool_call_id="same"),
+                HumanMessage(content="interrupt"),
+            ],
+            "interrupts incomplete tool calls",
+        ),
+        (
+            [
                 AIMessage(
                     content="",
-                    tool_calls=[{"id": "same", "name": "lookup", "args": {}}],
+                    tool_calls=[{"id": "open", "name": "lookup", "args": {}}],
                 ),
+                AIMessage(content="assistant interruption"),
             ],
-            "duplicated",
+            "follows incomplete tool calls",
+        ),
+        (
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[{"id": "", "name": "lookup", "args": {}}],
+                )
+            ],
+            "no stable ID",
+        ),
+        (
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[{"id": "call", "name": "", "args": {}}],
+                )
+            ],
+            "no valid name",
+        ),
+        (
+            [
+                _message_with_unvalidated_tool_call(
+                    {"id": "call", "name": "lookup", "args": []}
+                )
+            ],
+            "arguments are not an object",
         ),
     ),
 )
@@ -349,3 +491,88 @@ async def test_model_selector_passes_only_ephemeral_lowered_messages() -> None:
     assert captured_ai.content == [{"type": "text", "text": "answer"}]
     assert captured_ai.additional_kwargs == {}
     assert model_execution_ref_from_message(response.result[0]) == target
+
+
+async def test_model_selector_retains_compatible_zai_tool_continuation_metadata() -> (
+    None
+):
+    origin = _execution_ref(family="zai", model="glm-origin")
+    target = _execution_ref(family="zai", model="glm-target")
+    tool_call = _annotated(
+        AIMessage(
+            content=[
+                {"type": "reasoning", "reasoning": "preserved thinking"},
+                {"type": "text", "text": "I will inspect the document."},
+            ],
+            tool_calls=[
+                {
+                    "id": "call-read",
+                    "name": "read_file",
+                    "args": {"document_id": "doc-1"},
+                }
+            ],
+            additional_kwargs={
+                "reasoning_content": "preserved thinking",
+                "tool_calls": [{"id": "call-read", "provider_index": 0}],
+            },
+            response_metadata={
+                "response_id": "zai-response",
+                "hosted_tool_result_id": "hosted-result",
+            },
+        ),
+        origin,
+    )
+    tool_result = ToolMessage(
+        content="document contents",
+        tool_call_id="call-read",
+        name="read_file",
+        artifact={"provider_hosted_result": {"id": "hosted-result"}},
+        additional_kwargs={"provider_hosted_result_id": "hosted-result"},
+        response_metadata={"provider_transport_id": "transport-result"},
+    )
+    source_messages = [tool_call, tool_result]
+    before = deepcopy(_serialized(source_messages))
+    context = _pdf_chat_model_call_context(project_id=str(uuid4()))
+    context["runModel"] = ScriptedToolChatModel(responses=[])
+    context["runModelExecutionRef"] = target
+    request = ModelRequest(
+        model=ScriptedToolChatModel(responses=[]),
+        messages=source_messages,
+        runtime=Runtime(context=context),
+    )
+    captured: ModelRequest | None = None
+
+    async def handle(selected_request: ModelRequest) -> ModelResponse:
+        nonlocal captured
+        captured = selected_request
+        return ModelResponse(result=[AIMessage(content="done")])
+
+    await SelectPdfChatModelMiddleware().awrap_model_call(request, handle)
+
+    assert _serialized(source_messages) == before
+    assert captured is not None
+    assert _serialized(captured.messages) == before
+    assert captured.messages[0] is not tool_call
+    assert captured.messages[1] is not tool_result
+    assert messages_to_zai_payload(captured.messages) == [
+        {
+            "role": "assistant",
+            "content": "I will inspect the document.",
+            "reasoning_content": "preserved thinking",
+            "tool_calls": [
+                {
+                    "id": "call-read",
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "arguments": '{"document_id":"doc-1"}',
+                    },
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call-read",
+            "content": "document contents",
+        },
+    ]

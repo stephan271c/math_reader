@@ -7,7 +7,11 @@ from typing import Any
 
 import httpx
 
-from app.llm_registry.contracts import DiscoveredModel, DiscoveryCredential
+from app.llm_registry.contracts import (
+    DiscoveredModel,
+    DiscoveryCredential,
+    admit_remote_model_id,
+)
 
 
 _MAX_INTEGER_LIMIT = 2_147_483_647
@@ -83,14 +87,10 @@ def _normalize_models_payload(payload: object) -> tuple[DiscoveredModel, ...]:
     for item in payload["data"]:
         if not isinstance(item, Mapping):
             raise ValueError("Provider returned an invalid model catalog.")
-        remote_id = item.get("id")
-        if (
-            not isinstance(remote_id, str)
-            or not remote_id.strip()
-            or len(remote_id) > 512
-        ):
+        try:
+            remote_id = admit_remote_model_id(item.get("id"))
+        except ValueError:
             raise ValueError("Provider returned an invalid model catalog.")
-        remote_id = remote_id.strip()
         if remote_id in models:
             raise ValueError("Provider returned duplicate model identities.")
         display = item.get("display_name") or item.get("name") or remote_id

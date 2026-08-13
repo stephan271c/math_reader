@@ -15,6 +15,7 @@ from tests.app.chat_message_test_support import (
     stage_synthetic_chat_message,
 )
 from tests.app.chat_request_helpers import (
+    chat_run_settings,
     chat_submit_command,
     checkpoint_history_dependency,
 )
@@ -35,6 +36,7 @@ async def test_document_delta_is_stored_only_in_the_human_snapshot(
         initial = await ChatRunService(
             session,
             checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(message="Establish baseline"),
@@ -60,6 +62,7 @@ async def test_document_delta_is_stored_only_in_the_human_snapshot(
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(message="Notice the rename"),

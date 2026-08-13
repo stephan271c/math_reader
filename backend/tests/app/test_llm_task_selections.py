@@ -16,6 +16,7 @@ from app.llm_registry.task_routing import LlmTaskKind
 @pytest.mark.asyncio
 async def test_task_selections_validate_complete_available_routes(
     session_factory,
+    client,
 ) -> None:
     async with (
         session_factory() as session,
@@ -25,9 +26,9 @@ async def test_task_selections_validate_complete_available_routes(
                     200, json={"data": [{"id": "chat-model", "name": "Chat Model"}]}
                 )
             )
-        ) as client,
+        ) as discovery_client,
     ):
-        service = LlmRegistryService(session, client=client)
+        service = LlmRegistryService(session, client=discovery_client)
         provider = next(
             row for row in await service.list_providers() if row.slug == "openai"
         )
@@ -58,6 +59,27 @@ async def test_task_selections_validate_complete_available_routes(
         assert resolved.api_key == "secret"
         assert "secret" not in repr(resolved)
 
+        invalid_response = await client.put(
+            "/api/v1/llm/task-selections/agent_chat",
+            json={
+                "providerId": str(provider.id),
+                "credentialId": str(credential.id),
+                "modelId": str(model.id),
+                "reasoningEffort": "extreme",
+            },
+        )
+        assert invalid_response.status_code == 422
+        assert "Unsupported reasoning effort" in invalid_response.text
+
+        async with session_factory() as verification_session:
+            verification_service = LlmRegistryService(verification_session)
+            unchanged = await verification_service.get_task_selection(
+                LlmTaskKind.AGENT_CHAT,
+                settings=Settings(_env_file=None),
+            )
+        assert unchanged.route == selected.route
+        assert unchanged.reasoning_effort == "high"
+
         with pytest.raises(Exception, match="still referenced"):
             await service.delete_credential(provider.id, credential.id)
 
@@ -70,6 +92,74 @@ async def test_task_selections_validate_complete_available_routes(
             await service.resolve_route(
                 LlmTaskKind.AGENT_CHAT, settings=Settings(_env_file=None)
             )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("task_kind", "settings", "expected"),
+    (
+        (
+            LlmTaskKind.AGENT_CHAT,
+            Settings(
+                _env_file=None,
+                llm_model="agent-model",
+                llm_api_key="agent-secret",
+                llm_provider="openrouter",
+                llm_base_url="https://openrouter.example.test/v1",
+                llm_reasoning_effort="high",
+            ),
+            {
+                "provider_slug": "openrouter",
+                "remote_model_id": "agent-model",
+                "base_url": "https://openrouter.example.test/v1",
+                "api_key": "agent-secret",
+                "reasoning_effort": "high",
+            },
+        ),
+        (
+            LlmTaskKind.STATEMENT_EXTRACTION,
+            Settings(
+                _env_file=None,
+                app_extraction_llm_model="extraction-model",
+                app_extraction_llm_api_key="extraction-secret",
+                app_extraction_llm_provider="openai",
+                app_extraction_llm_base_url="https://extraction.example.test/v1",
+                app_extraction_llm_reasoning_effort="low",
+            ),
+            {
+                "provider_slug": "openai",
+                "remote_model_id": "extraction-model",
+                "base_url": "https://extraction.example.test/v1",
+                "api_key": "extraction-secret",
+                "reasoning_effort": "low",
+            },
+        ),
+    ),
+    ids=("agent-chat", "statement-extraction"),
+)
+async def test_resolve_route_normalizes_environment_fallback(
+    session_factory,
+    task_kind: LlmTaskKind,
+    settings: Settings,
+    expected: dict[str, str],
+) -> None:
+    async with session_factory() as session:
+        route = await LlmRegistryService(session).resolve_route(
+            task_kind,
+            settings=settings,
+        )
+
+    assert route.source == "environment"
+    assert route.provider_id is None
+    assert route.credential_id is None
+    assert route.model_id is None
+    assert route.adapter_family == expected["provider_slug"]
+    assert route.provider_slug == expected["provider_slug"]
+    assert route.remote_model_id == expected["remote_model_id"]
+    assert route.base_url == expected["base_url"]
+    assert route.api_key == expected["api_key"]
+    assert route.reasoning_effort == expected["reasoning_effort"]
+    assert expected["api_key"] not in repr(route)
 
 
 @pytest.mark.asyncio

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Literal, cast
+from typing import Annotated, Literal, Self, cast
 from uuid import UUID, uuid5
 
 from langchain_core.messages import AIMessage, BaseMessage
@@ -14,15 +14,19 @@ from pydantic import (
     StrictInt,
     StrictStr,
     ValidationError,
+    model_validator,
 )
 
+from app.llm_registry.adapter_compatibility import (
+    ModelAdapterCompatibility,
+    effective_adapter_family,
+    normalize_model_adapter_request,
+)
 from app.llm_registry.task_routing import ResolvedLlmRoute
 
 
 MODEL_EXECUTION_REF_METADATA_KEY = "math_reader_model_execution_ref"
 MODEL_ROUTE_SUMMARY_MAX_ROUTES = 12
-MODEL_EXECUTION_COMPATIBILITY_VERSION = 1
-
 _ENVIRONMENT_ID_NAMESPACE = UUID("4bca5e9a-8103-4b1e-a56c-07d875905416")
 _BoundedIdentity = Annotated[StrictStr, Field(min_length=1, max_length=512)]
 
@@ -41,18 +45,39 @@ class ModelExecutionRef(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 2
     provider_id: UUID
     credential_id: UUID | Literal["environment"]
     model_id: UUID
     remote_model_id: _BoundedIdentity
     adapter_family: Annotated[StrictStr, Field(min_length=1, max_length=64)]
-    compatibility_version: Annotated[StrictInt, Field(ge=1, le=65535)] = (
-        MODEL_EXECUTION_COMPATIBILITY_VERSION
-    )
+    # Version-1 fields remain decode-only so existing checkpoints and SQL
+    # snapshots can be rendered. They do not prove native compatibility.
+    compatibility_version: Annotated[StrictInt, Field(ge=1, le=65535)] | None = None
     reasoning_mode: Annotated[StrictStr, Field(min_length=1, max_length=64)] | None = (
         None
     )
+    compatibility: ModelAdapterCompatibility | None = None
+
+    @model_validator(mode="after")
+    def validate_versioned_compatibility(self) -> Self:
+        if self.schema_version == 1:
+            if self.compatibility is not None:
+                raise ValueError(
+                    "Version-1 execution refs cannot contain compatibility."
+                )
+            return self
+        if self.compatibility is None:
+            raise ValueError("Version-2 execution refs require adapter compatibility.")
+        if self.compatibility.adapter_family != self.adapter_family:
+            raise ValueError(
+                "Execution ref adapter family does not match compatibility."
+            )
+        if self.compatibility_version is not None or self.reasoning_mode is not None:
+            raise ValueError(
+                "Version-2 execution refs cannot contain legacy compatibility."
+            )
+        return self
 
 
 class ModelRouteSummary(BaseModel):
@@ -74,9 +99,20 @@ def model_execution_ref_from_route(
 ) -> ModelExecutionRef:
     """Snapshot one resolved route without retaining execution credentials."""
 
+    family = effective_adapter_family(
+        adapter_family=route.adapter_family,
+        provider=route.provider_slug,
+        base_url=route.base_url,
+        model=route.remote_model_id,
+    )
+    compatibility = normalize_model_adapter_request(
+        adapter_family=family,
+        reasoning_effort=route.reasoning_effort,
+        thinking_enabled=thinking_enabled,
+    ).compatibility
     provider_id = route.provider_id or uuid5(
         _ENVIRONMENT_ID_NAMESPACE,
-        f"provider:{route.provider_slug}:{route.adapter_family}",
+        f"provider:{route.provider_slug}:{family}",
     )
     model_id = route.model_id or uuid5(
         provider_id,
@@ -90,12 +126,8 @@ def model_execution_ref_from_route(
         credential_id=credential_id,
         model_id=model_id,
         remote_model_id=route.remote_model_id,
-        adapter_family=route.adapter_family,
-        reasoning_mode=_effective_reasoning_mode(
-            adapter_family=route.adapter_family,
-            reasoning_effort=route.reasoning_effort,
-            thinking_enabled=thinking_enabled,
-        ),
+        adapter_family=family,
+        compatibility=compatibility,
     )
 
 
@@ -104,12 +136,18 @@ def environment_model_execution_ref(
     provider: str,
     model: str,
     adapter_family: str | None = None,
+    base_url: str | None = None,
     reasoning_effort: str | None = None,
     thinking_enabled: bool = False,
 ) -> ModelExecutionRef:
     """Build a deterministic secret-free identity for environment/test routes."""
 
-    family = (adapter_family or provider).strip().lower()
+    family = effective_adapter_family(
+        adapter_family=adapter_family or provider,
+        provider=provider,
+        base_url=base_url,
+        model=model,
+    )
     provider_slug = provider.strip().lower()
     remote_model_id = model.strip()
     if not family or not provider_slug or not remote_model_id:
@@ -124,11 +162,11 @@ def environment_model_execution_ref(
         model_id=uuid5(provider_id, f"model:{remote_model_id}"),
         remote_model_id=remote_model_id,
         adapter_family=family,
-        reasoning_mode=_effective_reasoning_mode(
+        compatibility=normalize_model_adapter_request(
             adapter_family=family,
             reasoning_effort=reasoning_effort,
             thinking_enabled=thinking_enabled,
-        ),
+        ).compatibility,
     )
 
 
@@ -241,27 +279,12 @@ def model_execution_ref_from_storage(value: object) -> ModelExecutionRef:
         ) from exc
 
 
-def _effective_reasoning_mode(
-    *,
-    adapter_family: str,
-    reasoning_effort: str | None,
-    thinking_enabled: bool,
-) -> str | None:
-    effort = None if reasoning_effort is None else reasoning_effort.strip().lower()
-    if adapter_family == "zai":
-        return "disabled" if effort == "none" else "enabled"
-    if effort in {None, "", "default"}:
-        return "enabled" if thinking_enabled else None
-    if effort == "none":
-        return "disabled"
-    return effort
-
-
 __all__ = [
     "MODEL_EXECUTION_REF_METADATA_KEY",
     "MODEL_ROUTE_SUMMARY_MAX_ROUTES",
     "ModelExecutionRef",
     "ModelExecutionRefDecodeError",
+    "ModelAdapterCompatibility",
     "ModelRouteSummary",
     "annotate_model_response_message",
     "environment_model_execution_ref",

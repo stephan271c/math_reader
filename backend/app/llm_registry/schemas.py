@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
+from app.llm_registry.contracts import admit_remote_model_id
 from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_effort
 
 
@@ -85,10 +86,10 @@ class ManualModelCreate(BaseModel):
     remote_model_id: str = Field(min_length=1, max_length=512)
     display_name: str | None = Field(default=None, min_length=1, max_length=512)
 
-    @field_validator("remote_model_id")
+    @field_validator("remote_model_id", mode="before")
     @classmethod
-    def strip_remote_model_id(cls, value: str) -> str:
-        return _trimmed_non_blank(value)
+    def admit_remote_model_id(cls, value: object) -> str:
+        return admit_remote_model_id(value)
 
     @field_validator("display_name")
     @classmethod

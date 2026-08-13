@@ -65,9 +65,16 @@ def lower_model_history(
     Unknown legacy origins are always lowered conservatively.
     """
 
-    _validate_tool_call_sequences(messages)
+    tool_result_origins = _validate_tool_call_sequences(messages)
     lowered: list[AnyMessage] = []
-    for message in messages:
+    for index, message in enumerate(messages):
+        if isinstance(message, ToolMessage):
+            origin = tool_result_origins[index]
+            if origin is not None and model_routes_are_compatible(origin, target):
+                lowered.append(message.model_copy(deep=True))
+            else:
+                lowered.append(_portable_tool_message(message))
+            continue
         if not isinstance(message, AIMessage):
             lowered.append(message.model_copy(deep=True))
             continue
@@ -86,9 +93,9 @@ def model_routes_are_compatible(
     """Return whether target adapter-native continuation metadata is reusable."""
 
     return (
-        origin.adapter_family == target.adapter_family
-        and origin.compatibility_version == target.compatibility_version
-        and origin.reasoning_mode == target.reasoning_mode
+        origin.compatibility is not None
+        and target.compatibility is not None
+        and origin.compatibility == target.compatibility
     )
 
 
@@ -116,11 +123,21 @@ def _portable_ai_message(message: AIMessage) -> AIMessage:
     )
 
 
+def _portable_tool_message(message: ToolMessage) -> ToolMessage:
+    return message.model_copy(
+        deep=True,
+        update={
+            "additional_kwargs": {},
+            "response_metadata": {},
+        },
+    )
+
+
 def _portable_ai_content(content: object) -> str | list[str | dict[str, Any]]:
     if isinstance(content, str):
         return content
     if not isinstance(content, list):
-        return "" if content is None else str(content)
+        return ""
 
     portable: list[str | dict[str, Any]] = []
     for item in content:
@@ -142,14 +159,7 @@ def _portable_ai_content(content: object) -> str | list[str | dict[str, Any]]:
             continue
         if isinstance(block_type, str) and block_type in _TOOL_BLOCK_TYPES:
             continue
-        if block_type in _PORTABLE_TEXT_BLOCK_TYPES or block_type is None:
-            text = _block_text(block)
-            if text:
-                portable.append({"type": "text", "text": text})
-            continue
-        # Unknown provider blocks are not portable. Preserve their visible prose
-        # only when they explicitly identify themselves as ordinary output text.
-        if block.get("role") == "assistant":
+        if block_type in _PORTABLE_TEXT_BLOCK_TYPES:
             text = _block_text(block)
             if text:
                 portable.append({"type": "text", "text": text})
@@ -192,9 +202,11 @@ def _block_text(block: Mapping[object, object]) -> str:
     return ""
 
 
-def _validate_tool_call_sequences(messages: Sequence[AnyMessage]) -> None:
-    pending: dict[str, str] = {}
-    seen_call_ids: set[str] = set()
+def _validate_tool_call_sequences(
+    messages: Sequence[AnyMessage],
+) -> dict[int, ModelExecutionRef | None]:
+    pending: dict[str, tuple[str, ModelExecutionRef | None]] = {}
+    tool_result_origins: dict[int, ModelExecutionRef | None] = {}
     for index, message in enumerate(messages):
         if isinstance(message, AIMessage):
             if pending:
@@ -205,6 +217,7 @@ def _validate_tool_call_sequences(messages: Sequence[AnyMessage]) -> None:
                 raise ModelHistoryLoweringError(
                     f"Assistant message at index {index} has invalid tool calls."
                 )
+            origin = model_execution_ref_from_message(message)
             for call in message.tool_calls:
                 if not isinstance(call, Mapping):
                     raise ModelHistoryLoweringError(
@@ -217,9 +230,9 @@ def _validate_tool_call_sequences(messages: Sequence[AnyMessage]) -> None:
                     raise ModelHistoryLoweringError(
                         f"Tool call at message index {index} has no stable ID."
                     )
-                if call_id in seen_call_ids:
+                if call_id in pending:
                     raise ModelHistoryLoweringError(
-                        f"Tool call ID {call_id!r} is duplicated."
+                        f"Tool call ID {call_id!r} is duplicated in one pending group."
                     )
                 if not isinstance(name, str) or not name.strip():
                     raise ModelHistoryLoweringError(
@@ -229,8 +242,7 @@ def _validate_tool_call_sequences(messages: Sequence[AnyMessage]) -> None:
                     raise ModelHistoryLoweringError(
                         f"Tool call {call_id!r} arguments are not an object."
                     )
-                seen_call_ids.add(call_id)
-                pending[call_id] = name
+                pending[call_id] = (name, origin)
             continue
 
         if isinstance(message, ToolMessage):
@@ -239,15 +251,17 @@ def _validate_tool_call_sequences(messages: Sequence[AnyMessage]) -> None:
                 raise ModelHistoryLoweringError(
                     f"Tool result at message index {index} has no stable call ID."
                 )
-            expected_name = pending.pop(call_id, None)
-            if expected_name is None:
+            expected = pending.pop(call_id, None)
+            if expected is None:
                 raise ModelHistoryLoweringError(
                     f"Tool result {call_id!r} has no pending tool call."
                 )
+            expected_name, origin = expected
             if message.name not in {None, "", expected_name}:
                 raise ModelHistoryLoweringError(
                     f"Tool result {call_id!r} does not match call {expected_name!r}."
                 )
+            tool_result_origins[index] = origin
             continue
 
         if pending:
@@ -259,6 +273,7 @@ def _validate_tool_call_sequences(messages: Sequence[AnyMessage]) -> None:
         raise ModelHistoryLoweringError(
             f"History ends with incomplete tool calls: {call_ids}."
         )
+    return tool_result_origins
 
 
 __all__ = [

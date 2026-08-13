@@ -25,6 +25,7 @@ from doc_processing.selection.alignment import (
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
+    chat_run_settings,
     chat_submit_command,
     checkpoint_history_dependency,
     workspace_command_fields,
@@ -43,7 +44,9 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(
@@ -146,7 +149,9 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(
@@ -257,7 +262,9 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(
@@ -363,7 +370,9 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_reb
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(
@@ -436,7 +445,9 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from typing import Any
+from copy import deepcopy
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from langchain_core.messages import (
@@ -22,7 +23,7 @@ def _timeout() -> Timeout:
     return Timeout("transient", model="test-model", llm_provider="test-provider")
 
 
-def test_zai_message_serialization_preserves_reasoning_outside_content() -> None:
+def test_zai_message_serialization_falls_back_to_content_reasoning() -> None:
     messages = [
         SystemMessage(content="system"),
         HumanMessage(content="question"),
@@ -43,6 +44,7 @@ def test_zai_message_serialization_preserves_reasoning_outside_content() -> None
         ),
         ToolMessage(content='{"ok": true}', tool_call_id="call-read"),
     ]
+    before = deepcopy([message.model_dump(mode="python") for message in messages])
 
     assert messages_to_zai_payload(messages) == [
         {"role": "system", "content": "system"},
@@ -64,6 +66,27 @@ def test_zai_message_serialization_preserves_reasoning_outside_content() -> None
         },
         {"role": "tool", "tool_call_id": "call-read", "content": '{"ok": true}'},
     ]
+    assert [message.model_dump(mode="python") for message in messages] == before
+
+
+def test_zai_message_serialization_prefers_native_reasoning_value() -> None:
+    message = AIMessage(
+        content=[
+            {"type": "reasoning", "reasoning": "content representation"},
+            {"type": "text", "text": "visible"},
+        ],
+        additional_kwargs={"reasoning_content": "native representation"},
+    )
+    before = deepcopy(message.model_dump(mode="python"))
+
+    assert messages_to_zai_payload([message]) == [
+        {
+            "role": "assistant",
+            "content": "visible",
+            "reasoning_content": "native representation",
+        }
+    ]
+    assert message.model_dump(mode="python") == before
 
 
 def test_zai_request_payload_uses_raw_litellm_fields() -> None:
@@ -314,6 +337,7 @@ def test_zai_non_streaming_response_parses_reasoning_and_tool_calls() -> None:
     )
 
     parsed = zai_chat_model_module._message_from_zai_response(message)
+    before = deepcopy(parsed.model_dump(mode="python"))
 
     assert parsed.content == [
         {"type": "reasoning", "reasoning": "private"},
@@ -328,6 +352,24 @@ def test_zai_non_streaming_response_parses_reasoning_and_tool_calls() -> None:
             "type": "tool_call",
         }
     ]
+    assert messages_to_zai_payload([parsed]) == [
+        {
+            "role": "assistant",
+            "content": "visible",
+            "reasoning_content": "private",
+            "tool_calls": [
+                {
+                    "id": "call-read",
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "arguments": '{"document_id":"doc-1"}',
+                    },
+                }
+            ],
+        }
+    ]
+    assert parsed.model_dump(mode="python") == before
 
 
 def test_zai_streaming_chunk_parses_reasoning_text_and_tool_call_chunks() -> None:

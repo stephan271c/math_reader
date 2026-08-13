@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+from dataclasses import fields
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import TypeAdapter
 from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
-from app.chat.checkpoints import CanonicalCheckpointRef
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
+from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.message_metadata_types import (
     CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
 )
@@ -47,6 +50,7 @@ from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_edit_command,
     chat_regenerate_command,
+    chat_run_settings,
     chat_submit_command,
     checkpoint_history_dependency,
     empty_workspace_state_payload,
@@ -55,6 +59,7 @@ from tests.app.chat_request_helpers import (
 )
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
+    seed_rich_checkpoint_turn,
 )
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 
@@ -179,7 +184,11 @@ async def test_run_preparers_share_thread_not_found_boundary(
     missing_thread_id = uuid4()
     service: ChatRunService
     async with session_factory() as session:
-        service = ChatRunService(session, checkpoint_history_dependency())
+        service = ChatRunService(
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
+        )
         with pytest.raises(ThreadNotFoundError):
             if operation == "new":
                 await service.prepare_new_run_for_streaming(
@@ -200,34 +209,8 @@ async def test_run_preparers_share_thread_not_found_boundary(
                 )
 
 
-async def test_runtime_api_key_is_process_local_not_conversation_data(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
-    secret = "sentinel-runtime-api-key"
-
-    async with session_factory() as session:
-        prepared = await ChatRunService(
-            session, checkpoint_history_dependency()
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_submit_command(
-                message="Question",
-                agent_runtime_override=AgentRuntimeOverride(api_key=secret),
-            ),
-        )
-        await session.commit()
-
-    assert prepared.context.agent_runtime_override.api_key == secret
-    assert secret not in repr(prepared)
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-        messages = await list_persisted_chat_messages(session, thread_id)
-    assert thread is not None
-    assert secret not in repr(thread.metadata_json)
-    assert all(secret not in message.content for message in messages)
-    assert all(secret not in repr(message.metadata_json) for message in messages)
+def test_agent_runtime_override_rejects_raw_api_key_contract() -> None:
+    assert "api_key" not in {field.name for field in fields(AgentRuntimeOverride)}
 
 
 @pytest.mark.parametrize("checkpoint_ref", ["checkpoint", UUID(int=1), object()])
@@ -268,6 +251,7 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
         admitted = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(
@@ -294,6 +278,7 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
         edited = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=admitted.human_message_id,
@@ -316,6 +301,7 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
         regenerated = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(),
         ).prepare_regeneration_for_streaming_target(
             thread_id=thread_id,
             target_message_id=admitted.human_message_id,
@@ -354,6 +340,7 @@ async def test_later_new_run_uses_latest_canonical_assistant_base(
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(message="follow-up"),
@@ -363,6 +350,84 @@ async def test_later_new_run_uses_latest_canonical_assistant_base(
     assert (
         prepared.canonical_base.checkpoint_ref == checkpoint_history.resolved_head_ref
     )
+
+
+async def test_later_submit_selects_canonical_rich_head_not_raw_latest_or_sql(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    checkpointer = create_memory_checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+
+    async with session_factory() as session:
+        first = await ChatRunService(
+            session,
+            history,
+            settings=chat_run_settings(),
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message="Canonical checkpoint question"),
+        )
+        await session.commit()
+
+    canonical_assistant_id = uuid4()
+    canonical_ref = await seed_rich_checkpoint_turn(
+        checkpointer,
+        thread_id=thread_id,
+        turn_id=first.turn_id,
+        human_message_id=first.human_message_id,
+        assistant_message_id=canonical_assistant_id,
+        human_content="Canonical checkpoint question",
+        assistant_message=AIMessage(
+            content=[
+                {"type": "reasoning", "reasoning": "CANONICAL_PRIVATE_REASONING"},
+                {"type": "text", "text": "CANONICAL_CHECKPOINT_ANSWER"},
+            ],
+            additional_kwargs={"reasoning_content": "CANONICAL_PRIVATE_REASONING"},
+        ),
+    )
+    async with session_factory() as session:
+        stage_synthetic_chat_message(
+            session,
+            message_id=canonical_assistant_id,
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="SQL_UI_PROJECTION_ONLY",
+            turn_id=first.turn_id,
+            canonical_index=1,
+            metadata_json={
+                "message_schema_version": 3,
+                "canonical_checkpoint": canonical_ref.model_dump(mode="json"),
+            },
+        )
+        await session.commit()
+
+    rogue_ref = await seed_rich_checkpoint_turn(
+        checkpointer,
+        thread_id=thread_id,
+        turn_id=uuid4(),
+        human_message_id=uuid4(),
+        assistant_message_id=uuid4(),
+        human_content="ROGUE_RAW_LATEST_QUESTION",
+        assistant_message=AIMessage(content="ROGUE_RAW_LATEST_ANSWER"),
+        checkpoint_ref=canonical_ref,
+    )
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            history,
+            settings=chat_run_settings(),
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message="Production submit continuation"),
+        )
+
+    assert prepared.canonical_base == CanonicalRunBase.checkpoint(canonical_ref)
+    assert prepared.canonical_base.checkpoint_ref != rogue_ref
+    assert "SQL_UI_PROJECTION_ONLY" not in repr(prepared.agent_input["messages"])
+    assert "ROGUE_RAW_LATEST" not in repr(prepared.agent_input["messages"])
 
 
 async def test_prepare_new_run_creates_human_message_and_prepared_run(
@@ -382,7 +447,9 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     }
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(
@@ -402,6 +469,14 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert prepared.canonical_base == CanonicalRunBase.initial()
     assert prepared.turn_id is not None
     assert prepared.context.project_id == project_id
+    runtime_override = prepared.context.agent_runtime_override
+    assert runtime_override.route_ref is None
+    assert runtime_override.resolved_route is not None
+    assert runtime_override.resolved_route.source == "environment"
+    assert runtime_override.resolved_route.remote_model_id == "test-chat-model"
+    assert runtime_override.resolved_route.base_url == "https://api.openai.com/v1"
+    assert runtime_override.execution_ref is not None
+    assert "test-chat-api-key" not in repr(runtime_override)
     assert prepared.context.current_pdf.to_metadata() == {
         "name": "Scoped document",
         "document_id": str(document_id),
@@ -485,6 +560,7 @@ async def test_prepare_new_run_rolls_back_staged_workspace_on_context_resolution
             await ChatRunService(
                 session,
                 checkpoint_history_dependency(),
+                settings=chat_run_settings(),
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
                 payload=chat_submit_command(message="Do not persist this turn"),
@@ -508,7 +584,9 @@ async def test_prepare_new_run_for_streaming_leaves_session_open(
 
     async with session_factory() as session:
         await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(message="Keep session usable"),
@@ -543,7 +621,9 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(
@@ -603,7 +683,9 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
 
     async with session_factory() as session:
         initial = await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(
@@ -639,6 +721,7 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(
@@ -712,7 +795,9 @@ async def test_new_turn_document_diff_has_history_independent_sql_work(
         _, thread_id = await app_factory.create_thread(project_id=project_id)
         async with session_factory() as session:
             initial = await ChatRunService(
-                session, checkpoint_history_dependency()
+                session,
+                checkpoint_history_dependency(),
+                settings=chat_run_settings(),
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
                 payload=chat_submit_command(message="Create document ledger"),
@@ -774,6 +859,7 @@ async def test_new_turn_document_diff_has_history_independent_sql_work(
                     checkpoint_history_dependency(
                         checkpoint_history=_FakeCheckpointHistory()
                     ),
+                    settings=chat_run_settings(),
                 ).prepare_new_run_for_streaming(
                     thread_id=thread_id,
                     payload=chat_submit_command(message="Notice the rename"),
@@ -845,7 +931,9 @@ async def test_foreign_later_selection_rejects_complete_run_without_side_effects
     async with session_factory() as session:
         with pytest.raises(ChatSelectionContextInvalidError):
             await ChatRunService(
-                session, checkpoint_history_dependency()
+                session,
+                checkpoint_history_dependency(),
+                settings=chat_run_settings(),
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
                 payload=chat_submit_command(
@@ -880,7 +968,9 @@ async def test_invalid_run_workspace_admits_neither_workspace_nor_human_turn(
     async with session_factory() as session:
         with pytest.raises(ChatWorkspaceStateInvalidError):
             await ChatRunService(
-                session, checkpoint_history_dependency()
+                session,
+                checkpoint_history_dependency(),
+                settings=chat_run_settings(),
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
                 payload=chat_submit_command(
@@ -941,7 +1031,9 @@ async def test_prepare_new_run_persists_compact_selection_anchors(
     }
     async with session_factory() as session:
         await ChatRunService(
-            session, checkpoint_history_dependency()
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(

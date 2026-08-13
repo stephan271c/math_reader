@@ -478,27 +478,40 @@ class LlmRegistryService:
             reasoning_effort=reasoning_effort,
         )
 
-    async def resolve_route_api_key(self, route_ref: LlmRouteRef) -> str:
-        """Resolve only the secret for one exact, still-available route reference."""
+    async def resolve_credential_api_key(
+        self,
+        *,
+        provider_id: UUID,
+        credential_id: UUID,
+    ) -> str:
+        """Resolve only the exact credential secret retained by admitted work."""
 
-        try:
-            _, credential, _, _ = await self._route_records(
-                route_ref,
-                require_available=True,
-                with_secret=True,
+        credential = await self.session.scalar(
+            select(LlmCredential)
+            .options(undefer(LlmCredential.secret_json))
+            .where(
+                LlmCredential.provider_id == provider_id,
+                LlmCredential.id == credential_id,
             )
-        except NotFoundError as exc:
+        )
+        if credential is None:
             raise ConflictError(
-                "Referenced LLM credential was deleted or is unavailable."
-            ) from exc
-        except ConflictError as exc:
+                "Referenced LLM credential was deleted or does not belong to the "
+                "admitted provider."
+            )
+        if not credential.enabled:
+            raise ConflictError("Referenced LLM credential is disabled.")
+        if credential.authentication_kind != "api_key":
             raise ConflictError(
-                "Referenced LLM credential is disabled or unavailable."
-            ) from exc
-        api_key = credential.secret_json.get("api_key")
-        if not isinstance(api_key, str) or not api_key:
-            raise ConflictError("Referenced LLM credential secret is unavailable.")
-        return api_key
+                "Referenced LLM credential authentication kind is unsupported."
+            )
+        secret_json = credential.secret_json
+        if not _is_supported_credential(
+            credential.authentication_kind,
+            secret_json,
+        ):
+            raise ConflictError("Referenced LLM credential API key is unavailable.")
+        return cast(dict[str, str], secret_json)["api_key"]
 
     async def _route_records(
         self,
@@ -738,9 +751,26 @@ def _is_supported_credential(authentication_kind: str, secret_json: object) -> b
 
 
 def _integrity_constraint_name(exc: IntegrityError) -> str | None:
-    diagnostic = getattr(exc.orig, "diag", None)
-    name = getattr(diagnostic, "constraint_name", None)
-    return name if isinstance(name, str) else None
+    if not isinstance(exc.orig, BaseException):
+        return None
+    pending: list[BaseException] = [exc.orig]
+    visited: set[int] = set()
+    for _ in range(8):
+        if not pending:
+            break
+        current = pending.pop(0)
+        if id(current) in visited:
+            continue
+        visited.add(id(current))
+        diagnostic = getattr(current, "diag", None)
+        for owner in (diagnostic, current):
+            name = getattr(owner, "constraint_name", None)
+            if isinstance(name, str):
+                return name
+        for chained in (current.__cause__, current.__context__):
+            if isinstance(chained, BaseException):
+                pending.append(chained)
+    return None
 
 
 def _is_credential_label_conflict(exc: IntegrityError) -> bool:

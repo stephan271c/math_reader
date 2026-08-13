@@ -7,6 +7,7 @@ type ConfiguredResponse = Readonly<{
 
 type RetainedStreamTestServerOptions = Readonly<{
   abortActive: (threadId: string) => void;
+  abortActiveOnStop?: boolean;
   events: string[];
   onResumeRequest?: (threadId: string, streamId: string) => void;
   readMessages: (
@@ -86,7 +87,7 @@ export function createRetainedStreamTestServer(
     handleStop(threadId: string): Response {
       stopRequests.push({ threadId });
       options.events.push(`stop:${threadId}`);
-      options.abortActive(threadId);
+      if (options.abortActiveOnStop !== false) options.abortActive(threadId);
       const configured = options.stopResponse ?? { status: 204 };
       return new Response(configured.body ?? null, {
         headers: configured.headers,
