@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "description": "Small lexical baseline spanning exact identity, terminology, formulas, ambiguity, and intentional misses.",
+  "queries": [
+    {"id": "nlab-exact-title", "query": "sheaf", "sources": ["nlab"], "relevant": ["nlab:sheaf"], "kind": "exact_title"},
+    {"id": "nlab-alias", "query": "Yoneda embedding", "sources": ["nlab"], "relevant": ["nlab:yoneda-embedding"], "kind": "alias"},
+    {"id": "nlab-definition", "query": "representable functor definition", "sources": ["nlab"], "relevant": ["nlab:representable-functor"], "kind": "definition"},
+    {"id": "nlab-formula", "query": "pi_1 X x", "sources": ["nlab"], "relevant": ["nlab:fundamental-group"], "kind": "formula"},
+    {"id": "stacks-exact-tag", "query": "Z0HT", "sources": ["stacks"], "relevant": ["stacks:Z0HT"], "kind": "tag"},
+    {"id": "stacks-theorem", "query": "descent finite presentation", "sources": ["stacks"], "relevant": ["stacks:Z0HT"], "kind": "theorem"},
+    {"id": "ambiguous-flat", "query": "flat", "sources": ["nlab", "stacks"], "relevant": [], "kind": "ambiguous"},
+    {"id": "negative", "query": "quantum banana upholstery", "sources": ["nlab", "stacks"], "relevant": [], "kind": "negative"}
+  ]
+}

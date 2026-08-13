@@ -83,6 +83,18 @@ class Settings(BaseSettings):
     extraction_pipeline_config_retention_hours: int = Field(default=24, ge=1)
     app_rag_chunk_max_chars: int = Field(default=4_000, ge=1)
     app_rag_min_chunk_chars: int = Field(default=1_000, ge=0)
+    reference_corpora_dir: Path = Field(
+        default_factory=lambda: _REPOSITORY_ROOT / ".runtime" / "references"
+    )
+    reference_nlab_repository_url: str = "https://github.com/ncatlab/nlab-content.git"
+    reference_nlab_branch: str = "master"
+    reference_stacks_repository_url: str = (
+        "https://github.com/stacks/stacks-project.git"
+    )
+    reference_stacks_branch: str = "master"
+    reference_sync_git_timeout_seconds: float = Field(default=300.0, gt=0.0)
+    reference_chunk_soft_min_chars: int = Field(default=600, ge=0)
+    reference_chunk_soft_max_chars: int = Field(default=10_000, ge=1)
     redis_url: str = "redis://localhost:6380/0"
     celery_broker_url: str | None = None
     ocr_task_soft_time_limit_seconds: int = Field(default=1800, gt=0)
@@ -173,6 +185,10 @@ class Settings(BaseSettings):
         if self.ocr_task_time_limit_seconds <= self.ocr_task_soft_time_limit_seconds:
             raise ValueError(
                 "OCR hard task time limit must exceed its soft time limit."
+            )
+        if self.reference_chunk_soft_min_chars > self.reference_chunk_soft_max_chars:
+            raise ValueError(
+                "Reference chunk soft minimum must not exceed its soft maximum."
             )
         return self
 

@@ -1,0 +1,337 @@
+"""Structure-aware lexical passage construction for local reference corpora."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import re
+
+from app.references.contracts import (
+    ParsedReferenceDocument,
+    ReferenceChunkingConfig,
+    ReferenceSearchChunk,
+    ReferenceSection,
+)
+from doc_processing.retrieval.search_normalization import normalize_search_text
+
+
+_INDEPENDENT_TITLE_RE = re.compile(
+    r"^(?:axiom|claim|conjecture|construction|definition|equation|example|"
+    r"exercise|fact|lemma|proposition|remark|theorem|warning)\b",
+    re.IGNORECASE,
+)
+_BLANK_BOUNDARY_RE = re.compile(r"\n[ \t]*\n+")
+_LIST_BOUNDARY_RE = re.compile(r"(?m)(?=^[ \t]*(?:[-+*][ \t]+|\d+[.)][ \t]+))")
+_FENCED_BLOCK_RE = re.compile(
+    r"(?ms)^[ \t]{0,3}(?P<fence>`{3,}|~{3,}).*?^[ \t]{0,3}(?P=fence)[ \t]*(?:\n|$)"
+)
+_DISPLAY_DOLLAR_RE = re.compile(r"(?s)\$\$.*?\$\$")
+_DISPLAY_BRACKET_RE = re.compile(r"(?s)\\\[.*?\\\]")
+_TEX_ENV_START_RE = re.compile(r"\\begin\s*\{(?P<name>[A-Za-z*@]+)\}")
+
+
+@dataclass(frozen=True, slots=True)
+class _Unit:
+    represented_section_keys: tuple[str, ...]
+    kind: str
+    title: str
+    heading_path: tuple[str, ...]
+    parent_key: str | None
+    start_offset: int
+    end_offset: int
+    text: str
+    independent: bool = False
+    diagnostics: tuple[str, ...] = ()
+
+
+def build_reference_chunks(
+    document: ParsedReferenceDocument,
+    *,
+    config: ReferenceChunkingConfig = ReferenceChunkingConfig(),
+) -> tuple[ReferenceSearchChunk, ...]:
+    """Build bounded passages while leaving authoritative article text intact."""
+
+    units = _document_units(document)
+    split_units = tuple(
+        split for unit in units for split in _split_unit(unit, config.soft_max_chars)
+    )
+    combined_units = _combine_short_units(split_units, config)
+    chunks: list[ReferenceSearchChunk] = []
+    key_counts: dict[str, int] = {}
+    for unit in combined_units:
+        context = "\n".join(
+            part for part in (document.title, *unit.heading_path, unit.text) if part
+        )
+        search_text = normalize_search_text(context)
+        if not search_text:
+            # A punctuation/math-only article title is possible. The fallback
+            # remains deterministic lexical metadata rather than changing the
+            # canonical passage.
+            search_text = normalize_search_text(document.source_key) or "reference"
+        base_key = "+".join(unit.represented_section_keys)
+        count = key_counts.get(base_key, 0) + 1
+        key_counts[base_key] = count
+        chunk_key = base_key if count == 1 else f"{base_key}:part:{count}"
+        oversized = len(unit.text) > config.soft_max_chars
+        chunks.append(
+            ReferenceSearchChunk(
+                chunk_key=chunk_key,
+                represented_section_keys=unit.represented_section_keys,
+                kind=unit.kind,
+                heading_path=unit.heading_path,
+                canonical_text=unit.text,
+                search_text=search_text,
+                is_oversized=oversized,
+                diagnostics=unit.diagnostics,
+            )
+        )
+    return tuple(chunks)
+
+
+def _document_units(document: ParsedReferenceDocument) -> tuple[_Unit, ...]:
+    if document.source != "stacks":
+        return tuple(
+            unit
+            for section in document.sections
+            if (unit := _section_unit(section)) is not None
+        )
+
+    headings = [
+        section for section in document.sections if section.kind in {"lead", "section"}
+    ]
+    atoms = [
+        section
+        for section in document.sections
+        if section.kind in {"tagged_statement", "statement", "proof"}
+    ]
+    units: list[_Unit] = []
+    for heading in headings:
+        children = sorted(
+            (
+                atom
+                for atom in atoms
+                if heading.start_offset <= atom.start_offset
+                and atom.end_offset <= heading.end_offset
+            ),
+            key=lambda atom: (atom.start_offset, atom.end_offset),
+        )
+        cursor = heading.start_offset
+        for atom in children:
+            if atom.start_offset > cursor:
+                gap = _span_unit(
+                    heading,
+                    document.markdown,
+                    cursor,
+                    atom.start_offset,
+                    kind="passage",
+                )
+                if gap is not None:
+                    units.append(gap)
+            atom_unit = _section_unit(atom)
+            if atom_unit is not None:
+                units.append(atom_unit)
+            cursor = max(cursor, atom.end_offset)
+        if cursor < heading.end_offset:
+            gap = _span_unit(
+                heading,
+                document.markdown,
+                cursor,
+                heading.end_offset,
+                kind="passage",
+            )
+            if gap is not None:
+                units.append(gap)
+    return tuple(sorted(units, key=lambda unit: (unit.start_offset, unit.end_offset)))
+
+
+def _section_unit(section: ReferenceSection) -> _Unit | None:
+    if not section.content.strip():
+        return None
+    independent = section.kind in {"tagged_statement", "statement", "proof"} or bool(
+        _INDEPENDENT_TITLE_RE.match(section.title)
+    )
+    return _Unit(
+        represented_section_keys=(section.key,),
+        kind=section.kind,
+        title=section.title,
+        heading_path=section.heading_path,
+        parent_key=section.parent_key,
+        start_offset=section.start_offset,
+        end_offset=section.end_offset,
+        text=section.content,
+        independent=independent,
+    )
+
+
+def _span_unit(
+    section: ReferenceSection,
+    projection: str,
+    start: int,
+    end: int,
+    *,
+    kind: str,
+) -> _Unit | None:
+    content = projection[start:end]
+    if not content.strip():
+        return None
+    return _Unit(
+        represented_section_keys=(section.key,),
+        kind=kind,
+        title=section.title,
+        heading_path=section.heading_path,
+        parent_key=section.parent_key,
+        start_offset=start,
+        end_offset=end,
+        text=content,
+    )
+
+
+def _split_unit(unit: _Unit, soft_max_chars: int) -> tuple[_Unit, ...]:
+    if len(unit.text) <= soft_max_chars:
+        return (unit,)
+    if unit.independent:
+        return (
+            replace(
+                unit,
+                diagnostics=(*unit.diagnostics, "oversized_atomic_section"),
+            ),
+        )
+
+    boundaries = _safe_boundaries(unit.text)
+    if not boundaries:
+        return (
+            replace(
+                unit,
+                diagnostics=(*unit.diagnostics, "oversized_no_safe_boundary"),
+            ),
+        )
+
+    spans: list[tuple[int, int]] = []
+    start = 0
+    last_safe = 0
+    for boundary in (*boundaries, len(unit.text)):
+        if boundary <= start:
+            continue
+        if boundary - start <= soft_max_chars:
+            last_safe = boundary
+            continue
+        if last_safe > start:
+            spans.append((start, last_safe))
+            start = last_safe
+        # The next safe block itself exceeds the target. Retain it whole.
+        if boundary - start > soft_max_chars:
+            spans.append((start, boundary))
+            start = boundary
+        last_safe = boundary
+    if start < len(unit.text):
+        spans.append((start, len(unit.text)))
+    if len(spans) <= 1:
+        return (
+            replace(
+                unit,
+                diagnostics=(*unit.diagnostics, "oversized_no_safe_boundary"),
+            ),
+        )
+    return tuple(
+        replace(
+            unit,
+            start_offset=unit.start_offset + start,
+            end_offset=unit.start_offset + end,
+            text=unit.text[start:end],
+            diagnostics=(
+                (*unit.diagnostics, "oversized_safe_block")
+                if end - start > soft_max_chars
+                else unit.diagnostics
+            ),
+        )
+        for start, end in spans
+        if unit.text[start:end].strip()
+    )
+
+
+def _safe_boundaries(text: str) -> tuple[int, ...]:
+    protected = _protected_spans(text)
+    boundaries: set[int] = set()
+    for pattern in (_BLANK_BOUNDARY_RE, _LIST_BOUNDARY_RE):
+        for match in pattern.finditer(text):
+            boundary = match.end() if pattern is _BLANK_BOUNDARY_RE else match.start()
+            if (
+                boundary
+                and boundary < len(text)
+                and not _inside_spans(boundary, protected)
+            ):
+                boundaries.add(boundary)
+    return tuple(sorted(boundaries))
+
+
+def _protected_spans(text: str) -> tuple[tuple[int, int], ...]:
+    spans = [
+        (match.start(), match.end())
+        for pattern in (_FENCED_BLOCK_RE, _DISPLAY_DOLLAR_RE, _DISPLAY_BRACKET_RE)
+        for match in pattern.finditer(text)
+    ]
+    for match in _TEX_ENV_START_RE.finditer(text):
+        name = match.group("name")
+        end_match = re.search(rf"\\end\s*\{{{re.escape(name)}\}}", text[match.end() :])
+        if end_match:
+            spans.append((match.start(), match.end() + end_match.end()))
+    return tuple(sorted(spans))
+
+
+def _inside_spans(position: int, spans: tuple[tuple[int, int], ...]) -> bool:
+    return any(start < position < end for start, end in spans)
+
+
+def _combine_short_units(
+    units: tuple[_Unit, ...], config: ReferenceChunkingConfig
+) -> tuple[_Unit, ...]:
+    combined: list[_Unit] = []
+    index = 0
+    while index < len(units):
+        current = units[index]
+        index += 1
+        while (
+            len(current.text) < config.soft_min_chars
+            and index < len(units)
+            and _can_combine(current, units[index], config.soft_max_chars)
+        ):
+            following = units[index]
+            current = replace(
+                current,
+                represented_section_keys=tuple(
+                    dict.fromkeys(
+                        (
+                            *current.represented_section_keys,
+                            *following.represented_section_keys,
+                        )
+                    )
+                ),
+                kind="passage",
+                end_offset=following.end_offset,
+                text=current.text + following.text,
+                diagnostics=(*current.diagnostics, *following.diagnostics),
+            )
+            index += 1
+        combined.append(current)
+    return tuple(combined)
+
+
+def _can_combine(left: _Unit, right: _Unit, soft_max_chars: int) -> bool:
+    if left.independent or right.independent:
+        return False
+    if left.end_offset != right.start_offset:
+        return False
+    if len(left.text) + len(right.text) > soft_max_chars:
+        return False
+    left_keys = set(left.represented_section_keys)
+    introduction_with_first_child = right.parent_key in left_keys
+    lead_with_first_heading = left.kind == "lead" and right.kind in {
+        "section",
+        "passage",
+    }
+    sibling_sections = (
+        left.parent_key is not None and left.parent_key == right.parent_key
+    )
+    return introduction_with_first_child or lead_with_first_heading or sibling_sections
+
+
+__all__ = ["build_reference_chunks"]
