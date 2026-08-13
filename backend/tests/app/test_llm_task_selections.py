@@ -58,6 +58,9 @@ async def test_task_selections_validate_complete_available_routes(
         assert resolved.api_key == "secret"
         assert "secret" not in repr(resolved)
 
+        with pytest.raises(Exception, match="still referenced"):
+            await service.delete_credential(provider.id, credential.id)
+
         await service.update_credential(
             provider.id,
             credential.id,

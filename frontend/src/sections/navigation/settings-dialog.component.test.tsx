@@ -13,7 +13,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { mutationKeys } from "@/lib/query-keys";
+import { mutationKeys, queryKeys } from "@/lib/query-keys";
 import { useSettingsStore } from "@/lib/settings-store";
 import { SettingsDialog } from "./settings-dialog";
 
@@ -168,6 +168,240 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
   assert.equal(reopenedLanguageTab.getAttribute("aria-selected"), "true");
   assert.equal(useSettingsStore.getState().extractionChunkLimit, 9000);
   await user.click(view.getByRole("button", { name: "Close" }));
+});
+
+test("manual connections use manual models without remote refresh", async (t) => {
+  const client = createQueryClient();
+  const composerCatalogKey = queryKeys.llmChatModelCatalog(apiUrl);
+  client.setQueryData(composerCatalogKey, { defaultOptionKey: null, options: [] });
+  const originalFetch = globalThis.fetch;
+  const requests: Array<{ method: string; url: string; body?: unknown }> = [];
+  const providers = [
+    {
+      id: "provider-compatible",
+      slug: "openai-compatible",
+      display_name: "Compatible server",
+      adapter_family: "openai",
+      default_base_url: null,
+      discovery_capability: "manual",
+      enabled: true,
+    },
+    {
+      id: "provider-openai",
+      slug: "openai",
+      display_name: "OpenAI",
+      adapter_family: "openai",
+      default_base_url: "https://api.openai.com/v1",
+      discovery_capability: "remote",
+      enabled: true,
+    },
+  ];
+  const credentials = {
+    "provider-compatible": {
+      id: "credential-compatible",
+      provider_id: "provider-compatible",
+      label: "Local server",
+      base_url_override: "http://localhost:8000/v1",
+      authentication_kind: "api_key",
+      enabled: true,
+      configured: true,
+    },
+    "provider-openai": {
+      id: "credential-openai",
+      provider_id: "provider-openai",
+      label: "Hosted account",
+      base_url_override: null,
+      authentication_kind: "api_key",
+      enabled: true,
+      configured: true,
+    },
+  } as const;
+  const manualModel = {
+    id: "model-compatible",
+    provider_id: "provider-compatible",
+    credential_id: "credential-compatible",
+    remote_model_id: "local/model-v1",
+    display_name: "Local model",
+    capability_hints: {},
+    context_limit: null,
+    output_limit: null,
+    discovery_source: "manual",
+    discovered_at: null,
+    enabled: true,
+    available: true,
+  };
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const recorded: { method: string; url: string; body?: unknown } = {
+      method: request.method,
+      url: request.url,
+    };
+    if (request.method !== "GET" && request.method !== "DELETE") {
+      const bodyText = await request.clone().text();
+      if (bodyText) recorded.body = JSON.parse(bodyText) as unknown;
+    }
+    requests.push(recorded);
+
+    if (request.url.endsWith("/settings/ocr")) {
+      return Response.json(glmStatus());
+    }
+    if (request.url.endsWith("/llm/providers")) {
+      return Response.json(providers);
+    }
+    if (request.url.endsWith("/llm/task-selections")) {
+      return Response.json(
+        ["agent_chat", "statement_extraction", "subagent_default"].map(
+          (taskKind) => ({
+            taskKind,
+            source: "unconfigured",
+            configured: false,
+            available: false,
+            route: null,
+            providerDisplayName: null,
+            credentialLabel: null,
+            modelDisplayName: null,
+            remoteModelId: null,
+            reasoningEffort: null,
+          }),
+        ),
+      );
+    }
+    if (request.url.endsWith("/models/refresh")) {
+      return Response.json({
+        provider_id: "provider-compatible",
+        credential_id: "credential-compatible",
+        models: [manualModel],
+      });
+    }
+    if (
+      request.method === "PATCH" &&
+      request.url.endsWith("/models/model-compatible")
+    ) {
+      return Response.json({
+        ...manualModel,
+        display_name: "Readable local model",
+      });
+    }
+    if (request.url.endsWith("/models")) {
+      if (request.method === "POST") {
+        return Response.json(
+          {
+            ...manualModel,
+            id: "model-added",
+            remote_model_id: "local/new-model",
+            display_name: "New local model",
+          },
+          { status: 201 },
+        );
+      }
+      const compatible = request.url.includes("provider-compatible");
+      return Response.json({
+        provider_id: compatible ? "provider-compatible" : "provider-openai",
+        credential_id: compatible
+          ? "credential-compatible"
+          : "credential-openai",
+        models: compatible ? [manualModel] : [],
+      });
+    }
+    if (request.url.endsWith("/credentials")) {
+      if (request.method === "POST") {
+        return Response.json(credentials["provider-compatible"], {
+          status: 201,
+        });
+      }
+      const providerId = request.url.includes("provider-compatible")
+        ? "provider-compatible"
+        : "provider-openai";
+      return Response.json([credentials[providerId]]);
+    }
+    throw new Error(`Unexpected settings request: ${request.method} ${request.url}`);
+  };
+  t.after(() => {
+    client.clear();
+    globalThis.fetch = originalFetch;
+  });
+
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  await user.click(view.getByRole("button", { name: "Settings" }));
+  await user.click(view.getByRole("tab", { name: "Connections" }));
+
+  await view.findByLabelText("Remote model ID");
+  assert.equal(view.queryByRole("button", { name: "Refresh" }), null);
+  assert.ok(
+    view.getByText(/does not expose \/models, add its exact model ID here/),
+  );
+
+  await user.type(view.getByLabelText("Connection name"), "Another local");
+  await user.type(view.getByLabelText("API key"), "write-only");
+  await user.type(
+    view.getByLabelText("Base URL"),
+    "http://localhost:9000/v1",
+  );
+  await user.click(view.getByRole("button", { name: "Connect" }));
+  await waitFor(() => {
+    assert.ok(
+      requests.some(
+        ({ method, url }) =>
+          method === "POST" && url.endsWith("provider-compatible/credentials"),
+      ),
+    );
+    assert.equal(client.getQueryState(composerCatalogKey)?.isInvalidated, true);
+  });
+  assert.equal(
+    requests.some(
+      ({ method, url }) => method === "POST" && url.endsWith("models/refresh"),
+    ),
+    false,
+  );
+
+  await user.type(view.getByLabelText("Remote model ID"), "local/new-model");
+  await user.type(
+    view.getByLabelText("Friendly name (optional)"),
+    "New local model",
+  );
+  await user.click(view.getByRole("button", { name: "Add model" }));
+  await waitFor(() => {
+    assert.ok(
+      requests.some(
+        ({ method, url, body }) =>
+          method === "POST" &&
+          url.endsWith("credential-compatible/models") &&
+          JSON.stringify(body) ===
+            JSON.stringify({
+              remote_model_id: "local/new-model",
+              display_name: "New local model",
+            }),
+      ),
+    );
+  });
+
+  const modelName = view.getByLabelText("Friendly name for local/model-v1");
+  await user.clear(modelName);
+  await user.type(modelName, "Readable local model");
+  await user.click(view.getByRole("button", { name: "Save local/model-v1" }));
+  await waitFor(() => {
+    assert.ok(
+      requests.some(
+        ({ method, url, body }) =>
+          method === "PATCH" &&
+          url.endsWith("models/model-compatible") &&
+          JSON.stringify(body) ===
+            JSON.stringify({ display_name: "Readable local model" }),
+      ),
+    );
+  });
+
+  await user.selectOptions(view.getByLabelText("Provider"), "provider-openai");
+  assert.ok(await view.findByRole("button", { name: "Refresh" }));
+  assert.equal(view.queryByLabelText("Remote model ID"), null);
+  assert.equal(
+    requests.some(
+      ({ method, url }) => method === "POST" && url.endsWith("models/refresh"),
+    ),
+    false,
+  );
 });
 
 test("pending OCR save rejects every dialog dismissal and keeps a failure visible", async (t) => {

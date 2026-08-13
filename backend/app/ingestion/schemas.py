@@ -7,9 +7,10 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from litellm.constants import LITELLM_CHAT_PROVIDERS
 
+from doc_processing.llm_io.reasoning import validate_reasoning_effort
+
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
-_REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
 ExtractionConfigSource = Literal["registry", "request", "environment"]
 ExtractionConfigHandoff = Literal["none", "environment", "database"]
 
@@ -72,11 +73,4 @@ def _normalize_provider_value(value: str) -> str:
 
 
 def _validate_reasoning_effort_value(value: str | None) -> str | None:
-    if value is None:
-        return None
-    if value not in _REASONING_EFFORTS:
-        allowed = ", ".join(sorted(_REASONING_EFFORTS))
-        raise ValueError(
-            f"Unsupported reasoning effort: {value!r}. Expected one of: {allowed}."
-        )
-    return value
+    return validate_reasoning_effort(value)

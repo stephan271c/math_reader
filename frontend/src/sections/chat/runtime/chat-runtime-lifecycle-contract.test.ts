@@ -200,7 +200,6 @@ test(
     await act(async () => {
       harness.snapshot().controller.actions.appendRunToSelected("Stop target", {
         selections: [],
-        settings: {},
         workspaceState: {
           activeDocumentId: null,
           openDocumentIds: [],

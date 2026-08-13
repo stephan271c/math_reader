@@ -6,9 +6,6 @@ export interface SettingsState {
   // backend-owned and must never be persisted in this store.
   extractionChunkLimit?: number;
 
-  /** @deprecated Compatibility no-op; browser model settings are not retained. */
-  setAgentSettings: (settings: Record<string, unknown>) => void;
-
   setExtractionSettings: (
     settings: Pick<SettingsState, "extractionChunkLimit">,
   ) => void;
@@ -42,7 +39,6 @@ export const useSettingsStore = create<SettingsState>()(
   persist(
     (set) => ({
       ...initialState,
-      setAgentSettings: () => undefined,
       setExtractionSettings: ({ extractionChunkLimit }) =>
         set({
           extractionChunkLimit: normalizedChunkLimit(extractionChunkLimit),

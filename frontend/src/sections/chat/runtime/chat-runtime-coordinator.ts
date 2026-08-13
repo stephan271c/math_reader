@@ -14,10 +14,7 @@ import {
 } from "@/lib/workspace/visible-scope";
 import { backendSelectionsForChat } from "@/lib/chat/scope";
 import type { PendingSelectionEntry } from "@/providers/selection";
-import type {
-  AgentSettingsInput,
-  MathReaderRunContext,
-} from "./stream-request";
+import type { MathReaderRunContext } from "./stream-request";
 import type { LlmRouteRefSchema } from "@/lib/api-client/types.gen";
 import {
   beginThreadInitialization,
@@ -131,8 +128,6 @@ type ChatRuntimeCoordinatorDependencies = Readonly<{
   readModelRoute?: (
     localThreadId: string,
   ) => LlmRouteRefSchema | null | undefined;
-  /** @deprecated Compatibility input; model routes are backend-owned. */
-  readAgentSettings?: () => AgentSettingsInput;
   readScope: () => VisibleWorkspaceScope;
   readWorkspaceCapture: () => ThreadWorkspaceCapture | null;
   retainSubmissionDraft: (rollback: SubmissionDraftRollback) => void;
@@ -316,7 +311,6 @@ export function createChatRuntimeCoordinator(
       const context: MathReaderRunContext = {
         localSubmissionId: submissionId,
         modelRoute,
-        settings: dependencies.readAgentSettings?.() ?? {},
         selections: backendSelectionsForChat(
           pending.map((entry) => entry.selection),
         ),

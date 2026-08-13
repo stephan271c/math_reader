@@ -16,11 +16,12 @@ from langchain_litellm import ChatLiteLLM
 from app.chat.agent.chat_model import (
     OpenRouterChatLiteLLM,
     ProviderRetryChatLiteLLM,
-    create_chat_model,
+    create_chat_model as create_resolved_chat_model,
 )
 from app.chat.agent.provider_retry import PROVIDER_MODEL_CALL_MAX_ATTEMPTS
 from app.chat.agent.zai_chat_model import ZaiChatModel
 from app.core.config import Settings
+from app.llm_registry.task_routing import ResolvedLlmRoute
 from tests.app.chat_agent_helpers import _pdf_chat_context
 
 
@@ -29,6 +30,55 @@ def _chat_model_context(**overrides):
         project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
         **overrides,
     )
+
+
+def _resolved_route(
+    *,
+    model: str = "test-model",
+    api_key: str | None = "key",
+    provider: str = "openai",
+    base_url: str = "https://api.openai.com/v1",
+    reasoning_effort: str | None = None,
+    adapter_family: str | None = None,
+) -> ResolvedLlmRoute:
+    return ResolvedLlmRoute(
+        provider_id=None,
+        credential_id=None,
+        model_id=None,
+        provider_slug=provider,
+        adapter_family=adapter_family or provider,
+        remote_model_id=model,
+        base_url=base_url,
+        authentication_kind="api_key",
+        secret_json={} if api_key is None else {"api_key": api_key},
+        reasoning_effort=reasoning_effort,
+        source="environment",
+    )
+
+
+def create_chat_model(
+    *,
+    settings: Settings,
+    context=None,
+    model_name: str | None = None,
+    **kwargs,
+):
+    """Adapt historical factory cases to the canonical resolved-route input."""
+
+    if kwargs:
+        return create_resolved_chat_model(settings=settings, **kwargs)
+    route = None
+    if context is not None:
+        route = context["agentRuntimeOverride"].resolved_route
+    if route is None:
+        route = _resolved_route(
+            model=model_name or settings.llm_model or "",
+            api_key=settings.llm_api_key,
+            provider=settings.llm_provider or "",
+            base_url=settings.llm_base_url or "",
+            reasoning_effort=settings.llm_reasoning_effort,
+        )
+    return create_resolved_chat_model(route=route, settings=settings)
 
 
 def _assert_credential_not_rendered(value: object, credential: str) -> None:
@@ -341,45 +391,16 @@ def test_zai_provider_boundary_receives_raw_credential() -> None:
 
 
 def test_create_chat_model_requires_llm_configuration() -> None:
-    with pytest.raises(ValueError, match="model name"):
-        create_chat_model(
-            settings=Settings(
-                llm_model=None,
-                llm_api_key="key",
-                llm_provider="openai",
-                llm_base_url="http://litellm.local/v1",
-            )
-        )
-
     with pytest.raises(ValueError, match="API key"):
-        create_chat_model(
-            model_name="model",
+        create_resolved_chat_model(
+            route=_resolved_route(api_key=None),
             settings=Settings(
-                llm_api_key=None,
-                llm_provider="openai",
-                llm_base_url="http://litellm.local/v1",
+                _env_file=None,
             ),
         )
 
-    with pytest.raises(ValueError, match="base URL"):
-        create_chat_model(
-            settings=Settings(
-                llm_model="model",
-                llm_api_key="key",
-                llm_provider="openai",
-                llm_base_url=None,
-            )
-        )
-
-    with pytest.raises(ValueError, match="provider"):
-        create_chat_model(
-            settings=Settings(
-                llm_model="model",
-                llm_api_key="key",
-                llm_provider=None,
-                llm_base_url="http://litellm.local/v1",
-            )
-        )
+    with pytest.raises(TypeError, match="route"):
+        create_resolved_chat_model(settings=Settings(_env_file=None))  # type: ignore[call-arg]
 
 
 def test_create_chat_model_rejects_legacy_model_keyword() -> None:
@@ -597,7 +618,7 @@ def test_create_chat_model_builds_openai_chat_model() -> None:
                     "llm_base_url": "http://fallback.local/v1",
                 },
                 "expected_class": OpenRouterChatLiteLLM,
-                "expected_provider": "openrouter",
+                "expected_provider": "openai",
                 "expected_model": "google/gemma-4-26b-a4b-it:free",
                 "expected_base_url": "https://openrouter.ai/api/v1",
                 "expected_model_kwargs": {"drop_params": True},
@@ -636,13 +657,13 @@ def test_create_chat_model_merges_raw_zai_extra_body() -> None:
             llm_api_key="key",
             llm_provider="zai",
             llm_base_url="https://api.z.ai/api/paas/v4/",
-            llm_model_kwargs_json='{"thinking": {"type": "enabled"}, "top_p": 0.9}',
+            llm_model_kwargs_json='{"top_p": 0.9}',
         )
     )
 
     assert isinstance(model, ZaiChatModel)
     assert model.extra_body == {
-        "thinking": {"type": "enabled"},
+        "thinking": {"type": "enabled", "clear_thinking": False},
         "top_p": 0.9,
     }
 
@@ -700,7 +721,7 @@ def test_api_key_only_override_keeps_backend_route() -> None:
 
     assert isinstance(model, ProviderRetryChatLiteLLM)
     assert model.model == "backend-model"
-    assert model.api_key == "frontend-key"
+    assert model.api_key == "backend-key"
     assert model.custom_llm_provider == "openai"
     assert model.api_base == "http://backend.local/v1"
 
@@ -722,7 +743,7 @@ def test_reasoning_only_override_keeps_backend_route() -> None:
     assert model.custom_llm_provider == "openai"
     assert model.api_base == "http://backend.local/v1"
     assert model.model_kwargs == {
-        "reasoning_effort": "high",
+        "reasoning_effort": "low",
         "drop_params": True,
     }
 
@@ -745,7 +766,7 @@ def test_create_chat_model_rejects_auto_provider() -> None:
         )
 
 
-@pytest.mark.parametrize("provider", ["openai-compatible", "openai_compatible"])
+@pytest.mark.parametrize("provider", ["openai_compatible"])
 def test_create_chat_model_rejects_legacy_frontend_provider_names(
     provider: str,
 ) -> None:
@@ -766,7 +787,7 @@ def test_create_chat_model_rejects_legacy_frontend_provider_names(
         )
 
 
-@pytest.mark.parametrize("provider", ["openai-compatible", "openai_compatible"])
+@pytest.mark.parametrize("provider", ["openai_compatible"])
 def test_create_chat_model_rejects_legacy_backend_provider_names(
     provider: str,
 ) -> None:
@@ -874,23 +895,27 @@ def test_create_chat_model_can_enable_explicit_thinking() -> None:
     }
 
 
-def test_create_chat_model_merges_raw_litellm_model_kwargs() -> None:
-    model = create_chat_model(
-        settings=Settings(
-            llm_model="openrouter/google/gemma-4-26b-a4b-it:free",
-            llm_api_key="key",
-            llm_provider="openrouter",
-            llm_base_url="https://openrouter.ai/api/v1",
-            llm_reasoning_effort="low",
-            llm_model_kwargs_json='{"reasoning_effort": "high"}',
+@pytest.mark.parametrize(
+    "raw_kwargs",
+    [
+        '{"reasoning_effort": "high"}',
+        '{"thinking": {"type": "enabled"}}',
+    ],
+)
+def test_create_chat_model_rejects_raw_continuation_overrides(
+    raw_kwargs: str,
+) -> None:
+    with pytest.raises(ValueError, match="continuation-sensitive"):
+        create_chat_model(
+            settings=Settings(
+                llm_model="openrouter/google/gemma-4-26b-a4b-it:free",
+                llm_api_key="key",
+                llm_provider="openrouter",
+                llm_base_url="https://openrouter.ai/api/v1",
+                llm_reasoning_effort="low",
+                llm_model_kwargs_json=raw_kwargs,
+            )
         )
-    )
-
-    assert isinstance(model, ChatLiteLLM)
-    assert model.model_kwargs == {
-        "reasoning_effort": "high",
-        "drop_params": True,
-    }
 
 
 def test_create_chat_model_rejects_unknown_reasoning_values() -> None:

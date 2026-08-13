@@ -32,8 +32,10 @@ from app.chat.public_metadata import (
     PublicUiPart,
     project_public_assistant_metadata,
     project_public_chat_message_metadata,
+    project_public_model_route_ref,
 )
 from app.llm_registry.provenance import ModelExecutionRef, model_route_summary
+from app.llm_registry.adapter_compatibility import normalize_model_adapter_request
 
 
 def _checkpoint() -> AssistantCheckpointRef:
@@ -429,13 +431,18 @@ def test_registry_requested_route_projects_without_execution_details() -> None:
     provider_id = uuid4()
     credential_id = uuid4()
     model_id = uuid4()
+    compatibility = normalize_model_adapter_request(
+        adapter_family="openai_compatible",
+        reasoning_effort="high",
+        thinking_enabled=False,
+    ).compatibility
     route = ModelExecutionRef(
         provider_id=provider_id,
         credential_id=credential_id,
         model_id=model_id,
         remote_model_id="private-remote-id",
         adapter_family="openai_compatible",
-        reasoning_mode="high",
+        compatibility=compatibility,
     )
     metadata = AssistantMessageMetadataV3(
         message_schema_version=3,
@@ -450,6 +457,19 @@ def test_registry_requested_route_projects_without_execution_details() -> None:
             "modelId": str(model_id),
         }
     }
+
+
+def test_environment_requested_route_cannot_project_as_registry_identity() -> None:
+    route = ModelExecutionRef(
+        schema_version=1,
+        provider_id=uuid4(),
+        credential_id="environment",
+        model_id=uuid4(),
+        remote_model_id="environment-model",
+        adapter_family="openai_compatible",
+    )
+
+    assert project_public_model_route_ref(route) is None
 
 
 def test_typed_future_internal_fields_never_leak() -> None:

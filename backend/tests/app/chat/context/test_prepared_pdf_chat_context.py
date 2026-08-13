@@ -8,7 +8,7 @@ from app.chat.context.types import (
     PreparedPdfChatContext,
     project_pdf_chat_context,
 )
-from app.chat.runs.agent_runtime import AgentRouteOverride, AgentRuntimeOverride
+from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.projects.snapshots import ProjectDocumentSnapshot
 
 
@@ -28,15 +28,7 @@ def test_prepared_pdf_chat_context_retains_typed_immutable_values() -> None:
         project_document_snapshots=(document,),
         initial_current_pdf=current_pdf,
     )
-    runtime_override = AgentRuntimeOverride(
-        route=AgentRouteOverride(
-            model="test-model",
-            provider="test-provider",
-            base_url="https://provider.test/v1",
-        ),
-        api_key="secret",
-        reasoning_effort="high",
-    )
+    runtime_override = AgentRuntimeOverride()
 
     context = PreparedPdfChatContext(
         project_id=project_id,
@@ -59,7 +51,7 @@ def test_projector_preserves_exact_langgraph_payload_shape() -> None:
         project_document_snapshots=(),
         initial_current_pdf=current_pdf,
     )
-    runtime_override = AgentRuntimeOverride(reasoning_effort="medium")
+    runtime_override = AgentRuntimeOverride()
     context = PreparedPdfChatContext(
         project_id=project_id,
         current_pdf=current_pdf,

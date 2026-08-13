@@ -8,16 +8,6 @@ import type {
 } from "@/lib/api-client/types.gen";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import type { AgentReasoningEffort } from "@/lib/chat/scope";
-
-/** @deprecated Request compatibility only; values are never serialized. */
-export interface AgentSettingsInput {
-  agentModel?: string | null;
-  agentApiKey?: string | null;
-  agentProvider?: string | null;
-  agentBaseUrl?: string | null;
-  agentReasoningEffort?: AgentReasoningEffort;
-}
 
 export const CHAT_HUMAN_MESSAGE_MAX_LENGTH = 20_000;
 // HTML maxLength counts UTF-16 code units. Keep that native backstop large
@@ -37,7 +27,6 @@ export function isChatHumanMessageOverLimit(text: string): boolean {
 export type MathReaderRunContext = Readonly<{
   localSubmissionId?: string;
   modelRoute?: LlmRouteRefSchema | null;
-  settings: AgentSettingsInput;
   selections: ActiveSelectionRequest[];
   workspaceState: ChatThreadWorkspaceStateUpdate;
 }>;
@@ -45,7 +34,6 @@ export type MathReaderRunContext = Readonly<{
 export type MathReaderRegenerationContext = Readonly<{
   targetMessageId: string;
   modelRoute?: LlmRouteRefSchema | null;
-  settings?: AgentSettingsInput;
 }>;
 
 export type MathReaderStreamAction =
@@ -55,21 +43,18 @@ export type MathReaderStreamAction =
       modelRoute?: LlmRouteRefSchema | null;
       text: string;
       selections: ActiveSelectionRequest[];
-      settings?: AgentSettingsInput;
       workspaceState: ChatThreadWorkspaceStateUpdate;
     }>
   | Readonly<{
       kind: "edit";
       modelRoute?: LlmRouteRefSchema | null;
       text: string;
-      settings?: AgentSettingsInput;
       targetMessageId: string;
       workspaceState: ChatThreadWorkspaceStateUpdate;
     }>
   | Readonly<{
       kind: "regenerate";
       modelRoute?: LlmRouteRefSchema | null;
-      settings?: AgentSettingsInput;
       targetMessageId: string;
     }>;
 
@@ -80,7 +65,6 @@ type StreamRequestPreparation = Readonly<{
 }>;
 
 type StreamActionPreparation = Readonly<{
-  fallbackSettings?: AgentSettingsInput;
   messages: PdfChatMessage[];
   requestMetadata: unknown;
   trigger: "submit-message" | "regenerate-message";
@@ -188,7 +172,6 @@ function admittedHumanText(message: PdfChatMessage): string {
 }
 
 export function buildMathReaderStreamAction({
-  fallbackSettings,
   messages,
   requestMetadata,
   trigger,
@@ -201,7 +184,6 @@ export function buildMathReaderStreamAction({
     return {
       kind: "regenerate",
       modelRoute: regenerationContext.modelRoute,
-      settings: regenerationContext.settings ?? fallbackSettings,
       targetMessageId: regenerationContext.targetMessageId,
     };
   }
@@ -220,7 +202,6 @@ export function buildMathReaderStreamAction({
     return {
       kind: "edit",
       modelRoute: runContext.modelRoute,
-      settings: runContext.settings ?? fallbackSettings,
       text,
       targetMessageId,
       workspaceState: runContext.workspaceState,
@@ -229,7 +210,6 @@ export function buildMathReaderStreamAction({
   return {
     kind: "submit",
     modelRoute: runContext.modelRoute,
-    settings: runContext.settings ?? fallbackSettings,
     localSubmissionId:
       runContext.localSubmissionId ?? submitted.metadata?.local_submission_id,
     text,

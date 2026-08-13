@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 import pytest
+
+from app.llm_registry.models import LlmCredential
 
 
 @pytest.mark.asyncio
@@ -49,3 +53,126 @@ def test_registry_openapi_marks_secret_write_only(openapi_schema: dict) -> None:
         if name == "CredentialCreate":
             continue
         assert "secret_json" not in schema.get("properties", {}), name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "authentication_kind,secret_json",
+    [
+        ("oauth", {"api_key": "credential-secret"}),
+        ("api_key", {}),
+        ("api_key", {"api_key": "   "}),
+        ("api_key", {"api_key": {"nested": "credential-secret"}}),
+        ("api_key", {"api_key": 12345}),
+        ("api_key", {"api_key": "credential-secret", "extra": "credential-secret"}),
+    ],
+)
+async def test_credential_validation_rejects_unsupported_secret_shapes_without_echo(
+    client,
+    authentication_kind,
+    secret_json,
+) -> None:
+    providers = (await client.get("/api/v1/llm/providers")).json()
+    provider = next(row for row in providers if row["slug"] == "openai")
+
+    response = await client.post(
+        f"/api/v1/llm/providers/{provider['id']}/credentials",
+        json={
+            "label": "invalid",
+            "authentication_kind": authentication_kind,
+            "secret_json": secret_json,
+        },
+    )
+
+    assert response.status_code == 422
+    assert "credential-secret" not in response.text
+    assert "12345" not in response.text
+    assert '"input"' not in response.text
+
+
+@pytest.mark.asyncio
+async def test_blank_and_duplicate_credential_rename_are_stable_conflicts(
+    client,
+) -> None:
+    providers = (await client.get("/api/v1/llm/providers")).json()
+    provider = next(row for row in providers if row["slug"] == "openai")
+
+    async def create(label: str) -> dict:
+        response = await client.post(
+            f"/api/v1/llm/providers/{provider['id']}/credentials",
+            json={"label": label, "secret_json": {"api_key": "secret"}},
+        )
+        assert response.status_code == 201
+        return response.json()
+
+    first = await create("first")
+    await create("second")
+    blank = await client.patch(
+        f"/api/v1/llm/providers/{provider['id']}/credentials/{first['id']}",
+        json={"label": "   "},
+    )
+    duplicate = await client.patch(
+        f"/api/v1/llm/providers/{provider['id']}/credentials/{first['id']}",
+        json={"label": " second "},
+    )
+
+    assert blank.status_code == 422
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "conflict"
+
+
+@pytest.mark.asyncio
+async def test_status_only_reports_supported_stored_credentials_as_configured(
+    client, session_factory
+) -> None:
+    providers = (await client.get("/api/v1/llm/providers")).json()
+    provider = next(row for row in providers if row["slug"] == "openai")
+    async with session_factory() as session:
+        malformed = LlmCredential(
+            provider_id=UUID(provider["id"]),
+            label="legacy-malformed",
+            base_url_override=None,
+            authentication_kind="oauth",
+            secret_json={"token": "must-not-leak"},
+            enabled=True,
+        )
+        session.add(malformed)
+        await session.commit()
+        malformed_id = malformed.id
+
+    response = await client.get(
+        f"/api/v1/llm/providers/{provider['id']}/credentials/{malformed_id}"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["configured"] is False
+    assert "must-not-leak" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_manual_model_create_and_update_routes(client) -> None:
+    providers = (await client.get("/api/v1/llm/providers")).json()
+    provider = next(row for row in providers if row["slug"] == "openai-compatible")
+    credential_response = await client.post(
+        f"/api/v1/llm/providers/{provider['id']}/credentials",
+        json={
+            "label": "manual",
+            "base_url_override": "https://manual.example.test/v1",
+            "secret_json": {"api_key": "secret"},
+        },
+    )
+    credential = credential_response.json()
+    created = await client.post(
+        f"/api/v1/llm/providers/{provider['id']}/credentials/{credential['id']}/models",
+        json={"remote_model_id": "private/model"},
+    )
+    assert created.status_code == 201
+    assert created.json()["display_name"] == "private/model"
+
+    updated = await client.patch(
+        f"/api/v1/llm/providers/{provider['id']}/credentials/"
+        f"{credential['id']}/models/{created.json()['id']}",
+        json={"display_name": "Private Model"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["display_name"] == "Private Model"

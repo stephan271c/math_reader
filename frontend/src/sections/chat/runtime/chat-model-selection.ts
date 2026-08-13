@@ -1,5 +1,4 @@
 import type { LlmRouteRefSchema } from "@/lib/api-client/types.gen";
-import type { PdfChatMessage } from "@/lib/chat/types";
 import {
   listLlmCredentials,
   listLlmModels,
@@ -48,37 +47,6 @@ export function chatModelRouteKey(route: LlmRouteRefSchema | null): string {
     : DEFAULT_CHAT_MODEL_KEY;
 }
 
-export function lastAdmittedChatModelKey(
-  messages: readonly PdfChatMessage[],
-): string | null {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const route = messages[index]?.metadata?.model_route;
-    if (route) return chatModelRouteKey(route);
-  }
-  return null;
-}
-
-export class PendingChatModelSelection {
-  #key: string | null = null;
-
-  initialize(
-    defaultKey: string | null,
-    lastAdmittedKey: string | null = null,
-  ): string | null {
-    if (this.#key === null) this.#key = lastAdmittedKey ?? defaultKey;
-    return this.#key;
-  }
-
-  select(key: string, locked: boolean): string | null {
-    if (!locked) this.#key = key;
-    return this.#key;
-  }
-
-  get key(): string | null {
-    return this.#key;
-  }
-}
-
 function connectedModelOption(
   provider: ProviderRead,
   credential: CredentialStatusRead,
@@ -98,7 +66,7 @@ function connectedModelOption(
       model.available,
     credentialId: credential.id,
     credentialLabel: credential.label,
-    discoverySupported: provider.discovery_capability !== "none",
+    discoverySupported: provider.discovery_capability === "remote",
     key: chatModelRouteKey(route),
     modelName: model.display_name,
     providerId: provider.id,

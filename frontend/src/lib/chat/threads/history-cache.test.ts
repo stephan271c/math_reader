@@ -26,6 +26,7 @@ function history(
   return {
     canonicalRevision,
     hasMoreOlder: olderCursor !== null,
+    lastAdmittedModelRoute: null,
     messages: ids.map((id) => message(id)),
     olderCursor,
   };
@@ -38,6 +39,7 @@ test("older pages prepend without changing a newer canonical suffix", () => {
     {
       canonicalRevision: 7,
       hasMore: true,
+      lastAdmittedModelRoute: null,
       messages: [message("human-2"), message("assistant-2", "assistant")],
       nextCursor: "older-2",
     },
@@ -58,6 +60,7 @@ test("older pages prepend without changing a newer canonical suffix", () => {
         {
           canonicalRevision: 6,
           hasMore: false,
+          lastAdmittedModelRoute: null,
           messages: [message("human-1")],
           nextCursor: null,
         },
@@ -67,10 +70,30 @@ test("older pages prepend without changing a newer canonical suffix", () => {
   );
 });
 
+test("a newer canonical route projection cannot be replaced by a stale page", () => {
+  const admittedRoute = {
+    providerId: "provider-b",
+    credentialId: "credential-b",
+    modelId: "model-b",
+  };
+  const newer = {
+    ...history(4, ["human-b"], null),
+    lastAdmittedModelRoute: admittedRoute,
+  };
+  const stale = history(3, ["human-a", "assistant-a"], null);
+
+  assert.equal(newestCanonicalHistory(newer, stale), newer);
+  assert.deepEqual(
+    newestCanonicalHistory(stale, newer).lastAdmittedModelRoute,
+    admittedRoute,
+  );
+});
+
 test("cold-page normalization and newest selection reject regressions", () => {
   const cold = canonicalHistoryFromPage({
     canonicalRevision: 2,
     hasMore: false,
+    lastAdmittedModelRoute: null,
     messages: [message("human-1")],
     nextCursor: null,
   });

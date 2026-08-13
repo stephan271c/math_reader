@@ -68,7 +68,9 @@ export function projectDocumentIds(
   projectId: string,
 ): string[] | undefined {
   return queryClient
-    .getQueryData<ProjectDocumentSummaryRead[]>(queryKeys.projectDocuments(apiUrl, projectId))
+    .getQueryData<ProjectDocumentSummaryRead[]>(
+      queryKeys.projectDocuments(apiUrl, projectId),
+    )
     ?.map((document) => document.id);
 }
 
@@ -165,12 +167,7 @@ export function renderLocalUploadActionsHarness(options: {
   };
   const projectDocumentsInvalidated = (projectId: string) =>
     isProjectDocumentsQueryInvalidated(queryClient, currentApiUrl, projectId);
-  const extractionSettings: ExtractionPipelineSettings = {
-    apiKey: "",
-    baseUrl: "",
-    model: "",
-    provider: "",
-  };
+  const extractionSettings: ExtractionPipelineSettings = {};
   let previewState = createEmptyPreviewState();
   let viewerReady = options.initialViewerReady !== false;
   let controls!: ReturnType<typeof useLocalUploadActions>;
@@ -308,12 +305,7 @@ export function renderRetryUploadHarness(options: {
   };
   const projectDocumentsInvalidated = (projectId = "project-1") =>
     isProjectDocumentsQueryInvalidated(queryClient, apiUrl, projectId);
-  const extractionSettings: ExtractionPipelineSettings = {
-    apiKey: "",
-    baseUrl: "",
-    model: "",
-    provider: "",
-  };
+  const extractionSettings: ExtractionPipelineSettings = {};
   const localUploadDraftStore = new LocalUploadDraftStore();
   const localUploadOpenOperationOwner = new LocalUploadOpenOperationOwner();
   const draftProjectId = options.draftProjectId ?? "project-1";

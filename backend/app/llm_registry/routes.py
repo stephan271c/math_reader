@@ -14,6 +14,9 @@ from app.llm_registry.schemas import (
     CredentialCreate,
     CredentialStatusRead,
     CredentialUpdate,
+    ManualModelCreate,
+    ManualModelUpdate,
+    ModelRead,
     ProviderRead,
     TaskSelectionRead,
     TaskSelectionUpdate,
@@ -67,8 +70,8 @@ async def create_credential(
 async def get_credential(
     provider_id: UUID, credential_id: UUID, session: Session
 ) -> CredentialStatusRead:
-    return CredentialStatusRead.model_validate(
-        await LlmRegistryService(session).get_credential(provider_id, credential_id)
+    return await LlmRegistryService(session).get_credential_status(
+        provider_id, credential_id
     )
 
 
@@ -109,6 +112,40 @@ async def list_models(
 
 
 @router.post(
+    "/providers/{provider_id}/credentials/{credential_id}/models",
+    response_model=ModelRead,
+    status_code=status.HTTP_201_CREATED,
+    operation_id="createManualLlmModel",
+)
+async def create_manual_model(
+    provider_id: UUID,
+    credential_id: UUID,
+    payload: ManualModelCreate,
+    session: Session,
+) -> ModelRead:
+    return await LlmRegistryService(session).create_manual_model(
+        provider_id, credential_id, payload
+    )
+
+
+@router.patch(
+    "/providers/{provider_id}/credentials/{credential_id}/models/{model_id}",
+    response_model=ModelRead,
+    operation_id="updateManualLlmModel",
+)
+async def update_manual_model(
+    provider_id: UUID,
+    credential_id: UUID,
+    model_id: UUID,
+    payload: ManualModelUpdate,
+    session: Session,
+) -> ModelRead:
+    return await LlmRegistryService(session).update_manual_model(
+        provider_id, credential_id, model_id, payload
+    )
+
+
+@router.post(
     "/providers/{provider_id}/credentials/{credential_id}/models/refresh",
     response_model=CatalogRead,
     operation_id="refreshLlmModels",
@@ -117,6 +154,17 @@ async def refresh_models(
     provider_id: UUID, credential_id: UUID, session: Session
 ) -> CatalogRead:
     return await LlmRegistryService(session).refresh_models(provider_id, credential_id)
+
+
+@router.post(
+    "/providers/{provider_id}/credentials/{credential_id}/models/try-discovery",
+    response_model=CatalogRead,
+    operation_id="tryDiscoverLlmModels",
+)
+async def try_models(
+    provider_id: UUID, credential_id: UUID, session: Session
+) -> CatalogRead:
+    return await LlmRegistryService(session).try_models(provider_id, credential_id)
 
 
 @router.get(

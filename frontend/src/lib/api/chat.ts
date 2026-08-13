@@ -309,6 +309,7 @@ export async function getChatThreadHistoryPageForApi(
     return {
       canonicalRevision: requireCanonicalRevision(page.canonical_revision),
       hasMore: page.has_more,
+      lastAdmittedModelRoute: page.last_admitted_model_route,
       messages: page.messages.map(toMessage),
       nextCursor: page.next_cursor,
     };

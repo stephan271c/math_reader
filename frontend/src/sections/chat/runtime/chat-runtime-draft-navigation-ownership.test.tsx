@@ -870,7 +870,6 @@ test(
             text: "Same document again",
           },
         ],
-        settings: {},
         workspaceState: {
           activeDocumentId: null,
           openDocumentIds: [],

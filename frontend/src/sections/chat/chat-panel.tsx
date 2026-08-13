@@ -111,7 +111,6 @@ export function ChatPanel() {
     }
     return {
       modelRoute,
-      settings: {},
       selections,
       workspaceState,
     };

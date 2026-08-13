@@ -59,6 +59,12 @@ def test_openapi_chat_observation_and_history_revision(openapi_schema: dict) -> 
         "application/json"
     ]["schema"]
     assert history_schema == {"$ref": "#/components/schemas/ChatHistoryPageRead"}
+    history_page = openapi_schema["components"]["schemas"]["ChatHistoryPageRead"]
+    assert "last_admitted_model_route" in history_page["required"]
+    assert history_page["properties"]["last_admitted_model_route"]["anyOf"] == [
+        {"$ref": "#/components/schemas/LlmRouteRefSchema"},
+        {"type": "null"},
+    ]
     history_parameters = {
         parameter["name"]: parameter for parameter in history_operation["parameters"]
     }
@@ -419,6 +425,11 @@ def test_representative_chat_history_validates_against_openapi_response_schema(
     }
     page = {
         "canonical_revision": 8,
+        "last_admitted_model_route": {
+            "providerId": "00000000-0000-0000-0000-000000000010",
+            "credentialId": "00000000-0000-0000-0000-000000000011",
+            "modelId": "00000000-0000-0000-0000-000000000012",
+        },
         "has_more": False,
         "next_cursor": None,
         "messages": [

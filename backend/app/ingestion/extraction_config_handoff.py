@@ -24,7 +24,7 @@ from app.ingestion.schemas import (
     ResolvedExtractionPipelineConfig,
 )
 from app.llm_registry.service import LlmRegistryService
-from app.llm_registry.task_routing import LlmRouteRef, LlmTaskKind
+from app.llm_registry.task_routing import LlmRouteRef
 
 
 ExtractionConfigReferenceKind = Literal["database", "environment"]
@@ -257,16 +257,13 @@ class ExtractionConfigResolver:
                     raise ValueError(
                         "Registry extraction config is missing route references."
                     )
-                route = await LlmRegistryService(session).resolve_route(
-                    LlmTaskKind.STATEMENT_EXTRACTION,
-                    settings=self.settings,
-                    route_ref=LlmRouteRef(
+                api_key = await LlmRegistryService(session).resolve_route_api_key(
+                    LlmRouteRef(
                         provider_id=record.provider_id,
                         credential_id=record.credential_id,
                         model_id=record.model_id,
                     ),
                 )
-                api_key = route.api_key
             elif source == "environment":
                 api_key = self.settings.app_extraction_llm_api_key
             else:

@@ -20,6 +20,7 @@ from app.chat.models import ChatThread
 from app.chat.public_metadata import (
     PublicTextPart,
     project_public_chat_message_metadata,
+    project_public_model_route_ref,
 )
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import (
@@ -322,6 +323,9 @@ async def list_chat_thread_messages(
         raise ThreadNotFoundError()
     return ChatHistoryPageRead(
         canonical_revision=page.canonical_revision,
+        last_admitted_model_route=project_public_model_route_ref(
+            page.last_admitted_model_route
+        ),
         messages=[_serialize_public_message(message) for message in page.messages],
         has_more=page.has_more,
         next_cursor=page.next_cursor,

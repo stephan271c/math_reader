@@ -703,7 +703,6 @@ test(
     await act(async () => {
       runtime.actions.editSelectedMessage(humanId, "Edited question", {
         selections: [],
-        settings: {},
         workspaceState: {
           activeDocumentId: null,
           openDocumentIds: [],

@@ -1,18 +1,24 @@
 import {
   createLlmCredential as createLlmCredentialRequest,
+  createManualLlmModel as createManualLlmModelRequest,
   deleteLlmCredential as deleteLlmCredentialRequest,
   getLlmCredentialStatus as getLlmCredentialStatusRequest,
   listLlmCredentials as listLlmCredentialsRequest,
   listLlmModels as listLlmModelsRequest,
   listLlmProviders as listLlmProvidersRequest,
   refreshLlmModels as refreshLlmModelsRequest,
+  tryDiscoverLlmModels as tryDiscoverLlmModelsRequest,
   updateLlmCredential as updateLlmCredentialRequest,
+  updateManualLlmModel as updateManualLlmModelRequest,
 } from "@/lib/api-client/sdk.gen";
 import type {
   CatalogRead,
   CredentialCreateWritable,
   CredentialStatusRead,
   CredentialUpdate,
+  ManualModelCreate,
+  ManualModelUpdate,
+  ModelRead,
   ProviderRead,
 } from "@/lib/api-client/types.gen";
 import { backendClient } from "@/lib/api/client";
@@ -22,6 +28,8 @@ export type {
   CredentialCreateWritable,
   CredentialStatusRead,
   CredentialUpdate,
+  ManualModelCreate,
+  ManualModelUpdate,
   ModelRead,
   ProviderRead,
 } from "@/lib/api-client/types.gen";
@@ -106,5 +114,47 @@ export function refreshLlmModels(
   return refreshLlmModelsRequest({
     client: backendClient(apiUrl),
     path: { provider_id: providerId, credential_id: credentialId },
+  });
+}
+
+export function tryDiscoverLlmModels(
+  apiUrl: string,
+  providerId: string,
+  credentialId: string,
+): Promise<CatalogRead> {
+  return tryDiscoverLlmModelsRequest({
+    client: backendClient(apiUrl),
+    path: { provider_id: providerId, credential_id: credentialId },
+  });
+}
+
+export function createManualLlmModel(
+  apiUrl: string,
+  providerId: string,
+  credentialId: string,
+  body: ManualModelCreate,
+): Promise<ModelRead> {
+  return createManualLlmModelRequest({
+    client: backendClient(apiUrl),
+    path: { provider_id: providerId, credential_id: credentialId },
+    body,
+  });
+}
+
+export function updateManualLlmModel(
+  apiUrl: string,
+  providerId: string,
+  credentialId: string,
+  modelId: string,
+  body: ManualModelUpdate,
+): Promise<ModelRead> {
+  return updateManualLlmModelRequest({
+    client: backendClient(apiUrl),
+    path: {
+      provider_id: providerId,
+      credential_id: credentialId,
+      model_id: modelId,
+    },
+    body,
   });
 }

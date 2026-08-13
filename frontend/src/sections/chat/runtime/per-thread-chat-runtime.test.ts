@@ -17,10 +17,7 @@ import {
   createPdfChatMessage,
   responseLostIdleSettlement,
 } from "./per-thread-chat-runtime";
-import {
-  lastAdmittedChatModelKey,
-  PendingChatModelSelection,
-} from "./chat-model-selection";
+import { chatModelRouteKey } from "./chat-model-selection";
 import { resumableChatStorageKey } from "./resumable-chat";
 import {
   buildMathReaderStreamAction,
@@ -118,7 +115,6 @@ const requestRunContext: MathReaderRunContext = {
     providerId: "provider-test",
   },
   selections: [],
-  settings: { agentModel: "test-model" },
   workspaceState: {
     activeDocumentId: "document-a",
     openDocumentIds: ["document-a"],
@@ -126,40 +122,84 @@ const requestRunContext: MathReaderRunContext = {
   },
 };
 
-test("pending model choices are isolated per mounted thread and lock during work", () => {
-  const threadOne = new PendingChatModelSelection();
-  const threadTwo = new PendingChatModelSelection();
+test(
+  "mounted thread model choices stay isolated across navigation and canonical hydration",
+  { timeout: 5_000 },
+  async (t) => {
+    const defaultRoute = {
+      credentialId: "credential-test",
+      modelId: "model-test",
+      providerId: "provider-test",
+    };
+    const alternateRoute = {
+      ...defaultRoute,
+      modelId: "model-alternate",
+    };
+    const canonicalRoutes = new Map([
+      [threadA, defaultRoute],
+      [threadB, alternateRoute],
+    ]);
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      lastAdmittedModelRoute: (threadId) =>
+        canonicalRoutes.get(canonicalThreadId(threadId)) ?? null,
+    });
 
-  assert.equal(threadOne.initialize("route-a"), "route-a");
-  assert.equal(threadTwo.initialize("route-a"), "route-a");
-  assert.equal(threadOne.select("route-b", false), "route-b");
-  assert.equal(threadTwo.key, "route-a");
-  assert.equal(threadOne.select("route-a", true), "route-b");
-  assert.equal(threadOne.initialize("new-default"), "route-b");
-});
+    await waitForRemoteThread(harness, threadA);
+    await waitFor(() =>
+      assert.equal(
+        harness.snapshot().presentation.modelSelection.selected?.key,
+        chatModelRouteKey(defaultRoute),
+      ),
+    );
+    act(() =>
+      harness
+        .snapshot()
+        .presentation.modelSelection.select(chatModelRouteKey(alternateRoute)),
+    );
+    assert.equal(
+      harness.snapshot().presentation.modelSelection.selected?.key,
+      chatModelRouteKey(alternateRoute),
+    );
 
-test("existing threads initialize from the last admitted registry route", () => {
-  const route = {
-    credentialId: "credential-a",
-    modelId: "model-a",
-    providerId: "provider-a",
-  };
-  const messages: PdfChatMessage[] = [
-    { id: "human-a", role: "user", metadata: {}, parts: [] },
-    {
-      id: "assistant-a",
-      role: "assistant",
-      metadata: { model_route: route },
-      parts: [],
-    },
-  ];
-  const pending = new PendingChatModelSelection();
+    await selectHarnessRoute(harness, projectA, threadB);
+    await waitForRemoteThread(harness, threadB);
+    await waitFor(() =>
+      assert.equal(
+        harness.snapshot().presentation.modelSelection.selected?.key,
+        chatModelRouteKey(alternateRoute),
+      ),
+    );
+    act(() =>
+      harness
+        .snapshot()
+        .presentation.modelSelection.select(chatModelRouteKey(defaultRoute)),
+    );
+    assert.equal(
+      harness.snapshot().presentation.modelSelection.selected?.key,
+      chatModelRouteKey(defaultRoute),
+    );
 
-  assert.equal(
-    pending.initialize("current-default", lastAdmittedChatModelKey(messages)),
-    "provider-a:credential-a:model-a",
-  );
-});
+    await harness.invalidateThreadMessages(threadB);
+    await selectHarnessRoute(harness, projectA, threadA);
+    await waitForRemoteThread(harness, threadA);
+    await harness.invalidateThreadMessages(threadA);
+    await waitFor(() =>
+      assert.equal(
+        harness.snapshot().presentation.modelSelection.selected?.key,
+        chatModelRouteKey(alternateRoute),
+      ),
+    );
+
+    await selectHarnessRoute(harness, projectA, threadB);
+    await waitForRemoteThread(harness, threadB);
+    assert.equal(
+      harness.snapshot().presentation.modelSelection.selected?.key,
+      chatModelRouteKey(defaultRoute),
+    );
+  },
+);
 
 test("response-loss idle uses canonical revision to distinguish missed admission", () => {
   assert.equal(responseLostIdleSettlement(4, 4, 10, 10), null);
@@ -304,7 +344,6 @@ test("message creation carries captured selections without inventing identity", 
       custom: {
         mathReader: {
           selections,
-          settings: {},
           workspaceState: {
             activeDocumentId: null,
             openDocumentIds: [],
@@ -323,7 +362,6 @@ test("request projection distinguishes submit, edit, and regenerate targets", ()
   const requestMetadata = { custom: { mathReader: requestRunContext } };
   const submitted = prepareMathReaderStreamRequest({
     action: buildMathReaderStreamAction({
-      fallbackSettings: {},
       messages: [
         userMessage("earlier-user", "Earlier"),
         userMessage("latest-user", "Latest"),
@@ -336,7 +374,6 @@ test("request projection distinguishes submit, edit, and regenerate targets", ()
   });
   const edited = prepareMathReaderStreamRequest({
     action: buildMathReaderStreamAction({
-      fallbackSettings: {},
       messages: [userMessage("local-edit", "Edited", "canonical-user")],
       requestMetadata,
       trigger: "submit-message",
@@ -346,7 +383,6 @@ test("request projection distinguishes submit, edit, and regenerate targets", ()
   });
   const regenerated = prepareMathReaderStreamRequest({
     action: buildMathReaderStreamAction({
-      fallbackSettings: {},
       messages: [userMessage("canonical-user", "Question")],
       requestMetadata: {
         custom: {
@@ -833,7 +869,6 @@ test(
         "Failed edited question",
         {
           selections: [],
-          settings: {},
           workspaceState: {
             activeDocumentId: null,
             openDocumentIds: [],

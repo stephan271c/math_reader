@@ -13,6 +13,8 @@ export const queryKeys = {
     ] as const,
   llmTaskSelections: (apiUrl: string) =>
     ["backend", apiUrl, "llm", "task-selections"] as const,
+  llmChatModelCatalog: (apiUrl: string) =>
+    ["backend", apiUrl, "llm", "chat-model-catalog"] as const,
   ocrSettings: (apiUrl: string) =>
     ["backend", apiUrl, "settings", "ocr"] as const,
   projects: (apiUrl: string) => ["backend", apiUrl, "projects"] as const,

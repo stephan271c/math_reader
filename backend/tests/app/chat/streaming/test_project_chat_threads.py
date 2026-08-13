@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.routes as chat_routes
 from app.chat.agent.runtime_config import pdf_chat_agent_config
+from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatRunQuiescenceError
 from app.chat.models import ChatMessage, ChatThread
@@ -23,6 +24,7 @@ from app.chat.runs.service import PreparedChatRun
 from app.chat.routes import delete_project_chat_thread
 from app.chat.streaming.protocol import StartChunk
 from app.documents.models import DocumentChatAnchor
+from app.llm_registry.provenance import ModelExecutionRef
 from app.projects.models import Project, ProjectDocument
 from tests.app.factories import AppTestFactory
 
@@ -35,6 +37,19 @@ from tests.app.chat_streaming_helpers import (
 
 def _route_request(app) -> Request:
     return Request({"type": "http", "app": app, "headers": []})
+
+
+def _turn_snapshot(route: ModelExecutionRef | None) -> dict[str, object]:
+    return TurnContextSnapshot(
+        frozen_model_context="",
+        selections=(),
+        project_documents_added=(),
+        project_documents_changed=(),
+        mentioned_statements=None,
+        emitted_reading_position=None,
+        last_announced_reading_position=None,
+        requested_model_route=route,
+    ).to_metadata()
 
 
 async def test_chat_threads_are_listed_by_project(client) -> None:
@@ -251,6 +266,92 @@ async def test_public_history_is_bounded_and_paginates_older_rows(
     assert all("chat_history_revisions" not in statement for statement in statements)
 
 
+async def test_public_history_projects_latest_admitted_route_on_every_page(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Admitted route"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"], title="Admitted route")
+    thread_id = UUID(thread["id"])
+    first_route = ModelExecutionRef(
+        schema_version=1,
+        provider_id=uuid4(),
+        credential_id=uuid4(),
+        model_id=uuid4(),
+        remote_model_id="private-model-a",
+        adapter_family="openai_compatible",
+    )
+    latest_route = ModelExecutionRef(
+        schema_version=1,
+        provider_id=uuid4(),
+        credential_id=uuid4(),
+        model_id=uuid4(),
+        remote_model_id="private-model-b",
+        adapter_family="anthropic",
+        reasoning_mode="high",
+    )
+    first_human_id = uuid4()
+    assistant_id = uuid4()
+    unanswered_human_id = uuid4()
+    async with session_factory() as session:
+        session.add_all(
+            [
+                ChatMessage(
+                    id=first_human_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.human,
+                    content="first",
+                    canonical_index=0,
+                    turn_context_json=_turn_snapshot(first_route),
+                ),
+                ChatMessage(
+                    id=assistant_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.ai,
+                    content="answer",
+                    canonical_index=1,
+                ),
+                ChatMessage(
+                    id=unanswered_human_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.human,
+                    content="unanswered",
+                    canonical_index=2,
+                    turn_context_json=_turn_snapshot(latest_route),
+                ),
+            ]
+        )
+        await session.commit()
+
+    newest_response = await client.get(
+        f"/api/v1/chat/threads/{thread_id}/messages",
+        params={"limit": 1},
+    )
+    newest = newest_response.json()
+    older_response = await client.get(
+        f"/api/v1/chat/threads/{thread_id}/messages",
+        params={"limit": 1, "before": newest["next_cursor"]},
+    )
+    older = older_response.json()
+
+    expected = {
+        "providerId": str(latest_route.provider_id),
+        "credentialId": str(latest_route.credential_id),
+        "modelId": str(latest_route.model_id),
+    }
+    assert newest_response.status_code == older_response.status_code == 200
+    assert newest["messages"] == [
+        {"id": str(unanswered_human_id), "role": "human", "text": "unanswered"}
+    ]
+    assert newest["last_admitted_model_route"] == expected
+    assert older["last_admitted_model_route"] == expected
+    assert "private-model-b" not in newest_response.text
+    assert "anthropic" not in newest_response.text
+    assert "reasoning_mode" not in newest_response.text
+
+
 async def test_public_history_distinguishes_empty_and_missing_threads(
     client,
     app_factory: AppTestFactory,
@@ -261,6 +362,7 @@ async def test_public_history_distinguishes_empty_and_missing_threads(
     assert empty.status_code == 200
     assert empty.json() == {
         "canonical_revision": 0,
+        "last_admitted_model_route": None,
         "has_more": False,
         "messages": [],
         "next_cursor": None,

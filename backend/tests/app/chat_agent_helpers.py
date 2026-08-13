@@ -31,12 +31,13 @@ from app.chat.context.types import (
     PdfChatModelCallContext,
     PreparedPdfChatContext,
 )
-from app.chat.runs.agent_runtime import AgentRouteOverride, AgentRuntimeOverride
+from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.rag.models import DocumentChunk
+from app.llm_registry.task_routing import ResolvedLlmRoute
 from tests.ocr_fixtures import canonical_ocr_payload
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
@@ -152,18 +153,23 @@ def _pdf_chat_context(
     elif any(value is None for value in route_values):
         raise ValueError("Test agent route overrides must be complete.")
     else:
-        route = AgentRouteOverride(
-            model=agent_model,
-            provider=agent_provider,
+        route = ResolvedLlmRoute(
+            provider_id=UUID(int=1),
+            credential_id=UUID(int=2),
+            model_id=UUID(int=3),
+            provider_slug=agent_provider,
+            adapter_family=agent_provider,
+            remote_model_id=agent_model,
             base_url=agent_base_url,
+            authentication_kind="api_key",
+            secret_json={"api_key": agent_api_key or "test-key"},
+            reasoning_effort=agent_reasoning_effort,
         )
     return {
         "project_id": project_id,
         "currentPdf": current_pdf.to_metadata(),
         "agentRuntimeOverride": AgentRuntimeOverride(
-            route=route,
-            api_key=agent_api_key,
-            reasoning_effort=agent_reasoning_effort,
+            resolved_route=route,
         ),
     }
 

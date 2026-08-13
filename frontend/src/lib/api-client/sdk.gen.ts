@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type ServerSentEventsResult, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { CreateLlmCredentialData, CreateLlmCredentialErrors, CreateLlmCredentialResponses, CreateProjectChatThreadData, CreateProjectChatThreadErrors, CreateProjectChatThreadResponses, CreateProjectData, CreateProjectErrors, CreateProjectResponses, DeleteLlmCredentialData, DeleteLlmCredentialErrors, DeleteLlmCredentialResponses, DeleteProjectChatThreadData, DeleteProjectChatThreadErrors, DeleteProjectChatThreadResponses, DeleteProjectData, DeleteProjectErrors, DeleteProjectResponses, ForkChatThreadAtMessageData, ForkChatThreadAtMessageErrors, ForkChatThreadAtMessageResponses, GetChatThreadData, GetChatThreadErrors, GetChatThreadResponses, GetDocumentAnnotationsData, GetDocumentAnnotationsErrors, GetDocumentAnnotationsResponses, GetDocumentPdfData, GetDocumentPdfErrors, GetDocumentPdfResponses, GetDocumentStatementCitationTargetData, GetDocumentStatementCitationTargetErrors, GetDocumentStatementCitationTargetResponses, GetLlmCredentialStatusData, GetLlmCredentialStatusErrors, GetLlmCredentialStatusResponses, GetOcrSettingsData, GetOcrSettingsErrors, GetOcrSettingsResponses, GetProjectDocumentStatusesData, GetProjectDocumentStatusesErrors, GetProjectDocumentStatusesResponses, GetProjectDocumentSummariesData, GetProjectDocumentSummariesErrors, GetProjectDocumentSummariesResponses, HealthData, HealthResponses, ImportArxivProjectDocumentData, ImportArxivProjectDocumentErrors, ImportArxivProjectDocumentResponses, ListChatThreadMessagesData, ListChatThreadMessagesErrors, ListChatThreadMessagesResponses, ListDocumentChatAnchorsData, ListDocumentChatAnchorsErrors, ListDocumentChatAnchorsResponses, ListDocumentChatThreadSelectionHighlightsData, ListDocumentChatThreadSelectionHighlightsErrors, ListDocumentChatThreadSelectionHighlightsResponses, ListLlmCredentialsData, ListLlmCredentialsErrors, ListLlmCredentialsResponses, ListLlmModelsData, ListLlmModelsErrors, ListLlmModelsResponses, ListLlmProvidersData, ListLlmProvidersErrors, ListLlmProvidersResponses, ListLlmTaskSelectionsData, ListLlmTaskSelectionsErrors, ListLlmTaskSelectionsResponses, ListProjectChatThreadsData, ListProjectChatThreadsErrors, ListProjectChatThreadsResponses, ListProjectDocumentsData, ListProjectDocumentsErrors, ListProjectDocumentsResponses, ListProjectsData, ListProjectsErrors, ListProjectsResponses, ObserveChatThreadData, ObserveChatThreadErrors, ObserveChatThreadResponse, ObserveChatThreadResponses, RefreshLlmModelsData, RefreshLlmModelsErrors, RefreshLlmModelsResponses, RemoveProjectDocumentData, RemoveProjectDocumentErrors, RemoveProjectDocumentResponses, ResolveDocumentSelectionData, ResolveDocumentSelectionErrors, ResolveDocumentSelectionResponses, ResumeChatResponseStreamData, ResumeChatResponseStreamErrors, ResumeChatResponseStreamResponse, ResumeChatResponseStreamResponses, ResumeDocumentStatementsData, ResumeDocumentStatementsErrors, ResumeDocumentStatementsResponses, RetryDocumentOcrData, RetryDocumentOcrErrors, RetryDocumentOcrResponses, RetryDocumentRagData, RetryDocumentRagErrors, RetryDocumentRagResponses, SaveDocumentAnnotationsData, SaveDocumentAnnotationsErrors, SaveDocumentAnnotationsResponses, StopActiveChatResponseStreamData, StopActiveChatResponseStreamErrors, StopActiveChatResponseStreamResponses, StreamChatResponseData, StreamChatResponseErrors, StreamChatResponseResponses, UpdateChatThreadData, UpdateChatThreadErrors, UpdateChatThreadResponses, UpdateLlmCredentialData, UpdateLlmCredentialErrors, UpdateLlmCredentialResponses, UpdateLlmTaskSelectionData, UpdateLlmTaskSelectionErrors, UpdateLlmTaskSelectionResponses, UpdateOcrSettingsData, UpdateOcrSettingsErrors, UpdateOcrSettingsResponses, UpdateProjectData, UpdateProjectErrors, UpdateProjectResponses, UploadProjectDocumentData, UploadProjectDocumentErrors, UploadProjectDocumentResponses } from './types.gen';
+import type { CreateLlmCredentialData, CreateLlmCredentialErrors, CreateLlmCredentialResponses, CreateManualLlmModelData, CreateManualLlmModelErrors, CreateManualLlmModelResponses, CreateProjectChatThreadData, CreateProjectChatThreadErrors, CreateProjectChatThreadResponses, CreateProjectData, CreateProjectErrors, CreateProjectResponses, DeleteLlmCredentialData, DeleteLlmCredentialErrors, DeleteLlmCredentialResponses, DeleteProjectChatThreadData, DeleteProjectChatThreadErrors, DeleteProjectChatThreadResponses, DeleteProjectData, DeleteProjectErrors, DeleteProjectResponses, ForkChatThreadAtMessageData, ForkChatThreadAtMessageErrors, ForkChatThreadAtMessageResponses, GetChatThreadData, GetChatThreadErrors, GetChatThreadResponses, GetDocumentAnnotationsData, GetDocumentAnnotationsErrors, GetDocumentAnnotationsResponses, GetDocumentPdfData, GetDocumentPdfErrors, GetDocumentPdfResponses, GetDocumentStatementCitationTargetData, GetDocumentStatementCitationTargetErrors, GetDocumentStatementCitationTargetResponses, GetLlmCredentialStatusData, GetLlmCredentialStatusErrors, GetLlmCredentialStatusResponses, GetOcrSettingsData, GetOcrSettingsErrors, GetOcrSettingsResponses, GetProjectDocumentStatusesData, GetProjectDocumentStatusesErrors, GetProjectDocumentStatusesResponses, GetProjectDocumentSummariesData, GetProjectDocumentSummariesErrors, GetProjectDocumentSummariesResponses, HealthData, HealthResponses, ImportArxivProjectDocumentData, ImportArxivProjectDocumentErrors, ImportArxivProjectDocumentResponses, ListChatThreadMessagesData, ListChatThreadMessagesErrors, ListChatThreadMessagesResponses, ListDocumentChatAnchorsData, ListDocumentChatAnchorsErrors, ListDocumentChatAnchorsResponses, ListDocumentChatThreadSelectionHighlightsData, ListDocumentChatThreadSelectionHighlightsErrors, ListDocumentChatThreadSelectionHighlightsResponses, ListLlmCredentialsData, ListLlmCredentialsErrors, ListLlmCredentialsResponses, ListLlmModelsData, ListLlmModelsErrors, ListLlmModelsResponses, ListLlmProvidersData, ListLlmProvidersErrors, ListLlmProvidersResponses, ListLlmTaskSelectionsData, ListLlmTaskSelectionsErrors, ListLlmTaskSelectionsResponses, ListProjectChatThreadsData, ListProjectChatThreadsErrors, ListProjectChatThreadsResponses, ListProjectDocumentsData, ListProjectDocumentsErrors, ListProjectDocumentsResponses, ListProjectsData, ListProjectsErrors, ListProjectsResponses, ObserveChatThreadData, ObserveChatThreadErrors, ObserveChatThreadResponse, ObserveChatThreadResponses, RefreshLlmModelsData, RefreshLlmModelsErrors, RefreshLlmModelsResponses, RemoveProjectDocumentData, RemoveProjectDocumentErrors, RemoveProjectDocumentResponses, ResolveDocumentSelectionData, ResolveDocumentSelectionErrors, ResolveDocumentSelectionResponses, ResumeChatResponseStreamData, ResumeChatResponseStreamErrors, ResumeChatResponseStreamResponse, ResumeChatResponseStreamResponses, ResumeDocumentStatementsData, ResumeDocumentStatementsErrors, ResumeDocumentStatementsResponses, RetryDocumentOcrData, RetryDocumentOcrErrors, RetryDocumentOcrResponses, RetryDocumentRagData, RetryDocumentRagErrors, RetryDocumentRagResponses, SaveDocumentAnnotationsData, SaveDocumentAnnotationsErrors, SaveDocumentAnnotationsResponses, StopActiveChatResponseStreamData, StopActiveChatResponseStreamErrors, StopActiveChatResponseStreamResponses, StreamChatResponseData, StreamChatResponseErrors, StreamChatResponseResponses, TryDiscoverLlmModelsData, TryDiscoverLlmModelsErrors, TryDiscoverLlmModelsResponses, UpdateChatThreadData, UpdateChatThreadErrors, UpdateChatThreadResponses, UpdateLlmCredentialData, UpdateLlmCredentialErrors, UpdateLlmCredentialResponses, UpdateLlmTaskSelectionData, UpdateLlmTaskSelectionErrors, UpdateLlmTaskSelectionResponses, UpdateManualLlmModelData, UpdateManualLlmModelErrors, UpdateManualLlmModelResponses, UpdateOcrSettingsData, UpdateOcrSettingsErrors, UpdateOcrSettingsResponses, UpdateProjectData, UpdateProjectErrors, UpdateProjectResponses, UploadProjectDocumentData, UploadProjectDocumentErrors, UploadProjectDocumentResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -323,12 +323,47 @@ export const listLlmModels = <ThrowOnError extends boolean = true>(options: Opti
 });
 
 /**
+ * Create Manual Model
+ */
+export const createManualLlmModel = <ThrowOnError extends boolean = true>(options: Options<CreateManualLlmModelData, ThrowOnError>): RequestResult<CreateManualLlmModelResponses, CreateManualLlmModelErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateManualLlmModelResponses, CreateManualLlmModelErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Refresh Models
  */
 export const refreshLlmModels = <ThrowOnError extends boolean = true>(options: Options<RefreshLlmModelsData, ThrowOnError>): RequestResult<RefreshLlmModelsResponses, RefreshLlmModelsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<RefreshLlmModelsResponses, RefreshLlmModelsErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
     url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models/refresh',
     ...options
+});
+
+/**
+ * Try Models
+ */
+export const tryDiscoverLlmModels = <ThrowOnError extends boolean = true>(options: Options<TryDiscoverLlmModelsData, ThrowOnError>): RequestResult<TryDiscoverLlmModelsResponses, TryDiscoverLlmModelsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<TryDiscoverLlmModelsResponses, TryDiscoverLlmModelsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models/try-discovery',
+    ...options
+});
+
+/**
+ * Update Manual Model
+ */
+export const updateManualLlmModel = <ThrowOnError extends boolean = true>(options: Options<UpdateManualLlmModelData, ThrowOnError>): RequestResult<UpdateManualLlmModelResponses, UpdateManualLlmModelErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateManualLlmModelResponses, UpdateManualLlmModelErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models/{model_id}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
 });
 
 /**

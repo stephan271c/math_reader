@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from typing import Any
-from urllib.parse import urlparse
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage
@@ -25,15 +24,17 @@ from app.chat.agent.provider_retry import (
     retry_provider_call,
     stream_provider_call,
 )
-from app.chat.context.types import PdfChatContext
-from app.chat.runs.agent_runtime import AgentRuntimeOverride
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
+from app.llm_registry.adapter_compatibility import (
+    effective_adapter_family,
+    normalize_model_adapter_request,
+)
+from app.llm_registry.task_routing import ResolvedLlmRoute
 
 
-_REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
-_DISABLED_REASONING_EFFORTS = {"default", "none"}
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
+_CONTINUATION_SENSITIVE_RAW_MODEL_KWARGS = frozenset({"reasoning_effort", "thinking"})
 
 
 class ProviderRetryChatLiteLLM(ChatLiteLLM):
@@ -98,64 +99,54 @@ class OpenRouterChatLiteLLM(ProviderRetryChatLiteLLM):
 
 def create_chat_model(
     *,
-    settings: Settings | None = None,
-    model_name: str | None = None,
-    context: PdfChatContext | None = None,
+    route: ResolvedLlmRoute,
+    settings: Settings,
 ) -> BaseChatModel:
-    """Resolve the chat model for a turn from context or backend settings."""
-    settings = settings or get_settings()
+    """Construct a chat model from one backend-admitted route snapshot."""
 
-    runtime_override = (
-        AgentRuntimeOverride() if context is None else context["agentRuntimeOverride"]
+    resolved_model_name = route.remote_model_id
+    base_url = route.base_url
+    route_provider = (
+        "custom_openai"
+        if route.provider_slug == "openai-compatible"
+        else route.provider_slug
     )
-    admitted_route = runtime_override.resolved_route
-    if admitted_route is None:
-        legacy_route = runtime_override.route
-        if legacy_route is None:
-            resolved_model_name, base_url, custom_llm_provider = _resolve_llm_route(
-                explicit_model_name=model_name,
-                settings=settings,
-            )
-        else:
-            resolved_model_name = legacy_route.model
-            base_url = legacy_route.base_url
-            custom_llm_provider = _normalize_provider(legacy_route.provider)
-            if _is_openrouter_route(custom_llm_provider, base_url, resolved_model_name):
-                custom_llm_provider = "openrouter"
-        api_key = runtime_override.api_key or settings.llm_api_key
-        reasoning_effort = (
-            runtime_override.reasoning_effort or settings.llm_reasoning_effort
-        )
-    else:
-        resolved_model_name = admitted_route.remote_model_id
-        base_url = admitted_route.base_url
-        route_provider = (
-            "custom_openai"
-            if admitted_route.provider_slug == "openai-compatible"
-            else admitted_route.provider_slug
-        )
-        custom_llm_provider = _normalize_provider(route_provider)
-        api_key = admitted_route.api_key
-        reasoning_effort = admitted_route.reasoning_effort
+    custom_llm_provider = _normalize_provider(route_provider)
+    api_key = route.api_key
+    reasoning_effort = route.reasoning_effort
+    configured_adapter_family = route.adapter_family
     if not api_key:
         raise ValueError("The admitted backend LLM route has no API key.")
 
-    if _is_zai_route(custom_llm_provider, base_url):
+    adapter_family = effective_adapter_family(
+        adapter_family=configured_adapter_family,
+        provider=custom_llm_provider,
+        base_url=base_url,
+        model=resolved_model_name,
+    )
+    normalized_request = normalize_model_adapter_request(
+        adapter_family=adapter_family,
+        reasoning_effort=reasoning_effort,
+        thinking_enabled=settings.llm_thinking_enabled,
+    )
+    raw_model_kwargs = _raw_model_kwargs(settings.llm_model_kwargs_json)
+    _reject_continuation_sensitive_raw_model_kwargs(raw_model_kwargs)
+
+    if adapter_family == "zai":
+        extra_body = normalized_request.zai_extra_body()
+        extra_body.update(raw_model_kwargs)
         return ZaiChatModel(
             model=resolved_model_name,
             api_key=str(api_key),
             base_url=base_url,
             request_timeout=settings.llm_timeout_seconds,
             maximum_attempts=PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
-            extra_body=_zai_extra_body(
-                reasoning_effort=reasoning_effort,
-                raw_model_kwargs_json=settings.llm_model_kwargs_json,
-            ),
+            extra_body=extra_body,
         )
 
     model_class = (
         OpenRouterChatLiteLLM
-        if _is_openrouter_route(custom_llm_provider, base_url, resolved_model_name)
+        if adapter_family == "openrouter"
         else ProviderRetryChatLiteLLM
     )
     return model_class(
@@ -169,11 +160,11 @@ def create_chat_model(
         streaming=True,
         stream_options={"include_usage": True},
         custom_llm_provider=custom_llm_provider,
-        model_kwargs=_model_kwargs(
-            reasoning_effort=reasoning_effort,
-            thinking_enabled=settings.llm_thinking_enabled,
-            raw_model_kwargs_json=settings.llm_model_kwargs_json,
-        ),
+        model_kwargs={
+            **normalized_request.litellm_model_kwargs(),
+            **raw_model_kwargs,
+            "drop_params": True,
+        },
     )
 
 
@@ -196,71 +187,6 @@ def _openrouter_user_content_parts(content: list[Any]) -> list[Any]:
         {"type": "text", "text": item} if isinstance(item, str) else item
         for item in content
     ]
-
-
-def _model_kwargs(
-    *,
-    reasoning_effort: str | None,
-    thinking_enabled: bool,
-    raw_model_kwargs_json: str | None,
-) -> dict[str, Any]:
-    _validate_choice("reasoning effort", reasoning_effort, _REASONING_EFFORTS)
-
-    kwargs = _reasoning_kwargs(
-        reasoning_effort=reasoning_effort,
-        thinking_enabled=thinking_enabled,
-    )
-    kwargs.update(_raw_model_kwargs(raw_model_kwargs_json))
-    kwargs["drop_params"] = True
-    return kwargs
-
-
-def _reasoning_kwargs(
-    *,
-    reasoning_effort: str | None,
-    thinking_enabled: bool,
-) -> dict[str, Any]:
-    kwargs: dict[str, Any] = {}
-
-    if reasoning_effort and reasoning_effort not in _DISABLED_REASONING_EFFORTS:
-        kwargs["reasoning_effort"] = reasoning_effort
-
-    if thinking_enabled:
-        kwargs["thinking"] = {"type": "enabled"}
-
-    return kwargs
-
-
-def _resolve_llm_route(
-    *,
-    explicit_model_name: str | None,
-    settings: Settings,
-) -> tuple[str, str, str]:
-    model_name = _blank_to_none(explicit_model_name) or _blank_to_none(
-        settings.llm_model
-    )
-    base_url = _blank_to_none(settings.llm_base_url)
-    provider = _blank_to_none(settings.llm_provider)
-    source = "backend LLM settings"
-
-    if model_name is None:
-        raise ValueError(f"An LLM model name must be provided via {source}.")
-    if base_url is None:
-        raise ValueError(f"An LLM base URL must be provided via {source}.")
-    if provider is None:
-        raise ValueError(f"An LLM provider must be provided via {source}.")
-
-    normalized_provider = _normalize_provider(provider)
-    if _is_openrouter_route(normalized_provider, base_url, model_name):
-        normalized_provider = "openrouter"
-    return model_name, base_url, normalized_provider
-
-
-def _blank_to_none(value: object | None) -> str | None:
-    if value is None:
-        return None
-    normalized = str(value).strip()
-    return normalized or None
 
 
 def _normalize_provider(provider: str) -> str:
@@ -287,46 +213,38 @@ def _raw_model_kwargs(raw_model_kwargs_json: str | None) -> dict[str, Any]:
     return parsed
 
 
-def _validate_choice(name: str, value: str | None, allowed_values: set[str]) -> None:
-    if value is not None and value not in allowed_values:
-        allowed = ", ".join(sorted(allowed_values))
-        raise ValueError(f"Unsupported {name}: {value!r}. Expected one of: {allowed}.")
-
-
 def _is_zai_route(provider: str, base_url: str) -> bool:
-    if provider == "zai":
-        return True
-    if provider not in {"openai", "openai_like", "custom_openai"}:
-        return False
-    hostname = urlparse(base_url).hostname or ""
-    return hostname == "z.ai" or hostname.endswith(".z.ai")
+    return (
+        effective_adapter_family(
+            adapter_family=provider,
+            provider=provider,
+            base_url=base_url,
+        )
+        == "zai"
+    )
 
 
 def _is_openrouter_route(provider: str, base_url: str, model: str) -> bool:
-    if provider == "openrouter":
-        return True
-    if model.startswith("openrouter/"):
-        return True
-    hostname = urlparse(base_url).hostname or ""
-    return hostname == "openrouter.ai" or hostname.endswith(".openrouter.ai")
-
-
-def _zai_extra_body(
-    *,
-    reasoning_effort: str | None,
-    raw_model_kwargs_json: str | None,
-) -> dict[str, Any]:
-    raw_kwargs = _raw_model_kwargs(raw_model_kwargs_json)
-    # Z.ai uses a provider-specific `thinking` object instead of LiteLLM/OpenAI
-    # `reasoning_effort`; `clear_thinking: False` enables preserved thinking for
-    # tool/agent flows. See:
-    # https://docs.z.ai/guides/overview/concept-param#thinking
-    # https://docs.z.ai/guides/capabilities/thinking-mode#preserved-thinking
-    thinking = (
-        {"type": "disabled"}
-        if reasoning_effort == "none"
-        else {"type": "enabled", "clear_thinking": False}
+    return (
+        effective_adapter_family(
+            adapter_family=provider,
+            provider=provider,
+            base_url=base_url,
+            model=model,
+        )
+        == "openrouter"
     )
-    extra_body: dict[str, Any] = {"thinking": thinking}
-    extra_body.update(raw_kwargs)
-    return extra_body
+
+
+def _reject_continuation_sensitive_raw_model_kwargs(
+    raw_model_kwargs: dict[str, Any],
+) -> None:
+    protected = sorted(
+        _CONTINUATION_SENSITIVE_RAW_MODEL_KWARGS.intersection(raw_model_kwargs)
+    )
+    if protected:
+        names = ", ".join(protected)
+        raise ValueError(
+            "LLM_MODEL_KWARGS_JSON cannot override continuation-sensitive "
+            f"option(s): {names}. Use the normalized LLM reasoning/thinking settings."
+        )

@@ -24,7 +24,6 @@ const runContext: MathReaderRunContext = {
     modelId: "model-test",
     providerId: "provider-test",
   },
-  settings: { agentModel: "test-model" },
   selections: [],
   workspaceState,
 };
@@ -46,7 +45,6 @@ test("submit and edit action admission require text and run context", () => {
   assert.throws(
     () =>
       buildMathReaderStreamAction({
-        fallbackSettings: {},
         messages: [userMessage("message-id", "Question")],
         requestMetadata: null,
         trigger: "submit-message",
@@ -56,7 +54,6 @@ test("submit and edit action admission require text and run context", () => {
   assert.throws(
     () =>
       buildMathReaderStreamAction({
-        fallbackSettings: {},
         messages: [userMessage("message-id", "Edited", "   ")],
         requestMetadata: { custom: { mathReader: runContext } },
         trigger: "submit-message",
@@ -66,7 +63,6 @@ test("submit and edit action admission require text and run context", () => {
   assert.throws(
     () =>
       buildMathReaderStreamAction({
-        fallbackSettings: {},
         messages: [userMessage("message-id", "   ")],
         requestMetadata: { custom: { mathReader: runContext } },
         trigger: "submit-message",
@@ -75,7 +71,6 @@ test("submit and edit action admission require text and run context", () => {
   );
   assert.doesNotThrow(() =>
     buildMathReaderStreamAction({
-      fallbackSettings: {},
       messages: [
         userMessage("message-id", "x".repeat(CHAT_HUMAN_MESSAGE_MAX_LENGTH)),
       ],
@@ -86,7 +81,6 @@ test("submit and edit action admission require text and run context", () => {
   assert.throws(
     () =>
       buildMathReaderStreamAction({
-        fallbackSettings: {},
         messages: [
           userMessage(
             "message-id",
@@ -107,7 +101,6 @@ test("submit and edit share the 20,000 Unicode code-point boundary", () => {
   for (const editTarget of [undefined, "canonical-human-id"]) {
     assert.doesNotThrow(() =>
       buildMathReaderStreamAction({
-        fallbackSettings: {},
         messages: [userMessage("message-id", atLimit, editTarget)],
         requestMetadata: { custom: { mathReader: runContext } },
         trigger: "submit-message",
@@ -116,7 +109,6 @@ test("submit and edit share the 20,000 Unicode code-point boundary", () => {
     assert.throws(
       () =>
         buildMathReaderStreamAction({
-          fallbackSettings: {},
           messages: [userMessage("message-id", overLimit, editTarget)],
           requestMetadata: { custom: { mathReader: runContext } },
           trigger: "submit-message",
@@ -127,29 +119,6 @@ test("submit and edit share the 20,000 Unicode code-point boundary", () => {
 
   assert.equal(isChatHumanMessageOverLimit(atLimit), false);
   assert.equal(isChatHumanMessageOverLimit(overLimit), true);
-});
-
-test("request serialization never includes deprecated browser-owned routes", () => {
-  const request = prepareMathReaderStreamRequest({
-    action: {
-      kind: "regenerate",
-      settings: {
-        agentApiKey: "   ",
-        agentBaseUrl: null,
-        agentModel: " model-name ",
-        agentProvider: "\tprovider\n",
-        agentReasoningEffort: "high",
-      },
-      targetMessageId: "assistant-id",
-    },
-    apiUrl: "http://api.test",
-    canonicalThreadId: canonicalThreadId("thread-id"),
-  });
-
-  assert.deepEqual(request.body, {
-    command: "regenerate",
-    targetMessageId: "assistant-id",
-  });
 });
 
 test("selected registry routes are serialized without credential secrets", () => {

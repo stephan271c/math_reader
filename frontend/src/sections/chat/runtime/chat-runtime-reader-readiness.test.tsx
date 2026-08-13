@@ -5,14 +5,9 @@ import test from "node:test";
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { useSettingsStore } from "@/lib/settings-store";
 import {
-  applyAgentSettings,
   apiUrl,
-  assertRequestSettings,
   boundedWait,
-  newSettings,
-  oldSettings,
   projectA,
   projectB,
   renderRuntimeHarness,
@@ -22,11 +17,9 @@ import {
 } from "./chat-runtime-test-support";
 
 test(
-  "successful delayed initialization captures current settings workspace and selections at final admission",
+  "successful delayed initialization captures current workspace and selections at final admission",
   { timeout: 5_000 },
   async (t) => {
-    useSettingsStore.getState().reset();
-    useSettingsStore.getState().setAgentSettings(oldSettings);
     const harness = renderRuntimeHarness(t, {
       delayInitialization: true,
       initialProjectId: projectA,
@@ -53,7 +46,6 @@ test(
       boundedWait,
     );
 
-    await applyAgentSettings(newSettings);
     await act(async () => {
       harness.replaceWorkspaceCapture();
     });
@@ -100,7 +92,7 @@ test(
     const request = harness.streamBodies[0]!;
     assert.equal(request.command, "submit");
     if (request.command !== "submit") assert.fail("Expected submit");
-    assertRequestSettings(request, newSettings);
+    assert.equal("agentApiKey" in request, false);
     assert.deepEqual(request.workspaceState, {
       activeDocumentId: "registration-1",
       openDocumentIds: ["registration-1"],
@@ -275,8 +267,6 @@ test(
   "retry after draft initialization failure captures only the then-current context",
   { timeout: 5_000 },
   async (t) => {
-    useSettingsStore.getState().reset();
-    useSettingsStore.getState().setAgentSettings(oldSettings);
     const harness = renderRuntimeHarness(t, {
       failInitialization: true,
       initialProjectId: projectA,
@@ -332,7 +322,6 @@ test(
       }),
     );
 
-    await applyAgentSettings(newSettings);
     await userEvent.setup().clear(input);
     await userEvent.setup().type(input, "Retry with current context");
     fireEvent.click(panel.getByRole("button", { name: "Send" }));
@@ -367,7 +356,7 @@ test(
       request.selections?.[0]?.text,
       "Selection retained across initialization",
     );
-    assertRequestSettings(request, newSettings);
+    assert.equal("agentApiKey" in request, false);
     assert.match(request.text, /Retry with current context$/);
     await waitFor(() => {
       assert.equal(

@@ -244,6 +244,7 @@ export type ChatHistoryPageRead = {
      * Has More
      */
     has_more: boolean;
+    last_admitted_model_route: LlmRouteRefSchema | null;
     /**
      * Messages
      */
@@ -501,7 +502,7 @@ export type CredentialCreate = {
     /**
      * Authentication Kind
      */
-    authentication_kind?: string;
+    authentication_kind?: 'api_key';
     /**
      * Base Url Override
      */
@@ -527,7 +528,7 @@ export type CredentialStatusRead = {
     /**
      * Configured
      */
-    configured?: boolean;
+    configured: boolean;
     /**
      * Enabled
      */
@@ -810,6 +811,30 @@ export type LlmRouteRefSchema = {
  * LlmTaskKind
  */
 export type LlmTaskKind = 'agent_chat' | 'statement_extraction' | 'subagent_default';
+
+/**
+ * ManualModelCreate
+ */
+export type ManualModelCreate = {
+    /**
+     * Display Name
+     */
+    display_name?: string | null;
+    /**
+     * Remote Model Id
+     */
+    remote_model_id: string;
+};
+
+/**
+ * ManualModelUpdate
+ */
+export type ManualModelUpdate = {
+    /**
+     * Display Name
+     */
+    display_name: string;
+};
 
 /**
  * MineruOcrPreference
@@ -2057,7 +2082,7 @@ export type TaskSelectionRead = {
     /**
      * Reasoningeffort
      */
-    reasoningEffort: string | null;
+    reasoningEffort: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | null;
     /**
      * Remotemodelid
      */
@@ -2092,7 +2117,7 @@ export type TaskSelectionUpdate = {
     /**
      * Reasoningeffort
      */
-    reasoningEffort?: string | null;
+    reasoningEffort?: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | null;
 };
 
 /**
@@ -2131,7 +2156,7 @@ export type CredentialCreateWritable = {
     /**
      * Authentication Kind
      */
-    authentication_kind?: string;
+    authentication_kind?: 'api_key';
     /**
      * Base Url Override
      */
@@ -3583,6 +3608,64 @@ export type ListLlmModelsResponses = {
 
 export type ListLlmModelsResponse = ListLlmModelsResponses[keyof ListLlmModelsResponses];
 
+export type CreateManualLlmModelData = {
+    body: ManualModelCreate;
+    path: {
+        /**
+         * Provider Id
+         */
+        provider_id: string;
+        /**
+         * Credential Id
+         */
+        credential_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models';
+};
+
+export type CreateManualLlmModelErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type CreateManualLlmModelError = CreateManualLlmModelErrors[keyof CreateManualLlmModelErrors];
+
+export type CreateManualLlmModelResponses = {
+    /**
+     * Successful Response
+     */
+    201: ModelRead;
+};
+
+export type CreateManualLlmModelResponse = CreateManualLlmModelResponses[keyof CreateManualLlmModelResponses];
+
 export type RefreshLlmModelsData = {
     body?: never;
     path: {
@@ -3640,6 +3723,126 @@ export type RefreshLlmModelsResponses = {
 };
 
 export type RefreshLlmModelsResponse = RefreshLlmModelsResponses[keyof RefreshLlmModelsResponses];
+
+export type TryDiscoverLlmModelsData = {
+    body?: never;
+    path: {
+        /**
+         * Provider Id
+         */
+        provider_id: string;
+        /**
+         * Credential Id
+         */
+        credential_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models/try-discovery';
+};
+
+export type TryDiscoverLlmModelsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type TryDiscoverLlmModelsError = TryDiscoverLlmModelsErrors[keyof TryDiscoverLlmModelsErrors];
+
+export type TryDiscoverLlmModelsResponses = {
+    /**
+     * Successful Response
+     */
+    200: CatalogRead;
+};
+
+export type TryDiscoverLlmModelsResponse = TryDiscoverLlmModelsResponses[keyof TryDiscoverLlmModelsResponses];
+
+export type UpdateManualLlmModelData = {
+    body: ManualModelUpdate;
+    path: {
+        /**
+         * Provider Id
+         */
+        provider_id: string;
+        /**
+         * Credential Id
+         */
+        credential_id: string;
+        /**
+         * Model Id
+         */
+        model_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models/{model_id}';
+};
+
+export type UpdateManualLlmModelErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type UpdateManualLlmModelError = UpdateManualLlmModelErrors[keyof UpdateManualLlmModelErrors];
+
+export type UpdateManualLlmModelResponses = {
+    /**
+     * Successful Response
+     */
+    200: ModelRead;
+};
+
+export type UpdateManualLlmModelResponse = UpdateManualLlmModelResponses[keyof UpdateManualLlmModelResponses];
 
 export type ListLlmTaskSelectionsData = {
     body?: never;

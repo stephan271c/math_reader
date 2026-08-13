@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
+from doc_processing.llm_io.reasoning import validate_reasoning_effort
 
-_REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
 _DISABLED_REASONING_EFFORTS = {"default", "none"}
 
 
@@ -48,7 +48,7 @@ def get_client(
 
     resolved_base_url = base_url
     resolved_custom_provider = custom_llm_provider or "openai"
-    _validate_reasoning_effort(reasoning_effort)
+    reasoning_effort = validate_reasoning_effort(reasoning_effort)
     return LiteLLMClientConfig(
         api_key=api_key,
         base_url=resolved_base_url,
@@ -107,14 +107,6 @@ def _is_zai_route(provider: str, base_url: str | None) -> bool:
         return False
     hostname = urlparse(base_url or "").hostname or ""
     return hostname == "z.ai" or hostname.endswith(".z.ai")
-
-
-def _validate_reasoning_effort(value: str | None) -> None:
-    if value is not None and value not in _REASONING_EFFORTS:
-        allowed = ", ".join(sorted(_REASONING_EFFORTS))
-        raise ValueError(
-            f"Unsupported reasoning effort: {value!r}. Expected one of: {allowed}."
-        )
 
 
 __all__ = [

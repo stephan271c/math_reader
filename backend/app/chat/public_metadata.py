@@ -45,6 +45,7 @@ from app.documents.regions import (
     AppPdfRegionPayload,
 )
 from app.llm_registry.schemas import LlmRouteRefSchema
+from app.llm_registry.provenance import ModelExecutionRef
 
 
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
@@ -500,16 +501,26 @@ def project_public_assistant_metadata(
         )
     route_summary = metadata.model_route
     if route_summary is not None:
-        requested = route_summary.requested
-        if isinstance(requested.credential_id, UUID):
-            values["model_route"] = LlmRouteRefSchema(
-                providerId=requested.provider_id,
-                credentialId=requested.credential_id,
-                modelId=requested.model_id,
-            )
+        route = project_public_model_route_ref(route_summary.requested)
+        if route is not None:
+            values["model_route"] = route
     if not values:
         return None
     return PublicChatMessageMetadata.model_construct(**cast(dict[str, Any], values))
+
+
+def project_public_model_route_ref(
+    route: ModelExecutionRef | None,
+) -> LlmRouteRefSchema | None:
+    """Project one admitted execution snapshot to its registry-owned identity."""
+
+    if route is None or not isinstance(route.credential_id, UUID):
+        return None
+    return LlmRouteRefSchema(
+        providerId=route.provider_id,
+        credentialId=route.credential_id,
+        modelId=route.model_id,
+    )
 
 
 def _project_selection(selection: ChatSelection) -> PublicChatSelection:

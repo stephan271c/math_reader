@@ -5,7 +5,11 @@ import pytest
 from sqlalchemy import select
 
 from app.llm_registry.models import LlmCredential
-from app.llm_registry.schemas import CredentialCreate
+from app.llm_registry.schemas import (
+    CredentialCreate,
+    ManualModelCreate,
+    ManualModelUpdate,
+)
 from app.llm_registry.service import LlmRegistryService
 
 
@@ -100,6 +104,165 @@ async def test_failed_discovery_retains_cached_catalog(session_factory) -> None:
         with pytest.raises(Exception, match="cached catalog was retained") as captured:
             await service.refresh_models(provider.id, credential.id)
         assert "do-not-log" not in repr(captured.value)
+        catalog = await service.list_models(provider.id, credential.id)
+        assert [
+            (model.remote_model_id, model.available) for model in catalog.models
+        ] == [("stable", True)]
+
+
+@pytest.mark.asyncio
+async def test_openai_compatible_explicit_refresh_uses_credential_base_url(
+    session_factory,
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "vision-model",
+                        "name": "Vision Model",
+                        "capabilities": {"vision": True},
+                        "context_window": 128_000,
+                        "max_output_tokens": 8_192,
+                        "supported_parameters": ["tools"],
+                    }
+                ]
+            },
+        )
+
+    async with (
+        session_factory() as session,
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client,
+    ):
+        service = LlmRegistryService(session, client=client)
+        provider = next(
+            row
+            for row in await service.list_providers()
+            if row.slug == "openai-compatible"
+        )
+        credential = await service.create_credential(
+            provider.id,
+            CredentialCreate(
+                label="local",
+                base_url_override="https://models.example.test/v1/",
+                secret_json={"api_key": "compatible-secret"},
+            ),
+        )
+
+        catalog = await service.try_models(provider.id, credential.id)
+
+        assert [request.url for request in requests] == [
+            httpx.URL("https://models.example.test/v1/models")
+        ]
+        assert requests[0].headers["authorization"] == "Bearer compatible-secret"
+        assert len(catalog.models) == 1
+        model = catalog.models[0]
+        assert model.display_name == "Vision Model"
+        assert model.capability_hints == {
+            "vision": True,
+            "supported_parameters": ["tools"],
+        }
+        assert model.context_limit == 128_000
+        assert model.output_limit == 8_192
+
+
+@pytest.mark.asyncio
+async def test_manual_catalog_survives_unavailable_compatible_discovery(
+    session_factory,
+) -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(404, text="models endpoint is unsupported")
+
+    async with (
+        session_factory() as session,
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client,
+    ):
+        service = LlmRegistryService(session, client=client)
+        provider = next(
+            row
+            for row in await service.list_providers()
+            if row.slug == "openai-compatible"
+        )
+        credential = await service.create_credential(
+            provider.id,
+            CredentialCreate(
+                label="manual-only",
+                base_url_override="https://manual.example.test/v1",
+                secret_json={"api_key": "secret"},
+            ),
+        )
+        assert calls == 0
+        created = await service.create_manual_model(
+            provider.id,
+            credential.id,
+            ManualModelCreate(
+                remote_model_id="private-model", display_name="Private Model"
+            ),
+        )
+        updated = await service.update_manual_model(
+            provider.id,
+            credential.id,
+            created.id,
+            ManualModelUpdate(display_name="Friendly Private Model"),
+        )
+        assert updated.display_name == "Friendly Private Model"
+        assert updated.discovery_source == "manual"
+
+        with pytest.raises(Exception, match="discovery is unavailable"):
+            await service.try_models(provider.id, credential.id)
+
+        catalog = await service.list_models(provider.id, credential.id)
+        assert calls == 1
+        assert [
+            (model.remote_model_id, model.available) for model in catalog.models
+        ] == [("private-model", True)]
+
+
+@pytest.mark.asyncio
+async def test_malformed_multi_item_refresh_retains_complete_previous_catalog(
+    session_factory,
+) -> None:
+    responses = iter(
+        [
+            {"data": [{"id": "stable", "name": "Stable"}]},
+            {
+                "data": [
+                    {"id": "replacement"},
+                    {"id": "invalid", "name": "x" * 513},
+                ]
+            },
+        ]
+    )
+
+    async with (
+        session_factory() as session,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _request: httpx.Response(200, json=next(responses))
+            )
+        ) as client,
+    ):
+        service = LlmRegistryService(session, client=client)
+        provider = next(
+            row for row in await service.list_providers() if row.slug == "openai"
+        )
+        credential = await service.create_credential(
+            provider.id,
+            CredentialCreate(label="primary", secret_json={"api_key": "secret"}),
+        )
+        await service.refresh_models(provider.id, credential.id)
+
+        with pytest.raises(Exception, match="cached catalog was retained"):
+            await service.refresh_models(provider.id, credential.id)
+
         catalog = await service.list_models(provider.id, credential.id)
         assert [
             (model.remote_model_id, model.available) for model in catalog.models

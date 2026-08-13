@@ -31,16 +31,6 @@ export type {
 };
 export type ExtractionPipelineSettings = {
   chunkLimit?: number;
-  /** @deprecated Ignored; credentials and routes are backend-owned. */
-  apiKey?: string;
-  /** @deprecated Ignored; credentials and routes are backend-owned. */
-  model?: string;
-  /** @deprecated Ignored; credentials and routes are backend-owned. */
-  provider?: string;
-  /** @deprecated Ignored; credentials and routes are backend-owned. */
-  baseUrl?: string;
-  /** @deprecated Ignored; task options are backend-owned. */
-  reasoningEffort?: string;
 };
 export type ResolvedSelection = ResolvedSelectionResponse;
 

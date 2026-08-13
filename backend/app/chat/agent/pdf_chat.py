@@ -155,7 +155,10 @@ class ContextPdfChatModelResolver:
         return _UnresolvedPdfChatModel()
 
     def resolve(self, context: PdfChatModelCallContext) -> BaseChatModel:
-        return create_chat_model(settings=self.settings, context=context)
+        route = context["agentRuntimeOverride"].resolved_route
+        if route is None:
+            raise ValueError("Chat execution requires an admitted backend LLM route.")
+        return create_chat_model(settings=self.settings, route=route)
 
 
 @dataclass(frozen=True, slots=True)

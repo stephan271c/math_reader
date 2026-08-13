@@ -133,6 +133,7 @@ class ChatHistoryPageRead(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     canonical_revision: int = Field(ge=0)
+    last_admitted_model_route: LlmRouteRefSchema | None
     messages: list[ChatHistoryMessageRead]
     has_more: bool
     next_cursor: str | None

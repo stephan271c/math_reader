@@ -60,7 +60,7 @@ import type {
   ThreadRouteOwner,
 } from "./thread-ownership";
 import {
-  lastAdmittedChatModelKey,
+  chatModelRouteKey,
   loadChatModelCatalog,
 } from "./chat-model-selection";
 
@@ -197,14 +197,14 @@ export function usePerThreadChatRuntime(
   const ownedProjectId =
     ownership?.projectId ?? metadataProjectId ?? initialProjectId;
   const chatModelCatalogQuery = useQuery({
-    queryKey: [
-      ...queryKeys.llmTaskSelections(ownedApiUrl),
-      "chat-composer-catalog",
-    ],
+    queryKey: queryKeys.llmChatModelCatalog(ownedApiUrl),
     queryFn: () => loadChatModelCatalog(ownedApiUrl),
     staleTime: 30_000,
   });
-  const [pendingModelKey, setPendingModelKey] = useState<string | null>(null);
+  const [pendingModelKey, setPendingModelKey] = useState<
+    string | null | undefined
+  >(undefined);
+  const hasLocalPendingModelChoiceRef = useRef(false);
   const resumableScope = (
     remoteCanonicalId
       ? { apiUrl: ownedApiUrl, threadId: remoteCanonicalId }
@@ -233,18 +233,30 @@ export function usePerThreadChatRuntime(
     retryDelay: 0,
     staleTime: Infinity,
   });
-  const lastAdmittedModelKey = useMemo(() => {
-    return lastAdmittedChatModelKey(messagesQuery.data?.messages ?? []);
-  }, [messagesQuery.data?.messages]);
+  const lastAdmittedModelKey = messagesQuery.data?.lastAdmittedModelRoute
+    ? chatModelRouteKey(messagesQuery.data.lastAdmittedModelRoute)
+    : null;
   useEffect(() => {
-    const defaultKey = chatModelCatalogQuery.data?.defaultOptionKey;
     const historyReady = observedCanonicalId === null || messagesQuery.isSuccess;
-    if (!defaultKey || !historyReady) return;
-    setPendingModelKey((current) =>
-      current ?? lastAdmittedModelKey ?? defaultKey,
+    const catalog = chatModelCatalogQuery.data;
+    if (!catalog || !historyReady || hasLocalPendingModelChoiceRef.current)
+      return;
+    const availableKeys = new Set(
+      catalog.options
+        .filter((option) => option.available)
+        .map((option) => option.key),
+    );
+    setPendingModelKey(
+      (lastAdmittedModelKey && availableKeys.has(lastAdmittedModelKey)
+        ? lastAdmittedModelKey
+        : null) ??
+        (catalog.defaultOptionKey &&
+        availableKeys.has(catalog.defaultOptionKey)
+          ? catalog.defaultOptionKey
+          : null),
     );
   }, [
-    chatModelCatalogQuery.data?.defaultOptionKey,
+    chatModelCatalogQuery.data,
     lastAdmittedModelKey,
     messagesQuery.isSuccess,
     observedCanonicalId,
@@ -490,7 +502,10 @@ export function usePerThreadChatRuntime(
       const option = chatModelCatalogQuery.data?.options.find(
         (candidate) => candidate.key === key,
       );
-      if (option) setPendingModelKey(option.key);
+      if (option) {
+        hasLocalPendingModelChoiceRef.current = true;
+        setPendingModelKey(option.key);
+      }
     },
     [chatModelCatalogQuery.data?.options, modelPickerLocked],
   );
@@ -498,9 +513,12 @@ export function usePerThreadChatRuntime(
     async (providerId: string, credentialId: string) => {
       if (modelPickerLocked) return;
       await refreshLlmModels(ownedApiUrl, providerId, credentialId);
-      await chatModelCatalogQuery.refetch();
+      await queryClient.invalidateQueries({
+        exact: true,
+        queryKey: queryKeys.llmChatModelCatalog(ownedApiUrl),
+      });
     },
-    [chatModelCatalogQuery, modelPickerLocked, ownedApiUrl],
+    [modelPickerLocked, ownedApiUrl, queryClient],
   );
   const modelSelection = useMemo(
     () => ({

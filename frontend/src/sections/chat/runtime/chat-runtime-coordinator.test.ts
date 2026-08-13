@@ -226,7 +226,6 @@ function coordinatorFixture(
           ownership.lifecycle.state === "ready" &&
           ownership.lifecycle.canonicalThreadId === canonicalId,
       ) ?? null,
-    readAgentSettings: () => ({ agentModel: "model-final" }),
     readNavigationIntent,
     readScope: () => scope,
     readWorkspaceCapture: () =>
@@ -297,8 +296,8 @@ test("existing-thread submission clears before append and uses its admitted stat
   assert.equal(fixture.thread.appended.length, 1);
   assert.equal(fixture.thread.appended[0]?.content[0].text, "Question");
   assert.equal(
-    fixture.thread.appended[0]?.runConfig.custom.mathReader.settings.agentModel,
-    "model-final",
+    "settings" in fixture.thread.appended[0]!.runConfig.custom.mathReader,
+    false,
   );
   assert.equal(
     fixture.thread.appended[0]?.runConfig.custom.mathReader.selections[0]?.text,

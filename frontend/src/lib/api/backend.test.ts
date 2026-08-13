@@ -122,34 +122,18 @@ test("changing one setting sends exactly that extraction override", async () => 
   );
 });
 
-test("retryDocumentOcr applies partial extraction settings as JSON", async () => {
+test("retryDocumentOcr applies the browser-owned chunk limit as JSON", async () => {
   const cases: Array<{
     name: string;
     settings: ExtractionPipelineSettings;
     expectedBody?: Record<string, unknown>;
   }> = [
     {
-      name: "chunk limit independent from credentials",
+      name: "chunk limit",
       settings: {
         chunkLimit: 14000,
       },
       expectedBody: { chunk_limit: 14000 },
-    },
-    {
-      name: "reasoning effort without partial credentials",
-      settings: {
-        reasoningEffort: "none",
-      },
-      expectedBody: { reasoning_effort: "none" },
-    },
-    {
-      name: "omits incomplete extraction settings",
-      settings: {
-        apiKey: " ",
-        model: "",
-        provider: "",
-        baseUrl: " ",
-      },
     },
   ];
 
@@ -173,26 +157,6 @@ test("retryDocumentOcr applies partial extraction settings as JSON", async () =>
       },
     );
   }
-});
-
-test("retryDocumentOcr never infers a provider or credential peers", async () => {
-  const calls: RecordedFetchRequest[] = [];
-  await withMockFetch(
-    async (input) => {
-      calls.push(await captureFetchRequest(input));
-      return new Response(null, { status: 202 });
-    },
-    async () => {
-      await retryDocumentOcr("http://api.test", "doc-1", {
-        apiKey: "frontend-key",
-      });
-
-      assert.equal(calls.length, 1);
-      assert.deepEqual(JSON.parse(calls[0].bodyText), {
-        api_key: "frontend-key",
-      });
-    },
-  );
 });
 
 test("resumeDocumentStatements uses the one resume endpoint", async () => {

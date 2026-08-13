@@ -7,10 +7,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { removeDeletedThreadFromCache } from "@/lib/chat/threads/destructive-cache";
 import type { QueryClient } from "@tanstack/react-query";
 import { prepareMathReaderStreamRequest } from "./stream-request";
-import type {
-  AgentSettingsInput,
-  MathReaderStreamAction,
-} from "./stream-request";
+import type { MathReaderStreamAction } from "./stream-request";
 import {
   beginThreadInitialization,
   claimThreadOwnership,
@@ -21,7 +18,6 @@ import { SessionCleanupRegistry } from "./session-chat-runtime";
 declare const queryClient: QueryClient;
 
 const text = "Question";
-const settings: AgentSettingsInput = {};
 const workspaceState = {
   activeDocumentId: null,
   openDocumentIds: [],
@@ -65,7 +61,6 @@ if (false) {
       kind: "submit",
       text,
       selections: [],
-      settings,
       workspaceState,
     },
     apiUrl: owner.apiUrl,
@@ -102,25 +97,21 @@ if (false) {
     kind: "submit",
     text,
     selections: [],
-    settings,
   };
   // @ts-expect-error Edit requires a captured workspace context.
   const editWithoutWorkspace: MathReaderStreamAction = {
     kind: "edit",
     text,
-    settings,
     targetMessageId: "source-user-id",
   };
   const regenerateWithSelections: MathReaderStreamAction = {
     kind: "regenerate",
-    settings,
     targetMessageId: "assistant-id",
     // @ts-expect-error Regenerate cannot carry Submit selections.
     selections: [],
   };
   const regenerateWithEditTarget: MathReaderStreamAction = {
     kind: "regenerate",
-    settings,
     targetMessageId: "assistant-id",
     // @ts-expect-error Regenerate cannot carry Edit metadata.
     editTargetMessageId: "user-id",
@@ -131,7 +122,6 @@ if (false) {
       kind: "submit",
       text,
       selections: [],
-      settings,
       workspaceState,
     },
     apiUrl: "http://api.test",

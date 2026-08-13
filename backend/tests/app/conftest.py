@@ -66,11 +66,14 @@ async def session_factory(
     from sqlalchemy import event
     from sqlalchemy.ext.asyncio import create_async_engine
     from sqlalchemy.pool import NullPool
+    from uuid import UUID
 
     import app.db.models  # noqa: F401
     from app.core.config import get_settings
     from app.db.base import Base
     from app.db.session import get_engine, get_session_factory
+    from app.llm_registry.models import LlmProvider
+    from tests.app.db.migration_test_support import load_migration_module
 
     database_path = tmp_path / "test.sqlite3"
     database_url = f"sqlite+aiosqlite:///{database_path}"
@@ -91,6 +94,29 @@ async def session_factory(
         event.listen(engine.sync_engine, "connect", _enable_sqlite_foreign_keys)
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+        provider_manifest = load_migration_module("0069_add_llm_registry.py")
+        await connection.execute(
+            LlmProvider.__table__.insert(),
+            [
+                {
+                    "id": UUID(id_),
+                    "slug": slug,
+                    "display_name": display_name,
+                    "adapter_family": adapter_family,
+                    "default_base_url": default_base_url,
+                    "discovery_capability": discovery_capability,
+                    "enabled": True,
+                }
+                for (
+                    id_,
+                    slug,
+                    display_name,
+                    adapter_family,
+                    default_base_url,
+                    discovery_capability,
+                ) in provider_manifest.PROVIDERS
+            ],
+        )
 
     factory = get_session_factory()
     try:

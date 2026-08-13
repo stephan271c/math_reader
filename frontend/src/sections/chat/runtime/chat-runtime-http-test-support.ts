@@ -24,7 +24,6 @@ export const runConfig = {
   custom: {
     mathReader: {
       selections: [],
-      settings: {},
       workspaceState: {
         activeDocumentId: null,
         openDocumentIds: [],
@@ -33,21 +32,6 @@ export const runConfig = {
     },
   },
 } satisfies { custom: { mathReader: MathReaderRunContext } };
-
-export const oldSettings = {
-  agentApiKey: "old-key",
-  agentBaseUrl: "https://old.example/v1",
-  agentModel: "old-model",
-  agentProvider: "openai",
-  agentReasoningEffort: "low",
-} as const;
-export const newSettings = {
-  agentApiKey: "new-key",
-  agentBaseUrl: "https://new.example/v1",
-  agentModel: "new-model",
-  agentProvider: "anthropic",
-  agentReasoningEffort: "high",
-} as const;
 const historicalSelection = {
   document_id: "document-old",
   document_title: "Historical selection",

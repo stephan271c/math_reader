@@ -62,6 +62,7 @@ from app.chat.context.turn_context_snapshot import (
     TurnContextSnapshot,
     TurnContextSnapshotDecodeError,
 )
+from app.llm_registry.provenance import ModelExecutionRef
 from app.chat.context.project_documents import (
     PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY,
     document_ledger_from_metadata,
@@ -144,6 +145,7 @@ class CanonicalChatHistoryPage:
     """One bounded chronological page from the current canonical transcript."""
 
     canonical_revision: int
+    last_admitted_model_route: ModelExecutionRef | None
     messages: tuple[ChatMessage, ...]
     has_more: bool
     next_cursor: str | None
@@ -804,6 +806,17 @@ class ChatRepository:
         """Read the newest bounded page before an opaque canonical cursor."""
 
         message = aliased(ChatMessage)
+        latest_human_turn_context = (
+            select(ChatMessage.turn_context_json)
+            .where(
+                ChatMessage.thread_id == ChatThread.id,
+                ChatMessage.role == ChatMessageRole.human,
+            )
+            .order_by(ChatMessage.canonical_index.desc(), ChatMessage.id.desc())
+            .limit(1)
+            .correlate(ChatThread)
+            .scalar_subquery()
+        )
         join_condition: ColumnElement[bool] = and_(
             message.thread_id == ChatThread.id,
             message.role.in_(VISIBLE_CHAT_ROLES),
@@ -825,7 +838,11 @@ class ChatRepository:
             )
         rows = (
             await self.session.execute(
-                select(ChatThread.canonical_revision, message)
+                select(
+                    ChatThread.canonical_revision,
+                    latest_human_turn_context,
+                    message,
+                )
                 .select_from(ChatThread)
                 .outerjoin(message, join_condition)
                 .where(ChatThread.id == thread_id)
@@ -841,7 +858,7 @@ class ChatRepository:
         canonical_revision = rows[0].canonical_revision
         if cursor is not None and cursor.canonical_revision != canonical_revision:
             raise ChatHistoryRevisionGapError()
-        newest_first = [row[1] for row in rows if row[1] is not None]
+        newest_first = [row[2] for row in rows if row[2] is not None]
         has_more = len(newest_first) > limit
         selected = newest_first[:limit]
         next_cursor = (
@@ -856,6 +873,9 @@ class ChatRepository:
         selected.reverse()
         return CanonicalChatHistoryPage(
             canonical_revision=canonical_revision,
+            last_admitted_model_route=_requested_model_route_from_turn_context(
+                rows[0][1]
+            ),
             messages=tuple(selected),
             has_more=has_more,
             next_cursor=next_cursor,
@@ -1279,6 +1299,16 @@ def _hydrate_human_turn_context_snapshot(
             f"Human message {human_message_id} has an invalid turn context snapshot: "
             f"{exc}"
         ) from exc
+
+
+def _requested_model_route_from_turn_context(
+    raw: object,
+) -> ModelExecutionRef | None:
+    """Read the route admitted with the latest human, tolerating legacy rows."""
+
+    if raw is None:
+        return None
+    return TurnContextSnapshot.from_metadata(raw).requested_model_route
 
 
 def _fork_title(base_title: str, fork_index: int) -> str:

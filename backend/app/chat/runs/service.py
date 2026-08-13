@@ -63,7 +63,7 @@ from app.chat.runs.turn_context import (
 from app.chat.thread_workspace_state import ThreadWorkspaceState
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 from app.llm_registry.service import LlmRegistryService
 from app.llm_registry.task_routing import LlmTaskKind
 
@@ -233,12 +233,11 @@ class ChatRunService:
         session: AsyncSession,
         checkpoint_history: ChatCheckpointHistory,
         *,
-        settings: Settings | None = None,
+        settings: Settings,
     ) -> None:
         self.session = session
         self.checkpoint_history = checkpoint_history
-        self._resolve_backend_routes = settings is not None
-        self.settings = settings or get_settings()
+        self.settings = settings
         self.repository = ChatRepository(session)
 
     async def prepare_new_run_for_streaming(
@@ -544,8 +543,6 @@ class ChatRunService:
         self,
         payload: _ChatCommand,
     ) -> _ChatCommand:
-        if not self._resolve_backend_routes:
-            return payload
         requested = payload.agent_runtime_override
         route = await LlmRegistryService(self.session).resolve_route(
             LlmTaskKind.AGENT_CHAT,

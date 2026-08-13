@@ -602,6 +602,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       await fulfillJson(route, {
         canonical_revision: canonicalRevision(state, messagesMatch.threadId),
         has_more: false,
+        last_admitted_model_route: null,
         messages,
         next_cursor: null,
       } satisfies ChatHistoryPageRead);

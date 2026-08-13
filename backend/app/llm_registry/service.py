@@ -8,7 +8,9 @@ from uuid import UUID
 
 import httpx
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer
 
 from app.core.exceptions import (
     ConflictError,
@@ -30,6 +32,8 @@ from app.llm_registry.schemas import (
     CredentialCreate,
     CredentialStatusRead,
     CredentialUpdate,
+    ManualModelCreate,
+    ManualModelUpdate,
     ModelRead,
     LlmRouteRefSchema,
     TaskSelectionRead,
@@ -41,50 +45,15 @@ from app.llm_registry.task_routing import (
     ResolvedLlmRoute,
 )
 from app.core.config import Settings
+from app.ingestion.models import ExtractionPipelineConfigRecord
+from doc_processing.llm_io.reasoning import validate_reasoning_effort
 
 
-SEEDED_PROVIDERS = (
-    (
-        UUID("64e45779-c1f7-5c6a-a2c0-124576870001"),
-        "zai",
-        "Z.ai",
-        "zai",
-        "https://api.z.ai/api/paas/v4",
-        "remote",
-    ),
-    (
-        UUID("64e45779-c1f7-5c6a-a2c0-124576870002"),
-        "openai",
-        "OpenAI",
-        "openai",
-        "https://api.openai.com/v1",
-        "remote",
-    ),
-    (
-        UUID("64e45779-c1f7-5c6a-a2c0-124576870003"),
-        "openai-compatible",
-        "OpenAI-compatible",
-        "openai_compatible",
-        None,
-        "manual",
-    ),
-    (
-        UUID("64e45779-c1f7-5c6a-a2c0-124576870004"),
-        "openrouter",
-        "OpenRouter",
-        "openrouter",
-        "https://openrouter.ai/api/v1",
-        "remote",
-    ),
-    (
-        UUID("64e45779-c1f7-5c6a-a2c0-124576870005"),
-        "anthropic",
-        "Anthropic",
-        "anthropic",
-        "https://api.anthropic.com/v1",
-        "remote",
-    ),
-)
+_CREDENTIAL_LABEL_CONSTRAINT = "uq_llm_credentials_provider_label"
+_CREDENTIAL_REFERENCE_CONSTRAINTS = {
+    "fk_extraction_pipeline_configs_registry_credential",
+    "llm_task_selections_provider_id_credential_id_fkey",
+}
 
 
 class LlmRegistryService:
@@ -95,7 +64,6 @@ class LlmRegistryService:
         self.client = client
 
     async def list_providers(self) -> list[LlmProvider]:
-        await self._ensure_seeded()
         return list(
             (
                 await self.session.scalars(
@@ -111,11 +79,12 @@ class LlmRegistryService:
         rows = (
             await self.session.scalars(
                 select(LlmCredential)
+                .options(undefer(LlmCredential.secret_json))
                 .where(LlmCredential.provider_id == provider_id)
                 .order_by(LlmCredential.label, LlmCredential.id)
             )
         ).all()
-        return [CredentialStatusRead.model_validate(row) for row in rows]
+        return [self._credential_status(row) for row in rows]
 
     async def create_credential(
         self, provider_id: UUID, payload: CredentialCreate
@@ -124,7 +93,7 @@ class LlmRegistryService:
         secret = {
             key: value.get_secret_value() for key, value in payload.secret_json.items()
         }
-        if any(not value.strip() for value in secret.values()):
+        if not _is_supported_credential(payload.authentication_kind, secret):
             raise UnprocessableEntityError(
                 "Credential authentication material is incomplete."
             )
@@ -138,10 +107,14 @@ class LlmRegistryService:
         self.session.add(record)
         try:
             await self.session.commit()
-        except Exception as exc:
+        except IntegrityError as exc:
             await self.session.rollback()
-            raise ConflictError("A credential with this label already exists.") from exc
-        return CredentialStatusRead.model_validate(record)
+            if _is_credential_label_conflict(exc):
+                raise ConflictError(
+                    "A credential with this label already exists."
+                ) from exc
+            raise
+        return self._credential_status(record)
 
     async def get_credential(
         self, provider_id: UUID, credential_id: UUID, *, with_secret: bool = False
@@ -150,29 +123,54 @@ class LlmRegistryService:
             LlmCredential.provider_id == provider_id, LlmCredential.id == credential_id
         )
         if with_secret:
-            from sqlalchemy.orm import undefer
-
             query = query.options(undefer(LlmCredential.secret_json))
         record = await self.session.scalar(query)
         if record is None:
             raise NotFoundError("LLM credential was not found.")
         return record
 
+    async def get_credential_status(
+        self, provider_id: UUID, credential_id: UUID
+    ) -> CredentialStatusRead:
+        return self._credential_status(
+            await self.get_credential(provider_id, credential_id, with_secret=True)
+        )
+
     async def update_credential(
         self, provider_id: UUID, credential_id: UUID, payload: CredentialUpdate
     ) -> CredentialStatusRead:
-        record = await self.get_credential(provider_id, credential_id)
+        record = await self.get_credential(provider_id, credential_id, with_secret=True)
         if payload.label is not None:
-            record.label = payload.label.strip()
+            record.label = payload.label
         if payload.enabled is not None:
             record.enabled = payload.enabled
-        await self.session.commit()
-        return CredentialStatusRead.model_validate(record)
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            if _is_credential_label_conflict(exc):
+                raise ConflictError(
+                    "A credential with this label already exists."
+                ) from exc
+            raise
+        return self._credential_status(record)
 
     async def delete_credential(self, provider_id: UUID, credential_id: UUID) -> None:
         record = await self.get_credential(provider_id, credential_id)
+        if await self._credential_is_referenced(provider_id, credential_id):
+            raise ConflictError(
+                "The credential cannot be deleted while it is still referenced."
+            )
         await self.session.delete(record)
-        await self.session.commit()
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            if _integrity_constraint_name(exc) in _CREDENTIAL_REFERENCE_CONSTRAINTS:
+                raise ConflictError(
+                    "The credential cannot be deleted while it is still referenced."
+                ) from exc
+            raise
 
     async def list_models(self, provider_id: UUID, credential_id: UUID) -> CatalogRead:
         await self.get_credential(provider_id, credential_id)
@@ -216,8 +214,105 @@ class LlmRegistryService:
             ],
         )
 
+    async def create_manual_model(
+        self,
+        provider_id: UUID,
+        credential_id: UUID,
+        payload: ManualModelCreate,
+    ) -> ModelRead:
+        provider = await self._provider(provider_id)
+        credential = await self.get_credential(provider_id, credential_id)
+        self._require_manual_catalog(provider, credential)
+        model = await self.session.scalar(
+            select(LlmProviderModel).where(
+                LlmProviderModel.provider_id == provider_id,
+                LlmProviderModel.remote_model_id == payload.remote_model_id,
+            )
+        )
+        now = datetime.now(UTC)
+        if model is None:
+            model = LlmProviderModel(
+                provider_id=provider_id,
+                remote_model_id=payload.remote_model_id,
+                display_name=payload.display_name or payload.remote_model_id,
+                capability_hints={},
+                context_limit=None,
+                output_limit=None,
+                discovery_source="manual",
+                discovered_at=None,
+                enabled=True,
+            )
+            self.session.add(model)
+            await self.session.flush()
+        availability = await self.session.get(
+            LlmCredentialModelAvailability,
+            (provider_id, credential_id, model.id),
+        )
+        if availability is not None and availability.available:
+            raise ConflictError("This model already exists for the credential.")
+        model.display_name = payload.display_name or model.display_name
+        model.enabled = True
+        if availability is None:
+            availability = LlmCredentialModelAvailability(
+                provider_id=provider_id,
+                credential_id=credential_id,
+                model_id=model.id,
+                available=True,
+                source="manual",
+                last_seen_at=now,
+            )
+            self.session.add(availability)
+        else:
+            availability.available = True
+            availability.source = "manual"
+            availability.last_seen_at = now
+        await self.session.commit()
+        return self._model_read(model, availability)
+
+    async def update_manual_model(
+        self,
+        provider_id: UUID,
+        credential_id: UUID,
+        model_id: UUID,
+        payload: ManualModelUpdate,
+    ) -> ModelRead:
+        provider = await self._provider(provider_id)
+        credential = await self.get_credential(provider_id, credential_id)
+        self._require_manual_catalog(provider, credential)
+        model = await self.session.scalar(
+            select(LlmProviderModel).where(
+                LlmProviderModel.provider_id == provider_id,
+                LlmProviderModel.id == model_id,
+            )
+        )
+        availability = await self.session.get(
+            LlmCredentialModelAvailability,
+            (provider_id, credential_id, model_id),
+        )
+        if model is None or availability is None:
+            raise NotFoundError("LLM model was not found for this credential.")
+        model.display_name = payload.display_name
+        await self.session.commit()
+        return self._model_read(model, availability)
+
     async def refresh_models(
         self, provider_id: UUID, credential_id: UUID
+    ) -> CatalogRead:
+        return await self._discover_models(
+            provider_id, credential_id, allow_openai_compatible=False
+        )
+
+    async def try_models(self, provider_id: UUID, credential_id: UUID) -> CatalogRead:
+        return await self._discover_models(
+            provider_id, credential_id, allow_openai_compatible=True
+        )
+
+    async def _discover_models(
+        self,
+        provider_id: UUID,
+        credential_id: UUID,
+        *,
+        allow_openai_compatible: bool,
     ) -> CatalogRead:
         provider = await self._provider(provider_id)
         credential = await self.get_credential(
@@ -227,7 +322,10 @@ class LlmRegistryService:
             raise ConflictError(
                 "Disabled providers or credentials cannot be refreshed."
             )
-        if provider.discovery_capability != "remote":
+        compatible_attempt = (
+            allow_openai_compatible and provider.slug == "openai-compatible"
+        )
+        if provider.discovery_capability != "remote" and not compatible_attempt:
             raise UnprocessableEntityError(
                 "This provider does not support model discovery."
             )
@@ -250,15 +348,23 @@ class LlmRegistryService:
                 client=client,
             )
         except UnsupportedDiscoveryError as exc:
+            if provider.slug == "openai-compatible":
+                raise ServiceUnavailableError(
+                    "Remote model discovery is unavailable; the cached catalog was retained."
+                ) from exc
             raise UnprocessableEntityError(str(exc)) from None
         except (httpx.HTTPError, ValueError) as exc:
             raise ServiceUnavailableError(
-                "Model discovery failed; the cached catalog was retained."
+                "Remote model discovery is unavailable; the cached catalog was retained."
             ) from exc
         finally:
             if owned_client:
                 await client.aclose()
-        await self._replace_catalog(provider_id, credential_id, discovered)
+        try:
+            await self._replace_catalog(provider_id, credential_id, discovered)
+        except Exception:
+            await self.session.rollback()
+            raise
         return await self.list_models(provider_id, credential_id)
 
     async def list_task_selections(
@@ -304,7 +410,9 @@ class LlmRegistryService:
             credentialLabel=credential.label,
             modelDisplayName=model.display_name,
             remoteModelId=model.remote_model_id,
-            reasoningEffort=selection.options_json.get("reasoning_effort"),
+            reasoningEffort=validate_reasoning_effort(
+                selection.options_json.get("reasoning_effort")
+            ),
         )
 
     async def update_task_selection(
@@ -348,7 +456,9 @@ class LlmRegistryService:
                 credential_id=selection.credential_id,
                 model_id=selection.model_id,
             )
-            reasoning_effort = selection.options_json.get("reasoning_effort")
+            reasoning_effort = validate_reasoning_effort(
+                selection.options_json.get("reasoning_effort")
+            )
         provider, credential, model, _ = await self._route_records(
             route_ref, require_available=True, with_secret=True
         )
@@ -367,6 +477,28 @@ class LlmRegistryService:
             secret_json=credential.secret_json,
             reasoning_effort=reasoning_effort,
         )
+
+    async def resolve_route_api_key(self, route_ref: LlmRouteRef) -> str:
+        """Resolve only the secret for one exact, still-available route reference."""
+
+        try:
+            _, credential, _, _ = await self._route_records(
+                route_ref,
+                require_available=True,
+                with_secret=True,
+            )
+        except NotFoundError as exc:
+            raise ConflictError(
+                "Referenced LLM credential was deleted or is unavailable."
+            ) from exc
+        except ConflictError as exc:
+            raise ConflictError(
+                "Referenced LLM credential is disabled or unavailable."
+            ) from exc
+        api_key = credential.secret_json.get("api_key")
+        if not isinstance(api_key, str) or not api_key:
+            raise ConflictError("Referenced LLM credential secret is unavailable.")
+        return api_key
 
     async def _route_records(
         self,
@@ -445,7 +577,7 @@ class LlmRegistryService:
             base_url=str(base_url),
             authentication_kind="api_key",
             secret_json={"api_key": str(api_key)},
-            reasoning_effort=reasoning,
+            reasoning_effort=validate_reasoning_effort(reasoning),
             source="environment",
         )
 
@@ -514,31 +646,106 @@ class LlmRegistryService:
                 )
             else:
                 availability.available = True
+                availability.source = "remote"
                 availability.last_seen_at = now
         await self.session.commit()
 
     async def _provider(self, provider_id: UUID) -> LlmProvider:
-        await self._ensure_seeded()
         provider = await self.session.get(LlmProvider, provider_id)
         if provider is None:
             raise NotFoundError("LLM provider was not found.")
         return provider
 
-    async def _ensure_seeded(self) -> None:
-        if await self.session.scalar(select(LlmProvider.id).limit(1)) is not None:
-            return
-        self.session.add_all(
-            [
-                LlmProvider(
-                    id=id_,
-                    slug=slug,
-                    display_name=name,
-                    adapter_family=family,
-                    default_base_url=url,
-                    discovery_capability=capability,
-                    enabled=True,
-                )
-                for id_, slug, name, family, url, capability in SEEDED_PROVIDERS
-            ]
+    async def _credential_is_referenced(
+        self, provider_id: UUID, credential_id: UUID
+    ) -> bool:
+        task_reference = await self.session.scalar(
+            select(LlmTaskSelection.task_kind)
+            .where(
+                LlmTaskSelection.provider_id == provider_id,
+                LlmTaskSelection.credential_id == credential_id,
+            )
+            .limit(1)
         )
-        await self.session.commit()
+        if task_reference is not None:
+            return True
+        extraction_reference = await self.session.scalar(
+            select(ExtractionPipelineConfigRecord.id)
+            .where(
+                ExtractionPipelineConfigRecord.provider_id == provider_id,
+                ExtractionPipelineConfigRecord.credential_id == credential_id,
+            )
+            .limit(1)
+        )
+        return extraction_reference is not None
+
+    @staticmethod
+    def _credential_status(record: LlmCredential) -> CredentialStatusRead:
+        return CredentialStatusRead(
+            id=record.id,
+            provider_id=record.provider_id,
+            label=record.label,
+            base_url_override=record.base_url_override,
+            authentication_kind=record.authentication_kind,
+            enabled=record.enabled,
+            configured=_is_supported_credential(
+                record.authentication_kind, record.secret_json
+            ),
+        )
+
+    @staticmethod
+    def _require_manual_catalog(
+        provider: LlmProvider, credential: LlmCredential
+    ) -> None:
+        if provider.discovery_capability != "manual":
+            raise UnprocessableEntityError(
+                "This provider does not accept manual model entries."
+            )
+        if not provider.enabled or not credential.enabled:
+            raise ConflictError(
+                "Disabled providers or credentials cannot add manual models."
+            )
+
+    @staticmethod
+    def _model_read(
+        model: LlmProviderModel,
+        availability: LlmCredentialModelAvailability,
+    ) -> ModelRead:
+        return ModelRead(
+            id=model.id,
+            provider_id=model.provider_id,
+            credential_id=availability.credential_id,
+            remote_model_id=model.remote_model_id,
+            display_name=model.display_name,
+            capability_hints=model.capability_hints,
+            context_limit=model.context_limit,
+            output_limit=model.output_limit,
+            discovery_source=model.discovery_source,
+            discovered_at=model.discovered_at,
+            enabled=model.enabled,
+            available=availability.available,
+        )
+
+
+def _is_supported_credential(authentication_kind: str, secret_json: object) -> bool:
+    return (
+        authentication_kind == "api_key"
+        and isinstance(secret_json, dict)
+        and set(secret_json) == {"api_key"}
+        and isinstance(secret_json.get("api_key"), str)
+        and bool(secret_json["api_key"].strip())
+    )
+
+
+def _integrity_constraint_name(exc: IntegrityError) -> str | None:
+    diagnostic = getattr(exc.orig, "diag", None)
+    name = getattr(diagnostic, "constraint_name", None)
+    return name if isinstance(name, str) else None
+
+
+def _is_credential_label_conflict(exc: IntegrityError) -> bool:
+    if _integrity_constraint_name(exc) == _CREDENTIAL_LABEL_CONSTRAINT:
+        return True
+    return (
+        "UNIQUE constraint failed: llm_credentials.provider_id, llm_credentials.label"
+    ) in str(exc.orig)

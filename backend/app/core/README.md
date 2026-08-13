@@ -59,6 +59,14 @@ constructing or testing a configured component, and `get_settings()` when the
 process-wide cached snapshot is appropriate. Services should receive the resolved
 settings object rather than repeatedly reinterpret environment variables.
 
+`LlmRegistryService.resolve_route()` is the production LLM routing boundary. When
+no durable task selection exists, it normalizes the legacy environment settings
+into the same resolved-route value used for registry selections. Agent chat reads
+`LLM_MODEL`, `LLM_API_KEY`, `LLM_PROVIDER`, `LLM_BASE_URL`, and optional
+`LLM_REASONING_EFFORT`; statement extraction reads their `APP_EXTRACTION_LLM_*`
+counterparts. This fallback exists only to support migration into backend-owned
+registry selections and is ignored once the corresponding task selection is saved.
+
 Define a domain API failure by subclassing the closest `AppError` status family and
 setting a stable `code` and default `message`. Routes should advertise shared errors
 with `error_response_metadata`; runtime translation remains centralized in the

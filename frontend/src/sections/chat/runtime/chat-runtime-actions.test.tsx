@@ -13,15 +13,10 @@ import userEvent from "@testing-library/user-event";
 
 import { Toaster } from "@/components/ui/sonner";
 import { queryKeys } from "@/lib/query-keys";
-import { useSettingsStore } from "@/lib/settings-store";
 import { appendRuntimeUserEdit } from "@/sections/chat/messages/assistant-action-admission";
 import {
-  applyAgentSettings,
-  assertRequestSettings,
   boundedWait,
   historyMessage,
-  newSettings,
-  oldSettings,
   projectA,
   renderRuntimeHarness,
   threadA,
@@ -202,11 +197,9 @@ const regenerationCases = [
 
 for (const regenerationCase of regenerationCases) {
   test(
-    `Edit cancellation cannot leak old settings into ${regenerationCase.label}`,
+    `Edit cancellation cannot alter ${regenerationCase.label} admission`,
     { timeout: 5_000 },
     async (t) => {
-      useSettingsStore.getState().reset();
-      useSettingsStore.getState().setAgentSettings(oldSettings);
       const harness = renderRuntimeHarness(t, {
         initialMessages: [...regenerationCase.history],
         initialProjectId: projectA,
@@ -222,7 +215,6 @@ for (const regenerationCase of regenerationCases) {
       fireEvent.click(panel.getByRole("button", { name: "Cancel edit" }));
       assert.equal(harness.workspaceCaptureCount(), 0);
 
-      await applyAgentSettings(newSettings);
       fireEvent.click(
         await panel.findByRole("button", {
           name: regenerationCase.actionName,
@@ -238,7 +230,7 @@ for (const regenerationCase of regenerationCases) {
       const request = harness.streamBodies[0]!;
       assert.equal(request.command, "regenerate");
       assert.equal(request.targetMessageId, regenerationCase.expectedTarget);
-      assertRequestSettings(request, newSettings);
+      assert.equal("agentApiKey" in request, false);
 
       await act(async () => {
         harness.stream(threadA).finish();
@@ -251,8 +243,6 @@ for (const regenerationCase of regenerationCases) {
     `an open Edit composer rejects stale ${regenerationCase.label} and edit submissions while the thread starts running`,
     { timeout: 5_000 },
     async (t) => {
-      useSettingsStore.getState().reset();
-      useSettingsStore.getState().setAgentSettings(newSettings);
       const harness = renderRuntimeHarness(t, {
         initialMessages: [...regenerationCase.staleHistory],
         initialProjectId: projectA,
@@ -290,7 +280,7 @@ for (const regenerationCase of regenerationCases) {
       await act(async () => Promise.resolve());
       assert.equal(harness.workspaceCaptureCount(), 0);
       assert.equal(harness.streamBodies.length, 1);
-      assertRequestSettings(harness.streamBodies[0]!, newSettings);
+      assert.equal("agentApiKey" in harness.streamBodies[0]!, false);
 
       await act(async () => {
         harness.stream(threadA).finish();
@@ -306,8 +296,6 @@ test(
   "a running thread disables Edit and cannot open a second Edit composer",
   { timeout: 5_000 },
   async (t) => {
-    useSettingsStore.getState().reset();
-    useSettingsStore.getState().setAgentSettings(newSettings);
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
         historyMessage(
@@ -357,8 +345,6 @@ test(
   "a genuine composer.send no-op preserves input and selections without leaking into Reload",
   { timeout: 5_000 },
   async (t) => {
-    useSettingsStore.getState().reset();
-    useSettingsStore.getState().setAgentSettings(oldSettings);
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
         historyMessage(
@@ -399,7 +385,6 @@ test(
     );
     await waitForRunning(runtime, [threadA]);
 
-    await applyAgentSettings(newSettings);
     const localThreadId = harness.snapshot().localThreadId;
     runtime.actions.setComposerText(localThreadId, "   ");
     runtime.actions.sendComposer(localThreadId);
@@ -438,7 +423,7 @@ test(
       () => assert.equal(harness.streamBodies.length, 2),
       boundedWait,
     );
-    assertRequestSettings(harness.streamBodies[1]!, newSettings);
+    assert.equal("agentApiKey" in harness.streamBodies[1]!, false);
     assert.equal(harness.workspaceCaptureCount(), 0);
 
     await act(async () => {
@@ -452,8 +437,6 @@ test(
   "a post-append rejection restores its draft and context for an explicit retry",
   { timeout: 5_000 },
   async (t) => {
-    useSettingsStore.getState().reset();
-    useSettingsStore.getState().setAgentSettings(oldSettings);
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
         historyMessage(
@@ -507,7 +490,7 @@ test(
     );
     const failedRequest = harness.streamBodies[0]!;
     assert.equal(failedRequest.command, "submit");
-    assertRequestSettings(failedRequest, oldSettings);
+    assert.equal("agentApiKey" in failedRequest, false);
     assert.equal(
       failedRequest.selections?.[0]?.text,
       "Consumed failed selection",
@@ -518,7 +501,6 @@ test(
       }),
     );
 
-    await applyAgentSettings(newSettings);
     const currentInput = await panel.findByPlaceholderText(
       "Ask about the open PDFs...",
     );
@@ -534,7 +516,7 @@ test(
     await waitForStopped(runtime, [threadA]);
     const laterRequest = harness.streamBodies[1]!;
     assert.equal(laterRequest.command, "submit");
-    assertRequestSettings(laterRequest, newSettings);
+    assert.equal("agentApiKey" in laterRequest, false);
     assert.equal(
       laterRequest.selections?.[0]?.text,
       "Consumed failed selection",
@@ -547,8 +529,6 @@ test(
   "a successful submit transfers pending selections before clearing them",
   { timeout: 5_000 },
   async (t) => {
-    useSettingsStore.getState().reset();
-    useSettingsStore.getState().setAgentSettings(newSettings);
     const harness = renderRuntimeHarness(t, {
       initialProjectId: projectA,
       initialThreadId: threadA,
@@ -897,8 +877,6 @@ test(
   "Edit submission captures one current context and omits historical selections",
   { timeout: 5_000 },
   async (t) => {
-    useSettingsStore.getState().reset();
-    useSettingsStore.getState().setAgentSettings(oldSettings);
     const userMessageId = "edit-user-message";
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
@@ -929,7 +907,6 @@ test(
     await panel.findByRole("button", { name: "Submit edit" });
     assert.equal(harness.workspaceCaptureCount(), 0);
 
-    await applyAgentSettings(newSettings);
     const editInput = panel
       .getAllByRole("textbox")
       .find((element) => !element.hasAttribute("placeholder"));
@@ -939,7 +916,7 @@ test(
       CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH,
     );
     await user.clear(editInput);
-    await user.type(editInput, "Edited with current settings");
+    await user.type(editInput, "Edited with current context");
     fireEvent.click(panel.getByRole("button", { name: "Submit edit" }));
 
     await waitFor(
@@ -952,9 +929,9 @@ test(
     assert.equal(request.command, "edit");
     if (request.command !== "edit") assert.fail("Expected edit");
     assert.equal(request.targetMessageId, userMessageId);
-    assert.match(request.text, /Edited with current settings$/);
+    assert.match(request.text, /Edited with current context$/);
     assert.equal("selections" in request, false);
-    assertRequestSettings(request, newSettings);
+    assert.equal("agentApiKey" in request, false);
 
     await act(async () => {
       harness.stream(threadA).finish();
@@ -1029,8 +1006,6 @@ test(
   "Reload rejects a retained click when the live thread has started running",
   { timeout: 5_000 },
   async (t) => {
-    useSettingsStore.getState().reset();
-    useSettingsStore.getState().setAgentSettings(newSettings);
     const userMessageId = "reload-live-user-message";
     const assistantMessageId = "reload-live-assistant-message";
     const harness = renderRuntimeHarness(t, {

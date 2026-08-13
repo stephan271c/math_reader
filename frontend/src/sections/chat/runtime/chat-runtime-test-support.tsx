@@ -25,6 +25,7 @@ import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 import type {
   ChatStreamRequest,
   ChatThreadCreate,
+  LlmRouteRefSchema,
   ProjectDocumentSummaryPageRead,
   ProjectDocumentSummaryRead,
 } from "@/lib/api-client/types.gen";
@@ -94,8 +95,6 @@ import {
   defaultThreads,
   historyMessage,
   type ChatHistoryFixtureMessage,
-  newSettings,
-  oldSettings,
   projectA,
   projectB,
   runConfig,
@@ -108,8 +107,6 @@ export {
   apiUrl,
   boundedWait,
   historyMessage,
-  newSettings,
-  oldSettings,
   projectA,
   projectB,
   runConfig,
@@ -456,6 +453,10 @@ export function renderRuntimeHarness(
     initialProjectId: string;
     initialThreadId?: string;
     initialMessages?: ChatHistoryFixtureMessage[];
+    lastAdmittedModelRoute?:
+      | LlmRouteRefSchema
+      | null
+      | ((threadId: string) => LlmRouteRefSchema | null);
     initialRunningThreadIds?: readonly string[];
     initialDocumentAnchors?: readonly Readonly<{
       anchors: ChatAnchorOverlayRead[];
@@ -609,9 +610,14 @@ export function renderRuntimeHarness(
         : {}),
     };
   };
+  const lastAdmittedModelRoute = (threadId: string) =>
+    typeof options.lastAdmittedModelRoute === "function"
+      ? options.lastAdmittedModelRoute(threadId)
+      : (options.lastAdmittedModelRoute ?? null);
   const historyPage = (threadId: string) => ({
     canonical_revision: canonicalRevision(threadId),
     has_more: false,
+    last_admitted_model_route: lastAdmittedModelRoute(threadId),
     messages: canonicalMessages(threadId).map(historyWireMessage),
     next_cursor: null,
   });
@@ -936,6 +942,20 @@ export function renderRuntimeHarness(
             provider_id: "provider-test",
             remote_model_id: "model-test-remote",
           },
+          {
+            available: true,
+            capability_hints: {},
+            context_limit: null,
+            credential_id: "credential-test",
+            discovered_at: null,
+            discovery_source: "test",
+            display_name: "Alternate Test Model",
+            enabled: true,
+            id: "model-alternate",
+            output_limit: null,
+            provider_id: "provider-test",
+            remote_model_id: "model-alternate-remote",
+          },
         ],
         provider_id: "provider-test",
       });
@@ -1151,6 +1171,7 @@ export function renderRuntimeHarness(
         return Response.json({
           canonical_revision: canonicalRevision(threadId),
           has_more: false,
+          last_admitted_model_route: lastAdmittedModelRoute(threadId),
           messages: (await options.messagesForRequest(messageRequest)).map(
             historyWireMessage,
           ),
@@ -1759,28 +1780,5 @@ export async function selectHarnessRoute(
 ): Promise<void> {
   await act(async () => {
     harness.selectRoute(projectId, threadId);
-  });
-}
-
-export function assertRequestSettings(
-  request: ChatStreamRequest,
-  settings: typeof newSettings | typeof oldSettings,
-) {
-  const legacy = request as unknown as Record<string, unknown>;
-  assert.deepEqual(
-    {
-      agentApiKey: legacy.agentApiKey,
-      agentBaseUrl: legacy.agentBaseUrl,
-      agentModel: legacy.agentModel,
-      agentProvider: legacy.agentProvider,
-      agentReasoningEffort: legacy.agentReasoningEffort,
-    },
-    settings,
-  );
-}
-
-export async function applyAgentSettings(settings: typeof newSettings) {
-  await act(async () => {
-    useSettingsStore.getState().setAgentSettings(settings);
   });
 }
