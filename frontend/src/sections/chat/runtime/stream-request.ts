@@ -4,6 +4,7 @@ import type {
   ActiveSelectionRequest,
   ChatStreamRequest,
   ChatThreadWorkspaceStateUpdate,
+  LlmRouteRefSchema,
 } from "@/lib/api-client/types.gen";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -35,6 +36,7 @@ export function isChatHumanMessageOverLimit(text: string): boolean {
 
 export type MathReaderRunContext = Readonly<{
   localSubmissionId?: string;
+  modelRoute?: LlmRouteRefSchema | null;
   settings: AgentSettingsInput;
   selections: ActiveSelectionRequest[];
   workspaceState: ChatThreadWorkspaceStateUpdate;
@@ -42,6 +44,7 @@ export type MathReaderRunContext = Readonly<{
 
 export type MathReaderRegenerationContext = Readonly<{
   targetMessageId: string;
+  modelRoute?: LlmRouteRefSchema | null;
   settings?: AgentSettingsInput;
 }>;
 
@@ -49,6 +52,7 @@ export type MathReaderStreamAction =
   | Readonly<{
       kind: "submit";
       localSubmissionId?: string;
+      modelRoute?: LlmRouteRefSchema | null;
       text: string;
       selections: ActiveSelectionRequest[];
       settings?: AgentSettingsInput;
@@ -56,6 +60,7 @@ export type MathReaderStreamAction =
     }>
   | Readonly<{
       kind: "edit";
+      modelRoute?: LlmRouteRefSchema | null;
       text: string;
       settings?: AgentSettingsInput;
       targetMessageId: string;
@@ -63,6 +68,7 @@ export type MathReaderStreamAction =
     }>
   | Readonly<{
       kind: "regenerate";
+      modelRoute?: LlmRouteRefSchema | null;
       settings?: AgentSettingsInput;
       targetMessageId: string;
     }>;
@@ -130,6 +136,9 @@ export function prepareMathReaderStreamRequest({
         api,
         body: {
           command: "submit",
+          ...(action.modelRoute === undefined
+            ? {}
+            : { modelRoute: action.modelRoute }),
           text: action.text,
           selections: action.selections,
           workspaceState: action.workspaceState,
@@ -140,6 +149,9 @@ export function prepareMathReaderStreamRequest({
         api,
         body: {
           command: "edit",
+          ...(action.modelRoute === undefined
+            ? {}
+            : { modelRoute: action.modelRoute }),
           targetMessageId: action.targetMessageId,
           text: action.text,
           workspaceState: action.workspaceState,
@@ -150,6 +162,9 @@ export function prepareMathReaderStreamRequest({
         api,
         body: {
           command: "regenerate",
+          ...(action.modelRoute === undefined
+            ? {}
+            : { modelRoute: action.modelRoute }),
           targetMessageId: action.targetMessageId,
         },
       };
@@ -185,6 +200,7 @@ export function buildMathReaderStreamAction({
     }
     return {
       kind: "regenerate",
+      modelRoute: regenerationContext.modelRoute,
       settings: regenerationContext.settings ?? fallbackSettings,
       targetMessageId: regenerationContext.targetMessageId,
     };
@@ -203,6 +219,7 @@ export function buildMathReaderStreamAction({
     }
     return {
       kind: "edit",
+      modelRoute: runContext.modelRoute,
       settings: runContext.settings ?? fallbackSettings,
       text,
       targetMessageId,
@@ -211,6 +228,7 @@ export function buildMathReaderStreamAction({
   }
   return {
     kind: "submit",
+    modelRoute: runContext.modelRoute,
     settings: runContext.settings ?? fallbackSettings,
     localSubmissionId:
       runContext.localSubmissionId ?? submitted.metadata?.local_submission_id,
@@ -220,10 +238,13 @@ export function buildMathReaderStreamAction({
   };
 }
 
-export function regenerationRunConfig(targetMessageId: string) {
+export function regenerationRunConfig(
+  targetMessageId: string,
+  modelRoute?: LlmRouteRefSchema | null,
+) {
   return {
     custom: {
-      mathReaderRegeneration: { targetMessageId },
+      mathReaderRegeneration: { modelRoute, targetMessageId },
     },
   } satisfies {
     custom: { mathReaderRegeneration: MathReaderRegenerationContext };
@@ -250,7 +271,10 @@ function mathReaderRegenerationContext(
   if (!context || typeof context !== "object") return null;
   const targetMessageId = (context as { targetMessageId?: unknown })
     .targetMessageId;
-  return typeof targetMessageId === "string" ? { targetMessageId } : null;
+  if (typeof targetMessageId !== "string") return null;
+  const modelRoute = (context as { modelRoute?: LlmRouteRefSchema | null })
+    .modelRoute;
+  return { modelRoute, targetMessageId };
 }
 
 export function canonicalMessageRepository(

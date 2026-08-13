@@ -7,7 +7,14 @@ from typing import Annotated, Literal, cast
 from uuid import UUID, uuid5
 
 from langchain_core.messages import AIMessage, BaseMessage
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+)
 
 from app.llm_registry.task_routing import ResolvedLlmRoute
 
@@ -40,7 +47,9 @@ class ModelExecutionRef(BaseModel):
     model_id: UUID
     remote_model_id: _BoundedIdentity
     adapter_family: Annotated[StrictStr, Field(min_length=1, max_length=64)]
-    compatibility_version: Literal[1] = MODEL_EXECUTION_COMPATIBILITY_VERSION
+    compatibility_version: Annotated[StrictInt, Field(ge=1, le=65535)] = (
+        MODEL_EXECUTION_COMPATIBILITY_VERSION
+    )
     reasoning_mode: Annotated[StrictStr, Field(min_length=1, max_length=64)] | None = (
         None
     )

@@ -210,6 +210,10 @@ export type ChatAssistantHistoryMessageRead = {
      */
     id: string;
     /**
+     * Modelroute
+     */
+    modelRoute?: LlmRouteRefSchema;
+    /**
      * Parts
      */
     parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicStatementMentionAnnotationsPart>;

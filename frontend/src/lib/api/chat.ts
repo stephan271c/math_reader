@@ -99,6 +99,7 @@ function toMessage(message: ChatHistoryMessageWire): PdfChatMessage {
       ...(assistantCitationContext
         ? { citation_context: assistantCitationContext }
         : {}),
+      ...(message.modelRoute ? { model_route: message.modelRoute } : {}),
     },
     parts: publicUiPartsToPdfChatParts(message.parts),
   };

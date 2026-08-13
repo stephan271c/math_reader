@@ -52,6 +52,7 @@ from app.llm_registry.provenance import (
     annotate_model_response_message,
     environment_model_execution_ref,
 )
+from app.chat.agent.model_history_lowering import lower_model_history
 
 
 type PdfChatStreamMode = (
@@ -362,7 +363,13 @@ class SelectPdfChatModelMiddleware(
         context = _require_model_call_context(request.runtime.context)
         model = _require_run_model(context)
         execution_ref = _require_run_model_execution_ref(context)
-        response = await handler(request.override(model=model))
+        lowered_messages = lower_model_history(
+            request.messages,
+            target=execution_ref,
+        )
+        response = await handler(
+            request.override(model=model, messages=lowered_messages)
+        )
         return ModelResponse(
             result=[
                 annotate_model_response_message(message, execution_ref)

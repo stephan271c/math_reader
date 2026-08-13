@@ -118,6 +118,9 @@ class ChatAssistantHistoryMessageRead(BaseModel):
     role: Literal["ai"]
     parts: list[PublicUiPart]
     citation_context: PublicCitationContext | MISSING = MISSING
+    model_route: LlmRouteRefSchema | MISSING = Field(
+        default=MISSING, alias="modelRoute"
+    )
 
 
 ChatHistoryMessageRead = Annotated[

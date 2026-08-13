@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useIsMutating } from "@tanstack/react-query";
 import { Settings } from "lucide-react";
 
@@ -15,6 +15,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { mutationKeys } from "@/lib/query-keys";
 import { LanguageModelSettingsPanel } from "@/sections/navigation/language-model-settings-panel";
+import { OPEN_LANGUAGE_MODEL_SETTINGS_EVENT } from "@/sections/navigation/language-model-settings-event";
 import { OcrSettingsPanel } from "@/sections/navigation/ocr-settings-panel";
 
 type SettingsSection = "language-models" | "ocr-service";
@@ -31,6 +32,22 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
       exact: true,
       mutationKey: mutationKeys.ocrSettings(apiUrl),
     }) > 0;
+
+  useEffect(() => {
+    const openLanguageModels = () => {
+      setSection("language-models");
+      setOpen(true);
+    };
+    window.addEventListener(
+      OPEN_LANGUAGE_MODEL_SETTINGS_EVENT,
+      openLanguageModels,
+    );
+    return () =>
+      window.removeEventListener(
+        OPEN_LANGUAGE_MODEL_SETTINGS_EVENT,
+        openLanguageModels,
+      );
+  }, []);
 
   function handleOpenChange(nextOpen: boolean) {
     if (!nextOpen && isSavingOcr) {

@@ -332,6 +332,10 @@
             "title": "Id",
             "type": "string"
           },
+          "modelRoute": {
+            "$ref": "#/components/schemas/LlmRouteRefSchema",
+            "title": "Modelroute"
+          },
           "parts": {
             "items": {
               "discriminator": {

@@ -44,6 +44,7 @@ from app.documents.regions import (
     AppLineRegionPayload,
     AppPdfRegionPayload,
 )
+from app.llm_registry.schemas import LlmRouteRefSchema
 
 
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
@@ -409,6 +410,7 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
         min_length=1,
     )
     citation_context: PublicCitationContext | MISSING = MISSING
+    model_route: LlmRouteRefSchema | MISSING = MISSING
 
     @field_serializer("selections")
     def _serialize_projected_selections(
@@ -427,6 +429,12 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
         self, value: object
     ) -> SerializeAsAny[PublicCitationContext]:
         return cast(SerializeAsAny[PublicCitationContext], value)
+
+    @field_serializer("model_route")
+    def _serialize_projected_model_route(
+        self, value: object
+    ) -> SerializeAsAny[LlmRouteRefSchema]:
+        return cast(SerializeAsAny[LlmRouteRefSchema], value)
 
 
 def project_public_chat_message_metadata(
@@ -490,6 +498,15 @@ def project_public_assistant_metadata(
         values["citation_context"] = PublicCitationContext.model_construct(
             current_pdf_document_id=(metadata.citation_context.current_pdf_document_id)
         )
+    route_summary = metadata.model_route
+    if route_summary is not None:
+        requested = route_summary.requested
+        if isinstance(requested.credential_id, UUID):
+            values["model_route"] = LlmRouteRefSchema(
+                providerId=requested.provider_id,
+                credentialId=requested.credential_id,
+                modelId=requested.model_id,
+            )
     if not values:
         return None
     return PublicChatMessageMetadata.model_construct(**cast(dict[str, Any], values))

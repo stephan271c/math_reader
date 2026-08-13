@@ -3,23 +3,35 @@ import type {
   ObservationConnection,
 } from "./chat-thread-observation";
 import type { RetainedStreamConnection } from "./retained-stream-continuation";
+import type { ChatModelSelection } from "./chat-model-selection";
 
 export type ChatThreadPresentation = Readonly<{
   activity: ChatThreadActivity;
   hasMoreOlderMessages: boolean;
   isLoadingOlderMessages: boolean;
   loadOlderMessages: () => Promise<void>;
+  modelSelection: ChatModelSelection;
   observationConnection: ObservationConnection;
   streamConnection: RetainedStreamConnection;
 }>;
 
 const loadNoOlderMessages = () => Promise.resolve();
+const refreshNoModels = () => Promise.resolve();
 
 const IDLE_PRESENTATION: ChatThreadPresentation = {
   activity: "idle",
   hasMoreOlderMessages: false,
   isLoadingOlderMessages: false,
   loadOlderMessages: loadNoOlderMessages,
+  modelSelection: {
+    error: false,
+    isLoading: true,
+    isLocked: false,
+    options: [],
+    refresh: refreshNoModels,
+    select: () => undefined,
+    selected: null,
+  },
   observationConnection: "connected",
   streamConnection: "connected",
 };
@@ -39,6 +51,7 @@ export class ChatThreadPresentationStore {
       current.hasMoreOlderMessages === presentation.hasMoreOlderMessages &&
       current.isLoadingOlderMessages === presentation.isLoadingOlderMessages &&
       current.loadOlderMessages === presentation.loadOlderMessages &&
+      current.modelSelection === presentation.modelSelection &&
       current.observationConnection === presentation.observationConnection &&
       current.streamConnection === presentation.streamConnection
     ) {

@@ -15,6 +15,7 @@ import {
   type ReactNode,
   type SubmitEvent,
 } from "react";
+import { toast } from "sonner";
 
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { PdfChatMessage } from "@/lib/chat/types";
@@ -27,7 +28,10 @@ import {
 import { HumanMessage } from "@/sections/chat/thread/messages/human";
 import { TooltipIconButton } from "@/sections/chat/thread/tooltip-icon-button";
 import type { MathReaderRunContext } from "@/sections/chat/runtime/chat-runtime-provider";
-import { useMathReaderChatThreadPresentation } from "@/sections/chat/runtime/chat-runtime-provider";
+import {
+  useMathReaderChatRuntime,
+  useMathReaderChatThreadPresentation,
+} from "@/sections/chat/runtime/chat-runtime-provider";
 import {
   CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH,
   isChatHumanMessageOverLimit,
@@ -164,6 +168,7 @@ function RuntimeHumanMessage({ isRunning }: { isRunning: boolean }) {
   const aui = useAui();
   const message = usePdfChatMessage();
   const isLast = useAuiState((state) => state.message.isLast);
+  const regenerationConfig = useCurrentRegenerationRunConfig();
   if (!message || message.role !== "user") return null;
   return (
     <HumanMessage
@@ -174,9 +179,11 @@ function RuntimeHumanMessage({ isRunning }: { isRunning: boolean }) {
         isLast && !isRunning
           ? () => {
               runThreadActionIfIdle(aui.thread(), () => {
+                const runConfig = regenerationConfig(message.id);
+                if (!runConfig) return;
                 aui.thread().startRun({
                   parentId: message.id,
-                  runConfig: regenerationRunConfig(message.id),
+                  runConfig,
                 });
               });
             }
@@ -192,6 +199,7 @@ function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
   const aui = useAui();
   const message = usePdfChatMessage();
   const isLast = useAuiState((state) => state.message.isLast);
+  const regenerationConfig = useCurrentRegenerationRunConfig();
   const hydrateStatementCitationTarget = useStatementCitationTargetHydration(
     context.assistantRendering.apiUrl,
   );
@@ -202,11 +210,13 @@ function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
     <AssistantMessage
       canReload={isLast && !isRunning}
       onReload={() => {
-        runThreadActionIfIdle(aui.thread(), () =>
+        runThreadActionIfIdle(aui.thread(), () => {
+          const runConfig = regenerationConfig(message.id);
+          if (!runConfig) return;
           aui.message().reload({
-            runConfig: regenerationRunConfig(message.id),
-          }),
-        );
+            runConfig,
+          });
+        });
       }}
       messageId={message.id}
       message={message}
@@ -225,6 +235,7 @@ function RuntimeAssistantMessageErrorFallback({
   isRunning: boolean;
 }) {
   const aui = useAui();
+  const regenerationConfig = useCurrentRegenerationRunConfig();
   const retryTargetId = useAuiState((state) =>
     canonicalAssistantRetryTarget(
       state.message.parentId,
@@ -240,9 +251,11 @@ function RuntimeAssistantMessageErrorFallback({
         retryTargetId
           ? () => {
               runThreadActionIfIdle(aui.thread(), () => {
+                const runConfig = regenerationConfig(retryTargetId);
+                if (!runConfig) return;
                 aui.thread().startRun({
                   parentId: retryTargetId,
-                  runConfig: regenerationRunConfig(retryTargetId),
+                  runConfig,
                 });
               });
             }
@@ -262,6 +275,21 @@ export function runThreadActionIfIdle(
 ): void {
   if (thread.getState().isRunning) return;
   action();
+}
+
+function useCurrentRegenerationRunConfig() {
+  const localThreadId = useAuiState((state) => state.threadListItem.id);
+  const { readModelRoute } = useMathReaderChatRuntime();
+  return (targetMessageId: string) => {
+    const modelRoute = readModelRoute(localThreadId);
+    if (modelRoute === undefined) {
+      toast.error("Choose an available model before retrying.", {
+        description: "Refresh models or manage provider connections.",
+      });
+      return null;
+    }
+    return regenerationRunConfig(targetMessageId, modelRoute);
+  };
 }
 
 function RuntimeUserEditComposer({ isRunning }: { isRunning: boolean }) {

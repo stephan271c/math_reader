@@ -45,7 +45,8 @@ export function ChatPanel() {
     threadId,
   } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
-  const { startNewDraft, submitToLocalThread } = useMathReaderChatRuntime();
+  const { readModelRoute, startNewDraft, submitToLocalThread } =
+    useMathReaderChatRuntime();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -101,7 +102,15 @@ export function ChatPanel() {
       toast.error("The reader workspace is not ready for chat.");
       return null;
     }
+    const modelRoute = readModelRoute(localThreadId);
+    if (modelRoute === undefined) {
+      toast.error("Choose an available model before sending.", {
+        description: "Refresh models or manage provider connections.",
+      });
+      return null;
+    }
     return {
+      modelRoute,
       settings: {},
       selections,
       workspaceState,
@@ -143,6 +152,10 @@ export function ChatPanel() {
           toast.error("Wait for the selected chat to finish opening.");
         } else if (result.reason === "missing-project") {
           toast.error(MISSING_PROJECT_MESSAGE);
+        } else if (result.reason === "model-unavailable") {
+          toast.error("Choose an available model before sending.", {
+            description: "Refresh models or manage provider connections.",
+          });
         } else if (workspaceCaptureReadinessRef.current === "ready") {
           toast.error("The reader workspace is not ready for chat.");
         }

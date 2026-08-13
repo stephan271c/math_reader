@@ -885,6 +885,85 @@ export function renderRuntimeHarness(
       (candidate) => url.pathname.includes(candidate.id),
     );
 
+    if (request.method === "GET" && url.pathname === "/api/v1/llm/providers") {
+      return Response.json([
+        {
+          adapter_family: "openai",
+          default_base_url: "https://models.test/v1",
+          discovery_capability: "remote",
+          display_name: "Test Provider",
+          enabled: true,
+          id: "provider-test",
+          slug: "test-provider",
+        },
+      ]);
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/llm/providers/provider-test/credentials"
+    ) {
+      return Response.json([
+        {
+          authentication_kind: "api_key",
+          base_url_override: null,
+          configured: true,
+          enabled: true,
+          id: "credential-test",
+          label: "Test connection",
+          provider_id: "provider-test",
+        },
+      ]);
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname ===
+        "/api/v1/llm/providers/provider-test/credentials/credential-test/models"
+    ) {
+      return Response.json({
+        credential_id: "credential-test",
+        models: [
+          {
+            available: true,
+            capability_hints: {},
+            context_limit: null,
+            credential_id: "credential-test",
+            discovered_at: null,
+            discovery_source: "test",
+            display_name: "Test Model",
+            enabled: true,
+            id: "model-test",
+            output_limit: null,
+            provider_id: "provider-test",
+            remote_model_id: "model-test-remote",
+          },
+        ],
+        provider_id: "provider-test",
+      });
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/llm/task-selections"
+    ) {
+      return Response.json([
+        {
+          available: true,
+          configured: true,
+          credentialLabel: "Test connection",
+          modelDisplayName: "Test Model",
+          providerDisplayName: "Test Provider",
+          reasoningEffort: null,
+          remoteModelId: "model-test-remote",
+          route: {
+            credentialId: "credential-test",
+            modelId: "model-test",
+            providerId: "provider-test",
+          },
+          source: "registry",
+          taskKind: "agent_chat",
+        },
+      ]);
+    }
+
     if (request.method === "GET" && url.pathname === "/api/v1/projects") {
       return Response.json([
         { id: projectA, name: "Project A" },

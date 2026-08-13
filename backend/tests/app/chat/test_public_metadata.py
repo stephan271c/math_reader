@@ -33,6 +33,7 @@ from app.chat.public_metadata import (
     project_public_assistant_metadata,
     project_public_chat_message_metadata,
 )
+from app.llm_registry.provenance import ModelExecutionRef, model_route_summary
 
 
 def _checkpoint() -> AssistantCheckpointRef:
@@ -424,6 +425,33 @@ def test_statement_mention_annotations_project_as_closed_public_contract() -> No
     }
 
 
+def test_registry_requested_route_projects_without_execution_details() -> None:
+    provider_id = uuid4()
+    credential_id = uuid4()
+    model_id = uuid4()
+    route = ModelExecutionRef(
+        provider_id=provider_id,
+        credential_id=credential_id,
+        model_id=model_id,
+        remote_model_id="private-remote-id",
+        adapter_family="openai_compatible",
+        reasoning_mode="high",
+    )
+    metadata = AssistantMessageMetadataV3(
+        message_schema_version=3,
+        canonical_checkpoint=_checkpoint(),
+        model_route=model_route_summary(requested=route, actual=(route,)),
+    )
+
+    assert _public_dump(metadata) == {
+        "model_route": {
+            "providerId": str(provider_id),
+            "credentialId": str(credential_id),
+            "modelId": str(model_id),
+        }
+    }
+
+
 def test_typed_future_internal_fields_never_leak() -> None:
     class FutureRagSource(AssistantRagCitationSource):
         future_secret: StrictStr
@@ -524,7 +552,9 @@ def test_public_ui_part_schema_dispatches_by_type() -> None:
     assert schema["discriminator"]["propertyName"] == "type"
 
 
-@pytest.mark.parametrize("field", ["selections", "ui_parts", "citation_context"])
+@pytest.mark.parametrize(
+    "field", ["selections", "ui_parts", "citation_context", "model_route"]
+)
 def test_public_metadata_absent_fields_are_omitted_and_reject_null(field: str) -> None:
     assert PublicChatMessageMetadata().model_dump(mode="json") == {}
     with pytest.raises(ValidationError):

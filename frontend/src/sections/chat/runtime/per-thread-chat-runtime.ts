@@ -5,12 +5,13 @@ import {
   useChatRuntime,
   type UseChatRuntimeOptions,
 } from "@assistant-ui/react-ai-sdk";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CreateUIMessage } from "@ai-sdk/react";
 import type { UIMessage } from "ai";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -36,6 +37,7 @@ import {
 } from "@/lib/chat/threads/selection-highlight-cache";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
+import { refreshLlmModels } from "@/lib/api/llm-registry";
 import {
   buildMathReaderStreamAction,
   canonicalMessageRepository,
@@ -57,6 +59,10 @@ import type {
   ThreadOwnershipDirectory,
   ThreadRouteOwner,
 } from "./thread-ownership";
+import {
+  lastAdmittedChatModelKey,
+  loadChatModelCatalog,
+} from "./chat-model-selection";
 
 const INCOMPLETE_RESPONSE_NOTICE =
   "The assistant did not complete a response. You can retry this message.";
@@ -190,6 +196,15 @@ export function usePerThreadChatRuntime(
   const ownedApiUrl = ownership?.apiUrl ?? initialApiUrl;
   const ownedProjectId =
     ownership?.projectId ?? metadataProjectId ?? initialProjectId;
+  const chatModelCatalogQuery = useQuery({
+    queryKey: [
+      ...queryKeys.llmTaskSelections(ownedApiUrl),
+      "chat-composer-catalog",
+    ],
+    queryFn: () => loadChatModelCatalog(ownedApiUrl),
+    staleTime: 30_000,
+  });
+  const [pendingModelKey, setPendingModelKey] = useState<string | null>(null);
   const resumableScope = (
     remoteCanonicalId
       ? { apiUrl: ownedApiUrl, threadId: remoteCanonicalId }
@@ -218,6 +233,22 @@ export function usePerThreadChatRuntime(
     retryDelay: 0,
     staleTime: Infinity,
   });
+  const lastAdmittedModelKey = useMemo(() => {
+    return lastAdmittedChatModelKey(messagesQuery.data?.messages ?? []);
+  }, [messagesQuery.data?.messages]);
+  useEffect(() => {
+    const defaultKey = chatModelCatalogQuery.data?.defaultOptionKey;
+    const historyReady = observedCanonicalId === null || messagesQuery.isSuccess;
+    if (!defaultKey || !historyReady) return;
+    setPendingModelKey((current) =>
+      current ?? lastAdmittedModelKey ?? defaultKey,
+    );
+  }, [
+    chatModelCatalogQuery.data?.defaultOptionKey,
+    lastAdmittedModelKey,
+    messagesQuery.isSuccess,
+    observedCanonicalId,
+  ]);
   const observationSnapshot = useSyncExternalStore(
     observationState.subscribe,
     observationState.getSnapshot,
@@ -445,6 +476,52 @@ export function usePerThreadChatRuntime(
     resumableSession.getConnection,
     resumableSession.getConnection,
   );
+  const modelPickerLocked =
+    isRunning ||
+    observationSnapshot.observation?.activity === "running" ||
+    resumableSession.hasPendingOrActiveStreamCapability();
+  const selectedModel =
+    chatModelCatalogQuery.data?.options.find(
+      (option) => option.key === pendingModelKey,
+    ) ?? null;
+  const selectModel = useCallback(
+    (key: string) => {
+      if (modelPickerLocked) return;
+      const option = chatModelCatalogQuery.data?.options.find(
+        (candidate) => candidate.key === key,
+      );
+      if (option) setPendingModelKey(option.key);
+    },
+    [chatModelCatalogQuery.data?.options, modelPickerLocked],
+  );
+  const refreshModels = useCallback(
+    async (providerId: string, credentialId: string) => {
+      if (modelPickerLocked) return;
+      await refreshLlmModels(ownedApiUrl, providerId, credentialId);
+      await chatModelCatalogQuery.refetch();
+    },
+    [chatModelCatalogQuery, modelPickerLocked, ownedApiUrl],
+  );
+  const modelSelection = useMemo(
+    () => ({
+      error: chatModelCatalogQuery.isError,
+      isLoading: chatModelCatalogQuery.isPending,
+      isLocked: modelPickerLocked,
+      options: chatModelCatalogQuery.data?.options ?? [],
+      refresh: refreshModels,
+      select: selectModel,
+      selected: selectedModel,
+    }),
+    [
+      chatModelCatalogQuery.data?.options,
+      chatModelCatalogQuery.isError,
+      chatModelCatalogQuery.isPending,
+      modelPickerLocked,
+      refreshModels,
+      selectModel,
+      selectedModel,
+    ],
+  );
   const mustAwaitRunningOrParserSettlement = useCallback(
     () =>
       ownedSubmissionRef.current &&
@@ -503,6 +580,7 @@ export function usePerThreadChatRuntime(
       hasMoreOlderMessages: messagesQuery.data?.hasMoreOlder ?? false,
       isLoadingOlderMessages,
       loadOlderMessages,
+      modelSelection,
       observationConnection: observationSnapshot.connection,
       streamConnection,
     });
@@ -511,6 +589,7 @@ export function usePerThreadChatRuntime(
     isLoadingOlderMessages,
     loadOlderMessages,
     messagesQuery.data?.hasMoreOlder,
+    modelSelection,
     observationSnapshot.connection,
     observationSnapshot.observation?.activity,
     presentationStore,

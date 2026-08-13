@@ -19,6 +19,11 @@ const workspaceState = {
   pageByDocumentId: { "a18be030-e656-44f6-8a5f-448e9eea9e1c": 4 },
 };
 const runContext: MathReaderRunContext = {
+  modelRoute: {
+    credentialId: "credential-test",
+    modelId: "model-test",
+    providerId: "provider-test",
+  },
   settings: { agentModel: "test-model" },
   selections: [],
   workspaceState,
@@ -145,6 +150,43 @@ test("request serialization never includes deprecated browser-owned routes", () 
     command: "regenerate",
     targetMessageId: "assistant-id",
   });
+});
+
+test("selected registry routes are serialized without credential secrets", () => {
+  const route = {
+    credentialId: "credential-test",
+    modelId: "model-test",
+    providerId: "provider-test",
+  };
+  for (const action of [
+    {
+      kind: "submit" as const,
+      modelRoute: route,
+      selections: [],
+      text: "Question",
+      workspaceState,
+    },
+    {
+      kind: "edit" as const,
+      modelRoute: route,
+      targetMessageId: "human-id",
+      text: "Edited",
+      workspaceState,
+    },
+    {
+      kind: "regenerate" as const,
+      modelRoute: route,
+      targetMessageId: "assistant-id",
+    },
+  ]) {
+    const request = prepareMathReaderStreamRequest({
+      action,
+      apiUrl: "http://api.test",
+      canonicalThreadId: canonicalThreadId("thread-id"),
+    });
+    assert.deepEqual(request.body.modelRoute, route);
+    assert.equal("apiKey" in request.body, false);
+  }
 });
 
 test("canonical hydration keeps stable message ancestry", () => {

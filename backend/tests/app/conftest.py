@@ -214,6 +214,13 @@ async def app(
 
     monkeypatch.setenv("OCR_ENABLED", "false")
     monkeypatch.setenv("OCR_MANAGE_CONTAINER", "false")
+    # The shared app fixture installs an in-process test model. Keep admission's
+    # backend-owned route contract configured without storing or transmitting a
+    # browser credential; the test agent factory below never calls this endpoint.
+    monkeypatch.setenv("LLM_MODEL", "test-chat-model")
+    monkeypatch.setenv("LLM_API_KEY", "test-chat-key")
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.test/v1")
     get_settings.cache_clear()
     test_session_factory = session_factory
 

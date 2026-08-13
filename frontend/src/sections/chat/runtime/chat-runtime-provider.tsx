@@ -23,6 +23,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { v4 as uuidv4 } from "uuid";
+import type { LlmRouteRefSchema } from "@/lib/api-client/types.gen";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
@@ -87,6 +88,9 @@ type ChatRuntimeContextValue = Readonly<{
   registerSubmissionSettlementHandler: (
     handler: (settlement: SubmissionSettlement) => void,
   ) => () => void;
+  readModelRoute: (
+    localThreadId: string,
+  ) => LlmRouteRefSchema | null | undefined;
   startNewDraft: () => Promise<DraftTransitionOutcome>;
   stopRun: (localThreadId: string) => Promise<ChatStopOutcome>;
   submitToLocalThread: (
@@ -455,6 +459,20 @@ export function ChatRuntimeProviderImplementation({
     () => captureWorkspaceRef.current?.() ?? null,
     [captureWorkspaceRef],
   );
+  const readModelRoute = useCallback(
+    (localThreadId: string) => {
+      const selection = presentationStore.get(localThreadId).modelSelection;
+      if (
+        selection.isLoading ||
+        selection.error ||
+        !selection.selected?.available
+      ) {
+        return undefined;
+      }
+      return selection.selected.route;
+    },
+    [presentationStore],
+  );
 
   const { submitToLocalThread, transitionToDraft } = useMemo(() => {
     // The factory stores these lazy readers; it does not invoke them during
@@ -470,6 +488,7 @@ export function ChatRuntimeProviderImplementation({
       ownershipForCanonical: (canonicalId) =>
         ownershipForCanonical(readScope(), canonicalId),
       readNavigationIntent,
+      readModelRoute,
       readScope,
       readWorkspaceCapture,
       retainSubmissionDraft,
@@ -482,6 +501,7 @@ export function ChatRuntimeProviderImplementation({
     getCoordinatorRuntime,
     ownershipForCanonical,
     readNavigationIntent,
+    readModelRoute,
     readScope,
     readWorkspaceCapture,
     retainSubmissionDraft,
@@ -552,6 +572,7 @@ export function ChatRuntimeProviderImplementation({
     <ChatRuntimeContext.Provider
       value={{
         presentationStore,
+        readModelRoute,
         registerSubmissionSettlementHandler,
         startNewDraft,
         stopRun,

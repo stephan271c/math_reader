@@ -100,13 +100,7 @@ def test_openapi_chat_observation_and_history_revision(openapi_schema: dict) -> 
 def test_openapi_chat_command_requests_are_strict_and_operation_specific(
     openapi_schema: dict,
 ) -> None:
-    runtime_fields = {
-        "agentModel",
-        "agentApiKey",
-        "agentProvider",
-        "agentBaseUrl",
-        "agentReasoningEffort",
-    }
+    runtime_fields = {"modelRoute"}
     expected = {"ChatForkRequest": ({"workspaceState"}, {"workspaceState"})}
 
     for schema_name, (properties, required) in expected.items():
@@ -149,8 +143,10 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
         assert request_schema["additionalProperties"] is False
         assert set(request_schema["properties"]) == properties
         assert set(request_schema["required"]) == required
-        for runtime_field in runtime_fields:
-            assert request_schema["properties"][runtime_field]["type"] == "string"
+        assert request_schema["properties"]["modelRoute"]["anyOf"] == [
+            {"$ref": "#/components/schemas/LlmRouteRefSchema"},
+            {"type": "null"},
+        ]
     assert {
         "ChatStreamEditActionRequest",
         "PdfChatSubmittedMessageRequest",
@@ -213,6 +209,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "role",
         "parts",
         "citation_context",
+        "modelRoute",
     }
     assert set(assistant["required"]) == {"id", "role", "parts"}
     assert human["properties"]["role"]["const"] == "human"

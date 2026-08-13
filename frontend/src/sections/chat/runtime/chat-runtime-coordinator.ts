@@ -14,7 +14,11 @@ import {
 } from "@/lib/workspace/visible-scope";
 import { backendSelectionsForChat } from "@/lib/chat/scope";
 import type { PendingSelectionEntry } from "@/providers/selection";
-import type { AgentSettingsInput, MathReaderRunContext } from "./stream-request";
+import type {
+  AgentSettingsInput,
+  MathReaderRunContext,
+} from "./stream-request";
+import type { LlmRouteRefSchema } from "@/lib/api-client/types.gen";
 import {
   beginThreadInitialization,
   sameThreadOwner,
@@ -55,7 +59,11 @@ export type SubmitToLocalThreadResult =
   | Readonly<{ type: "ignored" }>
   | Readonly<{
       type: "blocked";
-      reason: "opening" | "missing-project" | "workspace-not-ready";
+      reason:
+        | "opening"
+        | "missing-project"
+        | "model-unavailable"
+        | "workspace-not-ready";
     }>
   | Readonly<{
       type: "failed";
@@ -120,6 +128,9 @@ type ChatRuntimeCoordinatorDependencies = Readonly<{
     canonicalThreadId: CanonicalThreadId,
   ) => ThreadOwnership | null;
   readNavigationIntent: () => ChatNavigationIntent;
+  readModelRoute?: (
+    localThreadId: string,
+  ) => LlmRouteRefSchema | null | undefined;
   /** @deprecated Compatibility input; model routes are backend-owned. */
   readAgentSettings?: () => AgentSettingsInput;
   readScope: () => VisibleWorkspaceScope;
@@ -225,6 +236,12 @@ export function createChatRuntimeCoordinator(
     let remoteThreadId: string | undefined;
     try {
       const initialThread = runtime.getThread(localThreadId);
+      if (
+        dependencies.readModelRoute?.(localThreadId) === undefined &&
+        dependencies.readModelRoute
+      ) {
+        return { type: "blocked", reason: "model-unavailable" };
+      }
       const initialComposerState = initialThread.composer.getState();
       const initialPending = readPendingSelections();
       if (
@@ -288,9 +305,17 @@ export function createChatRuntimeCoordinator(
         return { type: "blocked", reason: "workspace-not-ready" };
       }
 
+      const modelRoute = dependencies.readModelRoute
+        ? dependencies.readModelRoute(localThreadId)
+        : null;
+      if (modelRoute === undefined) {
+        return { type: "blocked", reason: "model-unavailable" };
+      }
+
       const submissionId = dependencies.createSubmissionId();
       const context: MathReaderRunContext = {
         localSubmissionId: submissionId,
+        modelRoute,
         settings: dependencies.readAgentSettings?.() ?? {},
         selections: backendSelectionsForChat(
           pending.map((entry) => entry.selection),

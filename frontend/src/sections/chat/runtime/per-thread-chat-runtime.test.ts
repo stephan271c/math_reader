@@ -17,6 +17,10 @@ import {
   createPdfChatMessage,
   responseLostIdleSettlement,
 } from "./per-thread-chat-runtime";
+import {
+  lastAdmittedChatModelKey,
+  PendingChatModelSelection,
+} from "./chat-model-selection";
 import { resumableChatStorageKey } from "./resumable-chat";
 import {
   buildMathReaderStreamAction,
@@ -108,6 +112,11 @@ const canonicalRequestThreadId = canonicalThreadId(
   "15cf70a3-c6bd-44fc-b040-e8fe9e9ae6dd",
 );
 const requestRunContext: MathReaderRunContext = {
+  modelRoute: {
+    credentialId: "credential-test",
+    modelId: "model-test",
+    providerId: "provider-test",
+  },
   selections: [],
   settings: { agentModel: "test-model" },
   workspaceState: {
@@ -116,6 +125,41 @@ const requestRunContext: MathReaderRunContext = {
     pageByDocumentId: { "document-a": 4 },
   },
 };
+
+test("pending model choices are isolated per mounted thread and lock during work", () => {
+  const threadOne = new PendingChatModelSelection();
+  const threadTwo = new PendingChatModelSelection();
+
+  assert.equal(threadOne.initialize("route-a"), "route-a");
+  assert.equal(threadTwo.initialize("route-a"), "route-a");
+  assert.equal(threadOne.select("route-b", false), "route-b");
+  assert.equal(threadTwo.key, "route-a");
+  assert.equal(threadOne.select("route-a", true), "route-b");
+  assert.equal(threadOne.initialize("new-default"), "route-b");
+});
+
+test("existing threads initialize from the last admitted registry route", () => {
+  const route = {
+    credentialId: "credential-a",
+    modelId: "model-a",
+    providerId: "provider-a",
+  };
+  const messages: PdfChatMessage[] = [
+    { id: "human-a", role: "user", metadata: {}, parts: [] },
+    {
+      id: "assistant-a",
+      role: "assistant",
+      metadata: { model_route: route },
+      parts: [],
+    },
+  ];
+  const pending = new PendingChatModelSelection();
+
+  assert.equal(
+    pending.initialize("current-default", lastAdmittedChatModelKey(messages)),
+    "provider-a:credential-a:model-a",
+  );
+});
 
 test("response-loss idle uses canonical revision to distinguish missed admission", () => {
   assert.equal(responseLostIdleSettlement(4, 4, 10, 10), null);
@@ -306,7 +350,10 @@ test("request projection distinguishes submit, edit, and regenerate targets", ()
       messages: [userMessage("canonical-user", "Question")],
       requestMetadata: {
         custom: {
-          mathReaderRegeneration: { targetMessageId: "canonical-assistant" },
+          mathReaderRegeneration: {
+            modelRoute: requestRunContext.modelRoute,
+            targetMessageId: "canonical-assistant",
+          },
         },
       },
       trigger: "regenerate-message",
@@ -320,21 +367,22 @@ test("request projection distinguishes submit, edit, and regenerate targets", ()
     `${apiUrl}/api/v1/chat/threads/${canonicalRequestThreadId}/stream`,
   );
   assert.deepEqual(submitted.body, {
-    agentModel: "test-model",
     command: "submit",
+    modelRoute: requestRunContext.modelRoute,
     selections: [],
     text: "Latest",
     workspaceState: requestRunContext.workspaceState,
   });
   assert.deepEqual(edited.body, {
-    agentModel: "test-model",
     command: "edit",
+    modelRoute: requestRunContext.modelRoute,
     targetMessageId: "canonical-user",
     text: "Edited",
     workspaceState: requestRunContext.workspaceState,
   });
   assert.deepEqual(regenerated.body, {
     command: "regenerate",
+    modelRoute: requestRunContext.modelRoute,
     targetMessageId: "canonical-assistant",
   });
 });
