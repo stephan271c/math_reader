@@ -7,6 +7,7 @@ from fastapi import APIRouter
 from app.chat.routes import router as chat_router
 from app.core.error_responses import error_response_metadata
 from app.documents.routes import router as documents_router
+from app.llm_registry.routes import router as llm_registry_router
 from app.projects.routes import router as projects_router
 from app.settings.routes import router as settings_router
 
@@ -26,4 +27,5 @@ api_router = APIRouter(
 api_router.include_router(projects_router, tags=["projects"])
 api_router.include_router(documents_router, tags=["documents"])
 api_router.include_router(chat_router, tags=["chat"])
+api_router.include_router(llm_registry_router, tags=["llm-registry"])
 api_router.include_router(settings_router, tags=["settings"])

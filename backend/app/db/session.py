@@ -20,7 +20,11 @@ def get_engine() -> AsyncEngine:
     """Return the cached application async engine for request-scoped sessions."""
 
     settings = get_settings()
-    return create_async_engine(settings.database_url, echo=settings.sql_echo)
+    return create_async_engine(
+        settings.database_url,
+        echo=settings.sql_echo,
+        hide_parameters=True,
+    )
 
 
 @lru_cache
@@ -40,6 +44,7 @@ async def task_session_factory_context() -> AsyncIterator[
     engine = create_async_engine(
         settings.database_url,
         echo=settings.sql_echo,
+        hide_parameters=True,
         poolclass=NullPool,
     )
     try:

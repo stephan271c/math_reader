@@ -123,6 +123,24 @@ export type ArxivDocumentImportRequest = {
 };
 
 /**
+ * CatalogRead
+ */
+export type CatalogRead = {
+    /**
+     * Credential Id
+     */
+    credential_id: string;
+    /**
+     * Models
+     */
+    models: Array<ModelRead>;
+    /**
+     * Provider Id
+     */
+    provider_id: string;
+};
+
+/**
  * ChatAnchorOverlayPageRead
  *
  * One hard-bounded keyset page of visible chat-anchor overlays.
@@ -530,6 +548,72 @@ export type ChatThreadWorkspaceStateUpdate = {
 };
 
 /**
+ * CredentialCreate
+ */
+export type CredentialCreate = {
+    /**
+     * Authentication Kind
+     */
+    authentication_kind?: string;
+    /**
+     * Base Url Override
+     */
+    base_url_override?: string | null;
+    /**
+     * Label
+     */
+    label: string;
+};
+
+/**
+ * CredentialStatusRead
+ */
+export type CredentialStatusRead = {
+    /**
+     * Authentication Kind
+     */
+    authentication_kind: string;
+    /**
+     * Base Url Override
+     */
+    base_url_override: string | null;
+    /**
+     * Configured
+     */
+    configured?: boolean;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Provider Id
+     */
+    provider_id: string;
+};
+
+/**
+ * CredentialUpdate
+ */
+export type CredentialUpdate = {
+    /**
+     * Enabled
+     */
+    enabled?: boolean | null;
+    /**
+     * Label
+     */
+    label?: string | null;
+};
+
+/**
  * DocumentAnnotationAppearance
  *
  * Bounded binary context needed to recreate one native stamp.
@@ -792,6 +876,62 @@ export type MineruOcrPreference = {
 };
 
 /**
+ * ModelRead
+ */
+export type ModelRead = {
+    /**
+     * Available
+     */
+    available: boolean;
+    /**
+     * Capability Hints
+     */
+    capability_hints: {
+        [key: string]: unknown;
+    };
+    /**
+     * Context Limit
+     */
+    context_limit: number | null;
+    /**
+     * Credential Id
+     */
+    credential_id: string;
+    /**
+     * Discovered At
+     */
+    discovered_at: string | null;
+    /**
+     * Discovery Source
+     */
+    discovery_source: string;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Output Limit
+     */
+    output_limit: number | null;
+    /**
+     * Provider Id
+     */
+    provider_id: string;
+    /**
+     * Remote Model Id
+     */
+    remote_model_id: string;
+};
+
+/**
  * OcrSettingsStatus
  *
  * Startup OCR state compared with the currently saved preference.
@@ -1010,6 +1150,40 @@ export type ProjectUpdate = {
      * Name
      */
     name?: string | null;
+};
+
+/**
+ * ProviderRead
+ */
+export type ProviderRead = {
+    /**
+     * Adapter Family
+     */
+    adapter_family: string;
+    /**
+     * Default Base Url
+     */
+    default_base_url: string | null;
+    /**
+     * Discovery Capability
+     */
+    discovery_capability: string;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Slug
+     */
+    slug: string;
 };
 
 /**
@@ -1951,6 +2125,30 @@ export type ThreadSelectionHighlightRead = {
      */
     page_index: number;
     rect: StrictSelectionRect;
+};
+
+/**
+ * CredentialCreate
+ */
+export type CredentialCreateWritable = {
+    /**
+     * Authentication Kind
+     */
+    authentication_kind?: string;
+    /**
+     * Base Url Override
+     */
+    base_url_override?: string | null;
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Secret Json
+     */
+    secret_json: {
+        [key: string]: string;
+    };
 };
 
 export type GetChatThreadData = {
@@ -2994,6 +3192,457 @@ export type GetDocumentStatementCitationTargetResponses = {
 };
 
 export type GetDocumentStatementCitationTargetResponse = GetDocumentStatementCitationTargetResponses[keyof GetDocumentStatementCitationTargetResponses];
+
+export type ListLlmProvidersData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/llm/providers';
+};
+
+export type ListLlmProvidersErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ListLlmProvidersError = ListLlmProvidersErrors[keyof ListLlmProvidersErrors];
+
+export type ListLlmProvidersResponses = {
+    /**
+     * Response Listllmproviders
+     *
+     * Successful Response
+     */
+    200: Array<ProviderRead>;
+};
+
+export type ListLlmProvidersResponse = ListLlmProvidersResponses[keyof ListLlmProvidersResponses];
+
+export type ListLlmCredentialsData = {
+    body?: never;
+    path: {
+        /**
+         * Provider Id
+         */
+        provider_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_id}/credentials';
+};
+
+export type ListLlmCredentialsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ListLlmCredentialsError = ListLlmCredentialsErrors[keyof ListLlmCredentialsErrors];
+
+export type ListLlmCredentialsResponses = {
+    /**
+     * Response Listllmcredentials
+     *
+     * Successful Response
+     */
+    200: Array<CredentialStatusRead>;
+};
+
+export type ListLlmCredentialsResponse = ListLlmCredentialsResponses[keyof ListLlmCredentialsResponses];
+
+export type CreateLlmCredentialData = {
+    body: CredentialCreateWritable;
+    path: {
+        /**
+         * Provider Id
+         */
+        provider_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_id}/credentials';
+};
+
+export type CreateLlmCredentialErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type CreateLlmCredentialError = CreateLlmCredentialErrors[keyof CreateLlmCredentialErrors];
+
+export type CreateLlmCredentialResponses = {
+    /**
+     * Successful Response
+     */
+    201: CredentialStatusRead;
+};
+
+export type CreateLlmCredentialResponse = CreateLlmCredentialResponses[keyof CreateLlmCredentialResponses];
+
+export type DeleteLlmCredentialData = {
+    body?: never;
+    path: {
+        /**
+         * Provider Id
+         */
+        provider_id: string;
+        /**
+         * Credential Id
+         */
+        credential_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}';
+};
+
+export type DeleteLlmCredentialErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type DeleteLlmCredentialError = DeleteLlmCredentialErrors[keyof DeleteLlmCredentialErrors];
+
+export type DeleteLlmCredentialResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteLlmCredentialResponse = DeleteLlmCredentialResponses[keyof DeleteLlmCredentialResponses];
+
+export type GetLlmCredentialStatusData = {
+    body?: never;
+    path: {
+        /**
+         * Provider Id
+         */
+        provider_id: string;
+        /**
+         * Credential Id
+         */
+        credential_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}';
+};
+
+export type GetLlmCredentialStatusErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type GetLlmCredentialStatusError = GetLlmCredentialStatusErrors[keyof GetLlmCredentialStatusErrors];
+
+export type GetLlmCredentialStatusResponses = {
+    /**
+     * Successful Response
+     */
+    200: CredentialStatusRead;
+};
+
+export type GetLlmCredentialStatusResponse = GetLlmCredentialStatusResponses[keyof GetLlmCredentialStatusResponses];
+
+export type UpdateLlmCredentialData = {
+    body: CredentialUpdate;
+    path: {
+        /**
+         * Provider Id
+         */
+        provider_id: string;
+        /**
+         * Credential Id
+         */
+        credential_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}';
+};
+
+export type UpdateLlmCredentialErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type UpdateLlmCredentialError = UpdateLlmCredentialErrors[keyof UpdateLlmCredentialErrors];
+
+export type UpdateLlmCredentialResponses = {
+    /**
+     * Successful Response
+     */
+    200: CredentialStatusRead;
+};
+
+export type UpdateLlmCredentialResponse = UpdateLlmCredentialResponses[keyof UpdateLlmCredentialResponses];
+
+export type ListLlmModelsData = {
+    body?: never;
+    path: {
+        /**
+         * Provider Id
+         */
+        provider_id: string;
+        /**
+         * Credential Id
+         */
+        credential_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models';
+};
+
+export type ListLlmModelsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ListLlmModelsError = ListLlmModelsErrors[keyof ListLlmModelsErrors];
+
+export type ListLlmModelsResponses = {
+    /**
+     * Successful Response
+     */
+    200: CatalogRead;
+};
+
+export type ListLlmModelsResponse = ListLlmModelsResponses[keyof ListLlmModelsResponses];
+
+export type RefreshLlmModelsData = {
+    body?: never;
+    path: {
+        /**
+         * Provider Id
+         */
+        provider_id: string;
+        /**
+         * Credential Id
+         */
+        credential_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models/refresh';
+};
+
+export type RefreshLlmModelsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type RefreshLlmModelsError = RefreshLlmModelsErrors[keyof RefreshLlmModelsErrors];
+
+export type RefreshLlmModelsResponses = {
+    /**
+     * Successful Response
+     */
+    200: CatalogRead;
+};
+
+export type RefreshLlmModelsResponse = RefreshLlmModelsResponses[keyof RefreshLlmModelsResponses];
 
 export type ListProjectsData = {
     body?: never;

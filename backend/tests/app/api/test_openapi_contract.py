@@ -98,6 +98,35 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ): "observeChatThread",
         ("get", "/api/v1/settings/ocr"): "getOcrSettings",
         ("put", "/api/v1/settings/ocr"): "updateOcrSettings",
+        ("get", "/api/v1/llm/providers"): "listLlmProviders",
+        (
+            "get",
+            "/api/v1/llm/providers/{provider_id}/credentials",
+        ): "listLlmCredentials",
+        (
+            "post",
+            "/api/v1/llm/providers/{provider_id}/credentials",
+        ): "createLlmCredential",
+        (
+            "get",
+            "/api/v1/llm/providers/{provider_id}/credentials/{credential_id}",
+        ): "getLlmCredentialStatus",
+        (
+            "patch",
+            "/api/v1/llm/providers/{provider_id}/credentials/{credential_id}",
+        ): "updateLlmCredential",
+        (
+            "delete",
+            "/api/v1/llm/providers/{provider_id}/credentials/{credential_id}",
+        ): "deleteLlmCredential",
+        (
+            "get",
+            "/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models",
+        ): "listLlmModels",
+        (
+            "post",
+            "/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models/refresh",
+        ): "refreshLlmModels",
     }
 
     actual = {
@@ -106,7 +135,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 34
+    assert len(actual) == 42
 
 
 def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> None:

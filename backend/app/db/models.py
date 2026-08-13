@@ -15,6 +15,12 @@ from app.documents.models import (
     DocumentStatementExtractionPart,
 )
 from app.ingestion.models import ExtractionPipelineConfigRecord
+from app.llm_registry.models import (
+    LlmCredential,
+    LlmCredentialModelAvailability,
+    LlmProvider,
+    LlmProviderModel,
+)
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
@@ -32,6 +38,10 @@ __all__ = [
     "DocumentChunk",
     "DocumentStatementExtractionPart",
     "ExtractionPipelineConfigRecord",
+    "LlmCredential",
+    "LlmCredentialModelAvailability",
+    "LlmProvider",
+    "LlmProviderModel",
     "DocumentStatement",
     "DocumentStatementLabel",
     "LlmUsageEvent",
