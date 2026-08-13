@@ -7,16 +7,14 @@ into app-owned context contracts used by chat runs.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    PrivateAttr,
     RootModel,
-    ValidationInfo,
     field_validator,
 )
 from pydantic.experimental.missing_sentinel import MISSING
@@ -33,6 +31,8 @@ from app.chat.public_metadata import (
     PublicUiPart,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
+from app.llm_registry.schemas import LlmRouteRefSchema
+from app.llm_registry.task_routing import LlmRouteRef
 from app.core.schemas import ORMModel
 from app.selection.contracts import SelectionOffsetRange
 from app.selection.sentence_indices import SentenceIndex
@@ -44,7 +44,6 @@ HumanMessageText = Annotated[
     str,
     Field(min_length=1, max_length=MAX_HUMAN_MESSAGE_CHARS),
 ]
-NonBlankAgentRuntimeString = Annotated[str, Field(min_length=1)]
 
 
 class ChatThreadUpdate(BaseModel):
@@ -194,66 +193,28 @@ class ChatThreadCreate(BaseModel):
 
 
 class _AgentRuntimeOverrideRequest(BaseModel):
-    """Process-local model settings accepted by chat run commands."""
+    """Secret-free registry route requested for one admitted action."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    _agent_runtime_override: AgentRuntimeOverride = PrivateAttr()
-
-    agentModel: NonBlankAgentRuntimeString | MISSING = MISSING
-    agentApiKey: NonBlankAgentRuntimeString | MISSING = Field(
-        default=MISSING,
-        repr=False,
-    )
-    agentProvider: NonBlankAgentRuntimeString | MISSING = MISSING
-    agentBaseUrl: NonBlankAgentRuntimeString | MISSING = Field(
-        default=MISSING,
-        validate_default=True,
-    )
-    agentReasoningEffort: NonBlankAgentRuntimeString | MISSING = MISSING
-
-    @field_validator(
-        "agentModel",
-        "agentApiKey",
-        "agentProvider",
-        "agentReasoningEffort",
-        mode="before",
-    )
-    @classmethod
-    def normalize_agent_runtime_string(cls, value: object) -> object:
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("agentBaseUrl", mode="before")
-    @classmethod
-    def admit_agent_route(
-        cls,
-        value: object,
-        info: ValidationInfo,
-    ) -> object:
-        """Attach route failures to one secret-free request field."""
-
-        base_url = value.strip() if isinstance(value, str) else value
-        route_values = (
-            info.data.get("agentModel", MISSING),
-            info.data.get("agentProvider", MISSING),
-            base_url,
-        )
-        if any(route_value is not MISSING for route_value in route_values) and any(
-            route_value is MISSING for route_value in route_values
-        ):
-            raise ValueError(
-                "agentModel, agentProvider, and agentBaseUrl must be provided together"
-            )
-        return base_url
-
-    def model_post_init(self, _context: Any, /) -> None:
-        self._agent_runtime_override = AgentRuntimeOverride.from_admitted_payload(self)
+    model_route: LlmRouteRefSchema | None = Field(default=None, alias="modelRoute")
 
     @property
     def agent_runtime_override(self) -> AgentRuntimeOverride:
         """Return runtime settings admitted with this request."""
 
-        return self._agent_runtime_override
+        route = self.model_route
+        return AgentRuntimeOverride(
+            route_ref=(
+                None
+                if route is None
+                else LlmRouteRef(
+                    provider_id=route.provider_id,
+                    credential_id=route.credential_id,
+                    model_id=route.model_id,
+                )
+            )
+        )
 
 
 class _SelectionChatRuntimeContextRequest(_AgentRuntimeOverrideRequest):

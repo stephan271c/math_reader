@@ -56,7 +56,7 @@ function renderDialog(client: QueryClient, dialogApiUrl = apiUrl) {
   );
 }
 
-test("settings dialog preserves LLM settings and uses stable vertical top-level tabs", async (t) => {
+test("settings dialog uses backend-owned LLM routes and keeps only chunk size locally", async (t) => {
   const originalFetch = globalThis.fetch;
   const client = createQueryClient();
   t.after(() => {
@@ -67,26 +67,52 @@ test("settings dialog preserves LLM settings and uses stable vertical top-level 
   });
 
   useSettingsStore.getState().reset();
-  useSettingsStore.getState().setAgentSettings({
-    agentApiKey: "agent-key",
-    agentModel: "agent-model",
-  });
   useSettingsStore.getState().setExtractionSettings({
-    extractionApiKey: "extraction-key",
-    extractionModel: "extraction-model",
+    extractionChunkLimit: 12000,
   });
-  globalThis.fetch = async () => Response.json(glmStatus());
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.url.endsWith("/settings/ocr"))
+      return Response.json(glmStatus());
+    if (request.url.endsWith("/llm/providers")) {
+      return Response.json([
+        {
+          id: "64e45779-c1f7-5c6a-a2c0-124576870002",
+          slug: "openai",
+          display_name: "OpenAI",
+          adapter_family: "openai",
+          default_base_url: "https://api.openai.com/v1",
+          discovery_capability: "remote",
+          enabled: true,
+        },
+      ]);
+    }
+    if (request.url.endsWith("/llm/task-selections")) {
+      return Response.json(
+        ["agent_chat", "statement_extraction", "subagent_default"].map(
+          (taskKind) => ({
+            taskKind,
+            source: "unconfigured",
+            configured: false,
+            available: false,
+            route: null,
+            providerDisplayName: null,
+            credentialLabel: null,
+            modelDisplayName: null,
+            remoteModelId: null,
+            reasoningEffort: null,
+          }),
+        ),
+      );
+    }
+    if (request.url.endsWith("/credentials")) return Response.json([]);
+    throw new Error(`Unexpected settings request: ${request.url}`);
+  };
   const user = userEvent.setup();
   const view = renderDialog(client);
 
   await user.click(view.getByRole("button", { name: "Settings" }));
   assert.ok(view.getByRole("heading", { name: "Configuration" }));
-  assert.equal(
-    view.queryByText(
-      /Manage language-model connections and the application-wide OCR service/,
-    ),
-    null,
-  );
   const languageTab = view.getByRole("tab", { name: "Language models" });
   const ocrTab = view.getByRole("tab", { name: "OCR service" });
   const languagePanelId = languageTab.getAttribute("aria-controls");
@@ -101,74 +127,26 @@ test("settings dialog preserves LLM settings and uses stable vertical top-level 
     "vertical",
   );
 
-  const agentApiKey = within(languagePanel).getByLabelText("API Key", {
-    selector: "#agentApiKey",
-  }) as HTMLInputElement;
-  assert.ok(
-    within(languagePanel).getByRole("tab", {
-      name: "Chat Agent",
-    }),
-  );
-  assert.equal(
-    within(languagePanel).queryByRole("tab", {
-      name: "Agent Pipeline",
-    }),
-    null,
-  );
-  assert.ok(
-    within(languagePanel).getByRole("heading", {
-      name: "Chat Agent Provider",
-    }),
-  );
-  assert.equal(
-    within(languagePanel).queryByText(
-      "The LLM used for multi-step reasoning and deep answering.",
-    ),
-    null,
-  );
-  assert.equal(
-    within(languagePanel).queryByRole("heading", { name: "Reasoning" }),
-    null,
-  );
-  assert.equal(
-    within(languagePanel).queryByText(
-      /Optional controls for models and providers that expose reasoning parameters/,
-    ),
-    null,
-  );
-  assert.equal(agentApiKey.value, "agent-key");
-  await user.clear(agentApiKey);
-  await user.type(agentApiKey, "a");
-  assert.equal(useSettingsStore.getState().agentApiKey, "a");
+  assert.ok(within(languagePanel).getByRole("tab", { name: "Task routes" }));
+  await waitFor(() => {
+    assert.ok(within(languagePanel).getByLabelText("Chat agent"));
+    assert.ok(within(languagePanel).getByLabelText("Statement extraction"));
+  });
+  const chunkLimit = within(languagePanel).getByLabelText(
+    "Extraction chunk-size override",
+  ) as HTMLInputElement;
+  assert.equal(chunkLimit.value, "12000");
+  await user.clear(chunkLimit);
+  await user.type(chunkLimit, "9000");
+  assert.equal(useSettingsStore.getState().extractionChunkLimit, 9000);
 
   await user.click(
-    within(languagePanel).getByRole("tab", { name: "Extraction Pipeline" }),
+    within(languagePanel).getByRole("tab", { name: "Connections" }),
   );
-  assert.equal(
-    within(languagePanel).queryByRole("heading", { name: "Reasoning" }),
-    null,
-  );
-  assert.equal(
-    within(languagePanel).queryByText(
-      /Optional controls for models and providers that expose reasoning parameters/,
-    ),
-    null,
-  );
-  const extractionApiKey = within(languagePanel).getByLabelText("API Key", {
-    selector: "#extractionApiKey",
-  }) as HTMLInputElement;
-  assert.equal(extractionApiKey.value, "extraction-key");
-  assert.equal(
-    (
-      within(languagePanel).getByLabelText("Model Name", {
-        selector: "#extractionModel",
-      }) as HTMLInputElement
-    ).value,
-    "extraction-model",
-  );
-  await user.clear(extractionApiKey);
-  await user.type(extractionApiKey, "e");
-  assert.equal(useSettingsStore.getState().extractionApiKey, "e");
+  await waitFor(() => {
+    assert.ok(within(languagePanel).getByLabelText("Connection name"));
+    assert.ok(within(languagePanel).getByLabelText("API key"));
+  });
 
   languageTab.focus();
   await user.keyboard("{ArrowDown}");
@@ -188,34 +166,7 @@ test("settings dialog preserves LLM settings and uses stable vertical top-level 
     name: "Language models",
   });
   assert.equal(reopenedLanguageTab.getAttribute("aria-selected"), "true");
-  const reopenedLanguagePanelId =
-    reopenedLanguageTab.getAttribute("aria-controls");
-  assert.ok(reopenedLanguagePanelId);
-  const reopenedLanguagePanel = document.getElementById(
-    reopenedLanguagePanelId,
-  );
-  assert.ok(reopenedLanguagePanel);
-  assert.equal(
-    (
-      within(reopenedLanguagePanel).getByLabelText("API Key", {
-        selector: "#agentApiKey",
-      }) as HTMLInputElement
-    ).value,
-    "a",
-  );
-  await user.click(
-    within(reopenedLanguagePanel).getByRole("tab", {
-      name: "Extraction Pipeline",
-    }),
-  );
-  assert.equal(
-    (
-      within(reopenedLanguagePanel).getByLabelText("API Key", {
-        selector: "#extractionApiKey",
-      }) as HTMLInputElement
-    ).value,
-    "e",
-  );
+  assert.equal(useSettingsStore.getState().extractionChunkLimit, 9000);
   await user.click(view.getByRole("button", { name: "Close" }));
 });
 

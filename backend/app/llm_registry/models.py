@@ -125,3 +125,29 @@ class LlmCredentialModelAvailability(TimestampMixin, Base):
     )
     source: Mapped[str] = mapped_column(NulStrippingString(32), nullable=False)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LlmTaskSelection(TimestampMixin, Base):
+    """One backend-owned default route for a closed execution task kind."""
+
+    __tablename__ = "llm_task_selections"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["provider_id", "credential_id"],
+            ["llm_credentials.provider_id", "llm_credentials.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["provider_id", "model_id"],
+            ["llm_provider_models.provider_id", "llm_provider_models.id"],
+            ondelete="RESTRICT",
+        ),
+    )
+
+    task_kind: Mapped[str] = mapped_column(NulStrippingString(64), primary_key=True)
+    provider_id: Mapped[UUID] = mapped_column(nullable=False)
+    credential_id: Mapped[UUID] = mapped_column(nullable=False)
+    model_id: Mapped[UUID] = mapped_column(nullable=False)
+    options_json: Mapped[dict[str, Any]] = mapped_column(
+        NulStrippingJSON(), default=dict, nullable=False
+    )

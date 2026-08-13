@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, TypeVar, cast
 from uuid import UUID, uuid4
 
 from langchain_core.messages import BaseMessage
@@ -63,6 +63,9 @@ from app.chat.runs.turn_context import (
 from app.chat.thread_workspace_state import ThreadWorkspaceState
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
+from app.core.config import Settings, get_settings
+from app.llm_registry.service import LlmRegistryService
+from app.llm_registry.task_routing import LlmTaskKind
 
 
 class CanonicalRunBaseKind(StrEnum):
@@ -87,6 +90,11 @@ class ChatCheckpointHistory(Protocol):
         thread_id: UUID,
         assistant_message: ChatMessage,
     ) -> CanonicalCheckpointRef: ...
+
+
+_ChatCommand = TypeVar(
+    "_ChatCommand", ChatSubmitCommand, ChatRegenerateCommand, ChatEditCommand
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,9 +232,13 @@ class ChatRunService:
         self,
         session: AsyncSession,
         checkpoint_history: ChatCheckpointHistory,
+        *,
+        settings: Settings | None = None,
     ) -> None:
         self.session = session
         self.checkpoint_history = checkpoint_history
+        self._resolve_backend_routes = settings is not None
+        self.settings = settings or get_settings()
         self.repository = ChatRepository(session)
 
     async def prepare_new_run_for_streaming(
@@ -236,6 +248,8 @@ class ChatRunService:
         payload: ChatSubmitCommand,
     ) -> PreparedChatRun:
         """Prepare a new human turn in the caller-owned transaction."""
+
+        payload = await self._resolve_agent_route(payload)
 
         thread = await require_thread(self.repository, thread_id)
         document_loader = CachedProjectDocumentLoader(
@@ -315,6 +329,8 @@ class ChatRunService:
     ) -> PreparedChatRun:
         """Validate an AI SDK regeneration target against canonical SQL state."""
 
+        payload = await self._resolve_agent_route(payload)
+
         thread = await require_thread(self.repository, thread_id)
         eligibility = await resolve_regeneration_eligibility(
             repository=self.repository,
@@ -355,6 +371,7 @@ class ChatRunService:
             canonical_base=canonical_base,
             replacement_plan=_regeneration_replacement_plan(
                 eligibility=eligibility,
+                turn_context=resolved_context.turn_context,
             ),
         )
 
@@ -367,6 +384,7 @@ class ChatRunService:
     ) -> PreparedChatRun:
         """Prepare a canonical human edit and defer suffix replacement until success."""
 
+        payload = await self._resolve_agent_route(payload)
         thread = await require_thread(self.repository, thread_id)
         human_message = _require_human_message(
             await self.repository.get_message_by_role(
@@ -522,6 +540,29 @@ class ChatRunService:
             resolved_context=resolved_context,
         )
 
+    async def _resolve_agent_route(
+        self,
+        payload: _ChatCommand,
+    ) -> _ChatCommand:
+        if not self._resolve_backend_routes:
+            return payload
+        requested = payload.agent_runtime_override
+        route = await LlmRegistryService(self.session).resolve_route(
+            LlmTaskKind.AGENT_CHAT,
+            settings=self.settings,
+            route_ref=requested.route_ref,
+        )
+        return cast(
+            _ChatCommand,
+            replace(
+                payload,
+                agent_runtime_override=requested.resolved(
+                    route,
+                    thinking_enabled=self.settings.llm_thinking_enabled,
+                ),
+            ),
+        )
+
     async def _regeneration_base(
         self,
         *,
@@ -584,18 +625,22 @@ async def require_thread(repository: ChatRepository, thread_id: UUID) -> ChatThr
 
 
 def _regeneration_replacement_plan(
-    *, eligibility: RegenerationEligibility
+    *,
+    eligibility: RegenerationEligibility,
+    turn_context: TurnContextSnapshot,
 ) -> ChatReplacementPlan:
     target = eligibility.target
     if target.expected_assistant_message_id is None:
         return UnansweredRegenerationReplacementPlan(
             human_message_id=target.human_message_id,
             turn_id=eligibility.turn_id,
+            turn_context=turn_context,
         )
     return AnsweredRegenerationReplacementPlan(
         human_message_id=target.human_message_id,
         turn_id=eligibility.turn_id,
         expected_assistant_message_id=target.expected_assistant_message_id,
+        turn_context=turn_context,
     )
 
 

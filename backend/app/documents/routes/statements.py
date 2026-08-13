@@ -55,8 +55,9 @@ async def resume_document_statements(
     in that gap, the same endpoint republishes the pending resumable work.
     """
     resolved_extraction_config = require_request_extraction_config(
-        resolve_request_extraction_config(
+        await resolve_request_extraction_config(
             extraction_config,
+            session=session,
             settings=request.app.state.settings,
         ),
         message="Statement extraction requires LLM extraction settings.",

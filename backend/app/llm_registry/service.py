@@ -23,6 +23,7 @@ from app.llm_registry.models import (
     LlmCredentialModelAvailability,
     LlmProvider,
     LlmProviderModel,
+    LlmTaskSelection,
 )
 from app.llm_registry.schemas import (
     CatalogRead,
@@ -30,7 +31,16 @@ from app.llm_registry.schemas import (
     CredentialStatusRead,
     CredentialUpdate,
     ModelRead,
+    LlmRouteRefSchema,
+    TaskSelectionRead,
+    TaskSelectionUpdate,
 )
+from app.llm_registry.task_routing import (
+    LlmRouteRef,
+    LlmTaskKind,
+    ResolvedLlmRoute,
+)
+from app.core.config import Settings
 
 
 SEEDED_PROVIDERS = (
@@ -250,6 +260,202 @@ class LlmRegistryService:
                 await client.aclose()
         await self._replace_catalog(provider_id, credential_id, discovered)
         return await self.list_models(provider_id, credential_id)
+
+    async def list_task_selections(
+        self, *, settings: Settings
+    ) -> list[TaskSelectionRead]:
+        return [
+            await self.get_task_selection(task_kind, settings=settings)
+            for task_kind in LlmTaskKind
+        ]
+
+    async def get_task_selection(
+        self, task_kind: LlmTaskKind, *, settings: Settings
+    ) -> TaskSelectionRead:
+        selection = await self.session.get(LlmTaskSelection, task_kind.value)
+        if selection is None:
+            return self._environment_selection(task_kind, settings=settings)
+        provider, credential, model, availability = await self._route_records(
+            LlmRouteRef(
+                provider_id=selection.provider_id,
+                credential_id=selection.credential_id,
+                model_id=selection.model_id,
+            ),
+            require_available=False,
+        )
+        available = bool(
+            provider.enabled
+            and credential.enabled
+            and model.enabled
+            and availability is not None
+            and availability.available
+        )
+        return TaskSelectionRead(
+            taskKind=task_kind.value,
+            source="registry",
+            configured=True,
+            available=available,
+            route=LlmRouteRefSchema(
+                providerId=provider.id,
+                credentialId=credential.id,
+                modelId=model.id,
+            ),
+            providerDisplayName=provider.display_name,
+            credentialLabel=credential.label,
+            modelDisplayName=model.display_name,
+            remoteModelId=model.remote_model_id,
+            reasoningEffort=selection.options_json.get("reasoning_effort"),
+        )
+
+    async def update_task_selection(
+        self,
+        task_kind: LlmTaskKind,
+        payload: TaskSelectionUpdate,
+        *,
+        settings: Settings,
+    ) -> TaskSelectionRead:
+        route_ref = LlmRouteRef(
+            provider_id=payload.provider_id,
+            credential_id=payload.credential_id,
+            model_id=payload.model_id,
+        )
+        await self._route_records(route_ref, require_available=True)
+        selection = await self.session.get(LlmTaskSelection, task_kind.value)
+        if selection is None:
+            selection = LlmTaskSelection(task_kind=task_kind.value)
+            self.session.add(selection)
+        selection.provider_id = route_ref.provider_id
+        selection.credential_id = route_ref.credential_id
+        selection.model_id = route_ref.model_id
+        selection.options_json = {"reasoning_effort": payload.reasoning_effort}
+        await self.session.commit()
+        return await self.get_task_selection(task_kind, settings=settings)
+
+    async def resolve_route(
+        self,
+        task_kind: LlmTaskKind,
+        *,
+        settings: Settings,
+        route_ref: LlmRouteRef | None = None,
+    ) -> ResolvedLlmRoute:
+        reasoning_effort: str | None = None
+        if route_ref is None:
+            selection = await self.session.get(LlmTaskSelection, task_kind.value)
+            if selection is None:
+                return self._environment_route(task_kind, settings=settings)
+            route_ref = LlmRouteRef(
+                provider_id=selection.provider_id,
+                credential_id=selection.credential_id,
+                model_id=selection.model_id,
+            )
+            reasoning_effort = selection.options_json.get("reasoning_effort")
+        provider, credential, model, _ = await self._route_records(
+            route_ref, require_available=True, with_secret=True
+        )
+        base_url = credential.base_url_override or provider.default_base_url
+        if not base_url:
+            raise ConflictError("Selected LLM route does not have a base URL.")
+        return ResolvedLlmRoute(
+            provider_id=provider.id,
+            credential_id=credential.id,
+            model_id=model.id,
+            provider_slug=provider.slug,
+            adapter_family=provider.adapter_family,
+            remote_model_id=model.remote_model_id,
+            base_url=base_url,
+            authentication_kind=credential.authentication_kind,
+            secret_json=credential.secret_json,
+            reasoning_effort=reasoning_effort,
+        )
+
+    async def _route_records(
+        self,
+        route_ref: LlmRouteRef,
+        *,
+        require_available: bool,
+        with_secret: bool = False,
+    ):
+        provider = await self._provider(route_ref.provider_id)
+        credential = await self.get_credential(
+            route_ref.provider_id, route_ref.credential_id, with_secret=with_secret
+        )
+        model = await self.session.scalar(
+            select(LlmProviderModel).where(
+                LlmProviderModel.provider_id == route_ref.provider_id,
+                LlmProviderModel.id == route_ref.model_id,
+            )
+        )
+        if model is None:
+            raise NotFoundError("LLM model was not found for this provider.")
+        availability = await self.session.get(
+            LlmCredentialModelAvailability,
+            (route_ref.provider_id, route_ref.credential_id, route_ref.model_id),
+        )
+        if require_available and not (
+            provider.enabled
+            and credential.enabled
+            and model.enabled
+            and availability is not None
+            and availability.available
+        ):
+            raise ConflictError("Selected LLM route is disabled or unavailable.")
+        return provider, credential, model, availability
+
+    def _environment_selection(
+        self, task_kind: LlmTaskKind, *, settings: Settings
+    ) -> TaskSelectionRead:
+        route = self._environment_route_or_none(task_kind, settings=settings)
+        return TaskSelectionRead(
+            taskKind=task_kind.value,
+            source="environment" if route is not None else "unconfigured",
+            configured=route is not None,
+            available=route is not None,
+            route=None,
+            providerDisplayName=None if route is None else route.provider_slug,
+            credentialLabel=None,
+            modelDisplayName=None if route is None else route.remote_model_id,
+            remoteModelId=None if route is None else route.remote_model_id,
+            reasoningEffort=None if route is None else route.reasoning_effort,
+        )
+
+    def _environment_route_or_none(
+        self, task_kind: LlmTaskKind, *, settings: Settings
+    ) -> ResolvedLlmRoute | None:
+        if task_kind == LlmTaskKind.STATEMENT_EXTRACTION:
+            api_key = settings.app_extraction_llm_api_key
+            model = settings.app_extraction_llm_model
+            provider = settings.app_extraction_llm_provider or "openai"
+            base_url = settings.app_extraction_llm_base_url
+            reasoning = settings.app_extraction_llm_reasoning_effort
+        else:
+            api_key = settings.llm_api_key
+            model = settings.llm_model
+            provider = settings.llm_provider
+            base_url = settings.llm_base_url
+            reasoning = settings.llm_reasoning_effort
+        if not all((api_key, model, provider, base_url)):
+            return None
+        return ResolvedLlmRoute(
+            provider_id=None,
+            credential_id=None,
+            model_id=None,
+            provider_slug=str(provider),
+            adapter_family=str(provider),
+            remote_model_id=str(model),
+            base_url=str(base_url),
+            authentication_kind="api_key",
+            secret_json={"api_key": str(api_key)},
+            reasoning_effort=reasoning,
+            source="environment",
+        )
+
+    def _environment_route(
+        self, task_kind: LlmTaskKind, *, settings: Settings
+    ) -> ResolvedLlmRoute:
+        route = self._environment_route_or_none(task_kind, settings=settings)
+        if route is None:
+            raise ConflictError(f"No LLM route is configured for {task_kind.value}.")
+        return route
 
     async def _replace_catalog(
         self, provider_id: UUID, credential_id: UUID, discovered: tuple

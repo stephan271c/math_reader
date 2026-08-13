@@ -47,6 +47,11 @@ from app.chat.observability import (
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.timing import duration_ms
 from app.rag.embeddings import EmbeddingRuntime
+from app.llm_registry.provenance import (
+    ModelExecutionRef,
+    annotate_model_response_message,
+    environment_model_execution_ref,
+)
 
 
 type PdfChatStreamMode = (
@@ -258,7 +263,14 @@ class _PdfChatAgentAdapter:
     ) -> PdfChatModelCallContext:
         admitted_context = _require_model_call_context(context)
         model = self._model_resolver.resolve(admitted_context)
-        return {**admitted_context, "runModel": model}
+        return {
+            **admitted_context,
+            "runModel": model,
+            "runModelExecutionRef": _execution_ref_for_run(
+                admitted_context,
+                model,
+            ),
+        }
 
 
 def create_pdf_chat_agent(
@@ -349,7 +361,15 @@ class SelectPdfChatModelMiddleware(
     ) -> ModelResponse[Any]:
         context = _require_model_call_context(request.runtime.context)
         model = _require_run_model(context)
-        return await handler(request.override(model=model))
+        execution_ref = _require_run_model_execution_ref(context)
+        response = await handler(request.override(model=model))
+        return ModelResponse(
+            result=[
+                annotate_model_response_message(message, execution_ref)
+                for message in response.result
+            ],
+            structured_response=response.structured_response,
+        )
 
 
 class RecordPdfChatModelCallMiddleware(
@@ -419,6 +439,40 @@ def _require_run_model(context: PdfChatModelCallContext) -> BaseChatModel:
     if not isinstance(model, BaseChatModel):
         raise RuntimeError("PDF chat run-owned model is required.")
     return model
+
+
+def _require_run_model_execution_ref(
+    context: PdfChatModelCallContext,
+) -> ModelExecutionRef:
+    execution_ref = context.get("runModelExecutionRef")
+    if not isinstance(execution_ref, ModelExecutionRef):
+        raise RuntimeError("PDF chat run-owned model execution provenance is required.")
+    return execution_ref
+
+
+def _execution_ref_for_run(
+    context: PdfChatModelCallContext,
+    model: BaseChatModel,
+) -> ModelExecutionRef:
+    admitted = context["agentRuntimeOverride"].execution_ref
+    if admitted is not None:
+        return admitted
+
+    model_name = getattr(model, "model", None)
+    if not isinstance(model_name, str) or not model_name.strip():
+        identifying = getattr(model, "_identifying_params", {})
+        candidate = identifying.get("model") if isinstance(identifying, dict) else None
+        model_name = (
+            candidate
+            if isinstance(candidate, str) and candidate.strip()
+            else type(model).__name__
+        )
+    provider = str(getattr(model, "_llm_type", type(model).__name__))
+    return environment_model_execution_ref(
+        provider=provider,
+        model=model_name,
+        adapter_family=provider,
+    )
 
 
 def _model_call_correlation(

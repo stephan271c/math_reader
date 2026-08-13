@@ -1,6 +1,18 @@
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 export const queryKeys = {
+  llmProviders: (apiUrl: string) =>
+    ["backend", apiUrl, "llm", "providers"] as const,
+  llmCredentials: (apiUrl: string, providerId: string) =>
+    [...queryKeys.llmProviders(apiUrl), providerId, "credentials"] as const,
+  llmModels: (apiUrl: string, providerId: string, credentialId: string) =>
+    [
+      ...queryKeys.llmCredentials(apiUrl, providerId),
+      credentialId,
+      "models",
+    ] as const,
+  llmTaskSelections: (apiUrl: string) =>
+    ["backend", apiUrl, "llm", "task-selections"] as const,
   ocrSettings: (apiUrl: string) =>
     ["backend", apiUrl, "settings", "ocr"] as const,
   projects: (apiUrl: string) => ["backend", apiUrl, "projects"] as const,
@@ -131,6 +143,12 @@ export const queryKeys = {
 };
 
 export const mutationKeys = {
+  llmCredential: (apiUrl: string) =>
+    ["backend", apiUrl, "llm", "credential-mutation"] as const,
+  llmModelCatalog: (apiUrl: string) =>
+    ["backend", apiUrl, "llm", "model-catalog-refresh"] as const,
+  llmTaskSelection: (apiUrl: string) =>
+    ["backend", apiUrl, "llm", "task-selection-update"] as const,
   ocrSettings: (apiUrl: string) =>
     ["backend", apiUrl, "settings", "ocr", "update"] as const,
   documentProcessingRetry: (apiUrl: string) =>

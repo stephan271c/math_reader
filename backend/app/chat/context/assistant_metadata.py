@@ -37,6 +37,7 @@ from app.chat.context.message_metadata_types import (
     CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY,
     CURRENT_ASSISTANT_MESSAGE_METADATA_SCHEMA_VERSION,
 )
+from app.llm_registry.provenance import ModelRouteSummary
 
 __all__ = [
     "AssistantCitationLineTarget",
@@ -257,12 +258,18 @@ class AssistantMessageMetadataV3(_CanonicalAssistantValue):
     empty_response: Literal[True] | None = None
     citation_context: AssistantCitationContext | None = None
     canonical_checkpoint: AssistantCheckpointRef | None = None
+    model_route: ModelRouteSummary | None = None
 
     @model_validator(mode="before")
     @classmethod
     def reject_explicit_null_optional_members(cls, value: object) -> object:
         if isinstance(value, Mapping):
-            for name in ("empty_response", "citation_context", "canonical_checkpoint"):
+            for name in (
+                "empty_response",
+                "citation_context",
+                "canonical_checkpoint",
+                "model_route",
+            ):
                 if name in value and value[name] is None:
                     raise ValueError(f"{name} must be omitted rather than null")
         return value
@@ -531,6 +538,7 @@ def assistant_metadata_v3(
     citation_context: AssistantCitationContext | None,
     empty_response: bool,
     canonical_checkpoint: AssistantCheckpointRef,
+    model_route: ModelRouteSummary | None = None,
 ) -> AssistantMessageMetadataV3:
     """Construct current canonical assistant metadata once before persistence."""
 
@@ -557,6 +565,8 @@ def assistant_metadata_v3(
         fields_set.add("citation_context")
     if empty_response:
         fields_set.add("empty_response")
+    if model_route is not None:
+        fields_set.add("model_route")
     return AssistantMessageMetadataV3.model_construct(
         _fields_set=fields_set,
         message_schema_version=CURRENT_ASSISTANT_MESSAGE_METADATA_SCHEMA_VERSION,
@@ -564,4 +574,5 @@ def assistant_metadata_v3(
         citation_context=citation_context,
         empty_response=True if empty_response else None,
         canonical_checkpoint=canonical_checkpoint,
+        model_route=model_route,
     )

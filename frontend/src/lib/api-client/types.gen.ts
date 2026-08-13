@@ -281,29 +281,10 @@ export type ChatHumanHistoryMessageRead = {
  */
 export type ChatStreamEditRequest = {
     /**
-     * Agentapikey
-     */
-    agentApiKey?: string;
-    /**
-     * Agentbaseurl
-     */
-    agentBaseUrl?: string;
-    /**
-     * Agentmodel
-     */
-    agentModel?: string;
-    /**
-     * Agentprovider
-     */
-    agentProvider?: string;
-    /**
-     * Agentreasoningeffort
-     */
-    agentReasoningEffort?: string;
-    /**
      * Command
      */
     command: 'edit';
+    modelRoute?: LlmRouteRefSchema | null;
     /**
      * Targetmessageid
      */
@@ -322,29 +303,10 @@ export type ChatStreamEditRequest = {
  */
 export type ChatStreamRegenerateRequest = {
     /**
-     * Agentapikey
-     */
-    agentApiKey?: string;
-    /**
-     * Agentbaseurl
-     */
-    agentBaseUrl?: string;
-    /**
-     * Agentmodel
-     */
-    agentModel?: string;
-    /**
-     * Agentprovider
-     */
-    agentProvider?: string;
-    /**
-     * Agentreasoningeffort
-     */
-    agentReasoningEffort?: string;
-    /**
      * Command
      */
     command: 'regenerate';
+    modelRoute?: LlmRouteRefSchema | null;
     /**
      * Targetmessageid
      */
@@ -371,29 +333,10 @@ export type ChatStreamRequest = ({
  */
 export type ChatStreamSubmitRequest = {
     /**
-     * Agentapikey
-     */
-    agentApiKey?: string;
-    /**
-     * Agentbaseurl
-     */
-    agentBaseUrl?: string;
-    /**
-     * Agentmodel
-     */
-    agentModel?: string;
-    /**
-     * Agentprovider
-     */
-    agentProvider?: string;
-    /**
-     * Agentreasoningeffort
-     */
-    agentReasoningEffort?: string;
-    /**
      * Command
      */
     command: 'submit';
+    modelRoute?: LlmRouteRefSchema | null;
     /**
      * Selections
      */
@@ -786,32 +729,14 @@ export type ErrorResponse = {
 
 /**
  * ExtractionPipelineConfig
+ *
+ * Browser-owned extraction options; routing is backend-owned.
  */
 export type ExtractionPipelineConfig = {
-    /**
-     * Api Key
-     */
-    api_key?: string | null;
-    /**
-     * Base Url
-     */
-    base_url?: string | null;
     /**
      * Chunk Limit
      */
     chunk_limit?: number | null;
-    /**
-     * Model
-     */
-    model?: string | null;
-    /**
-     * Provider
-     */
-    provider?: string | null;
-    /**
-     * Reasoning Effort
-     */
-    reasoning_effort?: string | null;
 };
 
 /**
@@ -858,6 +783,29 @@ export type LineRegion = {
      */
     page_index: number;
 };
+
+/**
+ * LlmRouteRefSchema
+ */
+export type LlmRouteRefSchema = {
+    /**
+     * Credentialid
+     */
+    credentialId: string;
+    /**
+     * Modelid
+     */
+    modelId: string;
+    /**
+     * Providerid
+     */
+    providerId: string;
+};
+
+/**
+ * LlmTaskKind
+ */
+export type LlmTaskKind = 'agent_chat' | 'statement_extraction' | 'subagent_default';
 
 /**
  * MineruOcrPreference
@@ -1099,29 +1047,9 @@ export type ProjectDocumentSummaryRequest = {
  */
 export type ProjectDocumentUploadRequest = {
     /**
-     * Extraction Api Key
-     */
-    extraction_api_key?: string | null;
-    /**
-     * Extraction Base Url
-     */
-    extraction_base_url?: string | null;
-    /**
      * Extraction Chunk Limit
      */
     extraction_chunk_limit?: number | null;
-    /**
-     * Extraction Model
-     */
-    extraction_model?: string | null;
-    /**
-     * Extraction Provider
-     */
-    extraction_provider?: string | null;
-    /**
-     * Extraction Reasoning Effort
-     */
-    extraction_reasoning_effort?: string | null;
     /**
      * File
      */
@@ -2096,6 +2024,71 @@ export type StrictSelectionRect = {
      * Y1
      */
     y1: number;
+};
+
+/**
+ * TaskSelectionRead
+ */
+export type TaskSelectionRead = {
+    /**
+     * Available
+     */
+    available: boolean;
+    /**
+     * Configured
+     */
+    configured: boolean;
+    /**
+     * Credentiallabel
+     */
+    credentialLabel: string | null;
+    /**
+     * Modeldisplayname
+     */
+    modelDisplayName: string | null;
+    /**
+     * Providerdisplayname
+     */
+    providerDisplayName: string | null;
+    /**
+     * Reasoningeffort
+     */
+    reasoningEffort: string | null;
+    /**
+     * Remotemodelid
+     */
+    remoteModelId: string | null;
+    route: LlmRouteRefSchema | null;
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Taskkind
+     */
+    taskKind: string;
+};
+
+/**
+ * TaskSelectionUpdate
+ */
+export type TaskSelectionUpdate = {
+    /**
+     * Credentialid
+     */
+    credentialId: string;
+    /**
+     * Modelid
+     */
+    modelId: string;
+    /**
+     * Providerid
+     */
+    providerId: string;
+    /**
+     * Reasoningeffort
+     */
+    reasoningEffort?: string | null;
 };
 
 /**
@@ -3643,6 +3636,108 @@ export type RefreshLlmModelsResponses = {
 };
 
 export type RefreshLlmModelsResponse = RefreshLlmModelsResponses[keyof RefreshLlmModelsResponses];
+
+export type ListLlmTaskSelectionsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/llm/task-selections';
+};
+
+export type ListLlmTaskSelectionsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ListLlmTaskSelectionsError = ListLlmTaskSelectionsErrors[keyof ListLlmTaskSelectionsErrors];
+
+export type ListLlmTaskSelectionsResponses = {
+    /**
+     * Response Listllmtaskselections
+     *
+     * Successful Response
+     */
+    200: Array<TaskSelectionRead>;
+};
+
+export type ListLlmTaskSelectionsResponse = ListLlmTaskSelectionsResponses[keyof ListLlmTaskSelectionsResponses];
+
+export type UpdateLlmTaskSelectionData = {
+    body: TaskSelectionUpdate;
+    path: {
+        task_kind: LlmTaskKind;
+    };
+    query?: never;
+    url: '/api/v1/llm/task-selections/{task_kind}';
+};
+
+export type UpdateLlmTaskSelectionErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type UpdateLlmTaskSelectionError = UpdateLlmTaskSelectionErrors[keyof UpdateLlmTaskSelectionErrors];
+
+export type UpdateLlmTaskSelectionResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskSelectionRead;
+};
+
+export type UpdateLlmTaskSelectionResponse = UpdateLlmTaskSelectionResponses[keyof UpdateLlmTaskSelectionResponses];
 
 export type ListProjectsData = {
     body?: never;

@@ -1,26 +1,19 @@
-"""Runtime model override values carried from chat payloads into turn context."""
+"""Backend-owned model route values carried through chat admission."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol, cast
 
-from pydantic.experimental.missing_sentinel import MISSING
-
-
-class AdmittedAgentRuntimePayload(Protocol):
-    """Normalized request fields whose route completeness is already validated."""
-
-    agentModel: str | MISSING
-    agentApiKey: str | MISSING
-    agentProvider: str | MISSING
-    agentBaseUrl: str | MISSING
-    agentReasoningEffort: str | MISSING
+from app.llm_registry.provenance import (
+    ModelExecutionRef,
+    model_execution_ref_from_route,
+)
+from app.llm_registry.task_routing import LlmRouteRef, ResolvedLlmRoute
 
 
 @dataclass(frozen=True, slots=True)
 class AgentRouteOverride:
-    """Complete caller-selected model route."""
+    """Decode-only compatibility value for non-HTTP callers during cutover."""
 
     model: str
     provider: str
@@ -29,34 +22,26 @@ class AgentRouteOverride:
 
 @dataclass(frozen=True, slots=True)
 class AgentRuntimeOverride:
-    """Optional per-run model settings supplied by the caller."""
+    """Secret-free requested route plus its backend-resolved execution route."""
 
+    route_ref: LlmRouteRef | None = None
+    resolved_route: ResolvedLlmRoute | None = field(default=None, repr=False)
+    execution_ref: ModelExecutionRef | None = None
     route: AgentRouteOverride | None = None
     api_key: str | None = field(default=None, repr=False)
     reasoning_effort: str | None = None
 
-    @classmethod
-    def from_admitted_payload(
-        cls,
-        payload: AdmittedAgentRuntimePayload,
-    ) -> AgentRuntimeOverride:
-        """Materialize runtime settings after request-field admission succeeds."""
-
-        if payload.agentModel is MISSING:
-            route = None
-        else:
-            route = AgentRouteOverride(
-                model=payload.agentModel,
-                provider=cast(str, payload.agentProvider),
-                base_url=cast(str, payload.agentBaseUrl),
-            )
-
-        return cls(
-            route=route,
-            api_key=None if payload.agentApiKey is MISSING else payload.agentApiKey,
-            reasoning_effort=(
-                None
-                if payload.agentReasoningEffort is MISSING
-                else payload.agentReasoningEffort
+    def resolved(
+        self,
+        route: ResolvedLlmRoute,
+        *,
+        thinking_enabled: bool = False,
+    ) -> "AgentRuntimeOverride":
+        return AgentRuntimeOverride(
+            route_ref=self.route_ref,
+            resolved_route=route,
+            execution_ref=model_execution_ref_from_route(
+                route,
+                thinking_enabled=thinking_enabled,
             ),
         )

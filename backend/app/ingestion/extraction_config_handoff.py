@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal, TypeAlias, cast
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -23,6 +23,8 @@ from app.ingestion.schemas import (
     ExtractionConfigSource,
     ResolvedExtractionPipelineConfig,
 )
+from app.llm_registry.service import LlmRegistryService
+from app.llm_registry.task_routing import LlmRouteRef, LlmTaskKind
 
 
 ExtractionConfigReferenceKind = Literal["database", "environment"]
@@ -37,6 +39,8 @@ _HANDOFF_MODE_BY_STATE: dict[
     tuple[ExtractionConfigSource, ExtractionConfigReferenceKind],
     ExtractionConfigHandoffMode,
 ] = {
+    ("registry", "database"): "request_database",
+    # Decode-only support for transient rows admitted before the registry cutover.
     ("request", "database"): "request_database",
     ("environment", "database"): "environment_database",
     ("environment", "environment"): "environment_task",
@@ -92,7 +96,9 @@ class ExtractionConfigHandoffPlan:
         return self._mode in {"environment_database", "environment_task"}
 
     def api_key_for_record(self) -> str | None:
-        if self._mode == "request_database":
+        # Decode-only compatibility for direct legacy callers. New API
+        # admission produces registry/environment sources and stores no secret.
+        if self.resolved_config.source == "request":
             return self.resolved_config.api_key
         return None
 
@@ -242,11 +248,29 @@ class ExtractionConfigResolver:
                 raise ValueError("Extraction config was not found or has expired.")
 
             source = _extraction_config_source(record.source)
-            api_key = (
-                self.settings.app_extraction_llm_api_key
-                if source == "environment"
-                else record.api_key
-            )
+            if source == "registry":
+                if (
+                    record.provider_id is None
+                    or record.credential_id is None
+                    or record.model_id is None
+                ):
+                    raise ValueError(
+                        "Registry extraction config is missing route references."
+                    )
+                route = await LlmRegistryService(session).resolve_route(
+                    LlmTaskKind.STATEMENT_EXTRACTION,
+                    settings=self.settings,
+                    route_ref=LlmRouteRef(
+                        provider_id=record.provider_id,
+                        credential_id=record.credential_id,
+                        model_id=record.model_id,
+                    ),
+                )
+                api_key = route.api_key
+            elif source == "environment":
+                api_key = self.settings.app_extraction_llm_api_key
+            else:
+                api_key = record.api_key
             if api_key is None:
                 raise ValueError("Extraction config requires api_key.")
             config = ResolvedExtractionPipelineConfig(
@@ -258,6 +282,9 @@ class ExtractionConfigResolver:
                 reasoning_effort=record.reasoning_effort,
                 source=source,
                 handoff="database",
+                provider_id=record.provider_id,
+                credential_id=record.credential_id,
+                model_id=record.model_id,
             )
             # Consumption records that the worker observed the handoff; expiry
             # and pruning still own physical row lifetime.
@@ -284,6 +311,8 @@ class ExtractionConfigResolver:
 
 
 def _extraction_config_source(value: str) -> ExtractionConfigSource:
-    if value == "request" or value == "environment":
-        return value
-    raise ValueError("Extraction config source must be request or environment.")
+    if value in {"registry", "request", "environment"}:
+        return cast(ExtractionConfigSource, value)
+    raise ValueError(
+        "Extraction config source must be registry, request, or environment."
+    )

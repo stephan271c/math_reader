@@ -11,60 +11,84 @@ from typing import Any
 
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.ingestion.schemas import (
     ExtractionPipelineConfig,
     ResolvedExtractionPipelineConfig,
-    resolve_extraction_pipeline_config,
 )
+from app.llm_registry.service import LlmRegistryService
+from app.llm_registry.task_routing import LlmTaskKind
 from app.projects.extraction_config_forms import extraction_config_from_upload_form
 
 
-_UPLOAD_FORM_FIELD_ALIASES = {
-    "api_key": "extraction_api_key",
-    "model": "extraction_model",
-    "provider": "extraction_provider",
-    "base_url": "extraction_base_url",
-    "chunk_limit": "extraction_chunk_limit",
-    "reasoning_effort": "extraction_reasoning_effort",
-}
+_UPLOAD_FORM_FIELD_ALIASES = {"chunk_limit": "extraction_chunk_limit"}
 _EMPTY_FIELD_ALIASES: Mapping[str, str] = {}
 
 
-def resolve_request_extraction_config(
+async def resolve_request_extraction_config(
     config: ExtractionPipelineConfig | None,
     *,
+    session: AsyncSession,
     settings: Settings,
 ) -> ResolvedExtractionPipelineConfig | None:
-    """Resolve JSON-body extraction settings against application defaults."""
+    """Resolve the backend task route plus the browser-owned chunk option."""
     try:
-        return resolve_extraction_pipeline_config(config, settings=settings)
+        registry = LlmRegistryService(session)
+        selection = await registry.get_task_selection(
+            LlmTaskKind.STATEMENT_EXTRACTION,
+            settings=settings,
+        )
+        if not selection.configured:
+            return None
+        route = await registry.resolve_route(
+            LlmTaskKind.STATEMENT_EXTRACTION,
+            settings=settings,
+        )
+        api_key = route.api_key
+        if api_key is None:
+            raise ValueError("Statement extraction requires an API-key credential.")
+        chunk_override = None if config is None else config.chunk_limit
+        has_chunk_override = chunk_override is not None
+        return ResolvedExtractionPipelineConfig(
+            api_key=api_key,
+            model=route.remote_model_id,
+            provider=route.provider_slug,
+            base_url=route.base_url,
+            chunk_limit=(
+                chunk_override
+                if has_chunk_override
+                else settings.app_extraction_chunk_max_chars
+            ),
+            reasoning_effort=route.reasoning_effort,
+            source="registry" if route.source == "registry" else "environment",
+            handoff=(
+                "environment"
+                if route.source == "environment" and not has_chunk_override
+                else "database"
+            ),
+            provider_id=route.provider_id,
+            credential_id=route.credential_id,
+            model_id=route.model_id,
+        )
     except ValidationError as exc:
         raise _request_validation_error(exc) from exc
 
 
-def resolve_upload_extraction_config(
+async def resolve_upload_extraction_config(
     *,
-    api_key: str | None,
-    model: str | None,
-    provider: str | None,
-    base_url: str | None,
     chunk_limit: int | None,
-    reasoning_effort: str | None,
+    session: AsyncSession,
     settings: Settings,
 ) -> ResolvedExtractionPipelineConfig | None:
-    """Resolve multipart upload extraction fields against application defaults."""
+    """Resolve multipart options against the backend extraction task route."""
     try:
-        return resolve_extraction_pipeline_config(
+        return await resolve_request_extraction_config(
             extraction_config_from_upload_form(
-                api_key=api_key,
-                model=model,
-                provider=provider,
-                base_url=base_url,
                 chunk_limit=chunk_limit,
-                reasoning_effort=reasoning_effort,
             ),
+            session=session,
             settings=settings,
         )
     except ValidationError as exc:

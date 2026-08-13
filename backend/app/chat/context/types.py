@@ -15,6 +15,7 @@ from app.chat.context.current_pdf import (
     CurrentPdfStateInvariantError,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
+from app.llm_registry.provenance import ModelExecutionRef
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
     ProjectDocumentSnapshotMetadata,
@@ -140,6 +141,7 @@ class PdfChatModelCallContext(PdfChatContext, PdfChatCorrelationContext):
     # invocation. Runtime context is not graph state, so this process-owned model
     # is never serialized into SQL or a LangGraph checkpoint.
     runModel: NotRequired[BaseChatModel]
+    runModelExecutionRef: NotRequired[ModelExecutionRef]
 
 
 @dataclass(frozen=True, slots=True)

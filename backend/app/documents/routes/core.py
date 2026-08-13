@@ -47,8 +47,9 @@ async def retry_document_ocr(
     document and translated to a service-unavailable API error. A concurrent
     caller that observes the committed pending state does not publish twice.
     """
-    resolved_extraction_config = resolve_request_extraction_config(
+    resolved_extraction_config = await resolve_request_extraction_config(
         extraction_config,
+        session=session,
         settings=request.app.state.settings,
     )
     ingest = DocumentIngestService(session)

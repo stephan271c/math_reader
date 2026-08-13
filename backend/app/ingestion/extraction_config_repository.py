@@ -34,6 +34,9 @@ class ExtractionPipelineConfigRepository:
         record = ExtractionPipelineConfigRecord(
             document_id=document_id,
             source=plan.credential_source,
+            provider_id=config.provider_id,
+            credential_id=config.credential_id,
+            model_id=config.model_id,
             api_key=plan.api_key_for_record(),
             model=config.model,
             provider=config.provider,

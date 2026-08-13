@@ -21,7 +21,6 @@ import { ChatComposer } from "@/sections/chat/chat-composer";
 import { ChatHeader } from "@/sections/chat/chat-header";
 import { MessageList } from "@/sections/chat/messages/message-list";
 import { PendingSelectionCard } from "@/sections/chat/pending-selection-card";
-import { useAgentSettingsSnapshot } from "@/sections/chat/run/agent-settings";
 import {
   useWorkspaceCaptureReadiness,
   useWorkspaceCaptureRef,
@@ -61,8 +60,6 @@ export function ChatPanel() {
     usePdfViewerSelection();
   const captureWorkspaceRef = useWorkspaceCaptureRef();
   const workspaceCaptureReadiness = useWorkspaceCaptureReadiness();
-  const agentSettings = useAgentSettingsSnapshot();
-  const agentSettingsRef = useLatestRef(agentSettings);
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const threadIsEmpty = useAuiState((state) => state.thread.isEmpty);
   const hasResolvingSelection = pendingSelections.some(
@@ -105,8 +102,8 @@ export function ChatPanel() {
       return null;
     }
     return {
+      settings: {},
       selections,
-      settings: agentSettingsRef.current,
       workspaceState,
     };
   };

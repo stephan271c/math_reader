@@ -75,6 +75,7 @@ class ResolvedRegenerationTurnContext:
 
     generated_context_drafts: tuple[TurnContextMessage, ...]
     chat_context: PreparedPdfChatContext
+    turn_context: TurnContextSnapshot
 
 
 def chat_context(
@@ -166,6 +167,7 @@ async def resolve_new_turn_context(
             inputs=build_inputs,
             messages=generated_context_drafts,
             prior_announced_position=latest_reading_position,
+            requested_model_route=(payload.agent_runtime_override.execution_ref),
         ),
     )
 
@@ -237,6 +239,7 @@ async def resolve_replay_turn_context(
             inputs=build_inputs,
             messages=generated_context_drafts,
             prior_announced_position=prior_reading_position,
+            requested_model_route=(payload.agent_runtime_override.execution_ref),
         ),
     )
 
@@ -278,5 +281,8 @@ async def resolve_regeneration_turn_context(
             current_pdf=current_pdf,
             baseline=baseline,
             payload=payload,
+        ),
+        turn_context=snapshot.with_requested_model_route(
+            payload.agent_runtime_override.execution_ref
         ),
     )

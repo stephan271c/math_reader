@@ -5,10 +5,11 @@ import type {
   ChatStreamRequest,
   ChatThreadWorkspaceStateUpdate,
 } from "@/lib/api-client/types.gen";
-import type { AgentReasoningEffort } from "@/lib/chat/scope";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import type { AgentReasoningEffort } from "@/lib/chat/scope";
 
+/** @deprecated Request compatibility only; values are never serialized. */
 export interface AgentSettingsInput {
   agentModel?: string | null;
   agentApiKey?: string | null;
@@ -32,14 +33,6 @@ export function isChatHumanMessageOverLimit(text: string): boolean {
   return chatHumanMessageCodePointLength(text) > CHAT_HUMAN_MESSAGE_MAX_LENGTH;
 }
 
-type AgentRuntimeOverrides = Readonly<{
-  agentModel?: string;
-  agentApiKey?: string;
-  agentProvider?: string;
-  agentBaseUrl?: string;
-  agentReasoningEffort?: AgentReasoningEffort;
-}>;
-
 export type MathReaderRunContext = Readonly<{
   localSubmissionId?: string;
   settings: AgentSettingsInput;
@@ -49,6 +42,7 @@ export type MathReaderRunContext = Readonly<{
 
 export type MathReaderRegenerationContext = Readonly<{
   targetMessageId: string;
+  settings?: AgentSettingsInput;
 }>;
 
 export type MathReaderStreamAction =
@@ -57,19 +51,19 @@ export type MathReaderStreamAction =
       localSubmissionId?: string;
       text: string;
       selections: ActiveSelectionRequest[];
-      settings: AgentSettingsInput;
+      settings?: AgentSettingsInput;
       workspaceState: ChatThreadWorkspaceStateUpdate;
     }>
   | Readonly<{
       kind: "edit";
       text: string;
-      settings: AgentSettingsInput;
+      settings?: AgentSettingsInput;
       targetMessageId: string;
       workspaceState: ChatThreadWorkspaceStateUpdate;
     }>
   | Readonly<{
       kind: "regenerate";
-      settings: AgentSettingsInput;
+      settings?: AgentSettingsInput;
       targetMessageId: string;
     }>;
 
@@ -80,7 +74,7 @@ type StreamRequestPreparation = Readonly<{
 }>;
 
 type StreamActionPreparation = Readonly<{
-  fallbackSettings: AgentSettingsInput;
+  fallbackSettings?: AgentSettingsInput;
   messages: PdfChatMessage[];
   requestMetadata: unknown;
   trigger: "submit-message" | "regenerate-message";
@@ -130,7 +124,6 @@ export function prepareMathReaderStreamRequest({
   body: ChatStreamRequest;
 } {
   const api = `${apiUrl}/api/v1/chat/threads/${canonicalThreadId}/stream`;
-  const settings = normalizedAgentSettings(action.settings);
   switch (action.kind) {
     case "submit":
       return {
@@ -140,7 +133,6 @@ export function prepareMathReaderStreamRequest({
           text: action.text,
           selections: action.selections,
           workspaceState: action.workspaceState,
-          ...settings,
         },
       };
     case "edit":
@@ -151,7 +143,6 @@ export function prepareMathReaderStreamRequest({
           targetMessageId: action.targetMessageId,
           text: action.text,
           workspaceState: action.workspaceState,
-          ...settings,
         },
       };
     case "regenerate":
@@ -160,35 +151,9 @@ export function prepareMathReaderStreamRequest({
         body: {
           command: "regenerate",
           targetMessageId: action.targetMessageId,
-          ...settings,
         },
       };
   }
-}
-
-function normalizedAgentSettings(
-  settings: AgentSettingsInput,
-): AgentRuntimeOverrides {
-  const normalized: {
-    agentModel?: string;
-    agentApiKey?: string;
-    agentProvider?: string;
-    agentBaseUrl?: string;
-    agentReasoningEffort?: AgentReasoningEffort;
-  } = {};
-  for (const key of [
-    "agentModel",
-    "agentApiKey",
-    "agentProvider",
-    "agentBaseUrl",
-  ] as const) {
-    const value = settings[key]?.trim();
-    if (value) normalized[key] = value;
-  }
-  if (settings.agentReasoningEffort) {
-    normalized.agentReasoningEffort = settings.agentReasoningEffort;
-  }
-  return normalized;
 }
 
 function admittedHumanText(message: PdfChatMessage): string {
@@ -220,7 +185,7 @@ export function buildMathReaderStreamAction({
     }
     return {
       kind: "regenerate",
-      settings: fallbackSettings,
+      settings: regenerationContext.settings ?? fallbackSettings,
       targetMessageId: regenerationContext.targetMessageId,
     };
   }
@@ -238,19 +203,19 @@ export function buildMathReaderStreamAction({
     }
     return {
       kind: "edit",
+      settings: runContext.settings ?? fallbackSettings,
       text,
-      settings: runContext.settings,
       targetMessageId,
       workspaceState: runContext.workspaceState,
     };
   }
   return {
     kind: "submit",
+    settings: runContext.settings ?? fallbackSettings,
     localSubmissionId:
       runContext.localSubmissionId ?? submitted.metadata?.local_submission_id,
     text,
     selections: runContext.selections,
-    settings: runContext.settings,
     workspaceState: runContext.workspaceState,
   };
 }

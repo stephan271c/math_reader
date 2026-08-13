@@ -348,13 +348,9 @@ async def upload_project_document(
     repository = ProjectsRepository(session)
     await _require_project(repository, project_id)
 
-    extraction_config = resolve_upload_extraction_config(
-        api_key=upload_request.extraction_api_key,
-        model=upload_request.extraction_model,
-        provider=upload_request.extraction_provider,
-        base_url=upload_request.extraction_base_url,
+    extraction_config = await resolve_upload_extraction_config(
         chunk_limit=upload_request.extraction_chunk_limit,
-        reasoning_effort=upload_request.extraction_reasoning_effort,
+        session=session,
         settings=request.app.state.settings,
     )
     ingest = DocumentIngestService(session)
@@ -407,8 +403,9 @@ async def import_arxiv_project_document(
     """Resolve one exact arXiv version, persist it, and optionally enqueue OCR."""
 
     await _require_project(ProjectsRepository(session), project_id)
-    extraction_config = resolve_request_extraction_config(
+    extraction_config = await resolve_request_extraction_config(
         payload.extraction_config,
+        session=session,
         settings=request.app.state.settings,
     )
     requested = payload.arxiv_reference

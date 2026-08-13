@@ -100,7 +100,7 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
                 value="language-models"
                 className="mt-0 h-full data-[state=inactive]:hidden"
               >
-                <LanguageModelSettingsPanel />
+                <LanguageModelSettingsPanel apiUrl={apiUrl} />
               </TabsContent>
               <TabsContent
                 forceMount

@@ -106,11 +106,11 @@ def _submit_context_payload() -> dict[str, object]:
                 "source_offsets": {"start": 10, "end": 20},
             }
         ],
-        "agentModel": "test-model",
-        "agentApiKey": "test-key",
-        "agentProvider": "test-provider",
-        "agentBaseUrl": "https://provider.test/v1",
-        "agentReasoningEffort": "high",
+        "modelRoute": {
+            "providerId": str(uuid4()),
+            "credentialId": str(uuid4()),
+            "modelId": str(uuid4()),
+        },
         "workspaceState": _workspace_payload(),
     }
 
@@ -129,11 +129,11 @@ def _edit_stream_payload() -> dict[str, object]:
         "targetMessageId": str(uuid4()),
         "text": "edited question",
         "workspaceState": _workspace_payload(),
-        "agentModel": "test-model",
-        "agentApiKey": "test-key",
-        "agentProvider": "test-provider",
-        "agentBaseUrl": "https://provider.test/v1",
-        "agentReasoningEffort": "high",
+        "modelRoute": {
+            "providerId": str(uuid4()),
+            "credentialId": str(uuid4()),
+            "modelId": str(uuid4()),
+        },
     }
 
 
@@ -141,11 +141,11 @@ def _regenerate_stream_payload() -> dict[str, object]:
     return {
         "command": "regenerate",
         "targetMessageId": str(uuid4()),
-        "agentModel": "test-model",
-        "agentApiKey": "test-key",
-        "agentProvider": "test-provider",
-        "agentBaseUrl": "https://provider.test/v1",
-        "agentReasoningEffort": "high",
+        "modelRoute": {
+            "providerId": str(uuid4()),
+            "credentialId": str(uuid4()),
+            "modelId": str(uuid4()),
+        },
     }
 
 
@@ -241,14 +241,14 @@ def test_public_edit_admits_only_replacement_context() -> None:
 
     assert isinstance(request, ChatStreamEditRequest)
     assert request.text == "edited question"
-    assert request.agent_runtime_override.reasoning_effort == "high"
+    assert request.agent_runtime_override.route_ref is not None
 
 
 def test_public_regenerate_variant_admits_only_runtime_and_target_fields() -> None:
     request = _admit_stream_request(_regenerate_stream_payload())
 
     assert isinstance(request, ChatStreamRegenerateRequest)
-    assert request.agent_runtime_override.reasoning_effort == "high"
+    assert request.agent_runtime_override.route_ref is not None
 
 
 @pytest.mark.parametrize(

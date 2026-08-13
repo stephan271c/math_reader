@@ -22,6 +22,7 @@ from app.chat.runs.replacement import (
 from app.chat.repository import ChatRepository
 from app.chat.statement_mention_annotations import append_statement_mention_annotations
 from app.db.session import get_session_factory
+from app.llm_registry.provenance import ModelRouteSummary
 
 __all__ = [
     "citation_context_from_chat_context",
@@ -41,6 +42,7 @@ async def persist_assistant_message(
     citation_context: AssistantCitationContext | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
+    model_route: ModelRouteSummary | None = None,
 ) -> AssistantStatementMentionAnnotationsPart | None:
     """Persist the assembled assistant text and replayable UI parts atomically."""
 
@@ -82,6 +84,7 @@ async def persist_assistant_message(
                 persisted_ui_parts=finalized_ui_parts,
                 citation_context=citation_context,
                 canonical_checkpoint=canonical_checkpoint,
+                model_route=model_route,
             ),
             turn_id=turn_id,
         )
@@ -97,6 +100,7 @@ def _assistant_metadata(
     persisted_ui_parts: Sequence[AssistantUiPartV3],
     citation_context: AssistantCitationContext | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
+    model_route: ModelRouteSummary | None = None,
 ) -> AssistantMessageMetadataV3:
     """Build canonical metadata before the repository detaches it for the ORM."""
 
@@ -105,6 +109,7 @@ def _assistant_metadata(
         citation_context=citation_context,
         empty_response=not emitted_text,
         canonical_checkpoint=canonical_checkpoint,
+        model_route=model_route,
     )
 
 

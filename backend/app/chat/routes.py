@@ -453,6 +453,7 @@ async def stream_chat_response(
             checkpoint_history=checkpoint_history,
             thread_id=thread_id,
             payload=stream_request,
+            settings=request.app.state.settings,
         )
 
     def produce(
@@ -601,8 +602,9 @@ async def _prepare_stream_run(
     payload: ChatStreamSubmitRequest
     | ChatStreamEditRequest
     | ChatStreamRegenerateRequest,
+    settings,
 ) -> PreparedChatRun:
-    service = ChatRunService(session, checkpoint_history)
+    service = ChatRunService(session, checkpoint_history, settings=settings)
     if payload.command == "regenerate":
         return await service.prepare_regeneration_for_streaming_target(
             thread_id=thread_id,

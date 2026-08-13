@@ -26,7 +26,7 @@ from app.chat.agent.provider_retry import (
     stream_provider_call,
 )
 from app.chat.context.types import PdfChatContext
-from app.chat.runs.agent_runtime import AgentRouteOverride, AgentRuntimeOverride
+from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.core.config import Settings, get_settings
 
 
@@ -108,19 +108,37 @@ def create_chat_model(
     runtime_override = (
         AgentRuntimeOverride() if context is None else context["agentRuntimeOverride"]
     )
-    reasoning_effort = (
-        runtime_override.reasoning_effort or settings.llm_reasoning_effort
-    )
-
-    resolved_model_name, base_url, custom_llm_provider = _resolve_llm_route(
-        route_override=runtime_override.route,
-        explicit_model_name=model_name,
-        settings=settings,
-    )
-
-    api_key = runtime_override.api_key or settings.llm_api_key
+    admitted_route = runtime_override.resolved_route
+    if admitted_route is None:
+        legacy_route = runtime_override.route
+        if legacy_route is None:
+            resolved_model_name, base_url, custom_llm_provider = _resolve_llm_route(
+                explicit_model_name=model_name,
+                settings=settings,
+            )
+        else:
+            resolved_model_name = legacy_route.model
+            base_url = legacy_route.base_url
+            custom_llm_provider = _normalize_provider(legacy_route.provider)
+            if _is_openrouter_route(custom_llm_provider, base_url, resolved_model_name):
+                custom_llm_provider = "openrouter"
+        api_key = runtime_override.api_key or settings.llm_api_key
+        reasoning_effort = (
+            runtime_override.reasoning_effort or settings.llm_reasoning_effort
+        )
+    else:
+        resolved_model_name = admitted_route.remote_model_id
+        base_url = admitted_route.base_url
+        route_provider = (
+            "custom_openai"
+            if admitted_route.provider_slug == "openai-compatible"
+            else admitted_route.provider_slug
+        )
+        custom_llm_provider = _normalize_provider(route_provider)
+        api_key = admitted_route.api_key
+        reasoning_effort = admitted_route.reasoning_effort
     if not api_key:
-        raise ValueError("An API key must be provided from the frontend configuration.")
+        raise ValueError("The admitted backend LLM route has no API key.")
 
     if _is_zai_route(custom_llm_provider, base_url):
         return ZaiChatModel(
@@ -215,22 +233,15 @@ def _reasoning_kwargs(
 
 def _resolve_llm_route(
     *,
-    route_override: AgentRouteOverride | None,
     explicit_model_name: str | None,
     settings: Settings,
 ) -> tuple[str, str, str]:
-    if route_override is not None:
-        model_name = route_override.model
-        base_url = route_override.base_url
-        provider = route_override.provider
-        source = "frontend agent settings"
-    else:
-        model_name = _blank_to_none(explicit_model_name) or _blank_to_none(
-            settings.llm_model
-        )
-        base_url = _blank_to_none(settings.llm_base_url)
-        provider = _blank_to_none(settings.llm_provider)
-        source = "backend LLM settings"
+    model_name = _blank_to_none(explicit_model_name) or _blank_to_none(
+        settings.llm_model
+    )
+    base_url = _blank_to_none(settings.llm_base_url)
+    provider = _blank_to_none(settings.llm_provider)
+    source = "backend LLM settings"
 
     if model_name is None:
         raise ValueError(f"An LLM model name must be provided via {source}.")

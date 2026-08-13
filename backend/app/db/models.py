@@ -20,6 +20,7 @@ from app.llm_registry.models import (
     LlmCredentialModelAvailability,
     LlmProvider,
     LlmProviderModel,
+    LlmTaskSelection,
 )
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from app.projects.models import Project, ProjectDocument
@@ -42,6 +43,7 @@ __all__ = [
     "LlmCredentialModelAvailability",
     "LlmProvider",
     "LlmProviderModel",
+    "LlmTaskSelection",
     "DocumentStatement",
     "DocumentStatementLabel",
     "LlmUsageEvent",

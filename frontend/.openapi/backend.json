@@ -513,35 +513,20 @@
         "additionalProperties": false,
         "description": "Minimal command for replacing the latest canonical human turn.",
         "properties": {
-          "agentApiKey": {
-            "minLength": 1,
-            "title": "Agentapikey",
-            "type": "string"
-          },
-          "agentBaseUrl": {
-            "minLength": 1,
-            "title": "Agentbaseurl",
-            "type": "string"
-          },
-          "agentModel": {
-            "minLength": 1,
-            "title": "Agentmodel",
-            "type": "string"
-          },
-          "agentProvider": {
-            "minLength": 1,
-            "title": "Agentprovider",
-            "type": "string"
-          },
-          "agentReasoningEffort": {
-            "minLength": 1,
-            "title": "Agentreasoningeffort",
-            "type": "string"
-          },
           "command": {
             "const": "edit",
             "title": "Command",
             "type": "string"
+          },
+          "modelRoute": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LlmRouteRefSchema"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "targetMessageId": {
             "format": "uuid",
@@ -571,35 +556,20 @@
         "additionalProperties": false,
         "description": "Reload or Retry request targeting one stable application message.",
         "properties": {
-          "agentApiKey": {
-            "minLength": 1,
-            "title": "Agentapikey",
-            "type": "string"
-          },
-          "agentBaseUrl": {
-            "minLength": 1,
-            "title": "Agentbaseurl",
-            "type": "string"
-          },
-          "agentModel": {
-            "minLength": 1,
-            "title": "Agentmodel",
-            "type": "string"
-          },
-          "agentProvider": {
-            "minLength": 1,
-            "title": "Agentprovider",
-            "type": "string"
-          },
-          "agentReasoningEffort": {
-            "minLength": 1,
-            "title": "Agentreasoningeffort",
-            "type": "string"
-          },
           "command": {
             "const": "regenerate",
             "title": "Command",
             "type": "string"
+          },
+          "modelRoute": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LlmRouteRefSchema"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "targetMessageId": {
             "format": "uuid",
@@ -641,35 +611,20 @@
         "additionalProperties": false,
         "description": "Minimal command for one new human turn.",
         "properties": {
-          "agentApiKey": {
-            "minLength": 1,
-            "title": "Agentapikey",
-            "type": "string"
-          },
-          "agentBaseUrl": {
-            "minLength": 1,
-            "title": "Agentbaseurl",
-            "type": "string"
-          },
-          "agentModel": {
-            "minLength": 1,
-            "title": "Agentmodel",
-            "type": "string"
-          },
-          "agentProvider": {
-            "minLength": 1,
-            "title": "Agentprovider",
-            "type": "string"
-          },
-          "agentReasoningEffort": {
-            "minLength": 1,
-            "title": "Agentreasoningeffort",
-            "type": "string"
-          },
           "command": {
             "const": "submit",
             "title": "Command",
             "type": "string"
+          },
+          "modelRoute": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LlmRouteRefSchema"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "selections": {
             "items": {
@@ -1346,31 +1301,8 @@
       },
       "ExtractionPipelineConfig": {
         "additionalProperties": false,
+        "description": "Browser-owned extraction options; routing is backend-owned.",
         "properties": {
-          "api_key": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Api Key"
-          },
-          "base_url": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Base Url"
-          },
           "chunk_limit": {
             "anyOf": [
               {
@@ -1382,42 +1314,6 @@
               }
             ],
             "title": "Chunk Limit"
-          },
-          "model": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Model"
-          },
-          "provider": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Provider"
-          },
-          "reasoning_effort": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reasoning Effort"
           }
         },
         "title": "ExtractionPipelineConfig",
@@ -1502,6 +1398,42 @@
         ],
         "title": "LineRegion",
         "type": "object"
+      },
+      "LlmRouteRefSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "credentialId": {
+            "format": "uuid",
+            "title": "Credentialid",
+            "type": "string"
+          },
+          "modelId": {
+            "format": "uuid",
+            "title": "Modelid",
+            "type": "string"
+          },
+          "providerId": {
+            "format": "uuid",
+            "title": "Providerid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "providerId",
+          "credentialId",
+          "modelId"
+        ],
+        "title": "LlmRouteRefSchema",
+        "type": "object"
+      },
+      "LlmTaskKind": {
+        "enum": [
+          "agent_chat",
+          "statement_extraction",
+          "subagent_default"
+        ],
+        "title": "LlmTaskKind",
+        "type": "string"
       },
       "MineruOcrPreference": {
         "additionalProperties": false,
@@ -1930,28 +1862,6 @@
         "additionalProperties": false,
         "description": "Closed multipart contract for one source PDF and optional overrides.",
         "properties": {
-          "extraction_api_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Extraction Api Key"
-          },
-          "extraction_base_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Extraction Base Url"
-          },
           "extraction_chunk_limit": {
             "anyOf": [
               {
@@ -1962,39 +1872,6 @@
               }
             ],
             "title": "Extraction Chunk Limit"
-          },
-          "extraction_model": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Extraction Model"
-          },
-          "extraction_provider": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Extraction Provider"
-          },
-          "extraction_reasoning_effort": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Extraction Reasoning Effort"
           },
           "file": {
             "contentMediaType": "application/octet-stream",
@@ -3631,6 +3508,144 @@
           "y1"
         ],
         "title": "StrictSelectionRect",
+        "type": "object"
+      },
+      "TaskSelectionRead": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "configured": {
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "credentialLabel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credentiallabel"
+          },
+          "modelDisplayName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modeldisplayname"
+          },
+          "providerDisplayName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Providerdisplayname"
+          },
+          "reasoningEffort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoningeffort"
+          },
+          "remoteModelId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remotemodelid"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LlmRouteRefSchema"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "taskKind": {
+            "title": "Taskkind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskKind",
+          "source",
+          "configured",
+          "available",
+          "route",
+          "providerDisplayName",
+          "credentialLabel",
+          "modelDisplayName",
+          "remoteModelId",
+          "reasoningEffort"
+        ],
+        "title": "TaskSelectionRead",
+        "type": "object"
+      },
+      "TaskSelectionUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "credentialId": {
+            "format": "uuid",
+            "title": "Credentialid",
+            "type": "string"
+          },
+          "modelId": {
+            "format": "uuid",
+            "title": "Modelid",
+            "type": "string"
+          },
+          "providerId": {
+            "format": "uuid",
+            "title": "Providerid",
+            "type": "string"
+          },
+          "reasoningEffort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoningeffort"
+          }
+        },
+        "required": [
+          "providerId",
+          "credentialId",
+          "modelId"
+        ],
+        "title": "TaskSelectionUpdate",
         "type": "object"
       },
       "ThreadSelectionHighlightPageRead": {
@@ -6691,6 +6706,212 @@
           }
         },
         "summary": "Refresh Models",
+        "tags": [
+          "llm-registry"
+        ]
+      }
+    },
+    "/api/v1/llm/task-selections": {
+      "get": {
+        "operationId": "listLlmTaskSelections",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TaskSelectionRead"
+                  },
+                  "title": "Response Listllmtaskselections",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Task Selections",
+        "tags": [
+          "llm-registry"
+        ]
+      }
+    },
+    "/api/v1/llm/task-selections/{task_kind}": {
+      "put": {
+        "operationId": "updateLlmTaskSelection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/LlmTaskKind"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskSelectionUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskSelectionRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Update Task Selection",
         "tags": [
           "llm-registry"
         ]

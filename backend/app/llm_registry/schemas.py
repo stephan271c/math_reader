@@ -76,3 +76,28 @@ class CatalogRead(BaseModel):
     provider_id: UUID
     credential_id: UUID
     models: list[ModelRead]
+
+
+class LlmRouteRefSchema(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    provider_id: UUID = Field(alias="providerId")
+    credential_id: UUID = Field(alias="credentialId")
+    model_id: UUID = Field(alias="modelId")
+
+
+class TaskSelectionUpdate(LlmRouteRefSchema):
+    reasoning_effort: str | None = Field(default=None, alias="reasoningEffort")
+
+
+class TaskSelectionRead(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    task_kind: str = Field(alias="taskKind")
+    source: str
+    configured: bool
+    available: bool
+    route: LlmRouteRefSchema | None
+    provider_display_name: str | None = Field(alias="providerDisplayName")
+    credential_label: str | None = Field(alias="credentialLabel")
+    model_display_name: str | None = Field(alias="modelDisplayName")
+    remote_model_id: str | None = Field(alias="remoteModelId")
+    reasoning_effort: str | None = Field(alias="reasoningEffort")

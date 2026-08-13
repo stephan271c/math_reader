@@ -124,7 +124,7 @@ test("submit and edit share the 20,000 Unicode code-point boundary", () => {
   assert.equal(isChatHumanMessageOverLimit(overLimit), true);
 });
 
-test("request serialization trims nonblank overrides and omits blank ones", () => {
+test("request serialization never includes deprecated browser-owned routes", () => {
   const request = prepareMathReaderStreamRequest({
     action: {
       kind: "regenerate",
@@ -142,9 +142,6 @@ test("request serialization trims nonblank overrides and omits blank ones", () =
   });
 
   assert.deepEqual(request.body, {
-    agentModel: "model-name",
-    agentProvider: "provider",
-    agentReasoningEffort: "high",
     command: "regenerate",
     targetMessageId: "assistant-id",
   });

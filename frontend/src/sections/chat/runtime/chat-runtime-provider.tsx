@@ -33,7 +33,6 @@ import { logApiError } from "@/lib/frontend-logger";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import { projectThreadDirectoryForQuery } from "@/lib/chat/threads/list-cache";
 import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
-import { useAgentSettingsSnapshot } from "@/sections/chat/run/agent-settings";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import {
@@ -170,8 +169,6 @@ export function ChatRuntimeProviderImplementation({
   const { selectCreatedChatThread } = useWorkspaceNavigation();
   const selectCreatedChatThreadRef = useLatestRef(selectCreatedChatThread);
   const captureWorkspaceRef = useWorkspaceCaptureRef();
-  const agentSettings = useAgentSettingsSnapshot();
-  const agentSettingsRef = useLatestRef(agentSettings);
   const scopeRef = useLatestRef({ apiUrl, projectId, threadId });
   const navigationIntentRef = useRef<ChatNavigationIntent>({
     apiUrl,
@@ -434,7 +431,6 @@ export function ChatRuntimeProviderImplementation({
           projectId,
           registerStopHandler,
           sessionCleanupRegistry,
-          settingsRef: agentSettingsRef,
           presentationStore,
           reportSubmissionSettlement,
           threadOwnerships,
@@ -454,10 +450,6 @@ export function ChatRuntimeProviderImplementation({
     const current = runtimeRef.current;
     return current ? coordinatorRuntimePort(current) : null;
   }, []);
-  const readAgentSettings = useCallback(
-    () => agentSettingsRef.current,
-    [agentSettingsRef],
-  );
   const readScope = useCallback(() => scopeRef.current, [scopeRef]);
   const readWorkspaceCapture = useCallback(
     () => captureWorkspaceRef.current?.() ?? null,
@@ -477,7 +469,6 @@ export function ChatRuntimeProviderImplementation({
       logError: logApiError,
       ownershipForCanonical: (canonicalId) =>
         ownershipForCanonical(readScope(), canonicalId),
-      readAgentSettings,
       readNavigationIntent,
       readScope,
       readWorkspaceCapture,
@@ -490,7 +481,6 @@ export function ChatRuntimeProviderImplementation({
     commitComposerText,
     getCoordinatorRuntime,
     ownershipForCanonical,
-    readAgentSettings,
     readNavigationIntent,
     readScope,
     readWorkspaceCapture,

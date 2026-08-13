@@ -337,13 +337,21 @@ export function markdownVerificationResponse() {
 export function hasResolvableExtractionConfig(
   body: ExtractionPipelineConfig | null | undefined,
 ): body is ExtractionPipelineConfig {
+  const legacy = body as
+    | (ExtractionPipelineConfig & {
+        api_key?: string;
+        model?: string;
+        base_url?: string;
+      })
+    | null
+    | undefined;
   return Boolean(
-    body &&
-    typeof body.api_key === "string" &&
-    body.api_key.trim() &&
-    typeof body.model === "string" &&
-    body.model.trim() &&
-    typeof body.base_url === "string" &&
-    body.base_url.trim(),
+    legacy &&
+    typeof legacy.api_key === "string" &&
+    legacy.api_key.trim() &&
+    typeof legacy.model === "string" &&
+    legacy.model.trim() &&
+    typeof legacy.base_url === "string" &&
+    legacy.base_url.trim(),
   );
 }

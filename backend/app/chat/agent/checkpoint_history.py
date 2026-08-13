@@ -23,6 +23,11 @@ from app.chat.checkpoints import (
     canonical_ref_from_assistant,
 )
 from app.chat.models import ChatMessage
+from app.llm_registry.provenance import (
+    ModelExecutionRef,
+    ModelExecutionRefDecodeError,
+    model_execution_refs_from_checkpoint_messages,
+)
 
 
 class PdfChatCheckpointHistory:
@@ -72,6 +77,27 @@ class PdfChatCheckpointHistory:
         )
         await self._load_canonical_head(thread_id=thread_id, ref=ref)
         return ref
+
+    async def model_execution_refs_for_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        ref: CanonicalCheckpointRef,
+        human_message_id: UUID,
+    ) -> tuple[ModelExecutionRef, ...]:
+        """Read model-call route segments from the exact canonical checkpoint."""
+
+        checkpoint = await self._load_canonical_head(thread_id=thread_id, ref=ref)
+        channel_values = checkpoint.value.checkpoint.get("channel_values")
+        if not isinstance(channel_values, Mapping):
+            raise CanonicalCheckpointError("Checkpoint channel values are invalid.")
+        try:
+            return model_execution_refs_from_checkpoint_messages(
+                channel_values.get("messages"),
+                after_human_message_id=human_message_id,
+            )
+        except ModelExecutionRefDecodeError as exc:
+            raise CanonicalCheckpointError(str(exc)) from exc
 
     async def latest_turn_replay_base(
         self,

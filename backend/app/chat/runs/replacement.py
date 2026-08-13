@@ -27,6 +27,7 @@ class AnsweredRegenerationReplacementPlan:
     human_message_id: UUID
     turn_id: UUID
     expected_assistant_message_id: UUID
+    turn_context: TurnContextSnapshot | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +36,7 @@ class UnansweredRegenerationReplacementPlan:
 
     human_message_id: UUID
     turn_id: UUID
+    turn_context: TurnContextSnapshot | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,8 +94,22 @@ async def apply_replacement_plan(
             thread_id=thread_id,
             message_ids=(replacement_plan.expected_assistant_message_id,),
         )
+        if replacement_plan.turn_context is not None:
+            await repository.update_human_turn_context_snapshot(
+                thread_id=thread_id,
+                human_message_id=replacement_plan.human_message_id,
+                turn_id=replacement_plan.turn_id,
+                turn_context=replacement_plan.turn_context,
+            )
     elif isinstance(replacement_plan, UnansweredRegenerationReplacementPlan):
         delete_messages = []
+        if replacement_plan.turn_context is not None:
+            await repository.update_human_turn_context_snapshot(
+                thread_id=thread_id,
+                human_message_id=replacement_plan.human_message_id,
+                turn_id=replacement_plan.turn_id,
+                turn_context=replacement_plan.turn_context,
+            )
     else:
         raise TypeError("Unsupported chat replacement plan.")
 

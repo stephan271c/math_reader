@@ -41,7 +41,6 @@ import {
   canonicalMessageRepository,
   mathReaderRunContext,
   prepareMathReaderStreamRequest,
-  type AgentSettingsInput,
 } from "./stream-request";
 import type { ResumableChatScope } from "./resumable-chat";
 import {
@@ -132,7 +131,6 @@ export type PerThreadChatRuntimePorts = Readonly<{
   projectId: string;
   registerStopHandler: RegisterStopHandler;
   sessionCleanupRegistry: SessionCleanupRegistry;
-  settingsRef: RefObject<AgentSettingsInput>;
   presentationStore: ChatThreadPresentationStore;
   reportSubmissionSettlement: (settlement: SubmissionSettlement) => void;
   threadOwnerships: ThreadOwnershipDirectory;
@@ -151,7 +149,6 @@ export function usePerThreadChatRuntime(
     projectId,
     registerStopHandler,
     sessionCleanupRegistry,
-    settingsRef,
     presentationStore,
     reportSubmissionSettlement,
     threadOwnerships,
@@ -310,7 +307,6 @@ export function usePerThreadChatRuntime(
           ? { id: localSubmissionId, state: "prepared" }
           : undefined;
         const action = buildMathReaderStreamAction({
-          fallbackSettings: settingsRef.current,
           messages: options.messages,
           requestMetadata: options.requestMetadata,
           trigger: options.trigger,

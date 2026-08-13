@@ -1173,6 +1173,33 @@ class ChatRepository:
         message.turn_id = turn_id
         return message
 
+    async def update_human_turn_context_snapshot(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+        turn_context: TurnContextSnapshot,
+    ) -> None:
+        """Replace private replay state for one successfully regenerated turn."""
+
+        updated_id = await self.session.scalar(
+            update(ChatMessage)
+            .where(
+                ChatMessage.thread_id == thread_id,
+                ChatMessage.id == human_message_id,
+                ChatMessage.turn_id == turn_id,
+                ChatMessage.role == ChatMessageRole.human,
+            )
+            .values(turn_context_json=dict(turn_context.to_metadata()))
+            .returning(ChatMessage.id)
+        )
+        if updated_id is None:
+            raise ChatMessagesMissingError(
+                thread_id=thread_id,
+                missing_message_ids=(human_message_id,),
+            )
+
     async def delete_messages(self, messages: Sequence[ChatMessage]) -> None:
         for message in messages:
             await self.session.delete(message)

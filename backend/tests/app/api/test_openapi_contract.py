@@ -127,6 +127,11 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
             "post",
             "/api/v1/llm/providers/{provider_id}/credentials/{credential_id}/models/refresh",
         ): "refreshLlmModels",
+        ("get", "/api/v1/llm/task-selections"): "listLlmTaskSelections",
+        (
+            "put",
+            "/api/v1/llm/task-selections/{task_kind}",
+        ): "updateLlmTaskSelection",
     }
 
     actual = {
@@ -135,7 +140,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 42
+    assert len(actual) == 44
 
 
 def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> None:

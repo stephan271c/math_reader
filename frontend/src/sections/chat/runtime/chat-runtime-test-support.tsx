@@ -1687,13 +1687,14 @@ export function assertRequestSettings(
   request: ChatStreamRequest,
   settings: typeof newSettings | typeof oldSettings,
 ) {
+  const legacy = request as unknown as Record<string, unknown>;
   assert.deepEqual(
     {
-      agentApiKey: request.agentApiKey,
-      agentBaseUrl: request.agentBaseUrl,
-      agentModel: request.agentModel,
-      agentProvider: request.agentProvider,
-      agentReasoningEffort: request.agentReasoningEffort,
+      agentApiKey: legacy.agentApiKey,
+      agentBaseUrl: legacy.agentBaseUrl,
+      agentModel: legacy.agentModel,
+      agentProvider: legacy.agentProvider,
+      agentReasoningEffort: legacy.agentReasoningEffort,
     },
     settings,
   );

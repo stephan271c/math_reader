@@ -30,11 +30,16 @@ export type {
   ThreadSelectionHighlightRead,
 };
 export type ExtractionPipelineSettings = {
-  apiKey?: string;
-  model?: string;
-  provider?: string;
-  baseUrl?: string;
   chunkLimit?: number;
+  /** @deprecated Ignored; credentials and routes are backend-owned. */
+  apiKey?: string;
+  /** @deprecated Ignored; credentials and routes are backend-owned. */
+  model?: string;
+  /** @deprecated Ignored; credentials and routes are backend-owned. */
+  provider?: string;
+  /** @deprecated Ignored; credentials and routes are backend-owned. */
+  baseUrl?: string;
+  /** @deprecated Ignored; task options are backend-owned. */
   reasoningEffort?: string;
 };
 export type ResolvedSelection = ResolvedSelectionResponse;
@@ -45,19 +50,7 @@ function serializeExtractionOverrides(
   if (!settings) {
     return undefined;
   }
-  const api_key = settings.apiKey?.trim();
-  const model = settings.model?.trim();
-  const provider = settings.provider?.trim();
-  const base_url = settings.baseUrl?.trim();
-  const reasoning_effort = settings.reasoningEffort?.trim();
   const payload: ExtractionPipelineConfig = {};
-  if (api_key) payload.api_key = api_key;
-  if (base_url) payload.base_url = base_url;
-  if (model) payload.model = model;
-  if (provider) payload.provider = provider;
-  if (reasoning_effort) {
-    payload.reasoning_effort = reasoning_effort;
-  }
   if (
     settings.chunkLimit !== undefined &&
     Number.isFinite(settings.chunkLimit) &&
@@ -90,25 +83,8 @@ export async function uploadProjectDocument(
     file,
     ...(extractionPayload
       ? {
-          ...(extractionPayload.api_key
-            ? { extraction_api_key: extractionPayload.api_key }
-            : {}),
-          ...(extractionPayload.model
-            ? { extraction_model: extractionPayload.model }
-            : {}),
-          ...(extractionPayload.provider
-            ? { extraction_provider: extractionPayload.provider }
-            : {}),
-          ...(extractionPayload.base_url
-            ? { extraction_base_url: extractionPayload.base_url }
-            : {}),
           ...(extractionPayload.chunk_limit !== undefined
             ? { extraction_chunk_limit: extractionPayload.chunk_limit }
-            : {}),
-          ...(extractionPayload.reasoning_effort
-            ? {
-                extraction_reasoning_effort: extractionPayload.reasoning_effort,
-              }
             : {}),
         }
       : {}),

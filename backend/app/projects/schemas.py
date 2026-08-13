@@ -31,9 +31,4 @@ class ProjectDocumentUploadRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     file: UploadFile
-    extraction_api_key: str | None = None
-    extraction_model: str | None = None
-    extraction_provider: str | None = None
-    extraction_base_url: str | None = None
     extraction_chunk_limit: int | None = None
-    extraction_reasoning_effort: str | None = None

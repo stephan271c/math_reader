@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
@@ -15,8 +15,11 @@ from app.llm_registry.schemas import (
     CredentialStatusRead,
     CredentialUpdate,
     ProviderRead,
+    TaskSelectionRead,
+    TaskSelectionUpdate,
 )
 from app.llm_registry.service import LlmRegistryService
+from app.llm_registry.task_routing import LlmTaskKind
 
 
 router = APIRouter(prefix="/llm")
@@ -114,3 +117,32 @@ async def refresh_models(
     provider_id: UUID, credential_id: UUID, session: Session
 ) -> CatalogRead:
     return await LlmRegistryService(session).refresh_models(provider_id, credential_id)
+
+
+@router.get(
+    "/task-selections",
+    response_model=list[TaskSelectionRead],
+    operation_id="listLlmTaskSelections",
+)
+async def list_task_selections(
+    request: Request, session: Session
+) -> list[TaskSelectionRead]:
+    return await LlmRegistryService(session).list_task_selections(
+        settings=request.app.state.settings
+    )
+
+
+@router.put(
+    "/task-selections/{task_kind}",
+    response_model=TaskSelectionRead,
+    operation_id="updateLlmTaskSelection",
+)
+async def update_task_selection(
+    task_kind: LlmTaskKind,
+    payload: TaskSelectionUpdate,
+    request: Request,
+    session: Session,
+) -> TaskSelectionRead:
+    return await LlmRegistryService(session).update_task_selection(
+        task_kind, payload, settings=request.app.state.settings
+    )
