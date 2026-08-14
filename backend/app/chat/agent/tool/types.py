@@ -6,13 +6,17 @@ artifacts. Model-facing line numbers are one-indexed unless named otherwise.
 
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from app.chat.context.model_document_status import ModelDocumentStatus
 from app.documents.regions import CitationPreferredTarget
 from app.statement_index.types import (
     StatementSearchSourceArtifact as _StatementSearchSourceArtifact,
 )
+
+
+ReferenceSourceName = Literal["nlab", "stacks"]
+ReferenceCorpusSourceName = Literal["nlab", "stacks"]
 
 
 class ProjectDocumentToolResult(TypedDict):
@@ -98,14 +102,73 @@ class RetrievalSourceArtifact(TypedDict):
     sources: list[RetrievalArtifactSource]
 
 
+class ReferenceSearchModelResult(TypedDict):
+    """One exact discovery passage visible to the model."""
+
+    article_id: str
+    title: str
+    chunk: str
+
+
+class ReferenceSearchModelSource(TypedDict):
+    """Source-local result group; ranks are deliberately not serialized."""
+
+    source: ReferenceCorpusSourceName
+    status: Literal["success", "no_results", "error"]
+    results: list[ReferenceSearchModelResult]
+
+
+class ReferenceSearchModelContent(TypedDict):
+    sources: list[ReferenceSearchModelSource]
+
+
+class ReferenceFetchModelSection(TypedDict):
+    section_id: str
+    title: str
+
+
+class ReferenceFetchModelContent(TypedDict):
+    article_id: str
+    title: str
+    content: str
+    next_cursor: str | None
+    sections: NotRequired[list[ReferenceFetchModelSection]]
+
+
+class ReferenceArtifactEntry(TypedDict):
+    source: ReferenceSourceName
+    article_id: str
+    upstream_source_key: str
+    title: str
+    canonical_url: str
+    section_label_or_tag: str | None
+    exact_model_visible_text: str
+    result_kind: Literal["search", "fetch"]
+
+
+class ReferenceToolArtifact(TypedDict):
+    entries: list[ReferenceArtifactEntry]
+
+
 # Keep this union aligned with registered tools that return UI artifacts.
-ToolArtifact = RetrievalSourceArtifact | _StatementSearchSourceArtifact
+ToolArtifact = (
+    RetrievalSourceArtifact | _StatementSearchSourceArtifact | ReferenceToolArtifact
+)
 
 
 __all__ = [
     "ProjectDocumentToolResult",
     "ProjectDocumentsToolResult",
     "ReadFileResult",
+    "ReferenceArtifactEntry",
+    "ReferenceCorpusSourceName",
+    "ReferenceFetchModelContent",
+    "ReferenceFetchModelSection",
+    "ReferenceSearchModelContent",
+    "ReferenceSearchModelResult",
+    "ReferenceSearchModelSource",
+    "ReferenceSourceName",
+    "ReferenceToolArtifact",
     "CitationPreferredTarget",
     "RetrievalArtifactSource",
     "RetrievalMarkdownLocation",

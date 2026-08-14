@@ -14,10 +14,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.assistant_payloads import (
     AssistantNoToolInput,
     AssistantReadFileInput,
+    AssistantReferenceFetchInput,
+    AssistantReferenceSearchInput,
     AssistantRetrieveProjectContextInput,
     AssistantStatementSearchInput,
     AssistantToolInput,
     PositiveStrictInt,
+    REFERENCE_FETCH_DEFAULT_MAX_CHARS,
+    REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE,
+    ReferenceFetchMaxChars,
+    ReferenceCorpusSourceName,
+    ReferenceSearchLimit,
     RetrievalLimit,
     RetrievalTarget,
 )
@@ -29,6 +36,7 @@ from app.chat.agent.tool.document_target import (
 )
 from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.read_file import read_file_with_sources_impl
+from app.chat.agent.tool.reference import reference_fetch_impl, reference_search_impl
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.tool.statement_search import statement_search_impl
 from app.chat.agent.tool.runtime import PdfChatToolRuntime
@@ -36,6 +44,7 @@ from app.chat.agent.tool.types import (
     ProjectDocumentsToolResult,
     ReadFileResult,
     RetrievalSourceArtifact,
+    ReferenceToolArtifact,
 )
 from app.chat.context.types import PdfChatModelCallContext
 from app.core.config import Settings
@@ -47,6 +56,8 @@ ListProjectDocumentsInput = AssistantNoToolInput
 RetrieveProjectContextInput = AssistantRetrieveProjectContextInput
 StatementSearchInput = AssistantStatementSearchInput
 ReadFileInput = AssistantReadFileInput
+ReferenceSearchInput = AssistantReferenceSearchInput
+ReferenceFetchInput = AssistantReferenceFetchInput
 
 
 class _ListProjectDocumentsRuntimeInput(ListProjectDocumentsInput):
@@ -65,6 +76,16 @@ class _StatementSearchRuntimeInput(StatementSearchInput):
 
 
 class _ReadFileRuntimeInput(ReadFileInput):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+    runtime: ToolRuntime[PdfChatModelCallContext]
+
+
+class _ReferenceSearchRuntimeInput(ReferenceSearchInput):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+    runtime: ToolRuntime[PdfChatModelCallContext]
+
+
+class _ReferenceFetchRuntimeInput(ReferenceFetchInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
@@ -97,6 +118,8 @@ def _pdf_chat_tool_input_schemas() -> dict[str, type[AssistantToolInput]]:
         "retrieve_project_context": RetrieveProjectContextInput,
         "statement_search": StatementSearchInput,
         "read_file": ReadFileInput,
+        "reference_search": ReferenceSearchInput,
+        "reference_fetch": ReferenceFetchInput,
     }
 
 
@@ -221,9 +244,71 @@ def build_pdf_chat_tools(
             limit=limit,
         )
 
+    @tool(
+        args_schema=_ReferenceSearchRuntimeInput,
+        response_format="content_and_artifact",
+    )
+    async def reference_search(
+        query: StrictStr,
+        runtime: ToolRuntime[PdfChatModelCallContext],
+        sources: tuple[ReferenceCorpusSourceName, ...] = ("nlab", "stacks"),
+        limit_per_source: ReferenceSearchLimit = (
+            REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE
+        ),
+    ) -> tuple[str, ReferenceToolArtifact]:
+        """Search exact source passages in the local nLab and Stacks corpora.
+
+        Choose one or both sources. Results are grouped by source and include
+        an article_id accepted by reference_fetch. A failed source is reported
+        independently and does not discard successful results from another.
+        """
+        tool_runtime = PdfChatToolRuntime.from_langchain(
+            runtime,
+            session_factory=session_factory,
+        )
+        model_result, artifact = await reference_search_impl(
+            session_factory=tool_runtime.session_factory,
+            query=query,
+            sources=sources,
+            limit_per_source=limit_per_source,
+        )
+        return json.dumps(model_result), artifact
+
+    @tool(
+        args_schema=_ReferenceFetchRuntimeInput,
+        response_format="content_and_artifact",
+    )
+    async def reference_fetch(
+        article_id: StrictStr,
+        runtime: ToolRuntime[PdfChatModelCallContext],
+        section_id: StrictStr | None = None,
+        cursor: StrictStr | None = None,
+        max_chars: ReferenceFetchMaxChars = REFERENCE_FETCH_DEFAULT_MAX_CHARS,
+    ) -> tuple[str, ReferenceToolArtifact]:
+        """Read a bounded stored reference article or structural section.
+
+        Pass only an article_id from reference_search. Use a returned section_id
+        to navigate or next_cursor to continue the same exact content window.
+        This tool never fetches an arbitrary URL or a project PDF.
+        """
+        tool_runtime = PdfChatToolRuntime.from_langchain(
+            runtime,
+            session_factory=session_factory,
+        )
+        model_result, artifact = await reference_fetch_impl(
+            session_factory=tool_runtime.session_factory,
+            article_id=article_id,
+            section_id=section_id,
+            cursor=cursor,
+            max_chars=max_chars,
+        )
+        return json.dumps(model_result), artifact
+
     return [
         list_project_documents,
         retrieve_project_context,
         statement_search,
         read_file,
+        reference_search,
+        reference_fetch,
     ]

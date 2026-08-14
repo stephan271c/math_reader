@@ -212,7 +212,7 @@ export type ChatAssistantHistoryMessageRead = {
     /**
      * Parts
      */
-    parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicStatementMentionAnnotationsPart>;
+    parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicReferenceSearchPart | PublicReferenceFetchPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicReferenceToolResultPart | PublicStatementMentionAnnotationsPart>;
     /**
      * Role
      */
@@ -1566,6 +1566,253 @@ export type PublicReasoningPart = {
      * Type
      */
     type: 'reasoning';
+};
+
+/**
+ * PublicReferenceArtifactEntry
+ */
+export type PublicReferenceArtifactEntry = {
+    /**
+     * Article Id
+     */
+    article_id: string;
+    /**
+     * Canonical Url
+     */
+    canonical_url: string;
+    /**
+     * Exact Model Visible Text
+     */
+    exact_model_visible_text: string;
+    /**
+     * Result Kind
+     */
+    result_kind: 'search' | 'fetch';
+    /**
+     * Section Label Or Tag
+     */
+    section_label_or_tag: string | null;
+    /**
+     * Source
+     */
+    source: 'nlab' | 'stacks';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Upstream Source Key
+     */
+    upstream_source_key: string;
+};
+
+/**
+ * PublicReferenceFetchErrorPart
+ */
+export type PublicReferenceFetchErrorPart = {
+    /**
+     * Errortext
+     */
+    errorText: string;
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'output-error';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-reference_fetch';
+};
+
+/**
+ * PublicReferenceFetchInputPart
+ */
+export type PublicReferenceFetchInputPart = {
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'input-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-reference_fetch';
+};
+
+/**
+ * PublicReferenceFetchOutputPart
+ */
+export type PublicReferenceFetchOutputPart = {
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'output-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-reference_fetch';
+};
+
+export type PublicReferenceFetchPart = ({
+    state: 'input-available';
+} & PublicReferenceFetchInputPart) | ({
+    state: 'output-available';
+} & PublicReferenceFetchOutputPart) | ({
+    state: 'output-error';
+} & PublicReferenceFetchErrorPart);
+
+/**
+ * PublicReferenceSearchErrorPart
+ */
+export type PublicReferenceSearchErrorPart = {
+    /**
+     * Errortext
+     */
+    errorText: string;
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'output-error';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-reference_search';
+};
+
+/**
+ * PublicReferenceSearchInputPart
+ */
+export type PublicReferenceSearchInputPart = {
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'input-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-reference_search';
+};
+
+/**
+ * PublicReferenceSearchOutputPart
+ */
+export type PublicReferenceSearchOutputPart = {
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'output-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-reference_search';
+};
+
+export type PublicReferenceSearchPart = ({
+    state: 'input-available';
+} & PublicReferenceSearchInputPart) | ({
+    state: 'output-available';
+} & PublicReferenceSearchOutputPart) | ({
+    state: 'output-error';
+} & PublicReferenceSearchErrorPart);
+
+/**
+ * PublicReferenceSourceStatus
+ */
+export type PublicReferenceSourceStatus = {
+    /**
+     * Source
+     */
+    source: 'nlab' | 'stacks';
+    /**
+     * Status
+     */
+    status: 'success' | 'no_results' | 'error';
+};
+
+/**
+ * PublicReferenceToolDisplayData
+ */
+export type PublicReferenceToolDisplayData = {
+    /**
+     * Entries
+     */
+    entries: Array<PublicReferenceArtifactEntry>;
+    /**
+     * Result Kind
+     */
+    result_kind: 'search' | 'fetch';
+    /**
+     * Source Statuses
+     */
+    source_statuses: Array<PublicReferenceSourceStatus>;
+};
+
+/**
+ * PublicReferenceToolResultPart
+ */
+export type PublicReferenceToolResultPart = {
+    data: PublicReferenceToolDisplayData;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Type
+     */
+    type: 'data-reference-tool-result';
 };
 
 /**

@@ -288,3 +288,40 @@ test("backend-valid non-BMP display text survives history adaptation", () => {
     assert.equal(adapted[2].data.preview, preview);
   }
 });
+
+test("reference history adaptation retains exact stored evidence", () => {
+  const adapted = publicUiPartsToPdfChatParts([
+    {
+      type: "data-reference-tool-result",
+      id: "reference-1",
+      data: {
+        result_kind: "fetch",
+        source_statuses: [],
+        entries: [
+          {
+            source: "stacks",
+            article_id: "stacks:Z0HT",
+            upstream_source_key: "internal/descent.tex",
+            title: "Descent",
+            canonical_url: "https://stacks.math.columbia.edu/tag/Z0HT",
+            section_label_or_tag: "Z0HT",
+            exact_model_visible_text: "Exact historical lemma and proof.",
+            result_kind: "fetch",
+          },
+        ],
+      },
+    },
+  ] as unknown as PublicUiParts);
+
+  assert.equal(adapted[0]?.type, "data-reference-tool-result");
+  if (adapted[0]?.type === "data-reference-tool-result") {
+    assert.equal(
+      adapted[0].data.entries[0]?.exact_model_visible_text,
+      "Exact historical lemma and proof.",
+    );
+    assert.equal(
+      adapted[0].data.entries[0]?.canonical_url,
+      "https://stacks.math.columbia.edu/tag/Z0HT",
+    );
+  }
+});

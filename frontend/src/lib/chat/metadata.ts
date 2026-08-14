@@ -87,6 +87,9 @@ function toPdfChatPart(part: PublicUiPart): PdfChatPart {
     case "data-project-documents-result": {
       return { type: part.type, id: part.id, data: part.data };
     }
+    case "data-reference-tool-result": {
+      return { type: part.type, id: part.id, data: part.data };
+    }
     case "data-statement-mention-annotations":
       return {
         type: part.type,
@@ -96,6 +99,8 @@ function toPdfChatPart(part: PublicUiPart): PdfChatPart {
     case "tool-retrieve_project_context":
     case "tool-read_file":
     case "tool-statement_search":
+    case "tool-reference_search":
+    case "tool-reference_fetch":
       return compactToolPart(part);
     default:
       return impossiblePublicUiPart(part);

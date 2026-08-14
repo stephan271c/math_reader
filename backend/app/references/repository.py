@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from base64 import urlsafe_b64encode
+from hashlib import sha256
 from typing import TYPE_CHECKING
 
 from sqlalchemy import delete, select
@@ -71,6 +73,7 @@ class ReferenceRepository:
         record = ReferenceDocument(
             source=source,
             source_key=document.source_key,
+            public_id=reference_document_public_id(source, document.source_key),
             title=document.title,
             normalized_title=normalize_reference_identity(document.title),
             canonical_url=document.canonical_url,
@@ -231,3 +234,11 @@ def normalize_reference_identity(value: object) -> str:
     """Normalize an exact page/title identity without changing BM25 content."""
 
     return " ".join(normalize_search_query(str(value or "").replace("_", " ")).split())
+
+
+def reference_document_public_id(source: ReferenceSource | str, source_key: str) -> str:
+    """Return a stable opaque identity without disclosing upstream file layout."""
+
+    source_value = ReferenceSource(source).value
+    digest = sha256(f"{source_value}\0{source_key}".encode("utf-8")).digest()
+    return urlsafe_b64encode(digest).decode("ascii").rstrip("=")

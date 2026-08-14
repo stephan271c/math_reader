@@ -74,7 +74,37 @@ def test_pdf_chat_tools_match_the_canonical_tool_set(session_factory) -> None:
         "retrieve_project_context",
         "statement_search",
         "read_file",
+        "reference_search",
+        "reference_fetch",
     }
+
+
+def test_reference_tool_inputs_are_strict_and_bounded() -> None:
+    admitted = canonicalize_pdf_chat_tool_input(
+        tool_name="reference_search",
+        tool_input={
+            "query": "descent",
+            "sources": ["stacks", "nlab"],
+            "limit_per_source": 5,
+        },
+    )
+    assert admitted.sources == ("stacks", "nlab")
+
+    with pytest.raises(ValueError):
+        canonicalize_pdf_chat_tool_input(
+            tool_name="reference_search",
+            tool_input={"query": "descent", "sources": ["wikipedia"]},
+        )
+    with pytest.raises(ValueError):
+        canonicalize_pdf_chat_tool_input(
+            tool_name="reference_search",
+            tool_input={"query": "descent", "limit_per_source": 6},
+        )
+    with pytest.raises(ValueError):
+        canonicalize_pdf_chat_tool_input(
+            tool_name="reference_fetch",
+            tool_input={"article_id": "stacks:Z0HT", "max_chars": 12_001},
+        )
 
 
 def test_statement_search_tool_accepts_optional_document_id_only(

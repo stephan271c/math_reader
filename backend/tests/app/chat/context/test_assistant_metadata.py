@@ -298,6 +298,38 @@ def test_data_part_explicit_null_id_is_rejected_at_admission() -> None:
         )
 
 
+def test_reference_exact_text_and_url_round_trip_without_corpus_lookup() -> None:
+    raw = {
+        "message_schema_version": 3,
+        "ui_parts": [
+            {
+                "type": "data-reference-tool-result",
+                "id": "reference-1",
+                "data": {
+                    "result_kind": "fetch",
+                    "source_statuses": [],
+                    "entries": [
+                        {
+                            "source": "stacks",
+                            "article_id": "stacks:Z0HT",
+                            "upstream_source_key": "internal/descent.tex",
+                            "title": "Descent",
+                            "canonical_url": "https://stacks.math.columbia.edu/tag/Z0HT",
+                            "section_label_or_tag": "Z0HT",
+                            "exact_model_visible_text": "Exact historical lemma and proof.",
+                            "result_kind": "fetch",
+                        }
+                    ],
+                },
+            }
+        ],
+    }
+
+    hydrated = assistant_metadata_from_storage(raw, message_id=uuid4())
+
+    assert assistant_metadata_to_storage(hydrated) == raw
+
+
 @pytest.mark.parametrize(
     ("text_part_index", "end_utf16"),
     [(1, 11), (0, 12)],

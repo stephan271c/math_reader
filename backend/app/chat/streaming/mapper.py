@@ -16,6 +16,8 @@ from app.chat.context.assistant_metadata import (
     AssistantListProjectDocumentsInputPart,
     AssistantReadFileInputPart,
     AssistantReasoningPart,
+    AssistantReferenceFetchInputPart,
+    AssistantReferenceSearchInputPart,
     AssistantRetrieveProjectContextInputPart,
     AssistantStepStartPart,
     AssistantStatementSearchInputPart,
@@ -34,6 +36,7 @@ from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
     DataReadFileResultChunk,
     DataProjectDocumentsResultChunk,
+    DataReferenceToolResultChunk,
     DataStatementSearchSourceChunk,
     FinishStepChunk,
     ReasoningDeltaChunk,
@@ -212,7 +215,8 @@ class AssistantStreamState:
             DataStatementSearchSourceChunk
             | DataRagSourcesChunk
             | DataReadFileResultChunk
-            | DataProjectDocumentsResultChunk,
+            | DataProjectDocumentsResultChunk
+            | DataReferenceToolResultChunk,
             ...,
         ],
     ) -> bool:
@@ -234,6 +238,8 @@ class AssistantStreamState:
                     AssistantRetrieveProjectContextInputPart,
                     AssistantReadFileInputPart,
                     AssistantStatementSearchInputPart,
+                    AssistantReferenceSearchInputPart,
+                    AssistantReferenceFetchInputPart,
                 ),
             )
             or current.tool_call_id != tool_call_id

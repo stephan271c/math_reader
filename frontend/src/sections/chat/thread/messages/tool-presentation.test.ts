@@ -299,3 +299,55 @@ test("document-list projection contains only bounded public summaries", () => {
     );
   }
 });
+
+test("reference projection retains exact historical text and canonical link", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-reference",
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-reference_fetch",
+        toolCallId: "reference-1",
+        state: "output-available",
+        input: { summary: "Article: stacks:ZT04" },
+        output: null,
+      },
+      {
+        type: "data-reference-tool-result",
+        id: "reference-1",
+        data: {
+          result_kind: "fetch",
+          source_statuses: [],
+          entries: [
+            {
+              source: "stacks",
+              article_id: "stacks:Z0HT",
+              upstream_source_key: "descent.tex",
+              title: "Descent",
+              canonical_url: "https://stacks.math.columbia.edu/tag/Z0HT",
+              section_label_or_tag: "Z0HT",
+              exact_model_visible_text: "Lemma and proof exactly as fetched.",
+              result_kind: "fetch",
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const part = message.parts[0];
+  assert.ok("toolCallId" in part);
+
+  const presentation = buildToolPresentation(message, part);
+
+  assert.equal(presentation?.kind, "reference");
+  if (presentation?.kind === "reference") {
+    assert.equal(
+      presentation.result.entries[0]?.exact_model_visible_text,
+      "Lemma and proof exactly as fetched.",
+    );
+    assert.equal(
+      presentation.result.entries[0]?.canonical_url,
+      "https://stacks.math.columbia.edu/tag/ZT04",
+    );
+  }
+});

@@ -22,6 +22,11 @@ from app.chat.assistant_payloads import (
     AssistantProjectDocumentsResult,
     AssistantRagSourcesPayload,
     AssistantRagSourcesData,
+    AssistantReferenceFetchOutput,
+    AssistantReferenceSearchOutput,
+    AssistantReferenceSourceStatus,
+    AssistantReferenceToolArtifact,
+    AssistantReferenceToolDisplayData,
     AssistantReadFileDisplayData,
     AssistantRetrievalResult,
     AssistantStatementSearchSourceData,
@@ -41,6 +46,7 @@ from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
     DataReadFileResultChunk,
     DataProjectDocumentsResultChunk,
+    DataReferenceToolResultChunk,
     DataStatementSearchSourceChunk,
     ToolInputAvailableChunk,
     ToolOutputAvailableChunk,
@@ -53,6 +59,8 @@ _TOOL_STEP_TITLES = {
     "statement_search": "Using statement search",
     "read_file": "Reading PDF markdown",
     "list_project_documents": "Listing documents",
+    "reference_search": "Searching references",
+    "reference_fetch": "Reading reference",
     "invalid_tool": "Tool error",
 }
 _STATEMENT_SEARCH_ARTIFACT_KEYS = frozenset(
@@ -78,9 +86,16 @@ _READ_FILE_OUTPUT: TypeAdapter[AssistantDocumentMarkdownRead] = TypeAdapter(
 _STATEMENT_OUTPUT: TypeAdapter[AssistantStatementSearchResult | None] = TypeAdapter(
     AssistantStatementSearchResult | None
 )
+_REFERENCE_SEARCH_OUTPUT: TypeAdapter[AssistantReferenceSearchOutput] = TypeAdapter(
+    AssistantReferenceSearchOutput
+)
+_REFERENCE_FETCH_OUTPUT: TypeAdapter[AssistantReferenceFetchOutput] = TypeAdapter(
+    AssistantReferenceFetchOutput
+)
 __all__ = [
     "ChatStreamArtifactContractError",
     "RagSourcesArtifact",
+    "ReferenceSourcesArtifact",
     "StatementSearchSourcesArtifact",
     "ToolStepLedger",
     "ToolOutputResult",
@@ -215,7 +230,66 @@ class RagSourcesArtifact:
         )
 
 
-ParsedToolArtifact = StatementSearchSourcesArtifact | RagSourcesArtifact | ToolArtifact
+@dataclass(frozen=True, slots=True)
+class ReferenceSourcesArtifact:
+    """Strict durable evidence for exact reference text shown to the model."""
+
+    data: AssistantReferenceToolArtifact
+
+    @classmethod
+    def from_artifact(
+        cls, artifact: Any, *, tool_name: str
+    ) -> ReferenceSourcesArtifact:
+        if not isinstance(artifact, dict):
+            _raise_artifact_contract(f"{tool_name} artifact must be a mapping.")
+        artifact_mapping = cast(dict[str, Any], artifact)
+        _validate_artifact_keys(
+            tool_name=tool_name,
+            artifact=artifact_mapping,
+            allowed_keys=frozenset(("entries",)),
+            required_keys=frozenset(("entries",)),
+        )
+        try:
+            return cls(data=AssistantReferenceToolArtifact.model_validate(artifact))
+        except ValidationError as exc:
+            raise ChatStreamArtifactContractError(
+                f"{tool_name} artifact is malformed: {exc}"
+            ) from exc
+
+    def data_chunk(
+        self,
+        tool_call_id: str,
+        *,
+        output: AssistantReferenceSearchOutput | AssistantReferenceFetchOutput,
+    ) -> DataReferenceToolResultChunk:
+        if isinstance(output, AssistantReferenceSearchOutput):
+            result_kind: Literal["search", "fetch"] = "search"
+            statuses = tuple(
+                AssistantReferenceSourceStatus(
+                    source=source.source,
+                    status=source.status,
+                )
+                for source in output.sources
+            )
+        else:
+            result_kind = "fetch"
+            statuses = ()
+        return DataReferenceToolResultChunk(
+            id=tool_call_id,
+            data=AssistantReferenceToolDisplayData(
+                result_kind=result_kind,
+                entries=self.data.entries,
+                source_statuses=statuses,
+            ),
+        )
+
+
+ParsedToolArtifact = (
+    StatementSearchSourcesArtifact
+    | RagSourcesArtifact
+    | ReferenceSourcesArtifact
+    | ToolArtifact
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,7 +445,8 @@ def tool_data_chunks(
     DataStatementSearchSourceChunk
     | DataRagSourcesChunk
     | DataReadFileResultChunk
-    | DataProjectDocumentsResultChunk,
+    | DataProjectDocumentsResultChunk
+    | DataReferenceToolResultChunk,
     ...,
 ]:
     """Build structured source data chunks from known successful tool artifacts."""
@@ -393,6 +468,20 @@ def tool_data_chunks(
         return (_required_rag_sources_artifact(output_result).data_chunk(tool_call_id),)
     if output_result.tool_name == "list_project_documents":
         return (_project_documents_result_chunk(tool_call_id, output_result),)
+    if output_result.tool_name in {"reference_search", "reference_fetch"}:
+        output = output_result.output
+        if not isinstance(
+            output, (AssistantReferenceSearchOutput, AssistantReferenceFetchOutput)
+        ):
+            _raise_artifact_contract(
+                f"Successful {output_result.tool_name} projection requires admitted output."
+            )
+        return (
+            _required_reference_artifact(output_result).data_chunk(
+                tool_call_id,
+                output=output,
+            ),
+        )
     return ()
 
 
@@ -534,6 +623,18 @@ def _required_rag_sources_artifact(
     )
 
 
+def _required_reference_artifact(
+    output_result: ToolOutputResult,
+) -> ReferenceSourcesArtifact:
+    artifact = output_result.artifact
+    if isinstance(artifact, ReferenceSourcesArtifact):
+        return artifact
+    _raise_artifact_contract(
+        f"Successful {output_result.tool_name} output requires a parsed "
+        "reference artifact."
+    )
+
+
 def tool_output_result(message: ToolMessage) -> ToolOutputResult:
     """Normalize and take ownership of tool output before stream persistence."""
 
@@ -577,6 +678,8 @@ def _validated_success_tool_output(*, tool_name: str, output: Any) -> Any:
         "retrieve_project_context": _RETRIEVAL_OUTPUT,
         "read_file": _READ_FILE_OUTPUT,
         "statement_search": _STATEMENT_OUTPUT,
+        "reference_search": _REFERENCE_SEARCH_OUTPUT,
+        "reference_fetch": _REFERENCE_FETCH_OUTPUT,
     }
     adapter = adapters.get(tool_name)
     if adapter is None:
@@ -618,6 +721,10 @@ def _known_success_output_matches(tool_name: str, output: object) -> bool:
             isinstance(output, AssistantStatementSearchResult)
             and output.name_resolution is not None
         )
+    if tool_name == "reference_search":
+        return isinstance(output, AssistantReferenceSearchOutput)
+    if tool_name == "reference_fetch":
+        return isinstance(output, AssistantReferenceFetchOutput)
     return True
 
 
@@ -638,6 +745,8 @@ def _validated_success_tool_artifact(
         return _validated_statement_search_artifact(output=output, artifact=artifact)
     if tool_name in {"read_file", "retrieve_project_context"}:
         return RagSourcesArtifact.from_artifact(artifact, tool_name=tool_name)
+    if tool_name in {"reference_search", "reference_fetch"}:
+        return ReferenceSourcesArtifact.from_artifact(artifact, tool_name=tool_name)
     if not isinstance(artifact, dict):
         return None
     return cast(ToolArtifact, artifact)

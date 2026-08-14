@@ -228,6 +228,60 @@ function ToolPresentationDetails({
     );
   }
 
+  if (presentation.kind === "reference") {
+    const { result } = presentation;
+    return (
+      <div className="space-y-2 border-t border-border px-3 py-2">
+        {result.source_statuses.map((item) =>
+          item.status === "success" ? null : (
+            <p
+              key={item.source}
+              className="text-xs text-muted-foreground"
+            >
+              {referenceSourceLabel(item.source)}: {referenceStatusLabel(item.status)}
+            </p>
+          ),
+        )}
+        {result.entries.length ? (
+          result.entries.map((entry, index) => (
+            <div
+              key={`${entry.article_id}-${entry.section_label_or_tag ?? "article"}-${index}`}
+              className="min-w-0 rounded-lg bg-card p-2 text-xs"
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                <div className="min-w-0 flex-1">
+                  <a
+                    href={entry.canonical_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground"
+                  >
+                    {entry.title}
+                  </a>
+                  <p className="mt-0.5 text-muted-foreground">
+                    {referenceSourceLabel(entry.source)}
+                    {entry.section_label_or_tag
+                      ? ` · ${entry.section_label_or_tag}`
+                      : ""}
+                  </p>
+                </div>
+              </div>
+              <p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-foreground/80">
+                {entry.exact_model_visible_text}
+              </p>
+            </div>
+          ))
+        ) : result.source_statuses.every(
+            (item) => item.status === "success",
+          ) ? (
+          <p className="text-xs text-muted-foreground">
+            No reference passages returned.
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
   const { result } = presentation;
   return (
     <div className="space-y-2 border-t border-border px-3 py-2">
@@ -323,4 +377,16 @@ function documentStatusLabel(status: string): string {
     default:
       return "Text unavailable";
   }
+}
+
+function referenceSourceLabel(source: "nlab" | "stacks"): string {
+  return source === "nlab" ? "nLab" : "Stacks Project";
+}
+
+function referenceStatusLabel(
+  status: "success" | "no_results" | "error",
+): string {
+  if (status === "no_results") return "no results";
+  if (status === "error") return "search unavailable";
+  return "results available";
 }

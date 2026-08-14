@@ -19,6 +19,9 @@ from app.chat.assistant_payloads import (
     AssistantPdfRegion,
     AssistantRagCitationSource,
     AssistantRagSourcesData,
+    AssistantReferenceFetchInput,
+    AssistantReferenceSearchInput,
+    AssistantReferenceToolDisplayData,
     AssistantReadFileDisplayData,
     AssistantReadFileInput,
     AssistantRetrievalStatementContext,
@@ -201,6 +204,66 @@ type AssistantStatementSearchPart = Annotated[
 ]
 
 
+class AssistantReferenceSearchInputPart(_AssistantToolPart):
+    type: Literal["tool-reference_search"]
+    state: Literal["input-available"]
+    input: AssistantToolInputSummary
+
+
+class AssistantReferenceSearchOutputPart(_AssistantToolPart):
+    type: Literal["tool-reference_search"]
+    state: Literal["output-available"]
+    input: AssistantToolInputSummary
+
+
+class AssistantReferenceSearchErrorPart(_AssistantToolPart):
+    type: Literal["tool-reference_search"]
+    state: Literal["output-error"]
+    error_text: Annotated[
+        StrictStr,
+        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
+    ]
+    input: AssistantToolInputSummary
+
+
+type AssistantReferenceSearchPart = Annotated[
+    AssistantReferenceSearchInputPart
+    | AssistantReferenceSearchOutputPart
+    | AssistantReferenceSearchErrorPart,
+    Field(discriminator="state"),
+]
+
+
+class AssistantReferenceFetchInputPart(_AssistantToolPart):
+    type: Literal["tool-reference_fetch"]
+    state: Literal["input-available"]
+    input: AssistantToolInputSummary
+
+
+class AssistantReferenceFetchOutputPart(_AssistantToolPart):
+    type: Literal["tool-reference_fetch"]
+    state: Literal["output-available"]
+    input: AssistantToolInputSummary
+
+
+class AssistantReferenceFetchErrorPart(_AssistantToolPart):
+    type: Literal["tool-reference_fetch"]
+    state: Literal["output-error"]
+    error_text: Annotated[
+        StrictStr,
+        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
+    ]
+    input: AssistantToolInputSummary
+
+
+type AssistantReferenceFetchPart = Annotated[
+    AssistantReferenceFetchInputPart
+    | AssistantReferenceFetchOutputPart
+    | AssistantReferenceFetchErrorPart,
+    Field(discriminator="state"),
+]
+
+
 class _AssistantDataPart(_CanonicalAssistantValue):
     id: StrictStr
 
@@ -225,6 +288,11 @@ class AssistantProjectDocumentsResultPart(_AssistantDataPart):
     data: AssistantProjectDocumentsDisplayData
 
 
+class AssistantReferenceToolResultPart(_AssistantDataPart):
+    type: Literal["data-reference-tool-result"]
+    data: AssistantReferenceToolDisplayData
+
+
 class AssistantStatementMentionAnnotationsPart(_CanonicalAssistantValue):
     """Application-owned finalization data, independent of tool call state."""
 
@@ -240,10 +308,13 @@ type AssistantUiPartV3 = Annotated[
     | AssistantRetrieveProjectContextPart
     | AssistantReadFilePart
     | AssistantStatementSearchPart
+    | AssistantReferenceSearchPart
+    | AssistantReferenceFetchPart
     | AssistantStatementSearchSourcePart
     | AssistantRagSourcesPart
     | AssistantReadFileResultPart
     | AssistantProjectDocumentsResultPart
+    | AssistantReferenceToolResultPart
     | AssistantStatementMentionAnnotationsPart,
     Field(discriminator="type"),
 ]
@@ -324,12 +395,16 @@ type AssistantToolInputPart = (
     | AssistantRetrieveProjectContextInputPart
     | AssistantReadFileInputPart
     | AssistantStatementSearchInputPart
+    | AssistantReferenceSearchInputPart
+    | AssistantReferenceFetchInputPart
 )
 type AssistantToolPart = (
     AssistantListProjectDocumentsPart
     | AssistantRetrieveProjectContextPart
     | AssistantReadFilePart
     | AssistantStatementSearchPart
+    | AssistantReferenceSearchPart
+    | AssistantReferenceFetchPart
 )
 
 
@@ -431,6 +506,18 @@ def assistant_tool_input_part(
         return AssistantStatementSearchInputPart.model_construct(
             _fields_set=fields, **common
         )
+    if tool_name == "reference_search" and isinstance(
+        tool_input, AssistantReferenceSearchInput
+    ):
+        return AssistantReferenceSearchInputPart.model_construct(
+            _fields_set=fields, **common
+        )
+    if tool_name == "reference_fetch" and isinstance(
+        tool_input, AssistantReferenceFetchInput
+    ):
+        return AssistantReferenceFetchInputPart.model_construct(
+            _fields_set=fields, **common
+        )
     raise ValueError(f"Unsupported canonical assistant tool {tool_name!r}.")
 
 
@@ -467,7 +554,19 @@ def assistant_tool_output_part(
             return AssistantReadFileErrorPart.model_construct(
                 _fields_set=fields, **values
             )
-        return AssistantStatementSearchErrorPart.model_construct(
+        if isinstance(part, AssistantStatementSearchInputPart):
+            return AssistantStatementSearchErrorPart.model_construct(
+                _fields_set=fields, **values
+            )
+        if isinstance(part, AssistantReferenceSearchInputPart):
+            return AssistantReferenceSearchErrorPart.model_construct(
+                _fields_set=fields, **values
+            )
+        if isinstance(part, AssistantReferenceFetchInputPart):
+            return AssistantReferenceFetchErrorPart.model_construct(
+                _fields_set=fields, **values
+            )
+        return AssistantReferenceFetchErrorPart.model_construct(
             _fields_set=fields, **values
         )
 
@@ -483,7 +582,19 @@ def assistant_tool_output_part(
         )
     if isinstance(part, AssistantReadFileInputPart):
         return AssistantReadFileOutputPart.model_construct(_fields_set=fields, **common)
-    return AssistantStatementSearchOutputPart.model_construct(
+    if isinstance(part, AssistantStatementSearchInputPart):
+        return AssistantStatementSearchOutputPart.model_construct(
+            _fields_set=fields, **common
+        )
+    if isinstance(part, AssistantReferenceSearchInputPart):
+        return AssistantReferenceSearchOutputPart.model_construct(
+            _fields_set=fields, **common
+        )
+    if isinstance(part, AssistantReferenceFetchInputPart):
+        return AssistantReferenceFetchOutputPart.model_construct(
+            _fields_set=fields, **common
+        )
+    return AssistantReferenceFetchOutputPart.model_construct(
         _fields_set=fields, **common
     )
 
@@ -495,17 +606,20 @@ def assistant_data_part(
         "data-rag-sources",
         "data-read-file-result",
         "data-project-documents-result",
+        "data-reference-tool-result",
     ],
     part_id: str,
     data: AssistantStatementSearchSourceData
     | AssistantRagSourcesData
     | AssistantReadFileDisplayData
-    | AssistantProjectDocumentsDisplayData,
+    | AssistantProjectDocumentsDisplayData
+    | AssistantReferenceToolDisplayData,
 ) -> (
     AssistantStatementSearchSourcePart
     | AssistantRagSourcesPart
     | AssistantReadFileResultPart
     | AssistantProjectDocumentsResultPart
+    | AssistantReferenceToolResultPart
 ):
     """Embed one admitted source value directly in its durable UI part."""
 
@@ -527,6 +641,12 @@ def assistant_data_part(
         data, AssistantProjectDocumentsDisplayData
     ):
         return AssistantProjectDocumentsResultPart.model_construct(
+            _fields_set=fields, **values
+        )
+    if part_type == "data-reference-tool-result" and isinstance(
+        data, AssistantReferenceToolDisplayData
+    ):
+        return AssistantReferenceToolResultPart.model_construct(
             _fields_set=fields, **values
         )
     raise ValueError(f"Source data does not match assistant part {part_type!r}.")

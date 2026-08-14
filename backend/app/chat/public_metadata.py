@@ -21,6 +21,8 @@ from pydantic.experimental.missing_sentinel import MISSING
 
 from app.chat.assistant_payloads import (
     AssistantStatementMentionOccurrence,
+    REFERENCE_ARTIFACT_MAX_ENTRIES,
+    REFERENCE_SEARCH_MAX_SOURCES,
     RAG_SOURCE_PREVIEW_MAX_CHARS,
     TOOL_ERROR_TEXT_MAX_CHARS,
     TOOL_DOCUMENT_DISPLAY_MAX_COUNT,
@@ -254,6 +256,60 @@ type PublicStatementSearchPart = Annotated[
 ]
 
 
+class PublicReferenceSearchInputPart(_PublicToolPart):
+    type: Literal["tool-reference_search"]
+    state: Literal["input-available"]
+    input: PublicToolInputSummary
+
+
+class PublicReferenceSearchOutputPart(_PublicToolPart):
+    type: Literal["tool-reference_search"]
+    state: Literal["output-available"]
+    input: PublicToolInputSummary
+
+
+class PublicReferenceSearchErrorPart(_PublicToolPart):
+    type: Literal["tool-reference_search"]
+    state: Literal["output-error"]
+    errorText: StrictStr = Field(min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS)
+    input: PublicToolInputSummary
+
+
+type PublicReferenceSearchPart = Annotated[
+    PublicReferenceSearchInputPart
+    | PublicReferenceSearchOutputPart
+    | PublicReferenceSearchErrorPart,
+    Field(discriminator="state"),
+]
+
+
+class PublicReferenceFetchInputPart(_PublicToolPart):
+    type: Literal["tool-reference_fetch"]
+    state: Literal["input-available"]
+    input: PublicToolInputSummary
+
+
+class PublicReferenceFetchOutputPart(_PublicToolPart):
+    type: Literal["tool-reference_fetch"]
+    state: Literal["output-available"]
+    input: PublicToolInputSummary
+
+
+class PublicReferenceFetchErrorPart(_PublicToolPart):
+    type: Literal["tool-reference_fetch"]
+    state: Literal["output-error"]
+    errorText: StrictStr = Field(min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS)
+    input: PublicToolInputSummary
+
+
+type PublicReferenceFetchPart = Annotated[
+    PublicReferenceFetchInputPart
+    | PublicReferenceFetchOutputPart
+    | PublicReferenceFetchErrorPart,
+    Field(discriminator="state"),
+]
+
+
 class PublicCitationLineTarget(_PublicMetadataModel):
     kind: Literal["lines"]
     regions: list[AppLineRegionPayload]
@@ -336,6 +392,32 @@ class PublicProjectDocumentsDisplayData(_PublicMetadataModel):
     truncated: bool
 
 
+class PublicReferenceArtifactEntry(_PublicMetadataModel):
+    source: Literal["nlab", "stacks"]
+    article_id: NonBlankStr
+    upstream_source_key: NonBlankStr
+    title: StrictStr
+    canonical_url: NonBlankStr
+    section_label_or_tag: StrictStr | None
+    exact_model_visible_text: StrictStr
+    result_kind: Literal["search", "fetch"]
+
+
+class PublicReferenceSourceStatus(_PublicMetadataModel):
+    source: Literal["nlab", "stacks"]
+    status: Literal["success", "no_results", "error"]
+
+
+class PublicReferenceToolDisplayData(_PublicMetadataModel):
+    result_kind: Literal["search", "fetch"]
+    entries: list[PublicReferenceArtifactEntry] = Field(
+        max_length=REFERENCE_ARTIFACT_MAX_ENTRIES
+    )
+    source_statuses: list[PublicReferenceSourceStatus] = Field(
+        max_length=REFERENCE_SEARCH_MAX_SOURCES
+    )
+
+
 class PublicStatementMentionOccurrence(_PublicMetadataModel):
     text_part_index: NonNegativeInt
     start_utf16: NonNegativeInt
@@ -373,6 +455,12 @@ class PublicProjectDocumentsResultPart(_PublicMetadataModel):
     data: PublicProjectDocumentsDisplayData
 
 
+class PublicReferenceToolResultPart(_PublicMetadataModel):
+    type: Literal["data-reference-tool-result"]
+    id: NonBlankStr
+    data: PublicReferenceToolDisplayData
+
+
 class PublicStatementMentionAnnotationsPart(_PublicMetadataModel):
     type: Literal["data-statement-mention-annotations"]
     data: PublicStatementMentionAnnotationsData
@@ -386,10 +474,13 @@ PublicUiPart = Annotated[
     | PublicRetrieveProjectContextPart
     | PublicReadFilePart
     | PublicStatementSearchPart
+    | PublicReferenceSearchPart
+    | PublicReferenceFetchPart
     | PublicStatementSearchSourcePart
     | PublicRagSourcesPart
     | PublicReadFileResultPart
     | PublicProjectDocumentsResultPart
+    | PublicReferenceToolResultPart
     | PublicStatementMentionAnnotationsPart,
     Field(discriminator="type"),
 ]
@@ -614,6 +705,34 @@ def _project_ui_part(part: assistant.AssistantUiPartV3) -> object:
             **_completed_tool_common(part),
             errorText=part.error_text,
         )
+    if isinstance(part, assistant.AssistantReferenceSearchInputPart):
+        return PublicReferenceSearchInputPart.model_construct(
+            **_tool_common(part),
+            input=PublicToolInputSummary.model_construct(summary=part.input.summary),
+        )
+    if isinstance(part, assistant.AssistantReferenceSearchOutputPart):
+        return PublicReferenceSearchOutputPart.model_construct(
+            **_completed_tool_common(part),
+        )
+    if isinstance(part, assistant.AssistantReferenceSearchErrorPart):
+        return PublicReferenceSearchErrorPart.model_construct(
+            **_completed_tool_common(part),
+            errorText=part.error_text,
+        )
+    if isinstance(part, assistant.AssistantReferenceFetchInputPart):
+        return PublicReferenceFetchInputPart.model_construct(
+            **_tool_common(part),
+            input=PublicToolInputSummary.model_construct(summary=part.input.summary),
+        )
+    if isinstance(part, assistant.AssistantReferenceFetchOutputPart):
+        return PublicReferenceFetchOutputPart.model_construct(
+            **_completed_tool_common(part),
+        )
+    if isinstance(part, assistant.AssistantReferenceFetchErrorPart):
+        return PublicReferenceFetchErrorPart.model_construct(
+            **_completed_tool_common(part),
+            errorText=part.error_text,
+        )
     if isinstance(part, assistant.AssistantStatementSearchSourcePart):
         return PublicStatementSearchSourcePart.model_construct(
             type=part.type,
@@ -653,6 +772,26 @@ def _project_ui_part(part: assistant.AssistantUiPartV3) -> object:
                 ],
                 omitted_count=part.data.omitted_count,
                 truncated=part.data.truncated,
+            ),
+        )
+    if isinstance(part, assistant.AssistantReferenceToolResultPart):
+        return PublicReferenceToolResultPart.model_construct(
+            type=part.type,
+            id=part.id,
+            data=PublicReferenceToolDisplayData.model_construct(
+                result_kind=part.data.result_kind,
+                entries=[
+                    PublicReferenceArtifactEntry.model_construct(
+                        **entry.model_dump(mode="python")
+                    )
+                    for entry in part.data.entries
+                ],
+                source_statuses=[
+                    PublicReferenceSourceStatus.model_construct(
+                        **status.model_dump(mode="python")
+                    )
+                    for status in part.data.source_statuses
+                ],
             ),
         )
     return PublicRagSourcesPart.model_construct(

@@ -170,6 +170,87 @@ def _read_file_message(artifact: object) -> ToolMessage:
     )
 
 
+def _reference_message(
+    *, tool_name: str, content: object, artifact: object
+) -> ToolMessage:
+    return ToolMessage(
+        content=json.dumps(content),
+        name=tool_name,
+        tool_call_id=f"call-{tool_name}",
+        artifact=artifact,
+    )
+
+
+def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
+    content = {
+        "sources": [
+            {
+                "source": "stacks",
+                "status": "success",
+                "results": [
+                    {
+                        "article_id": "stacks:Z0HT",
+                        "title": "Descent",
+                        "chunk": "Synthetic lemma fixture text.",
+                    }
+                ],
+            },
+            {"source": "nlab", "status": "error", "results": []},
+        ]
+    }
+    artifact = {
+        "entries": [
+            {
+                "source": "stacks",
+                "article_id": "stacks:Z0HT",
+                "upstream_source_key": "descent.tex",
+                "title": "Descent",
+                "canonical_url": "https://stacks.math.columbia.edu/tag/Z0HT",
+                "section_label_or_tag": "Z0HT",
+                "exact_model_visible_text": "Synthetic lemma fixture text.",
+                "result_kind": "search",
+            }
+        ]
+    }
+    message = _reference_message(
+        tool_name="reference_search", content=content, artifact=artifact
+    )
+    assert "canonical_url" not in message.content
+    assert "upstream_source_key" not in message.content
+    assert "score" not in message.content
+
+    result = tool_output_result(message)
+    chunks = tool_data_chunks("call-reference_search", result)
+
+    assert len(chunks) == 1
+    assert chunks[0].type == "data-reference-tool-result"
+    assert chunks[0].data.entries[0].canonical_url.endswith("/Z0HT")
+    assert chunks[0].data.entries[0].exact_model_visible_text == (
+        "Synthetic lemma fixture text."
+    )
+    assert [(item.source, item.status) for item in chunks[0].data.source_statuses] == [
+        ("stacks", "success"),
+        ("nlab", "error"),
+    ]
+
+
+def test_reference_artifact_rejects_internal_metadata() -> None:
+    with pytest.raises(ChatStreamArtifactContractError, match="unexpected fields"):
+        tool_output_result(
+            _reference_message(
+                tool_name="reference_fetch",
+                content={
+                    "article_id": "nlab:sheaf",
+                    "title": "sheaf",
+                    "content": "Exact text",
+                    "next_cursor": None,
+                    "sections": [],
+                },
+                artifact={"entries": [], "database_id": 42},
+            )
+        )
+
+
 def test_statement_search_data_part_persists_compact_artifact() -> None:
     artifact = _statement_artifact()
     output_result = tool_output_result(_statement_message(artifact))

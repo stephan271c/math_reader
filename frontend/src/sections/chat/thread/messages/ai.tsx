@@ -52,7 +52,8 @@ function hasRenderableAssistantContent({
     if (isToolUIPart(part)) return !hideToolCalls;
     return (
       part.type === "data-rag-sources" ||
-      part.type === "data-statement-search-source"
+      part.type === "data-statement-search-source" ||
+      part.type === "data-reference-tool-result"
     );
   });
 }

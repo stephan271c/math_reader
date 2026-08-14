@@ -24,6 +24,7 @@ from app.chat.assistant_payloads import (
     AssistantRagSourcesData as RagSourcesData,
     AssistantProjectDocumentsDisplayData as ProjectDocumentsDisplayData,
     AssistantReadFileDisplayData as ReadFileDisplayData,
+    AssistantReferenceToolDisplayData as ReferenceToolDisplayData,
     AssistantStatementMentionAnnotationsData as StatementMentionAnnotationsData,
     AssistantStatementSearchSourceData as StatementSearchSourceData,
     AssistantToolInputSummary,
@@ -188,6 +189,13 @@ class DataProjectDocumentsResultChunk(StreamChunkModel):
     transient: bool | None = None
 
 
+class DataReferenceToolResultChunk(StreamChunkModel):
+    type: Literal["data-reference-tool-result"] = "data-reference-tool-result"
+    id: str
+    data: ReferenceToolDisplayData
+    transient: bool | None = None
+
+
 class DataStatementMentionAnnotationsChunk(StreamChunkModel):
     """Post-commit application data for resolved assistant text occurrences."""
 
@@ -231,6 +239,7 @@ StreamChunk = Annotated[
     | DataRagSourcesChunk
     | DataReadFileResultChunk
     | DataProjectDocumentsResultChunk
+    | DataReferenceToolResultChunk
     | DataStatementMentionAnnotationsChunk,
     Field(discriminator="type"),
 ]

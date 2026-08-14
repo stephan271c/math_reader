@@ -52,6 +52,23 @@ NonNegativeStrictInt = Annotated[StrictInt, Field(ge=0)]
 RetrievalLimit = Annotated[StrictInt, Field(ge=1, le=20)]
 ReadFileLimit = Annotated[StrictInt, Field(ge=1, le=MAX_READ_FILE_LIMIT)]
 RetrievalTarget = Literal["project", "current_pdf", "document"]
+ReferenceSourceName = Literal["nlab", "stacks"]
+ReferenceCorpusSourceName = Literal["nlab", "stacks"]
+
+REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE = 5
+REFERENCE_SEARCH_MAX_SOURCES = 2
+REFERENCE_FETCH_DEFAULT_MAX_CHARS = 6_000
+REFERENCE_FETCH_MAX_CHARS = 12_000
+REFERENCE_FETCH_MIN_CHARS = 1
+REFERENCE_ARTIFACT_MAX_ENTRIES = (
+    REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE * REFERENCE_SEARCH_MAX_SOURCES
+)
+ReferenceSearchLimit = Annotated[
+    StrictInt, Field(ge=1, le=REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE)
+]
+ReferenceFetchMaxChars = Annotated[
+    StrictInt, Field(ge=REFERENCE_FETCH_MIN_CHARS, le=REFERENCE_FETCH_MAX_CHARS)
+]
 
 TOOL_INPUT_SUMMARY_MAX_CHARS = 200
 TOOL_ERROR_TEXT_MAX_CHARS = 200
@@ -95,11 +112,46 @@ class AssistantStatementSearchInput(AssistantPayload):
     document_id: StrictStr | None = None
 
 
+class AssistantReferenceSearchInput(AssistantPayload):
+    query: Annotated[StrictStr, Field(min_length=1)]
+    sources: tuple[ReferenceCorpusSourceName, ...] = Field(
+        default=("nlab", "stacks"),
+        min_length=1,
+        max_length=REFERENCE_SEARCH_MAX_SOURCES,
+    )
+    limit_per_source: ReferenceSearchLimit = REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE
+
+    @field_validator("query")
+    @classmethod
+    def reject_blank_query(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("reference search query must not be blank")
+        return value
+
+    @field_validator("sources")
+    @classmethod
+    def reject_duplicate_sources(
+        cls, value: tuple[ReferenceCorpusSourceName, ...]
+    ) -> tuple[ReferenceCorpusSourceName, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("reference search sources must be unique")
+        return value
+
+
+class AssistantReferenceFetchInput(AssistantPayload):
+    article_id: Annotated[StrictStr, Field(min_length=1, max_length=2048)]
+    section_id: Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None = None
+    cursor: Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None = None
+    max_chars: ReferenceFetchMaxChars = REFERENCE_FETCH_DEFAULT_MAX_CHARS
+
+
 type AssistantToolInput = (
     AssistantNoToolInput
     | AssistantRetrieveProjectContextInput
     | AssistantReadFileInput
     | AssistantStatementSearchInput
+    | AssistantReferenceSearchInput
+    | AssistantReferenceFetchInput
 )
 
 
@@ -123,13 +175,21 @@ def compact_tool_input_summary(
         text = f"Query: {tool_input.query}"
     elif isinstance(tool_input, AssistantReadFileInput):
         text = f"Starting at line {tool_input.offset}, up to {tool_input.limit} lines"
-    else:
+    elif isinstance(tool_input, AssistantStatementSearchInput):
         text = f"Query: {tool_input.query}"
+    elif isinstance(tool_input, AssistantReferenceSearchInput):
+        text = f"Query: {tool_input.query} ({', '.join(tool_input.sources)})"
+    else:
+        text = f"Article: {tool_input.article_id}"
     normalized = (
         text
         if isinstance(
             tool_input,
-            (AssistantRetrieveProjectContextInput, AssistantStatementSearchInput),
+            (
+                AssistantRetrieveProjectContextInput,
+                AssistantStatementSearchInput,
+                AssistantReferenceSearchInput,
+            ),
         )
         else " ".join(text.split())
     )
@@ -319,6 +379,80 @@ class AssistantStatementSearchResult(AssistantPayload):
         return value
 
 
+class AssistantReferenceSearchResult(AssistantPayload):
+    article_id: StrictStr
+    title: StrictStr
+    chunk: StrictStr
+
+
+class AssistantReferenceSearchSourceResult(AssistantPayload):
+    source: ReferenceCorpusSourceName
+    status: Literal["success", "no_results", "error"]
+    results: tuple[AssistantReferenceSearchResult, ...] = Field(
+        max_length=REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE
+    )
+
+    @model_validator(mode="after")
+    def require_status_result_consistency(self) -> AssistantReferenceSearchSourceResult:
+        if self.status == "success" and not self.results:
+            raise ValueError("successful reference source requires results")
+        if self.status != "success" and self.results:
+            raise ValueError("empty or failed reference source cannot contain results")
+        return self
+
+
+class AssistantReferenceSearchOutput(AssistantPayload):
+    sources: tuple[AssistantReferenceSearchSourceResult, ...] = Field(
+        min_length=1,
+        max_length=REFERENCE_SEARCH_MAX_SOURCES,
+    )
+
+
+class AssistantReferenceFetchSection(AssistantPayload):
+    section_id: StrictStr
+    title: StrictStr
+
+
+class AssistantReferenceFetchOutput(AssistantPayload):
+    article_id: StrictStr
+    title: StrictStr
+    content: StrictStr
+    next_cursor: StrictStr | None
+    sections: tuple[AssistantReferenceFetchSection, ...] | None = None
+
+
+class AssistantReferenceArtifactEntry(AssistantPayload):
+    source: ReferenceSourceName
+    article_id: StrictStr
+    upstream_source_key: StrictStr
+    title: StrictStr
+    canonical_url: StrictStr
+    section_label_or_tag: StrictStr | None
+    exact_model_visible_text: StrictStr
+    result_kind: Literal["search", "fetch"]
+
+
+class AssistantReferenceToolArtifact(AssistantPayload):
+    entries: tuple[AssistantReferenceArtifactEntry, ...] = Field(
+        max_length=REFERENCE_ARTIFACT_MAX_ENTRIES
+    )
+
+
+class AssistantReferenceSourceStatus(AssistantPayload):
+    source: ReferenceCorpusSourceName
+    status: Literal["success", "no_results", "error"]
+
+
+class AssistantReferenceToolDisplayData(AssistantPayload):
+    result_kind: Literal["search", "fetch"]
+    entries: tuple[AssistantReferenceArtifactEntry, ...] = Field(
+        max_length=REFERENCE_ARTIFACT_MAX_ENTRIES
+    )
+    source_statuses: tuple[AssistantReferenceSourceStatus, ...] = Field(
+        default=(), max_length=REFERENCE_SEARCH_MAX_SOURCES
+    )
+
+
 class AssistantPdfRegion(AssistantPayload):
     page_index: StrictInt
     bbox_2d: tuple[StrictFloat, StrictFloat, StrictFloat, StrictFloat]
@@ -452,5 +586,7 @@ type AssistantToolOutput = (
     | tuple[AssistantRetrievalResult, ...]
     | AssistantDocumentMarkdownRead
     | AssistantStatementSearchResult
+    | AssistantReferenceSearchOutput
+    | AssistantReferenceFetchOutput
     | None
 )

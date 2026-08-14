@@ -63,6 +63,7 @@ class ReferenceDocument(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "reference_documents"
     __table_args__ = (
         UniqueConstraint("source", "source_key", name="uq_reference_document_key"),
+        UniqueConstraint("source", "public_id", name="uq_reference_document_public_id"),
         Index(
             "ix_reference_documents_source_normalized_title",
             "source",
@@ -75,6 +76,7 @@ class ReferenceDocument(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     source: Mapped[str] = mapped_column(NulStrippingString(32), nullable=False)
     source_key: Mapped[str] = mapped_column(NulStrippingString(1024), nullable=False)
+    public_id: Mapped[str] = mapped_column(NulStrippingString(43), nullable=False)
     title: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     normalized_title: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     canonical_url: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)

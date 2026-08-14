@@ -75,6 +75,26 @@ export interface RagSourcesData {
   sources: RagSourceData[];
 }
 
+export interface ReferenceArtifactEntryData {
+  source: "nlab" | "stacks";
+  article_id: string;
+  upstream_source_key: string;
+  title: string;
+  canonical_url: string;
+  section_label_or_tag: string | null;
+  exact_model_visible_text: string;
+  result_kind: "search" | "fetch";
+}
+
+export interface ReferenceToolResultData {
+  result_kind: "search" | "fetch";
+  entries: ReferenceArtifactEntryData[];
+  source_statuses: Array<{
+    source: "nlab" | "stacks";
+    status: "success" | "no_results" | "error";
+  }>;
+}
+
 export type ReadFileDisplayData = PublicReadFileDisplayData;
 export type ProjectDocumentsDisplayData = PublicProjectDocumentsDisplayData;
 
@@ -97,6 +117,7 @@ export type PdfChatDataParts = {
   "rag-sources": RagSourcesData;
   "read-file-result": ReadFileDisplayData;
   "project-documents-result": ProjectDocumentsDisplayData;
+  "reference-tool-result": ReferenceToolResultData;
 };
 
 export interface PdfChatTools extends UITools {
@@ -113,6 +134,14 @@ export interface PdfChatTools extends UITools {
     output: null;
   };
   statement_search: {
+    input: { summary: string };
+    output: null;
+  };
+  reference_search: {
+    input: { summary: string };
+    output: null;
+  };
+  reference_fetch: {
     input: { summary: string };
     output: null;
   };
