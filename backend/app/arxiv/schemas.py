@@ -7,6 +7,7 @@ from typing import Annotated
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     PlainSerializer,
     StringConstraints,
     ValidateAs,
@@ -14,23 +15,31 @@ from pydantic import (
 )
 
 from app.ingestion.schemas import ExtractionPipelineConfig
-from doc_processing.arxiv import ArxivReference, normalize_arxiv_reference
+from doc_processing.arxiv import ArxivIdentifier, normalize_arxiv_identifier
 
 
-_ArxivReferenceInput = Annotated[
+_ArxivIdentifierInput = Annotated[
     str,
     StringConstraints(min_length=1, max_length=2048),
 ]
 
-ArxivRequestReference = Annotated[
-    ArxivReference,
+ArxivRequestIdentifier = Annotated[
+    ArxivIdentifier,
     ValidateAs(
-        _ArxivReferenceInput,  # type: ignore[arg-type]
-        normalize_arxiv_reference,
+        _ArxivIdentifierInput,  # type: ignore[arg-type]
+        normalize_arxiv_identifier,
     ),
     PlainSerializer(lambda value: value.requested_id, return_type=str),
     WithJsonSchema(
-        {"type": "string", "minLength": 1, "maxLength": 2048},
+        {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": (
+                "A bare arXiv ID, an arXiv:-prefixed ID, or a recognized arXiv URL; "
+                "serialized as the normalized ID."
+            ),
+        },
         mode="serialization",
     ),
 ]
@@ -39,5 +48,10 @@ ArxivRequestReference = Annotated[
 class ArxivDocumentImportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    arxiv_reference: ArxivRequestReference
+    arxiv_identifier: ArxivRequestIdentifier = Field(
+        description=(
+            "A bare arXiv ID, an arXiv:-prefixed ID, or a recognized arXiv URL; "
+            "serialized as the normalized ID."
+        )
+    )
     extraction_config: ExtractionPipelineConfig | None = None

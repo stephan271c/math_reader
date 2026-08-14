@@ -300,21 +300,21 @@ test("document-list projection contains only bounded public summaries", () => {
   }
 });
 
-test("reference projection retains exact historical text and canonical link", () => {
+test("external-source projection retains exact historical text and canonical link", () => {
   const message: AssistantChatMessage = {
-    id: "assistant-reference",
+    id: "assistant-external-source",
     role: "assistant",
     parts: [
       {
-        type: "tool-reference_fetch",
-        toolCallId: "reference-1",
+        type: "tool-external_source_fetch",
+        toolCallId: "external-source-1",
         state: "output-available",
         input: { summary: "Article: stacks:ZT04" },
         output: null,
       },
       {
-        type: "data-reference-tool-result",
-        id: "reference-1",
+        type: "data-external-source-tool-result",
+        id: "external-source-1",
         data: {
           result_kind: "fetch",
           source_statuses: [],
@@ -340,8 +340,8 @@ test("reference projection retains exact historical text and canonical link", ()
 
   const presentation = buildToolPresentation(message, part);
 
-  assert.equal(presentation?.kind, "reference");
-  if (presentation?.kind === "reference") {
+  assert.equal(presentation?.kind, "external-source");
+  if (presentation?.kind === "external-source") {
     assert.equal(
       presentation.result.entries[0]?.exact_model_visible_text,
       "Lemma and proof exactly as fetched.",
@@ -366,7 +366,7 @@ test("restored arXiv projection retains exact text, identity, and renderer", () 
         output: null,
       },
       {
-        type: "data-reference-tool-result",
+        type: "data-external-source-tool-result",
         id: "arxiv-1",
         data: {
           result_kind: "fetch",
@@ -393,8 +393,8 @@ test("restored arXiv projection retains exact text, identity, and renderer", () 
 
   const presentation = buildToolPresentation(message, part);
 
-  assert.equal(presentation?.kind, "reference");
-  if (presentation?.kind === "reference") {
+  assert.equal(presentation?.kind, "external-source");
+  if (presentation?.kind === "external-source") {
     assert.deepEqual(presentation.result.entries[0], {
       source: "arxiv",
       article_id: "2012.40076v2",

@@ -180,10 +180,11 @@
       "ArxivDocumentImportRequest": {
         "additionalProperties": false,
         "properties": {
-          "arxiv_reference": {
+          "arxiv_identifier": {
+            "description": "A bare arXiv ID, an arXiv:-prefixed ID, or a recognized arXiv URL; serialized as the normalized ID.",
             "maxLength": 2048,
             "minLength": 1,
-            "title": "Arxiv Reference",
+            "title": "Arxiv Identifier",
             "type": "string"
           },
           "extraction_config": {
@@ -198,7 +199,7 @@
           }
         },
         "required": [
-          "arxiv_reference"
+          "arxiv_identifier"
         ],
         "title": "ArxivDocumentImportRequest",
         "type": "object"
@@ -209,8 +210,8 @@
           "tool-retrieve_project_context",
           "tool-read_file",
           "tool-statement_search",
-          "tool-reference_search",
-          "tool-reference_fetch",
+          "tool-external_source_search",
+          "tool-external_source_fetch",
           "tool-arxiv_search",
           "tool-arxiv_read"
         ],
@@ -371,7 +372,7 @@
                   "$ref": "#/components/schemas/PublicProjectDocumentsResultPart"
                 },
                 {
-                  "$ref": "#/components/schemas/PublicReferenceToolResultPart"
+                  "$ref": "#/components/schemas/PublicExternalSourceToolResultPart"
                 },
                 {
                   "$ref": "#/components/schemas/PublicStatementMentionAnnotationsPart"
@@ -2147,6 +2148,180 @@
         "title": "PublicCitationPdfTarget",
         "type": "object"
       },
+      "PublicExternalSourceArtifactEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "article_id": {
+            "minLength": 1,
+            "title": "Article Id",
+            "type": "string"
+          },
+          "canonical_url": {
+            "minLength": 1,
+            "title": "Canonical Url",
+            "type": "string"
+          },
+          "exact_model_visible_text": {
+            "title": "Exact Model Visible Text",
+            "type": "string"
+          },
+          "renderer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "official",
+                  "ar5iv"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Renderer"
+          },
+          "result_kind": {
+            "enum": [
+              "search",
+              "fetch"
+            ],
+            "title": "Result Kind",
+            "type": "string"
+          },
+          "section_label_or_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Label Or Tag"
+          },
+          "source": {
+            "enum": [
+              "nlab",
+              "stacks",
+              "wikipedia",
+              "arxiv"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "upstream_source_key": {
+            "minLength": 1,
+            "title": "Upstream Source Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "article_id",
+          "upstream_source_key",
+          "title",
+          "canonical_url",
+          "section_label_or_tag",
+          "exact_model_visible_text",
+          "result_kind"
+        ],
+        "title": "PublicExternalSourceArtifactEntry",
+        "type": "object"
+      },
+      "PublicExternalSourceStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "enum": [
+              "nlab",
+              "stacks",
+              "wikipedia"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "success",
+              "no_results",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "status"
+        ],
+        "title": "PublicExternalSourceStatus",
+        "type": "object"
+      },
+      "PublicExternalSourceToolDisplayData": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/PublicExternalSourceArtifactEntry"
+            },
+            "maxItems": 20,
+            "title": "Entries",
+            "type": "array"
+          },
+          "result_kind": {
+            "enum": [
+              "search",
+              "fetch"
+            ],
+            "title": "Result Kind",
+            "type": "string"
+          },
+          "source_statuses": {
+            "items": {
+              "$ref": "#/components/schemas/PublicExternalSourceStatus"
+            },
+            "maxItems": 3,
+            "title": "Source Statuses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "result_kind",
+          "entries",
+          "source_statuses"
+        ],
+        "title": "PublicExternalSourceToolDisplayData",
+        "type": "object"
+      },
+      "PublicExternalSourceToolResultPart": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PublicExternalSourceToolDisplayData"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "data-external-source-tool-result",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id",
+          "data"
+        ],
+        "title": "PublicExternalSourceToolResultPart",
+        "type": "object"
+      },
       "PublicProjectDocumentDisplay": {
         "additionalProperties": false,
         "properties": {
@@ -2458,180 +2633,6 @@
           "state"
         ],
         "title": "PublicReasoningPart",
-        "type": "object"
-      },
-      "PublicReferenceArtifactEntry": {
-        "additionalProperties": false,
-        "properties": {
-          "article_id": {
-            "minLength": 1,
-            "title": "Article Id",
-            "type": "string"
-          },
-          "canonical_url": {
-            "minLength": 1,
-            "title": "Canonical Url",
-            "type": "string"
-          },
-          "exact_model_visible_text": {
-            "title": "Exact Model Visible Text",
-            "type": "string"
-          },
-          "renderer": {
-            "anyOf": [
-              {
-                "enum": [
-                  "official",
-                  "ar5iv"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Renderer"
-          },
-          "result_kind": {
-            "enum": [
-              "search",
-              "fetch"
-            ],
-            "title": "Result Kind",
-            "type": "string"
-          },
-          "section_label_or_tag": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Section Label Or Tag"
-          },
-          "source": {
-            "enum": [
-              "nlab",
-              "stacks",
-              "wikipedia",
-              "arxiv"
-            ],
-            "title": "Source",
-            "type": "string"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          },
-          "upstream_source_key": {
-            "minLength": 1,
-            "title": "Upstream Source Key",
-            "type": "string"
-          }
-        },
-        "required": [
-          "source",
-          "article_id",
-          "upstream_source_key",
-          "title",
-          "canonical_url",
-          "section_label_or_tag",
-          "exact_model_visible_text",
-          "result_kind"
-        ],
-        "title": "PublicReferenceArtifactEntry",
-        "type": "object"
-      },
-      "PublicReferenceSourceStatus": {
-        "additionalProperties": false,
-        "properties": {
-          "source": {
-            "enum": [
-              "nlab",
-              "stacks",
-              "wikipedia"
-            ],
-            "title": "Source",
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "success",
-              "no_results",
-              "error"
-            ],
-            "title": "Status",
-            "type": "string"
-          }
-        },
-        "required": [
-          "source",
-          "status"
-        ],
-        "title": "PublicReferenceSourceStatus",
-        "type": "object"
-      },
-      "PublicReferenceToolDisplayData": {
-        "additionalProperties": false,
-        "properties": {
-          "entries": {
-            "items": {
-              "$ref": "#/components/schemas/PublicReferenceArtifactEntry"
-            },
-            "maxItems": 20,
-            "title": "Entries",
-            "type": "array"
-          },
-          "result_kind": {
-            "enum": [
-              "search",
-              "fetch"
-            ],
-            "title": "Result Kind",
-            "type": "string"
-          },
-          "source_statuses": {
-            "items": {
-              "$ref": "#/components/schemas/PublicReferenceSourceStatus"
-            },
-            "maxItems": 3,
-            "title": "Source Statuses",
-            "type": "array"
-          }
-        },
-        "required": [
-          "result_kind",
-          "entries",
-          "source_statuses"
-        ],
-        "title": "PublicReferenceToolDisplayData",
-        "type": "object"
-      },
-      "PublicReferenceToolResultPart": {
-        "additionalProperties": false,
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/PublicReferenceToolDisplayData"
-          },
-          "id": {
-            "minLength": 1,
-            "title": "Id",
-            "type": "string"
-          },
-          "type": {
-            "const": "data-reference-tool-result",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "type",
-          "id",
-          "data"
-        ],
-        "title": "PublicReferenceToolResultPart",
         "type": "object"
       },
       "PublicStatementMentionAnnotationsData": {

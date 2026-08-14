@@ -10,8 +10,8 @@ from app.chat.assistant_payloads import (
     AssistantArxivSearchInput,
     AssistantNoToolInput,
     AssistantReadFileInput,
-    AssistantReferenceFetchInput,
-    AssistantReferenceSearchInput,
+    AssistantExternalSourceFetchInput,
+    AssistantExternalSourceSearchInput,
     AssistantRetrieveProjectContextInput,
     AssistantStatementSearchInput,
     AssistantToolInput,
@@ -247,8 +247,12 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
         "retrieve_project_context": AssistantRetrieveProjectContextInput(query="q"),
         "read_file": AssistantReadFileInput(),
         "statement_search": AssistantStatementSearchInput(query="Theorem 1"),
-        "reference_search": AssistantReferenceSearchInput(query="compactness"),
-        "reference_fetch": AssistantReferenceFetchInput(article_id="nlab:compactness"),
+        "external_source_search": AssistantExternalSourceSearchInput(
+            query="compactness"
+        ),
+        "external_source_fetch": AssistantExternalSourceFetchInput(
+            article_id="nlab:compactness"
+        ),
         "arxiv_search": AssistantArxivSearchInput(query="compactness"),
         "arxiv_read": AssistantArxivReadInput(versioned_arxiv_id="2012.40071v1"),
     }

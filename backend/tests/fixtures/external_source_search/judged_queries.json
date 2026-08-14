@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "cutoff": 5,
+  "description": "Synthetic historical loader judgments; invented fixture entries only.",
+  "queries": [
+    {
+      "id": "nlab-exact-title",
+      "query": "fixture sample 1",
+      "sources": [
+        "nlab"
+      ],
+      "relevant": [
+        "nlab:fixture-sample-1-1"
+      ],
+      "kind": "exact_title"
+    },
+    {
+      "id": "nlab-alias",
+      "query": "fixture sample 2",
+      "sources": [
+        "nlab"
+      ],
+      "relevant": [
+        "nlab:fixture-sample-2-1"
+      ],
+      "kind": "alias"
+    },
+    {
+      "id": "nlab-definition",
+      "query": "fixture sample 3",
+      "sources": [
+        "nlab"
+      ],
+      "relevant": [
+        "nlab:fixture-sample-3-1"
+      ],
+      "kind": "definition"
+    },
+    {
+      "id": "nlab-formula",
+      "query": "fixture sample 4",
+      "sources": [
+        "nlab"
+      ],
+      "relevant": [
+        "nlab:fixture-sample-4-1"
+      ],
+      "kind": "formula"
+    },
+    {
+      "id": "stacks-exact-tag",
+      "query": "fixture sample 5",
+      "sources": [
+        "stacks"
+      ],
+      "relevant": [
+        "stacks:fixture-sample-5-1"
+      ],
+      "kind": "tag"
+    },
+    {
+      "id": "stacks-theorem",
+      "query": "fixture sample 6",
+      "sources": [
+        "stacks"
+      ],
+      "relevant": [
+        "stacks:fixture-sample-6-1"
+      ],
+      "kind": "theorem"
+    },
+    {
+      "id": "ambiguous-flat",
+      "query": "fixture sample 7",
+      "sources": [
+        "nlab",
+        "stacks"
+      ],
+      "relevant": [],
+      "kind": "ambiguous"
+    },
+    {
+      "id": "negative",
+      "query": "fixture sample 8",
+      "sources": [
+        "nlab",
+        "stacks"
+      ],
+      "relevant": [],
+      "kind": "negative"
+    }
+  ]
+}

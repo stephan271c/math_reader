@@ -39,7 +39,7 @@ export function ImportArxivDocument({
   projectId,
 }: ImportArxivDocumentProps) {
   const [open, setOpen] = useState(false);
-  const [reference, setReference] = useState("");
+  const [identifier, setIdentifier] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const submissionInFlightRef = useRef(false);
   const inputId = useId();
@@ -63,14 +63,14 @@ export function ImportArxivDocument({
       return;
     }
     submissionInFlightRef.current = true;
-    const submittedReference = reference;
+    const submittedIdentifier = identifier;
     mutation.mutate({
       apiUrl,
-      arxivReference: submittedReference,
+      arxivIdentifier: submittedIdentifier,
       extractionSettings,
       projectId,
     });
-    setReference("");
+    setIdentifier("");
     setOpen(false);
   };
 
@@ -99,14 +99,14 @@ export function ImportArxivDocument({
             <Input
               ref={inputRef}
               id={inputId}
-              name="arxiv-reference"
-              value={reference}
+              name="arxiv-identifier"
+              value={identifier}
               required
               autoComplete="off"
               aria-describedby={errorMessage ? errorId : undefined}
               aria-invalid={errorMessage ? true : undefined}
               onChange={(event) => {
-                setReference(event.target.value);
+                setIdentifier(event.target.value);
                 if (mutation.error) mutation.reset();
               }}
               placeholder="2012.34567 or https://arxiv.org/abs/2012.34567"

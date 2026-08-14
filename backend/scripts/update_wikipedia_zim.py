@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from app.references.wikipedia_update import update_wikipedia_archive
+from app.external_sources.wikipedia_update import update_wikipedia_archive
 
 
 DEFAULT_METALINK_URL = (

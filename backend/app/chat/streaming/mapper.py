@@ -31,7 +31,7 @@ from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
     DataReadFileResultChunk,
     DataProjectDocumentsResultChunk,
-    DataReferenceToolResultChunk,
+    DataExternalSourceToolResultChunk,
     DataStatementSearchSourceChunk,
     FinishStepChunk,
     ReasoningDeltaChunk,
@@ -211,7 +211,7 @@ class AssistantStreamState:
             | DataRagSourcesChunk
             | DataReadFileResultChunk
             | DataProjectDocumentsResultChunk
-            | DataReferenceToolResultChunk,
+            | DataExternalSourceToolResultChunk,
             ...,
         ],
     ) -> bool:

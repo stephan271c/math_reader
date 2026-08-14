@@ -95,7 +95,7 @@ class ArxivAcquisitionDiagnosticAdapter:
                 level=level,
                 duration_ms=duration_ms,
                 error_type=error_type,
-                # Remote exception strings and submitted references are never sent.
+                # Remote exception strings and submitted identifiers are never sent.
                 error_message=None,
                 fields=dict(fields or {}),
             ),

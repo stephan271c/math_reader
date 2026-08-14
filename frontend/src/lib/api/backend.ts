@@ -91,7 +91,7 @@ export async function uploadProjectDocument(
 export async function importArxivProjectDocument(
   apiUrl: string,
   projectId: string,
-  arxivReference: string,
+  arxivIdentifier: string,
   extractionSettings?: ExtractionPipelineSettings,
 ): Promise<ProjectDocumentSummaryRead> {
   const extractionPayload = serializeExtractionOverrides(extractionSettings);
@@ -99,7 +99,7 @@ export async function importArxivProjectDocument(
     importArxivProjectDocumentRequest({
       client: backendClient(apiUrl),
       body: {
-        arxiv_reference: arxivReference,
+        arxiv_identifier: arxivIdentifier,
         ...(extractionPayload ? { extraction_config: extractionPayload } : {}),
       },
       path: { project_id: projectId },

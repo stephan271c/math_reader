@@ -408,7 +408,7 @@ async def import_arxiv_project_document(
         session=session,
         settings=request.app.state.settings,
     )
-    requested = payload.arxiv_reference
+    requested_identifier = payload.arxiv_identifier
     document_id = uuid4()
     settings = request.app.state.settings
     acquisition_observer = None
@@ -432,7 +432,7 @@ async def import_arxiv_project_document(
     document = await service.create_record(
         project_id=project_id,
         document_id=document_id,
-        requested=requested,
+        requested_identifier=requested_identifier,
         observer=acquisition_observer,
     )
     if document.id != document_id:

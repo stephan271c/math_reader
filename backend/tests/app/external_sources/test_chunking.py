@@ -1,0 +1,231 @@
+from __future__ import annotations
+
+from app.external_sources.chunking import build_external_source_chunks
+from app.external_sources.contracts import (
+    ParsedExternalSourceDocument,
+    ExternalSourceChunkingConfig,
+    ExternalSourceSection,
+)
+from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
+
+
+def test_chunker_combines_lead_with_first_child_and_short_child_siblings_only() -> None:
+    source = (
+        "Short lead.\n\n"
+        "# First\n"
+        "Short intro.\n\n"
+        "## Child one\n"
+        "One.\n\n"
+        "## Child two\n"
+        "Two.\n"
+        "# Unrelated top level\n"
+        "Separate.\n"
+    )
+    document = parse_nlab_document("short.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=200, soft_max_chars=500),
+    )
+
+    assert len(chunks) == 2
+    assert chunks[0].canonical_text == source[: source.index("# Unrelated")]
+    assert len(chunks[0].represented_section_keys) == 4
+    assert chunks[1].canonical_text.startswith("# Unrelated top level")
+    assert chunks[1].represented_section_keys == (document.sections[-1].key,)
+    assert all(
+        term in chunks[0].search_text
+        for term in ("short lead", "first", "child one", "child two")
+    )
+
+
+def test_combined_chunk_identity_hashes_oversized_structural_key() -> None:
+    markdown = "First.\nSecond.\n"
+    sections = tuple(
+        ExternalSourceSection(
+            key=f"heading:{character * 700}",
+            kind="section",
+            title=character,
+            heading_path=(character,),
+            parent_key="root",
+            ordinal=index,
+            start_offset=start,
+            end_offset=end,
+            content=markdown[start:end],
+        )
+        for index, (character, start, end) in enumerate(
+            (("a", 0, 7), ("b", 7, len(markdown)))
+        )
+    )
+    document = ParsedExternalSourceDocument(
+        source="nlab",
+        source_key="long-keys",
+        title="Long keys",
+        canonical_url="https://example.invalid/long-keys",
+        raw_source=markdown,
+        markdown=markdown,
+        sections=sections,
+    )
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=100, soft_max_chars=1_000),
+    )
+
+    assert len(chunks) == 1
+    assert chunks[0].chunk_key.startswith("sections:sha256:")
+    assert len(chunks[0].chunk_key) < 1024
+    assert (
+        build_external_source_chunks(
+            document,
+            config=ExternalSourceChunkingConfig(
+                soft_min_chars=100, soft_max_chars=1_000
+            ),
+        )[0].chunk_key
+        == chunks[0].chunk_key
+    )
+
+
+def test_chunker_does_not_merge_independently_useful_short_definition() -> None:
+    source = "# Topic\nIntro.\n\n## Definition\nA widget is ...\n\n## Notes\nTiny.\n"
+    document = parse_nlab_document("groups.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=100, soft_max_chars=500),
+    )
+
+    definition = next(
+        chunk for chunk in chunks if "## Definition" in chunk.canonical_text
+    )
+    assert definition.represented_section_keys == (document.sections[2].key,)
+    assert "## Notes" not in definition.canonical_text
+
+
+def test_chunker_splits_at_safe_paragraphs_without_splitting_display_math() -> None:
+    display = "$$\n" + "x + y = z " * 12 + "\n$$"
+    source = (
+        "# Long\n"
+        + "First paragraph sentence. " * 4
+        + "\n\n"
+        + display
+        + "\n\n"
+        + "Final paragraph sentence. " * 4
+        + "\n"
+    )
+    document = parse_nlab_document("long.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=100),
+    )
+
+    assert len(chunks) >= 3
+    display_chunks = [chunk for chunk in chunks if "x + y = z" in chunk.canonical_text]
+    assert len(display_chunks) == 1
+    assert display in display_chunks[0].canonical_text
+    assert display_chunks[0].is_oversized
+    assert "oversized_safe_block" in display_chunks[0].diagnostics
+    assert "".join(chunk.canonical_text for chunk in chunks) == source
+
+
+def test_chunker_keeps_oversized_tagged_statement_and_proof_separate() -> None:
+    statement_body = "A mathematical statement with $x \\to y$. " * 8
+    proof_body = "A proof using $\\alpha \\leq \\beta$. " * 8
+    source = (
+        "\\section{Result}\n"
+        "\\begin{lemma}\\label{long-lemma}" + statement_body + "\\end{lemma}\n"
+        "\\begin{proof}" + proof_body + "\\end{proof}\n"
+    )
+    document = parse_stacks_document("result.tex", source, tags={"long-lemma": "ZABC"})
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=100, soft_max_chars=120),
+    )
+
+    statement = next(chunk for chunk in chunks if chunk.kind == "tagged_statement")
+    proof = next(chunk for chunk in chunks if chunk.kind == "proof")
+    assert statement.represented_section_keys == ("tag:ZABC",)
+    assert proof.represented_section_keys == ("tag:ZABC:proof",)
+    assert statement.is_oversized and proof.is_oversized
+    assert statement.diagnostics == ("oversized_atomic_section",)
+    assert proof.diagnostics == ("oversized_atomic_section",)
+    assert "\\begin{proof}" not in statement.canonical_text
+    assert "\\begin{lemma}" not in proof.canonical_text
+    assert "math_to" in statement.search_text
+    assert "le" in proof.search_text
+
+
+def test_chunker_partitions_stacks_heading_text_without_duplicate_tag_content() -> None:
+    source = (
+        "Lead.\n"
+        "\\section{A}\nBefore.\n"
+        "\\begin{definition}\\label{d}Body.\\end{definition}\n"
+        "After.\n"
+    )
+    document = parse_stacks_document("a.tex", source, tags={"d": "ZDEF"})
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+    )
+
+    assert "".join(chunk.canonical_text for chunk in chunks) == source
+    assert sum("Body." in chunk.canonical_text for chunk in chunks) == 1
+
+
+def test_chunker_partitions_nested_tagged_equation_and_item_without_duplication() -> (
+    None
+):
+    source = r"""\section{Nested}
+\label{section-nested}
+\begin{lemma}
+\label{lemma-nested}
+Before.
+\begin{equation}\label{equation-nested}x=y\end{equation}
+\begin{enumerate}
+\item\label{item-nested}First.
+\item Second.
+\end{enumerate}
+After.
+\end{lemma}"""
+    document = parse_stacks_document(
+        "nested.tex",
+        source,
+        tags={
+            "section-nested": "ZC01",
+            "lemma-nested": "ZC02",
+            "equation-nested": "ZC03",
+            "item-nested": "ZC04",
+        },
+    )
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+    )
+
+    assert "".join(chunk.canonical_text for chunk in chunks) == source
+    represented = {key for chunk in chunks for key in chunk.represented_section_keys}
+    assert {"tag:ZC01", "tag:ZC02", "tag:ZC03", "tag:ZC04"} <= represented
+    assert all(
+        len({key for key in chunk.represented_section_keys if key.startswith("tag:")})
+        <= 1
+        for chunk in chunks
+    )
+
+
+def test_chunker_reports_unsplittable_oversized_paragraph_without_hard_split() -> None:
+    source = "# Atomic paragraph\n" + "continuously " * 40
+    document = parse_nlab_document("atomic.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=80),
+    )
+
+    assert len(chunks) == 1
+    assert chunks[0].canonical_text == source
+    assert chunks[0].is_oversized
+    assert chunks[0].diagnostics == ("oversized_no_safe_boundary",)

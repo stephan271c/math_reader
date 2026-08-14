@@ -20,9 +20,9 @@ from typing import Final
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
-from .acquisition import parse_atom_entry_reference, parse_atom_xml
+from .acquisition import parse_atom_entry_identifier, parse_atom_xml
 from .contracts import ArxivTransportError
-from .reference import InvalidArxivReferenceError, normalize_arxiv_reference
+from .identifier import InvalidArxivIdentifierError, normalize_arxiv_identifier
 
 
 ARXIV_SEARCH_MAX_RESULTS: Final = 20
@@ -222,14 +222,14 @@ def admit_versioned_arxiv_id(value: str) -> str:
     if "://" in value or value.lower().startswith("arxiv:"):
         raise ArxivResearchContractError("arXiv read does not accept URLs or prefixes")
     try:
-        reference = normalize_arxiv_reference(value)
-    except (InvalidArxivReferenceError, ValueError) as exc:
+        identifier = normalize_arxiv_identifier(value)
+    except (InvalidArxivIdentifierError, ValueError) as exc:
         raise ArxivResearchContractError("invalid arXiv ID") from exc
-    if reference.requested_version is None:
+    if identifier.requested_version is None:
         raise ArxivResearchContractError("arXiv read requires an explicit version")
-    if reference.requested_id != value:
+    if identifier.requested_id != value:
         raise ArxivResearchContractError("arXiv ID is not canonical")
-    return reference.requested_id
+    return identifier.requested_id
 
 
 def admit_arxiv_read_cursor(cursor: str, *, versioned_arxiv_id: str) -> ArxivReadCursor:
@@ -410,8 +410,8 @@ def _parse_atom_entry(entry: ET.Element) -> ArxivMetadataResult:
     ):
         raise ArxivAtomParseError("untrusted Atom entry identity")
     try:
-        reference = parse_atom_entry_reference(entry)
-        exact_id = admit_versioned_arxiv_id(reference.requested_id)
+        identifier = parse_atom_entry_identifier(entry)
+        exact_id = admit_versioned_arxiv_id(identifier.requested_id)
     except (ArxivResearchContractError, ArxivTransportError) as exc:
         raise ArxivAtomParseError("Atom entry is not exact-versioned") from exc
     authors = tuple(

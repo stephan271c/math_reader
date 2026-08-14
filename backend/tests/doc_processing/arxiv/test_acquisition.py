@@ -10,7 +10,7 @@ from doc_processing.arxiv import (
     ArxivDownloadLimitError,
     ArxivRedirectError,
     ArxivTransportError,
-    normalize_arxiv_reference,
+    normalize_arxiv_identifier,
 )
 from doc_processing.arxiv.acquisition import (
     collect_bounded,
@@ -45,12 +45,12 @@ def _entry(entry_id: str, *links: str) -> str:
 def test_pdf_artifact_url_accepts_same_exact_identity_with_optional_extension(
     url: str,
 ) -> None:
-    exact = normalize_arxiv_reference("2012.34567v2")
+    exact = normalize_arxiv_identifier("2012.34567v2")
 
     assert (
         validate_artifact_url(
             url,
-            reference=exact,
+            identifier=exact,
             kind=ArtifactKind.pdf,
         )
         == exact
@@ -78,7 +78,7 @@ def test_artifact_urls_cannot_change_identity_or_kind(
     with pytest.raises(ArxivRedirectError):
         validate_artifact_url(
             url,
-            reference=normalize_arxiv_reference("2012.34567v2"),
+            identifier=normalize_arxiv_identifier("2012.34567v2"),
             kind=kind,
         )
 
@@ -99,7 +99,7 @@ def test_artifact_identity_token_must_be_canonical_bare_id(url: str) -> None:
     with pytest.raises(ArxivRedirectError):
         validate_artifact_url(
             url,
-            reference=normalize_arxiv_reference("2012.34567v2"),
+            identifier=normalize_arxiv_identifier("2012.34567v2"),
             kind=kind,
         )
 
@@ -115,7 +115,7 @@ def test_metadata_entry_id_is_authoritative_over_matching_link() -> None:
     with pytest.raises(ArxivTransportError, match="metadata_identity_mismatch"):
         parse_metadata(
             payload,
-            requested=normalize_arxiv_reference("2012.34567"),
+            requested_identifier=normalize_arxiv_identifier("2012.34567"),
         )
 
 
@@ -141,7 +141,7 @@ def test_metadata_rejects_contradictory_same_entry_identity(
     with pytest.raises(ArxivTransportError, match="metadata_identity_mismatch"):
         parse_metadata(
             payload,
-            requested=normalize_arxiv_reference("2012.34567"),
+            requested_identifier=normalize_arxiv_identifier("2012.34567"),
         )
 
 
@@ -159,10 +159,10 @@ def test_metadata_accepts_exactly_one_matching_entry() -> None:
 
     metadata = parse_metadata(
         payload,
-        requested=normalize_arxiv_reference("2012.34567"),
+        requested_identifier=normalize_arxiv_identifier("2012.34567"),
     )
 
-    assert metadata.reference.requested_id == "2012.34567v2"
+    assert metadata.identifier.requested_id == "2012.34567v2"
 
 
 def test_abstract_metadata_resolves_exact_identity_title_and_license() -> None:
@@ -179,10 +179,10 @@ def test_abstract_metadata_resolves_exact_identity_title_and_license() -> None:
 
     metadata = parse_abstract_metadata(
         payload,
-        requested=normalize_arxiv_reference("2012.40088"),
+        requested_identifier=normalize_arxiv_identifier("2012.40088"),
     )
 
-    assert metadata.reference.requested_id == "2012.40088v1"
+    assert metadata.identifier.requested_id == "2012.40088v1"
     assert metadata.title == "Synthetic Amber Metadata Atlas"
     assert metadata.license_uri == "http://creativecommons.org/licenses/by/4.0/"
 
@@ -207,7 +207,7 @@ def test_abstract_metadata_rejects_conflicting_identity(replacement: bytes) -> N
     with pytest.raises(ArxivTransportError, match="metadata_identity_mismatch"):
         parse_abstract_metadata(
             payload,
-            requested=normalize_arxiv_reference("2012.40088v1"),
+            requested_identifier=normalize_arxiv_identifier("2012.40088v1"),
         )
 
 

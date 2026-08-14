@@ -90,7 +90,7 @@ test("importArxivProjectDocument omits extraction config when untouched", async 
       assert.equal(calls[0].contentType, "application/json");
       assert.equal(calls[0].formData, null);
       assert.deepEqual(calls[0].jsonBody, {
-        arxiv_reference: "https://arxiv.org/pdf/2012.40013",
+        arxiv_identifier: "https://arxiv.org/pdf/2012.40013",
       });
     },
   );

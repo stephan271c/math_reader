@@ -24,7 +24,7 @@ from app.chat.assistant_payloads import (
     AssistantRagSourcesData as RagSourcesData,
     AssistantProjectDocumentsDisplayData as ProjectDocumentsDisplayData,
     AssistantReadFileDisplayData as ReadFileDisplayData,
-    AssistantReferenceToolDisplayData as ReferenceToolDisplayData,
+    AssistantExternalSourceToolDisplayData as ExternalSourceToolDisplayData,
     AssistantStatementMentionAnnotationsData as StatementMentionAnnotationsData,
     AssistantStatementSearchSourceData as StatementSearchSourceData,
     AssistantToolInputSummary,
@@ -189,10 +189,12 @@ class DataProjectDocumentsResultChunk(StreamChunkModel):
     transient: bool | None = None
 
 
-class DataReferenceToolResultChunk(StreamChunkModel):
-    type: Literal["data-reference-tool-result"] = "data-reference-tool-result"
+class DataExternalSourceToolResultChunk(StreamChunkModel):
+    type: Literal["data-external-source-tool-result"] = (
+        "data-external-source-tool-result"
+    )
     id: str
-    data: ReferenceToolDisplayData
+    data: ExternalSourceToolDisplayData
     transient: bool | None = None
 
 
@@ -239,7 +241,7 @@ StreamChunk = Annotated[
     | DataRagSourcesChunk
     | DataReadFileResultChunk
     | DataProjectDocumentsResultChunk
-    | DataReferenceToolResultChunk
+    | DataExternalSourceToolResultChunk
     | DataStatementMentionAnnotationsChunk,
     Field(discriminator="type"),
 ]

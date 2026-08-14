@@ -30,7 +30,7 @@ from doc_processing.arxiv import (
     ArtifactKind,
     ArxivDownloadLimitError,
     ArxivRedirectError,
-    ArxivReference,
+    ArxivIdentifier,
     ArxivSourceFetch,
     ArxivTransportError,
     ResolvedArxivMetadata,
@@ -76,21 +76,23 @@ class ArxivClient:
 
     async def acquire(
         self,
-        requested: ArxivReference,
+        requested_identifier: ArxivIdentifier,
         *,
         observer: ArxivAcquisitionObserver | None = None,
     ) -> AcquiredArxivDocument:
         if observer is None:
-            metadata = await self.resolve_metadata(requested)
+            metadata = await self.resolve_metadata(requested_identifier)
         else:
-            metadata = await self._resolve_observed_metadata(requested, observer)
-        exact = metadata.reference
+            metadata = await self._resolve_observed_metadata(
+                requested_identifier, observer
+            )
+        exact_identifier = metadata.identifier
 
         pdf_task = asyncio.create_task(
-            self._download_observed_pdf(exact, observer=observer)
+            self._download_observed_pdf(exact_identifier, observer=observer)
         )
         source_task = asyncio.create_task(
-            self._fetch_observed_source(exact, observer=observer)
+            self._fetch_observed_source(exact_identifier, observer=observer)
         )
         try:
             # Await the required artifact first so a PDF failure remains the
@@ -115,12 +117,12 @@ class ArxivClient:
 
     async def _resolve_observed_metadata(
         self,
-        requested: ArxivReference,
+        requested_identifier: ArxivIdentifier,
         observer: ArxivAcquisitionObserver,
     ) -> ResolvedArxivMetadata:
         metadata_started_at = perf_counter()
         try:
-            metadata = await self.resolve_metadata(requested)
+            metadata = await self.resolve_metadata(requested_identifier)
         except Exception as exc:
             await observe_arxiv_acquisition_best_effort(
                 observer,
@@ -133,32 +135,32 @@ class ArxivClient:
                 exception=exc,
             )
             raise
-        exact = metadata.reference
+        exact_identifier = metadata.identifier
         await observe_arxiv_acquisition_best_effort(
             observer,
             stage="arxiv_metadata",
             status="resolved",
             message="arXiv metadata resolved to an exact version.",
             duration_ms=duration_ms(metadata_started_at, perf_counter()),
-            fields={"canonical_arxiv_id": exact.requested_id},
+            fields={"canonical_arxiv_id": exact_identifier.requested_id},
         )
         return metadata
 
     async def _download_observed_pdf(
         self,
-        exact: ArxivReference,
+        exact_identifier: ArxivIdentifier,
         *,
         observer: ArxivAcquisitionObserver | None,
     ) -> tuple[bytes, int, str]:
         """Download and observe the required exact-version PDF."""
 
         if observer is None:
-            pdf_bytes = await self._download_pdf(exact)
+            pdf_bytes = await self._download_pdf(exact_identifier)
             return pdf_bytes, len(pdf_bytes), sha256_hex(pdf_bytes)
 
         pdf_started_at = perf_counter()
         try:
-            pdf_bytes = await self._download_pdf(exact)
+            pdf_bytes = await self._download_pdf(exact_identifier)
         except Exception as exc:
             await observe_arxiv_acquisition_best_effort(
                 observer,
@@ -168,7 +170,7 @@ class ArxivClient:
                 level="error",
                 duration_ms=duration_ms(pdf_started_at, perf_counter()),
                 error_type=type(exc).__name__,
-                fields={"canonical_arxiv_id": exact.requested_id},
+                fields={"canonical_arxiv_id": exact_identifier.requested_id},
                 exception=exc,
             )
             raise
@@ -181,7 +183,7 @@ class ArxivClient:
             message="arXiv PDF acquired.",
             duration_ms=duration_ms(pdf_started_at, perf_counter()),
             fields={
-                "canonical_arxiv_id": exact.requested_id,
+                "canonical_arxiv_id": exact_identifier.requested_id,
                 **pdf_download_fields(
                     byte_count=pdf_byte_count,
                     sha256=pdf_sha256,
@@ -192,18 +194,18 @@ class ArxivClient:
 
     async def _fetch_observed_source(
         self,
-        exact: ArxivReference,
+        exact_identifier: ArxivIdentifier,
         *,
         observer: ArxivAcquisitionObserver | None,
     ) -> ArxivSourceFetch:
         """Fetch and observe optional source without masking typed outcomes."""
 
         if observer is None:
-            return await self._fetch_source(exact)
+            return await self._fetch_source(exact_identifier)
 
         source_started_at = perf_counter()
         try:
-            source = await self._fetch_source(exact)
+            source = await self._fetch_source(exact_identifier)
         except Exception as exc:
             await observe_arxiv_acquisition_best_effort(
                 observer,
@@ -213,7 +215,7 @@ class ArxivClient:
                 level="error",
                 duration_ms=duration_ms(source_started_at, perf_counter()),
                 error_type=type(exc).__name__,
-                fields={"canonical_arxiv_id": exact.requested_id},
+                fields={"canonical_arxiv_id": exact_identifier.requested_id},
                 exception=exc,
             )
             raise
@@ -226,18 +228,18 @@ class ArxivClient:
             level="info" if source_status == "downloaded" else "warning",
             duration_ms=duration_ms(source_started_at, perf_counter()),
             fields={
-                "canonical_arxiv_id": exact.requested_id,
+                "canonical_arxiv_id": exact_identifier.requested_id,
                 **source_fetch_fields(source),
             },
         )
         return source
 
     async def resolve_metadata(
-        self, requested: ArxivReference
+        self, requested_identifier: ArxivIdentifier
     ) -> ResolvedArxivMetadata:
         try:
             result = await self._request(
-                requested,
+                requested_identifier,
                 ArtifactKind.metadata,
                 max_bytes=self.settings.arxiv_metadata_max_bytes,
             )
@@ -245,7 +247,7 @@ class ArxivClient:
                 raise ArxivTransportError(f"metadata_http_{result.status_code}")
             return parse_metadata(
                 result.payload,
-                requested=result.request_reference,
+                requested_identifier=result.request_identifier,
             )
         except ArxivDownloadLimitError as exc:
             raise ArxivDownloadTooLargeError() from exc
@@ -255,7 +257,7 @@ class ArxivClient:
             reason = str(exc)
             if reason in {"metadata_http_404", "metadata_identity_mismatch"}:
                 raise ArxivDocumentNotFoundError(
-                    details={"arxiv_id": requested.requested_id}
+                    details={"arxiv_id": requested_identifier.requested_id}
                 ) from exc
             if reason in {
                 "metadata_http_429",
@@ -265,30 +267,33 @@ class ArxivClient:
                 "metadata_http_504",
                 "request_failed",
             }:
-                return await self._resolve_abstract_metadata(requested)
+                return await self._resolve_abstract_metadata(requested_identifier)
             raise ArxivMetadataError(
-                details={"arxiv_id": requested.requested_id, "reason": reason}
+                details={
+                    "arxiv_id": requested_identifier.requested_id,
+                    "reason": reason,
+                }
             ) from exc
 
     async def _resolve_abstract_metadata(
         self,
-        requested: ArxivReference,
+        requested_identifier: ArxivIdentifier,
     ) -> ResolvedArxivMetadata:
         try:
             result = await self._request(
-                requested,
+                requested_identifier,
                 ArtifactKind.abstract,
                 max_bytes=self.settings.arxiv_metadata_max_bytes,
             )
             if result.status_code == 404:
                 raise ArxivDocumentNotFoundError(
-                    details={"arxiv_id": requested.requested_id}
+                    details={"arxiv_id": requested_identifier.requested_id}
                 )
             if result.status_code != 200 or result.payload is None:
                 raise ArxivTransportError(f"abstract_http_{result.status_code}")
             return parse_abstract_metadata(
                 result.payload,
-                requested=result.request_reference,
+                requested_identifier=result.request_identifier,
             )
         except ArxivDocumentNotFoundError:
             raise
@@ -299,19 +304,19 @@ class ArxivClient:
         except ArxivTransportError as exc:
             if str(exc) == "metadata_identity_mismatch":
                 raise ArxivDocumentNotFoundError(
-                    details={"arxiv_id": requested.requested_id}
+                    details={"arxiv_id": requested_identifier.requested_id}
                 ) from exc
             raise ArxivMetadataError(
                 details={
-                    "arxiv_id": requested.requested_id,
+                    "arxiv_id": requested_identifier.requested_id,
                     "reason": str(exc),
                 }
             ) from exc
 
-    async def _download_pdf(self, exact: ArxivReference) -> bytes:
+    async def _download_pdf(self, exact_identifier: ArxivIdentifier) -> bytes:
         try:
             result = await self._request(
-                exact,
+                exact_identifier,
                 ArtifactKind.pdf,
                 max_bytes=self.settings.pdf_upload_max_bytes,
             )
@@ -323,23 +328,30 @@ class ArxivClient:
             ) from exc
         except ArxivTransportError as exc:
             raise ArxivPdfUnavailableError(
-                details={"arxiv_id": exact.requested_id, "reason": "request_failed"}
+                details={
+                    "arxiv_id": exact_identifier.requested_id,
+                    "reason": "request_failed",
+                }
             ) from exc
         if result.status_code == 404:
-            raise ArxivDocumentNotFoundError(details={"arxiv_id": exact.requested_id})
+            raise ArxivDocumentNotFoundError(
+                details={"arxiv_id": exact_identifier.requested_id}
+            )
         if result.status_code != 200 or result.payload is None:
             raise ArxivPdfUnavailableError(
                 details={
-                    "arxiv_id": exact.requested_id,
+                    "arxiv_id": exact_identifier.requested_id,
                     "status_code": result.status_code,
                 }
             )
         return result.payload
 
-    async def _fetch_source(self, exact: ArxivReference) -> ArxivSourceFetch:
+    async def _fetch_source(
+        self, exact_identifier: ArxivIdentifier
+    ) -> ArxivSourceFetch:
         try:
             result = await self._request(
-                exact,
+                exact_identifier,
                 ArtifactKind.source,
                 max_bytes=self.settings.arxiv_source_max_bytes,
             )
@@ -385,24 +397,24 @@ class ArxivClient:
 
     async def _request(
         self,
-        reference: ArxivReference,
+        identifier: ArxivIdentifier,
         kind: ArtifactKind,
         *,
         max_bytes: int,
     ) -> HttpResult:
-        original_url = artifact_url(reference, kind)
-        validate_artifact_url(original_url, reference=reference, kind=kind)
+        original_url = artifact_url(identifier, kind)
+        validate_artifact_url(original_url, identifier=identifier, kind=kind)
         is_metadata_traffic = kind in {
             ArtifactKind.metadata,
             ArtifactKind.abstract,
         }
         for attempt in range(_MAX_ATTEMPTS):
             current_url = original_url
-            current_reference = reference
+            current_identifier = identifier
             redirects_followed = 0
             try:
                 while True:
-                    redirect_target: tuple[str, ArxivReference] | None = None
+                    redirect_target: tuple[str, ArxivIdentifier] | None = None
                     result: HttpResult | None = None
 
                     async def request_once() -> None:
@@ -435,18 +447,18 @@ class ArxivClient:
                                     target_url = urljoin(current_url, location)
                                 except ValueError as exc:
                                     raise ArxivRedirectError("unsafe_redirect") from exc
-                                target_reference = validate_artifact_url(
+                                target_identifier = validate_artifact_url(
                                     target_url,
-                                    reference=current_reference,
+                                    identifier=current_identifier,
                                     kind=kind,
                                 )
-                                redirect_target = (target_url, target_reference)
+                                redirect_target = (target_url, target_identifier)
                             elif response.status_code != 200:
                                 result = HttpResult(
                                     response.status_code,
                                     None,
                                     headers,
-                                    current_reference,
+                                    current_identifier,
                                 )
                             else:
                                 content_length = response.headers.get("content-length")
@@ -464,7 +476,7 @@ class ArxivClient:
                                     200,
                                     payload,
                                     headers,
-                                    current_reference,
+                                    current_identifier,
                                 )
 
                     if is_metadata_traffic:
@@ -475,7 +487,7 @@ class ArxivClient:
                     if result is not None and result.status_code == 200:
                         return result
                     if redirect_target is not None:
-                        current_url, current_reference = redirect_target
+                        current_url, current_identifier = redirect_target
                         redirects_followed += 1
                         continue
                     if result is None:

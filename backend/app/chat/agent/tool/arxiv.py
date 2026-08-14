@@ -17,10 +17,10 @@ from app.arxiv.research import (
     ArxivResponseTooLargeError,
 )
 from app.chat.agent.tool.types import (
-    ReferenceToolArtifact,
-    reference_artifact_entry,
+    ExternalSourceToolArtifact,
+    external_source_artifact_entry,
 )
-from app.references.contracts import ReferenceEvidence
+from app.external_sources.contracts import ExternalSourceEvidence
 from doc_processing.arxiv.research import (
     ArxivAtomParseError,
     ArxivHtmlConversionError,
@@ -84,8 +84,7 @@ def arxiv_tool_error_message(
 
     if isinstance(error, ArxivResearchRateLimitedError):
         return (
-            "arXiv is rate limited. Try again later, or use a local or reference "
-            "source."
+            "arXiv is rate limited. Try again later, or use a local or external source."
         )
     if isinstance(
         error,
@@ -97,7 +96,7 @@ def arxiv_tool_error_message(
     ):
         return (
             "arXiv metadata is temporarily unavailable. Try again later, or use "
-            "a local or reference source."
+            "a local or external source."
         )
     if isinstance(error, ArxivResponseTooLargeError):
         return (
@@ -124,7 +123,7 @@ def arxiv_tool_error_message(
         )
     return (
         "arXiv is temporarily unavailable. Try again later, or use a local or "
-        "reference source."
+        "external source."
     )
 
 
@@ -137,7 +136,7 @@ async def arxiv_search_impl(
     submitted_from: date | None,
     submitted_until: date | None,
     limit: int,
-) -> tuple[ArxivSearchModelContent, ReferenceToolArtifact]:
+) -> tuple[ArxivSearchModelContent, ExternalSourceToolArtifact]:
     """Search official metadata and separate model JSON from durable evidence."""
 
     from doc_processing.arxiv.research import ArxivSearchQuery
@@ -156,8 +155,8 @@ async def arxiv_search_impl(
         {"results": [_search_model_result(result) for result in results]},
         {
             "entries": [
-                reference_artifact_entry(
-                    ReferenceEvidence(
+                external_source_artifact_entry(
+                    ExternalSourceEvidence(
                         source="arxiv",
                         article_id=result.versioned_arxiv_id,
                         upstream_source_key=result.versioned_arxiv_id,
@@ -182,7 +181,7 @@ async def arxiv_read_impl(
     section_id: str | None,
     cursor: str | None,
     max_chars: int,
-) -> tuple[ArxivReadModelContent, ReferenceToolArtifact]:
+) -> tuple[ArxivReadModelContent, ExternalSourceToolArtifact]:
     """Read one admitted renderer window and persist exactly what the model saw."""
 
     result = await service.read(
@@ -193,8 +192,8 @@ async def arxiv_read_impl(
     )
     return _read_model_content(result), {
         "entries": [
-            reference_artifact_entry(
-                ReferenceEvidence(
+            external_source_artifact_entry(
+                ExternalSourceEvidence(
                     source="arxiv",
                     article_id=result.versioned_arxiv_id,
                     upstream_source_key=result.versioned_arxiv_id,

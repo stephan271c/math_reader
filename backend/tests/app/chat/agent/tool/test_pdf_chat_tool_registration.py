@@ -79,9 +79,9 @@ def test_pdf_chat_tools_match_the_canonical_tool_set(session_factory) -> None:
         assert issubclass(args_schema, canonical_input_type)
 
 
-def test_reference_tool_inputs_are_strict_and_bounded() -> None:
+def test_external_source_tool_inputs_are_strict_and_bounded() -> None:
     admitted = canonicalize_pdf_chat_tool_input(
-        tool_name="reference_search",
+        tool_name="external_source_search",
         tool_input={
             "query": "descent",
             "sources": ["stacks", "nlab"],
@@ -91,19 +91,19 @@ def test_reference_tool_inputs_are_strict_and_bounded() -> None:
     assert admitted.sources == ("stacks", "nlab")
 
     wikipedia = canonicalize_pdf_chat_tool_input(
-        tool_name="reference_search",
-        tool_input={"query": "Noether", "sources": ["wikipedia"]},
+        tool_name="external_source_search",
+        tool_input={"query": "Fixture Author", "sources": ["wikipedia"]},
     )
     assert wikipedia.sources == ("wikipedia",)
 
     defaults = canonicalize_pdf_chat_tool_input(
-        tool_name="reference_search",
+        tool_name="external_source_search",
         tool_input={"query": "groups"},
     )
     assert defaults.sources == ("nlab", "stacks", "wikipedia")
     with pytest.raises(ValueError):
         canonicalize_pdf_chat_tool_input(
-            tool_name="reference_search",
+            tool_name="external_source_search",
             tool_input={"query": "descent", "limit_per_source": 6},
         )
 
@@ -143,7 +143,7 @@ def test_arxiv_tool_inputs_require_versioned_ids_and_bounded_windows() -> None:
         )
     with pytest.raises(ValueError):
         canonicalize_pdf_chat_tool_input(
-            tool_name="reference_fetch",
+            tool_name="external_source_fetch",
             tool_input={"article_id": "stacks:Z0HT", "max_chars": 12_001},
         )
 

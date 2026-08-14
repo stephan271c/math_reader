@@ -13,7 +13,7 @@ transport and file layout in `research_pipeline.s01_ingest`.
 
 ## Structure
 
-- `reference.py`: strict modern and legacy arXiv ID parsing, canonical artifact
+- `identifier.py`: strict modern and legacy arXiv ID parsing, canonical artifact
   URLs, exact-version pinning, and compatibility checks.
 - `contracts.py`: artifact and source enums, typed error classes, resolved
   metadata, bounded transport results, optional source outcomes, and the complete
@@ -34,7 +34,7 @@ Persisted downloaded source outcomes are later consumed by TeX ingestion.
 
 ```text
 submitted ID or allowed arXiv URL
-    -> normalize_arxiv_reference -> canonical ArxivReference
+    -> normalize_arxiv_identifier -> canonical ArxivIdentifier
     -> metadata request/redirect validation -> one exact resolved version
     -> exact PDF and optional source artifact URLs
     -> bounded collection by the owning transport adapter
@@ -67,7 +67,7 @@ application is the principal runtime consumer.
 
 ## Key invariants
 
-- Canonical references contain exactly one valid modern or allow-listed legacy
+- Canonical identifiers contain exactly one valid modern or allow-listed legacy
   identity and an optional positive version. Submitted artifact URLs are parsed
   for identity only; outbound URLs are reconstructed from the canonical value.
 - PDF and source acquisition require an exact version. Unversioned metadata or

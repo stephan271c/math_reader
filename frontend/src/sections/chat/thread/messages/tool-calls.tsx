@@ -228,15 +228,15 @@ function ToolPresentationDetails({
     );
   }
 
-  if (presentation.kind === "reference") {
+  if (presentation.kind === "external-source") {
     const { result } = presentation;
     return (
       <div className="space-y-2 border-t border-border px-3 py-2">
         {result.source_statuses.map((item) =>
           item.status === "success" ? null : (
             <p key={item.source} className="text-xs text-muted-foreground">
-              {referenceSourceLabel(item.source)}:{" "}
-              {referenceStatusLabel(item.status)}
+              {externalSourceLabel(item.source)}:{" "}
+              {externalSourceStatusLabel(item.status)}
             </p>
           ),
         )}
@@ -257,7 +257,7 @@ function ToolPresentationDetails({
                     {entry.title}
                   </a>
                   <p className="mt-0.5 text-muted-foreground">
-                    {referenceSourceLabel(entry.source)}
+                    {externalSourceLabel(entry.source)}
                     {entry.section_label_or_tag
                       ? ` · ${entry.section_label_or_tag}`
                       : ""}
@@ -283,7 +283,7 @@ function ToolPresentationDetails({
             (item) => item.status === "success",
           ) ? (
           <p className="text-xs text-muted-foreground">
-            No reference passages returned.
+            No external-source passages returned.
           </p>
         ) : null}
       </div>
@@ -387,7 +387,7 @@ function documentStatusLabel(status: string): string {
   }
 }
 
-function referenceSourceLabel(
+function externalSourceLabel(
   source: "nlab" | "stacks" | "wikipedia" | "arxiv",
 ): string {
   if (source === "nlab") return "nLab";
@@ -400,7 +400,7 @@ function arxivRendererLabel(renderer: "official" | "ar5iv"): string {
   return renderer === "official" ? "Official arXiv HTML" : "ar5iv HTML";
 }
 
-function referenceStatusLabel(
+function externalSourceStatusLabel(
   status: "success" | "no_results" | "error",
 ): string {
   if (status === "no_results") return "no results";

@@ -24,11 +24,11 @@ from app.llm_registry.models import (
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
-from app.references.models import (
-    ReferenceCorpusSyncState,
-    ReferenceDocument,
-    ReferenceSearchChunk,
-    ReferenceSection,
+from app.external_sources.models import (
+    ExternalSourceSyncState,
+    ExternalSourceDocument,
+    ExternalSourceSearchChunk,
+    ExternalSourceSection,
 )
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 
@@ -54,8 +54,8 @@ __all__ = [
     "ObservabilityEvent",
     "Project",
     "ProjectDocument",
-    "ReferenceCorpusSyncState",
-    "ReferenceDocument",
-    "ReferenceSearchChunk",
-    "ReferenceSection",
+    "ExternalSourceSyncState",
+    "ExternalSourceDocument",
+    "ExternalSourceSearchChunk",
+    "ExternalSourceSection",
 ]

@@ -18,12 +18,12 @@ from app.arxiv.exceptions import (
 )
 from app.core.config import Settings
 from doc_processing.arxiv import (
-    ArxivReference,
+    ArxivIdentifier,
     ArxivSourceFetch,
     ArxivSourceMagicType,
     ArxivSourceStatus,
     ResolvedArxivMetadata,
-    normalize_arxiv_reference,
+    normalize_arxiv_identifier,
 )
 from doc_processing.arxiv.source_inspection import SourceInspection
 
@@ -107,7 +107,7 @@ def _client(
 
 def _resolved_metadata() -> ResolvedArxivMetadata:
     return ResolvedArxivMetadata(
-        reference=ArxivReference("2012.34567", 2),
+        identifier=ArxivIdentifier("2012.34567", 2),
         title="Resolved",
         license_uri=None,
     )
@@ -145,7 +145,7 @@ async def test_acquire_starts_pdf_and_source_concurrently_after_metadata(
     monkeypatch.setattr(client, "_download_pdf", download_pdf)
     monkeypatch.setattr(client, "_fetch_source", fetch_source)
     acquisition = asyncio.create_task(
-        client.acquire(normalize_arxiv_reference("2012.34567"))
+        client.acquire(normalize_arxiv_identifier("2012.34567"))
     )
     try:
         await asyncio.wait_for(pdf_started.wait(), timeout=1)
@@ -192,7 +192,7 @@ async def test_pdf_failure_is_primary_when_optional_source_also_fails(
     monkeypatch.setattr(client, "_download_pdf", fail_pdf)
     monkeypatch.setattr(client, "_fetch_source", fail_source)
     acquisition = asyncio.create_task(
-        client.acquire(normalize_arxiv_reference("2012.34567"))
+        client.acquire(normalize_arxiv_identifier("2012.34567"))
     )
     try:
         await asyncio.wait_for(pdf_started.wait(), timeout=1)
@@ -239,7 +239,7 @@ async def test_pdf_failure_cancels_and_settles_optional_source(
     monkeypatch.setattr(client, "_fetch_source", blocked_source)
     try:
         with pytest.raises(ArxivPdfUnavailableError):
-            await client.acquire(normalize_arxiv_reference("2012.34567"))
+            await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -265,11 +265,11 @@ async def test_acquire_pins_latest_and_requests_one_exact_sequence() -> None:
 
     client, http_client = _client(handler)
     try:
-        acquired = await client.acquire(normalize_arxiv_reference("2012.34567"))
+        acquired = await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
-    assert acquired.metadata.reference.requested_id == "2012.34567v2"
+    assert acquired.metadata.identifier.requested_id == "2012.34567v2"
     assert acquired.metadata.title == "A resolved title"
     assert acquired.metadata.license_uri == (
         "https://creativecommons.org/licenses/by/4.0/"
@@ -316,7 +316,7 @@ async def test_acquire_follows_current_arxiv_pdf_and_source_redirects() -> None:
     client, http_client = _client(handler)
     try:
         acquired = await client.acquire(
-            normalize_arxiv_reference("https://arxiv.org/pdf/2012.34567")
+            normalize_arxiv_identifier("https://arxiv.org/pdf/2012.34567")
         )
     finally:
         await http_client.aclose()
@@ -351,13 +351,13 @@ async def test_acquire_reports_safe_terminal_stage_order() -> None:
     client, http_client = _client(handler)
     try:
         acquired = await client.acquire(
-            normalize_arxiv_reference("2012.34567"),
+            normalize_arxiv_identifier("2012.34567"),
             observer=recorder,
         )
     finally:
         await http_client.aclose()
 
-    assert acquired.metadata.reference.requested_id == "2012.34567v2"
+    assert acquired.metadata.identifier.requested_id == "2012.34567v2"
     assert [(event["stage"], event["status"]) for event in recorder.events] == [
         ("arxiv_metadata", "resolved"),
         ("arxiv_pdf", "downloaded"),
@@ -390,7 +390,7 @@ async def test_acquire_without_observer_skips_observability_timers(
     monkeypatch.setattr("app.arxiv.client.perf_counter", reject_timer)
     client, http_client = _client(handler)
     try:
-        acquired = await client.acquire(normalize_arxiv_reference("2012.34567"))
+        acquired = await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -409,7 +409,7 @@ async def test_observability_failure_does_not_fail_acquisition() -> None:
     client, http_client = _client(handler)
     try:
         acquired = await client.acquire(
-            normalize_arxiv_reference("2012.34567"),
+            normalize_arxiv_identifier("2012.34567"),
             observer=_DiagnosticObserver(fail=True),
         )
     finally:
@@ -429,7 +429,7 @@ async def test_resolve_metadata_requires_requested_exact_version() -> None:
     client, http_client = _client(handler)
     try:
         with pytest.raises(ArxivDocumentNotFoundError):
-            await client.resolve_metadata(normalize_arxiv_reference("2012.34567v2"))
+            await client.resolve_metadata(normalize_arxiv_identifier("2012.34567v2"))
     finally:
         await http_client.aclose()
 
@@ -457,7 +457,7 @@ async def test_resolve_metadata_rejects_wrong_or_contradictory_entry_identity(
     client, http_client = _client(handler)
     try:
         with pytest.raises(ArxivDocumentNotFoundError):
-            await client.resolve_metadata(normalize_arxiv_reference("2012.34567"))
+            await client.resolve_metadata(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -478,12 +478,12 @@ async def test_metadata_transient_response_is_retried_then_succeeds(
     client, http_client = _client(handler)
     try:
         metadata = await client.resolve_metadata(
-            normalize_arxiv_reference("2012.34567")
+            normalize_arxiv_identifier("2012.34567")
         )
     finally:
         await http_client.aclose()
 
-    assert metadata.reference.requested_id == "2012.34567v2"
+    assert metadata.identifier.requested_id == "2012.34567v2"
     assert requests == 2
 
 
@@ -522,12 +522,12 @@ async def test_metadata_retry_after_extends_shared_admission(
     )
     try:
         metadata = await client.resolve_metadata(
-            normalize_arxiv_reference("2012.34567")
+            normalize_arxiv_identifier("2012.34567")
         )
     finally:
         await http_client.aclose()
 
-    assert metadata.reference.requested_id == "2012.34567v2"
+    assert metadata.identifier.requested_id == "2012.34567v2"
     assert requests == 2
     assert sleeps == [8.0]
 
@@ -547,12 +547,12 @@ async def test_metadata_503_falls_back_to_canonical_abstract_page(
     client, http_client = _client(handler)
     try:
         metadata = await client.resolve_metadata(
-            normalize_arxiv_reference("2012.34567")
+            normalize_arxiv_identifier("2012.34567")
         )
     finally:
         await http_client.aclose()
 
-    assert metadata.reference.requested_id == "2012.34567v2"
+    assert metadata.identifier.requested_id == "2012.34567v2"
     assert metadata.title == "Resolved"
     assert requested_urls == [
         "https://export.arxiv.org/api/query?id_list=2012.34567",
@@ -586,7 +586,7 @@ async def test_acquire_rejects_unsafe_pdf_redirect_before_following(
     client, http_client = _client(handler)
     try:
         with pytest.raises(ArxivPdfUnavailableError) as exc_info:
-            await client.acquire(normalize_arxiv_reference("2012.34567"))
+            await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -616,12 +616,12 @@ async def test_metadata_redirect_can_pin_exact_version() -> None:
     client, http_client = _client(handler)
     try:
         metadata = await client.resolve_metadata(
-            normalize_arxiv_reference("2012.34567")
+            normalize_arxiv_identifier("2012.34567")
         )
     finally:
         await http_client.aclose()
 
-    assert metadata.reference.requested_id == "2012.34567v2"
+    assert metadata.identifier.requested_id == "2012.34567v2"
     assert requested_urls == [
         "https://export.arxiv.org/api/query?id_list=2012.34567",
         "https://export.arxiv.org/api/query?id_list=2012.34567v2",
@@ -642,7 +642,7 @@ async def test_source_redirect_is_a_typed_unavailable_outcome() -> None:
 
     client, http_client = _client(handler)
     try:
-        acquired = await client.acquire(normalize_arxiv_reference("2012.34567"))
+        acquired = await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -675,7 +675,7 @@ async def test_required_metadata_and_pdf_byte_limits_are_enforced(
     client, http_client = _client(handler, settings=settings)
     try:
         with pytest.raises(expected):
-            await client.acquire(normalize_arxiv_reference("2012.34567"))
+            await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -693,7 +693,7 @@ async def test_source_byte_limit_is_enforced_as_unavailable() -> None:
         settings=Settings(_env_file=None, arxiv_source_max_bytes=5),
     )
     try:
-        acquired = await client.acquire(normalize_arxiv_reference("2012.34567"))
+        acquired = await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -732,7 +732,7 @@ async def test_source_inspection_runs_off_the_event_loop(
     client, http_client = _client(handler)
     try:
         source, _ = await asyncio.gather(
-            client._fetch_source(normalize_arxiv_reference("2012.34567v2")),
+            client._fetch_source(normalize_arxiv_identifier("2012.34567v2")),
             prove_loop_progress(),
         )
     finally:
@@ -774,7 +774,7 @@ async def test_source_cancellation_waits_for_started_inspection(
     monkeypatch.setattr("app.arxiv.client.inspect_source_payload", blocking_inspection)
     client, http_client = _client(handler)
     source_task = asyncio.create_task(
-        client._fetch_source(normalize_arxiv_reference("2012.34567v2"))
+        client._fetch_source(normalize_arxiv_identifier("2012.34567v2"))
     )
     try:
         await asyncio.wait_for(inspection_started.wait(), timeout=1)
@@ -808,7 +808,7 @@ async def test_corrupt_gzip_source_is_a_typed_unavailable_outcome() -> None:
 
     client, http_client = _client(handler)
     try:
-        acquired = await client.acquire(normalize_arxiv_reference("2012.34567"))
+        acquired = await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -830,7 +830,7 @@ async def test_source_403_is_unavailable_without_retry() -> None:
 
     client, http_client = _client(handler)
     try:
-        acquired = await client.acquire(normalize_arxiv_reference("2012.34567"))
+        acquired = await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -856,7 +856,7 @@ async def test_source_transient_response_stops_after_three_attempts(
     monkeypatch.setattr("app.arxiv.client._RETRY_DELAY_SECONDS", 0)
     client, http_client = _client(handler)
     try:
-        acquired = await client.acquire(normalize_arxiv_reference("2012.34567"))
+        acquired = await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -884,8 +884,8 @@ async def test_repeated_imports_do_not_reuse_artifact_bytes() -> None:
 
     client, http_client = _client(handler)
     try:
-        first = await client.acquire(normalize_arxiv_reference("2012.34567"))
-        second = await client.acquire(normalize_arxiv_reference("2012.34567"))
+        first = await client.acquire(normalize_arxiv_identifier("2012.34567"))
+        second = await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -911,7 +911,7 @@ async def test_pdf_and_source_retryable_statuses_retry_independently(
     monkeypatch.setattr("app.arxiv.client._RETRY_DELAY_SECONDS", 0)
     client, http_client = _client(handler)
     try:
-        acquired = await client.acquire(normalize_arxiv_reference("2012.34567"))
+        acquired = await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -936,12 +936,12 @@ async def test_retryable_transport_exception_is_retried(
     client, http_client = _client(handler)
     try:
         metadata = await client.resolve_metadata(
-            normalize_arxiv_reference("2012.34567")
+            normalize_arxiv_identifier("2012.34567")
         )
     finally:
         await http_client.aclose()
 
-    assert metadata.reference.requested_version == 2
+    assert metadata.identifier.requested_version == 2
     assert requests == 2
 
 
@@ -959,7 +959,7 @@ async def test_retryable_transport_exception_exhausts_both_metadata_sources(
     client, http_client = _client(handler)
     try:
         with pytest.raises(ArxivMetadataError):
-            await client.resolve_metadata(normalize_arxiv_reference("2012.34567"))
+            await client.resolve_metadata(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -977,7 +977,7 @@ async def test_permanent_status_is_not_retried() -> None:
     client, http_client = _client(handler)
     try:
         with pytest.raises(ArxivMetadataError):
-            await client.resolve_metadata(normalize_arxiv_reference("2012.34567"))
+            await client.resolve_metadata(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -998,7 +998,7 @@ async def test_byte_limit_failure_is_not_retried() -> None:
     )
     try:
         with pytest.raises(ArxivDownloadTooLargeError):
-            await client.resolve_metadata(normalize_arxiv_reference("2012.34567"))
+            await client.resolve_metadata(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -1018,7 +1018,7 @@ async def test_redirect_pinned_metadata_must_match_atom_entry() -> None:
     client, http_client = _client(handler)
     try:
         with pytest.raises(ArxivDocumentNotFoundError):
-            await client.resolve_metadata(normalize_arxiv_reference("2012.34567"))
+            await client.resolve_metadata(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -1037,7 +1037,7 @@ async def test_exact_metadata_redirect_cannot_change_version() -> None:
     client, http_client = _client(handler)
     try:
         with pytest.raises(ArxivMetadataError):
-            await client.resolve_metadata(normalize_arxiv_reference("2012.34567v2"))
+            await client.resolve_metadata(normalize_arxiv_identifier("2012.34567v2"))
     finally:
         await http_client.aclose()
 
@@ -1066,7 +1066,7 @@ async def test_exact_pdf_and_source_same_identity_redirects_succeed() -> None:
 
     client, http_client = _client(handler)
     try:
-        acquired = await client.acquire(normalize_arxiv_reference("2012.34567"))
+        acquired = await client.acquire(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -1094,7 +1094,7 @@ async def test_redirect_missing_location_and_excessive_hops_are_rejected() -> No
     client, http_client = _client(handler)
     try:
         with pytest.raises(ArxivMetadataError):
-            await client.resolve_metadata(normalize_arxiv_reference("2012.34567"))
+            await client.resolve_metadata(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
     assert requests == 3
@@ -1105,7 +1105,7 @@ async def test_redirect_missing_location_and_excessive_hops_are_rejected() -> No
     client, http_client = _client(missing)
     try:
         with pytest.raises(ArxivMetadataError):
-            await client.resolve_metadata(normalize_arxiv_reference("2012.34567"))
+            await client.resolve_metadata(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 
@@ -1127,7 +1127,7 @@ async def test_cancellation_during_retry_wait_is_not_caught(
     client, http_client = _client(handler)
     try:
         with pytest.raises(asyncio.CancelledError):
-            await client.resolve_metadata(normalize_arxiv_reference("2012.34567"))
+            await client.resolve_metadata(normalize_arxiv_identifier("2012.34567"))
     finally:
         await http_client.aclose()
 

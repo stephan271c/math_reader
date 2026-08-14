@@ -1,0 +1,196 @@
+"""Persistence models for mutable external-source corpora."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.types import (
+    NulStrippingString,
+    NulStrippingStringList,
+    NulStrippingText,
+    embedding_vector_type,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+
+EXTERNAL_SOURCE_CHUNK_BM25_INDEX_NAME = (
+    "ix_external_source_chunks_search_text_english_bm25"
+)
+
+
+class ExternalSource(StrEnum):
+    """Supported locally synchronized external sources."""
+
+    NLAB = "nlab"
+    STACKS = "stacks"
+
+
+class ExternalSourceSyncState(TimestampMixin, Base):
+    """The last upstream commit completely reflected in one mutable corpus."""
+
+    __tablename__ = "external_source_sync_states"
+    __table_args__ = (
+        CheckConstraint(
+            "source IN ('nlab', 'stacks')", name="ck_external_source_sync_states_source"
+        ),
+    )
+
+    source: Mapped[str] = mapped_column(NulStrippingString(32), primary_key=True)
+    upstream_commit: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
+    last_synced_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class ExternalSourceDocument(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Canonical source and complete readable projection for one source item."""
+
+    __tablename__ = "external_source_documents"
+    __table_args__ = (
+        UniqueConstraint(
+            "source", "source_key", name="uq_external_source_document_key"
+        ),
+        UniqueConstraint(
+            "source", "public_id", name="uq_external_source_document_public_id"
+        ),
+        Index(
+            "ix_external_source_documents_source_normalized_title",
+            "source",
+            "normalized_title",
+        ),
+        CheckConstraint(
+            "source IN ('nlab', 'stacks')", name="ck_external_source_documents_source"
+        ),
+    )
+
+    source: Mapped[str] = mapped_column(NulStrippingString(32), nullable=False)
+    source_key: Mapped[str] = mapped_column(NulStrippingString(1024), nullable=False)
+    public_id: Mapped[str] = mapped_column(NulStrippingString(43), nullable=False)
+    title: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    normalized_title: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    canonical_url: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    raw_source: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    markdown: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+
+    sections: Mapped[list["ExternalSourceSection"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", passive_deletes=True
+    )
+    chunks: Mapped[list["ExternalSourceSearchChunk"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class ExternalSourceSection(UUIDPrimaryKeyMixin, Base):
+    """Authoritative structural unit with exact offsets into document Markdown."""
+
+    __tablename__ = "external_source_sections"
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id", "section_key", name="uq_external_source_section_key"
+        ),
+        CheckConstraint(
+            "start_offset >= 0 AND end_offset >= start_offset",
+            name="ck_external_source_sections_offsets",
+        ),
+        Index("ix_external_source_sections_source_tag", "source", "tag"),
+        CheckConstraint(
+            "source IN ('nlab', 'stacks')", name="ck_external_source_sections_source"
+        ),
+    )
+
+    document_id: Mapped[UUID] = mapped_column(
+        ForeignKey("external_source_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    source: Mapped[str] = mapped_column(NulStrippingString(32), nullable=False)
+    section_key: Mapped[str] = mapped_column(NulStrippingString(1024), nullable=False)
+    kind: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
+    title: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
+    heading_path: Mapped[list[str]] = mapped_column(
+        NulStrippingStringList(), nullable=False
+    )
+    parent_key: Mapped[str | None] = mapped_column(
+        NulStrippingString(1024), nullable=True
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    start_offset: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_offset: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    tag: Mapped[str | None] = mapped_column(NulStrippingString(32), nullable=True)
+    linked_section_keys: Mapped[list[str]] = mapped_column(
+        NulStrippingStringList(), nullable=False
+    )
+
+    document: Mapped[ExternalSourceDocument] = relationship(back_populates="sections")
+
+
+class ExternalSourceSearchChunk(UUIDPrimaryKeyMixin, Base):
+    """Derived BM25 passage; never the authority for document structure."""
+
+    __tablename__ = "external_source_search_chunks"
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id", "chunk_key", name="uq_external_source_chunk_key"
+        ),
+        Index("ix_external_source_chunks_source", "source"),
+        CheckConstraint(
+            "source IN ('nlab', 'stacks')", name="ck_external_source_chunks_source"
+        ),
+        Index(
+            EXTERNAL_SOURCE_CHUNK_BM25_INDEX_NAME,
+            "search_text",
+            postgresql_using="bm25",
+            postgresql_with={"text_config": "'english'"},
+        ).ddl_if(dialect="postgresql"),
+    )
+
+    document_id: Mapped[UUID] = mapped_column(
+        ForeignKey("external_source_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    source: Mapped[str] = mapped_column(NulStrippingString(32), nullable=False)
+    chunk_key: Mapped[str] = mapped_column(NulStrippingString(1024), nullable=False)
+    represented_section_keys: Mapped[list[str]] = mapped_column(
+        NulStrippingStringList(), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
+    heading_path: Mapped[list[str]] = mapped_column(
+        NulStrippingStringList(), nullable=False
+    )
+    canonical_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    search_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    is_oversized: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    diagnostics: Mapped[list[str]] = mapped_column(
+        NulStrippingStringList(), nullable=False
+    )
+    # Reserved for a later explicitly scoped semantic-search migration. This
+    # TODO never populates or queries it.
+    embedding: Mapped[object | None] = mapped_column(
+        embedding_vector_type(), nullable=True
+    )
+
+    document: Mapped[ExternalSourceDocument] = relationship(back_populates="chunks")
+
+
+def normalize_external_sources(
+    sources: "Sequence[ExternalSource | str] | None",
+) -> tuple[ExternalSource, ...]:
+    """Validate and de-duplicate a caller's ordered source selection."""
+
+    values = sources or tuple(ExternalSource)
+    return tuple(dict.fromkeys(ExternalSource(value) for value in values))

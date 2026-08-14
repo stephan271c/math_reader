@@ -4,8 +4,8 @@ import { Loader2 } from "lucide-react";
 
 import type { PendingArxivImport } from "./use-import-arxiv-document";
 
-function pendingArxivTitle(reference: string): string {
-  const match = reference
+function pendingArxivTitle(identifier: string): string {
+  const match = identifier
     .trim()
     .match(
       /(?:^|\/)([a-z-]+\/\d{7}(?:v\d+)?|\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?(?:[?#].*)?$/i,
@@ -20,7 +20,7 @@ interface PendingArxivDocumentCardProps {
 export function PendingArxivDocumentCard({
   pendingImport,
 }: PendingArxivDocumentCardProps) {
-  const title = pendingArxivTitle(pendingImport.arxivReference);
+  const title = pendingArxivTitle(pendingImport.arxivIdentifier);
 
   return (
     <div

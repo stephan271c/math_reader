@@ -17,12 +17,12 @@ from doc_processing.arxiv import (
     ArtifactKind,
     ArxivDownloadLimitError,
     ArxivRedirectError,
-    ArxivReference,
+    ArxivIdentifier,
     ArxivSourceFetch,
     ArxivSourceStatus,
     ArxivTransportError,
     ResolvedArxivMetadata,
-    normalize_arxiv_reference,
+    normalize_arxiv_identifier,
 )
 from doc_processing.arxiv.acquisition import (
     artifact_url,
@@ -63,10 +63,10 @@ class ResearchArxivClient:
         self._last_started_at: float | None = None
 
     async def resolve_metadata(
-        self, requested: ArxivReference
+        self, requested_identifier: ArxivIdentifier
     ) -> ResolvedArxivMetadata:
         result = await self.request(
-            requested,
+            requested_identifier,
             ArtifactKind.metadata,
             max_bytes=METADATA_MAX_BYTES,
         )
@@ -74,13 +74,13 @@ class ResearchArxivClient:
             raise ArxivTransportError(f"metadata_http_{result.status_code}")
         return parse_metadata(
             result.payload,
-            requested=result.request_reference,
+            requested_identifier=result.request_identifier,
         )
 
-    async def fetch_source(self, exact: ArxivReference) -> ArxivSourceFetch:
+    async def fetch_source(self, exact_identifier: ArxivIdentifier) -> ArxivSourceFetch:
         try:
             result = await self.request(
-                exact,
+                exact_identifier,
                 ArtifactKind.source,
                 max_bytes=SOURCE_MAX_BYTES,
             )
@@ -110,17 +110,17 @@ class ResearchArxivClient:
 
     async def request(
         self,
-        reference: ArxivReference,
+        identifier: ArxivIdentifier,
         kind: ArtifactKind,
         *,
         max_bytes: int,
     ) -> HttpResult:
-        url = artifact_url(reference, kind)
-        validate_artifact_url(url, reference=reference, kind=kind)
+        url = artifact_url(identifier, kind)
+        validate_artifact_url(url, identifier=identifier, kind=kind)
         return await asyncio.to_thread(
             self._request,
             url,
-            reference,
+            identifier,
             kind,
             max_bytes,
         )
@@ -136,18 +136,18 @@ class ResearchArxivClient:
     def _request(
         self,
         original_url: str,
-        reference: ArxivReference,
+        identifier: ArxivIdentifier,
         kind: ArtifactKind,
         max_bytes: int,
     ) -> HttpResult:
         for attempt in range(MAX_ATTEMPTS):
             current_url = original_url
-            current_reference = reference
+            current_identifier = identifier
             redirects_followed = 0
             try:
                 while True:
                     self._wait_for_request_slot()
-                    redirect_target: tuple[str, ArxivReference] | None = None
+                    redirect_target: tuple[str, ArxivIdentifier] | None = None
                     with self.session.get(
                         current_url,
                         timeout=REQUEST_TIMEOUT_SECONDS,
@@ -173,18 +173,18 @@ class ResearchArxivClient:
                                 target_url = urljoin(current_url, location)
                             except ValueError as exc:
                                 raise ArxivRedirectError("unsafe_redirect") from exc
-                            target_reference = validate_artifact_url(
+                            target_identifier = validate_artifact_url(
                                 target_url,
-                                reference=current_reference,
+                                identifier=current_identifier,
                                 kind=kind,
                             )
-                            redirect_target = (target_url, target_reference)
+                            redirect_target = (target_url, target_identifier)
                         elif response.status_code != 200:
                             result = HttpResult(
                                 response.status_code,
                                 None,
                                 headers,
-                                current_reference,
+                                current_identifier,
                             )
                         else:
                             content_length = response.headers.get("content-length")
@@ -202,10 +202,10 @@ class ResearchArxivClient:
                                 200,
                                 payload,
                                 headers,
-                                current_reference,
+                                current_identifier,
                             )
                     if redirect_target is not None:
-                        current_url, current_reference = redirect_target
+                        current_url, current_identifier = redirect_target
                         redirects_followed += 1
                         continue
                     if result.status_code not in _RETRYABLE_STATUSES:
@@ -282,18 +282,20 @@ async def download_paper(
         return True, result, False
 
     try:
-        requested = normalize_arxiv_reference(paper_id)
-        metadata = await client.resolve_metadata(requested)
-        exact = metadata.reference
+        requested_identifier = normalize_arxiv_identifier(paper_id)
+        metadata = await client.resolve_metadata(requested_identifier)
+        exact_identifier = metadata.identifier
         if not src_only and not pdf_path.exists():
-            pdf = await client.request(exact, ArtifactKind.pdf, max_bytes=PDF_MAX_BYTES)
+            pdf = await client.request(
+                exact_identifier, ArtifactKind.pdf, max_bytes=PDF_MAX_BYTES
+            )
             if pdf.status_code != 200 or pdf.payload is None:
                 result["pdf"] = {"success": False, "message": f"HTTP {pdf.status_code}"}
             else:
                 pdf_path.write_bytes(pdf.payload)
                 result["pdf"] = {"success": True, "message": "Success"}
         if not source_path.exists():
-            source = await client.fetch_source(exact)
+            source = await client.fetch_source(exact_identifier)
             if source.status is ArxivSourceStatus.downloaded:
                 assert source.payload is not None
                 source_path.write_bytes(source.payload)

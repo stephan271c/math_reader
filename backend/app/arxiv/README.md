@@ -13,7 +13,7 @@ remain independent of FastAPI, SQLAlchemy, and application settings.
 ## Structure
 
 - `schemas.py`: the strict import request, including normalization to an
-  `ArxivReference`, optional title, and optional extraction configuration.
+  `ArxivIdentifier` and optional extraction configuration.
 - `client.py`: the application-owned `httpx` boundary. It resolves metadata,
   pins an exact version, downloads the required PDF and optional TeX source,
   applies retries and byte limits, and maps failures to public app errors.
@@ -24,13 +24,13 @@ remain independent of FastAPI, SQLAlchemy, and application settings.
 - `repository.py`: provenance creation plus document-ID lookup of the immutable
   provenance row and its optional source archive.
 - `observability.py`: best-effort, document/project-correlated stage events that
-  omit submitted references and remote exception messages.
+  omit submitted identifiers and remote exception messages.
 - `exceptions.py`: stable API errors for missing, unavailable, or oversized artifacts.
 
 ## How it works
 
 ```text
-submitted reference + project import options
+submitted identifier + project import options
     -> canonical requested arXiv identity
     -> metadata resolves one compatible exact version
     -> required PDF and optional source fetched concurrently
@@ -89,6 +89,6 @@ consumers include project routes, ingestion, TeX loading, and document cleanup.
 - Document creation and provenance insertion share the caller’s transaction.
   OCR dispatch occurs only after commit and is not allowed to erase an import.
 - Acquisition diagnostics are best effort and correlated, but do not record the
-  submitted reference or remote exception text.
+  submitted identifier or remote exception text.
 - Imports are not deduplicated: repeated requests create distinct documents
   with their own exact provenance rows.

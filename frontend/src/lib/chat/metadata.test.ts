@@ -289,11 +289,11 @@ test("backend-valid non-BMP display text survives history adaptation", () => {
   }
 });
 
-test("reference history adaptation retains exact stored evidence", () => {
+test("external-source history adaptation retains exact stored evidence", () => {
   const adapted = publicUiPartsToPdfChatParts([
     {
-      type: "data-reference-tool-result",
-      id: "reference-1",
+      type: "data-external-source-tool-result",
+      id: "external-source-1",
       data: {
         result_kind: "fetch",
         source_statuses: [],
@@ -314,8 +314,8 @@ test("reference history adaptation retains exact stored evidence", () => {
     },
   ] as unknown as PublicUiParts);
 
-  assert.equal(adapted[0]?.type, "data-reference-tool-result");
-  if (adapted[0]?.type === "data-reference-tool-result") {
+  assert.equal(adapted[0]?.type, "data-external-source-tool-result");
+  if (adapted[0]?.type === "data-external-source-tool-result") {
     assert.equal(
       adapted[0].data.entries[0]?.exact_model_visible_text,
       "Exact historical Wikipedia text.",

@@ -24,15 +24,19 @@ def test_openapi_arxiv_import_uses_strict_shared_extraction_contract(
     schemas = openapi_schema["components"]["schemas"]
     arxiv_request = schemas["ArxivDocumentImportRequest"]
     assert arxiv_request["additionalProperties"] is False
-    assert arxiv_request["required"] == ["arxiv_reference"]
+    assert arxiv_request["required"] == ["arxiv_identifier"]
     assert set(arxiv_request["properties"]) == {
-        "arxiv_reference",
+        "arxiv_identifier",
         "extraction_config",
     }
-    assert arxiv_request["properties"]["arxiv_reference"] == {
+    assert arxiv_request["properties"]["arxiv_identifier"] == {
         "maxLength": 2048,
         "minLength": 1,
-        "title": "Arxiv Reference",
+        "description": (
+            "A bare arXiv ID, an arXiv:-prefixed ID, or a recognized arXiv URL; "
+            "serialized as the normalized ID."
+        ),
+        "title": "Arxiv Identifier",
         "type": "string",
     }
     assert any(

@@ -1134,7 +1134,7 @@ async def test_agent_continues_to_local_reference_after_arxiv_failure(
                 ((ArxivRenderer.official, secret_diagnostic),)
             )
 
-    async def local_reference_search(**kwargs):
+    async def local_external_source_search(**kwargs):
         assert kwargs["sources"] == ("stacks",)
         return (
             {
@@ -1168,8 +1168,8 @@ async def test_agent_continues_to_local_reference_after_arxiv_failure(
         build_tools_with_failing_arxiv,
     )
     monkeypatch.setattr(
-        "app.chat.agent.tool.registration.reference_search_impl",
-        local_reference_search,
+        "app.chat.agent.tool.registration.external_source_search_impl",
+        local_external_source_search,
     )
     fake_model = ScriptedToolChatModel(
         responses=[
@@ -1188,7 +1188,7 @@ async def test_agent_continues_to_local_reference_after_arxiv_failure(
                 content="",
                 tool_calls=[
                     {
-                        "name": "reference_search",
+                        "name": "external_source_search",
                         "args": {
                             "query": "derived categories",
                             "sources": ["stacks"],
@@ -1219,7 +1219,7 @@ async def test_agent_continues_to_local_reference_after_arxiv_failure(
     ]
     assert [(message.name, message.status) for message in tool_messages] == [
         ("arxiv_read", "error"),
-        ("reference_search", "success"),
+        ("external_source_search", "success"),
     ]
     assert "HTML is unavailable" in tool_messages[0].content
     assert secret_diagnostic not in tool_messages[0].content

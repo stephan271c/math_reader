@@ -248,7 +248,7 @@ test("ProjectDocumentList renders pending arXiv imports as processing cards", ()
       projectDocumentListProps({
         pendingArxivImports: [
           {
-            arxivReference: "https://arxiv.org/pdf/2012.40088",
+            arxivIdentifier: "https://arxiv.org/pdf/2012.40088",
             submittedAt: 1,
           },
         ],

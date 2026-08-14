@@ -3,7 +3,7 @@ import type {
   ProjectDocumentsDisplayData,
   RagSourceData,
   ReadFileDisplayData,
-  ReferenceToolResultData,
+  ExternalSourceToolResultData,
   StatementSearchSourceData,
 } from "@/lib/chat/types";
 import {
@@ -41,8 +41,8 @@ export type ToolPresentation =
       result: ProjectDocumentsDisplayData;
     }>
   | Readonly<{
-      kind: "reference";
-      result: ReferenceToolResultData;
+      kind: "external-source";
+      result: ExternalSourceToolResultData;
     }>;
 
 type ToolPart = Extract<
@@ -115,18 +115,18 @@ export function buildToolPresentation(
   }
 
   if (
-    part.type === "tool-reference_search" ||
-    part.type === "tool-reference_fetch" ||
+    part.type === "tool-external_source_search" ||
+    part.type === "tool-external_source_fetch" ||
     part.type === "tool-arxiv_search" ||
     part.type === "tool-arxiv_read"
   ) {
     const resultPart = message.parts.find(
       (candidate) =>
-        candidate.type === "data-reference-tool-result" &&
+        candidate.type === "data-external-source-tool-result" &&
         candidate.id === part.toolCallId,
     );
-    return resultPart?.type === "data-reference-tool-result"
-      ? { kind: "reference", result: resultPart.data }
+    return resultPart?.type === "data-external-source-tool-result"
+      ? { kind: "external-source", result: resultPart.data }
       : null;
   }
 

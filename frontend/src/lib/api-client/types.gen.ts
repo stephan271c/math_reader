@@ -116,13 +116,15 @@ export type AppPdfRegionPayload = {
  */
 export type ArxivDocumentImportRequest = {
     /**
-     * Arxiv Reference
+     * Arxiv Identifier
+     *
+     * A bare arXiv ID, an arXiv:-prefixed ID, or a recognized arXiv URL; serialized as the normalized ID.
      */
-    arxiv_reference: string;
+    arxiv_identifier: string;
     extraction_config?: ExtractionPipelineConfig | null;
 };
 
-export type AssistantToolPartType = 'tool-list_project_documents' | 'tool-retrieve_project_context' | 'tool-read_file' | 'tool-statement_search' | 'tool-reference_search' | 'tool-reference_fetch' | 'tool-arxiv_search' | 'tool-arxiv_read';
+export type AssistantToolPartType = 'tool-list_project_documents' | 'tool-retrieve_project_context' | 'tool-read_file' | 'tool-statement_search' | 'tool-external_source_search' | 'tool-external_source_fetch' | 'tool-arxiv_search' | 'tool-arxiv_read';
 
 /**
  * CatalogRead
@@ -214,7 +216,7 @@ export type ChatAssistantHistoryMessageRead = {
     /**
      * Parts
      */
-    parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicToolPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicReferenceToolResultPart | PublicStatementMentionAnnotationsPart>;
+    parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicToolPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicExternalSourceToolResultPart | PublicStatementMentionAnnotationsPart>;
     /**
      * Role
      */
@@ -1224,6 +1226,95 @@ export type PublicCitationPdfTarget = {
 };
 
 /**
+ * PublicExternalSourceArtifactEntry
+ */
+export type PublicExternalSourceArtifactEntry = {
+    /**
+     * Article Id
+     */
+    article_id: string;
+    /**
+     * Canonical Url
+     */
+    canonical_url: string;
+    /**
+     * Exact Model Visible Text
+     */
+    exact_model_visible_text: string;
+    /**
+     * Renderer
+     */
+    renderer?: 'official' | 'ar5iv' | null;
+    /**
+     * Result Kind
+     */
+    result_kind: 'search' | 'fetch';
+    /**
+     * Section Label Or Tag
+     */
+    section_label_or_tag: string | null;
+    /**
+     * Source
+     */
+    source: 'nlab' | 'stacks' | 'wikipedia' | 'arxiv';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Upstream Source Key
+     */
+    upstream_source_key: string;
+};
+
+/**
+ * PublicExternalSourceStatus
+ */
+export type PublicExternalSourceStatus = {
+    /**
+     * Source
+     */
+    source: 'nlab' | 'stacks' | 'wikipedia';
+    /**
+     * Status
+     */
+    status: 'success' | 'no_results' | 'error';
+};
+
+/**
+ * PublicExternalSourceToolDisplayData
+ */
+export type PublicExternalSourceToolDisplayData = {
+    /**
+     * Entries
+     */
+    entries: Array<PublicExternalSourceArtifactEntry>;
+    /**
+     * Result Kind
+     */
+    result_kind: 'search' | 'fetch';
+    /**
+     * Source Statuses
+     */
+    source_statuses: Array<PublicExternalSourceStatus>;
+};
+
+/**
+ * PublicExternalSourceToolResultPart
+ */
+export type PublicExternalSourceToolResultPart = {
+    data: PublicExternalSourceToolDisplayData;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Type
+     */
+    type: 'data-external-source-tool-result';
+};
+
+/**
  * PublicProjectDocumentDisplay
  */
 export type PublicProjectDocumentDisplay = {
@@ -1406,95 +1497,6 @@ export type PublicReasoningPart = {
      * Type
      */
     type: 'reasoning';
-};
-
-/**
- * PublicReferenceArtifactEntry
- */
-export type PublicReferenceArtifactEntry = {
-    /**
-     * Article Id
-     */
-    article_id: string;
-    /**
-     * Canonical Url
-     */
-    canonical_url: string;
-    /**
-     * Exact Model Visible Text
-     */
-    exact_model_visible_text: string;
-    /**
-     * Renderer
-     */
-    renderer?: 'official' | 'ar5iv' | null;
-    /**
-     * Result Kind
-     */
-    result_kind: 'search' | 'fetch';
-    /**
-     * Section Label Or Tag
-     */
-    section_label_or_tag: string | null;
-    /**
-     * Source
-     */
-    source: 'nlab' | 'stacks' | 'wikipedia' | 'arxiv';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Upstream Source Key
-     */
-    upstream_source_key: string;
-};
-
-/**
- * PublicReferenceSourceStatus
- */
-export type PublicReferenceSourceStatus = {
-    /**
-     * Source
-     */
-    source: 'nlab' | 'stacks' | 'wikipedia';
-    /**
-     * Status
-     */
-    status: 'success' | 'no_results' | 'error';
-};
-
-/**
- * PublicReferenceToolDisplayData
- */
-export type PublicReferenceToolDisplayData = {
-    /**
-     * Entries
-     */
-    entries: Array<PublicReferenceArtifactEntry>;
-    /**
-     * Result Kind
-     */
-    result_kind: 'search' | 'fetch';
-    /**
-     * Source Statuses
-     */
-    source_statuses: Array<PublicReferenceSourceStatus>;
-};
-
-/**
- * PublicReferenceToolResultPart
- */
-export type PublicReferenceToolResultPart = {
-    data: PublicReferenceToolDisplayData;
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Type
-     */
-    type: 'data-reference-tool-result';
 };
 
 /**

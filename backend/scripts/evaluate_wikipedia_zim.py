@@ -9,7 +9,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from app.references.wikipedia import (
+from app.external_sources.wikipedia import (
     LibzimWikipediaBackend,
     WikipediaZimAdapter,
     wikipedia_math_is_complete,
@@ -17,8 +17,12 @@ from app.references.wikipedia import (
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ARCHIVE = REPOSITORY_ROOT / ".runtime/references/wikipedia-mathematics.zim"
-DEFAULT_CASES = REPOSITORY_ROOT / "docs/reference-search/wikipedia-zim-evaluation.json"
+DEFAULT_ARCHIVE = (
+    REPOSITORY_ROOT / ".runtime/external_sources/wikipedia-mathematics.zim"
+)
+DEFAULT_CASES = (
+    REPOSITORY_ROOT / "docs/external-source-search/wikipedia-zim-evaluation.json"
+)
 _MAX_FETCH_WINDOWS = 1_000
 
 

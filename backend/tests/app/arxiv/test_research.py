@@ -17,7 +17,7 @@ from app.arxiv.research import (
     BoundedTtlCache,
 )
 from app.core.config import Settings
-from doc_processing.arxiv import normalize_arxiv_reference
+from doc_processing.arxiv import normalize_arxiv_identifier
 from doc_processing.arxiv.research import (
     ArxivRenderer,
     ArxivResearchContractError,
@@ -464,7 +464,7 @@ async def test_import_metadata_and_research_search_share_one_gate() -> None:
         )
         research_service = ArxivResearchService(client, request_gate=gate)
         import_task = asyncio.create_task(
-            import_client.resolve_metadata(normalize_arxiv_reference("2012.40076"))
+            import_client.resolve_metadata(normalize_arxiv_identifier("2012.40076"))
         )
         await first_entered.wait()
         search_task = asyncio.create_task(
@@ -475,7 +475,7 @@ async def test_import_metadata_and_research_search_share_one_gate() -> None:
         release_first.set()
         metadata, results = await asyncio.gather(import_task, search_task)
 
-    assert metadata.reference.requested_id == "2012.40076v2"
+    assert metadata.identifier.requested_id == "2012.40076v2"
     assert results[0].versioned_arxiv_id == "2012.40076v2"
     assert request_count == 2
     assert max_active_requests == 1

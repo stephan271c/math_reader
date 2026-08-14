@@ -53,7 +53,7 @@ function hasRenderableAssistantContent({
     return (
       part.type === "data-rag-sources" ||
       part.type === "data-statement-search-source" ||
-      part.type === "data-reference-tool-result"
+      part.type === "data-external-source-tool-result"
     );
   });
 }

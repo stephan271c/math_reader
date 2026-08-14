@@ -75,7 +75,7 @@ export interface RagSourcesData {
   sources: RagSourceData[];
 }
 
-export interface ReferenceArtifactEntryData {
+export interface ExternalSourceArtifactEntryData {
   source: "nlab" | "stacks" | "wikipedia" | "arxiv";
   article_id: string;
   upstream_source_key: string;
@@ -87,9 +87,9 @@ export interface ReferenceArtifactEntryData {
   renderer?: "official" | "ar5iv" | null;
 }
 
-export interface ReferenceToolResultData {
+export interface ExternalSourceToolResultData {
   result_kind: "search" | "fetch";
-  entries: ReferenceArtifactEntryData[];
+  entries: ExternalSourceArtifactEntryData[];
   source_statuses: Array<{
     source: "nlab" | "stacks" | "wikipedia";
     status: "success" | "no_results" | "error";
@@ -118,7 +118,7 @@ export type PdfChatDataParts = {
   "rag-sources": RagSourcesData;
   "read-file-result": ReadFileDisplayData;
   "project-documents-result": ProjectDocumentsDisplayData;
-  "reference-tool-result": ReferenceToolResultData;
+  "external-source-tool-result": ExternalSourceToolResultData;
 };
 
 export interface PdfChatTools extends UITools {
@@ -138,11 +138,11 @@ export interface PdfChatTools extends UITools {
     input: { summary: string };
     output: null;
   };
-  reference_search: {
+  external_source_search: {
     input: { summary: string };
     output: null;
   };
-  reference_fetch: {
+  external_source_fetch: {
     input: { summary: string };
     output: null;
   };

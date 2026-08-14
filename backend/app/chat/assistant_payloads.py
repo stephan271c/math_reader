@@ -54,22 +54,24 @@ NonNegativeStrictInt = Annotated[StrictInt, Field(ge=0)]
 RetrievalLimit = Annotated[StrictInt, Field(ge=1, le=20)]
 ReadFileLimit = Annotated[StrictInt, Field(ge=1, le=MAX_READ_FILE_LIMIT)]
 RetrievalTarget = Literal["project", "current_pdf", "document"]
-ReferenceSourceName = Literal["nlab", "stacks", "wikipedia", "arxiv"]
-ReferenceCorpusSourceName = Literal["nlab", "stacks", "wikipedia"]
+ExternalSourceName = Literal["nlab", "stacks", "wikipedia", "arxiv"]
+ExternalSourceSearchSourceName = Literal["nlab", "stacks", "wikipedia"]
 
-REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE = 5
-REFERENCE_SEARCH_MAX_SOURCES = 3
-REFERENCE_FETCH_DEFAULT_MAX_CHARS = 6_000
-REFERENCE_FETCH_MAX_CHARS = 12_000
-REFERENCE_FETCH_MIN_CHARS = 1
-REFERENCE_ARTIFACT_MAX_ENTRIES = max(
-    20, REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE * REFERENCE_SEARCH_MAX_SOURCES
+EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE = 5
+EXTERNAL_SOURCE_SEARCH_MAX_SOURCES = 3
+EXTERNAL_SOURCE_FETCH_DEFAULT_MAX_CHARS = 6_000
+EXTERNAL_SOURCE_FETCH_MAX_CHARS = 12_000
+EXTERNAL_SOURCE_FETCH_MIN_CHARS = 1
+EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES = max(
+    20,
+    EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE * EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
 )
-ReferenceSearchLimit = Annotated[
-    StrictInt, Field(ge=1, le=REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE)
+ExternalSourceSearchLimit = Annotated[
+    StrictInt, Field(ge=1, le=EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE)
 ]
-ReferenceFetchMaxChars = Annotated[
-    StrictInt, Field(ge=REFERENCE_FETCH_MIN_CHARS, le=REFERENCE_FETCH_MAX_CHARS)
+ExternalSourceFetchMaxChars = Annotated[
+    StrictInt,
+    Field(ge=EXTERNAL_SOURCE_FETCH_MIN_CHARS, le=EXTERNAL_SOURCE_FETCH_MAX_CHARS),
 ]
 ArxivSearchLimit = Annotated[StrictInt, Field(ge=1, le=20)]
 ArxivReadMaxChars = Annotated[StrictInt, Field(ge=1, le=20_000)]
@@ -116,40 +118,42 @@ class AssistantStatementSearchInput(AssistantPayload):
     document_id: StrictStr | None = None
 
 
-class AssistantReferenceSearchInput(AssistantPayload):
+class AssistantExternalSourceSearchInput(AssistantPayload):
     query: Annotated[StrictStr, Field(min_length=1)]
-    sources: tuple[ReferenceCorpusSourceName, ...] = Field(
+    sources: tuple[ExternalSourceSearchSourceName, ...] = Field(
         default=("nlab", "stacks", "wikipedia"),
         min_length=1,
-        max_length=REFERENCE_SEARCH_MAX_SOURCES,
+        max_length=EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
     )
-    limit_per_source: ReferenceSearchLimit = REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE
+    limit_per_source: ExternalSourceSearchLimit = (
+        EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE
+    )
 
     @field_validator("query")
     @classmethod
     def reject_blank_query(cls, value: str) -> str:
         if not value.strip():
-            raise ValueError("reference search query must not be blank")
+            raise ValueError("external source search query must not be blank")
         return value
 
     @field_validator("sources")
     @classmethod
     def reject_duplicate_sources(
-        cls, value: tuple[ReferenceCorpusSourceName, ...]
-    ) -> tuple[ReferenceCorpusSourceName, ...]:
+        cls, value: tuple[ExternalSourceSearchSourceName, ...]
+    ) -> tuple[ExternalSourceSearchSourceName, ...]:
         if len(set(value)) != len(value):
-            raise ValueError("reference search sources must be unique")
+            raise ValueError("external source search sources must be unique")
         return value
 
 
-class AssistantReferenceFetchInput(AssistantPayload):
+class AssistantExternalSourceFetchInput(AssistantPayload):
     article_id: Annotated[StrictStr, Field(min_length=1, max_length=2048)]
     section_id: Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None = None
     cursor: Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None = None
     navigation_cursor: (
         Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None
     ) = None
-    max_chars: ReferenceFetchMaxChars = REFERENCE_FETCH_DEFAULT_MAX_CHARS
+    max_chars: ExternalSourceFetchMaxChars = EXTERNAL_SOURCE_FETCH_DEFAULT_MAX_CHARS
 
 
 class AssistantArxivSearchInput(AssistantPayload):
@@ -194,8 +198,8 @@ type AssistantToolInput = (
     | AssistantRetrieveProjectContextInput
     | AssistantReadFileInput
     | AssistantStatementSearchInput
-    | AssistantReferenceSearchInput
-    | AssistantReferenceFetchInput
+    | AssistantExternalSourceSearchInput
+    | AssistantExternalSourceFetchInput
     | AssistantArxivSearchInput
     | AssistantArxivReadInput
 )
@@ -204,8 +208,8 @@ PDF_CHAT_TOOL_INPUT_TYPES: Mapping[str, type[AssistantToolInput]] = {
     "retrieve_project_context": AssistantRetrieveProjectContextInput,
     "read_file": AssistantReadFileInput,
     "statement_search": AssistantStatementSearchInput,
-    "reference_search": AssistantReferenceSearchInput,
-    "reference_fetch": AssistantReferenceFetchInput,
+    "external_source_search": AssistantExternalSourceSearchInput,
+    "external_source_fetch": AssistantExternalSourceFetchInput,
     "arxiv_search": AssistantArxivSearchInput,
     "arxiv_read": AssistantArxivReadInput,
 }
@@ -233,9 +237,9 @@ def compact_tool_input_summary(
         text = f"Starting at line {tool_input.offset}, up to {tool_input.limit} lines"
     elif isinstance(tool_input, AssistantStatementSearchInput):
         text = f"Query: {tool_input.query}"
-    elif isinstance(tool_input, AssistantReferenceSearchInput):
+    elif isinstance(tool_input, AssistantExternalSourceSearchInput):
         text = f"Query: {tool_input.query} ({', '.join(tool_input.sources)})"
-    elif isinstance(tool_input, AssistantReferenceFetchInput):
+    elif isinstance(tool_input, AssistantExternalSourceFetchInput):
         text = f"Article: {tool_input.article_id}"
     elif isinstance(tool_input, AssistantArxivSearchInput):
         text = f"Query: {tool_input.query}"
@@ -248,7 +252,7 @@ def compact_tool_input_summary(
             (
                 AssistantRetrieveProjectContextInput,
                 AssistantStatementSearchInput,
-                AssistantReferenceSearchInput,
+                AssistantExternalSourceSearchInput,
                 AssistantArxivSearchInput,
             ),
         )
@@ -440,52 +444,53 @@ class AssistantStatementSearchResult(AssistantPayload):
         return value
 
 
-class AssistantReferenceSearchResult(AssistantPayload):
+class AssistantExternalSourceSearchResult(AssistantPayload):
     article_id: StrictStr
     title: StrictStr
     chunk: StrictStr
 
 
-class AssistantReferenceSearchSourceResult(AssistantPayload):
-    source: ReferenceCorpusSourceName
+class AssistantExternalSourceSearchSourceResult(AssistantPayload):
+    source: ExternalSourceSearchSourceName
     status: Literal["success", "no_results", "error"]
-    results: tuple[AssistantReferenceSearchResult, ...] = Field(
-        max_length=REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE
+    results: tuple[AssistantExternalSourceSearchResult, ...] = Field(
+        max_length=EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE
     )
 
     @model_validator(mode="after")
-    def require_status_result_consistency(self) -> AssistantReferenceSearchSourceResult:
+    def require_status_result_consistency(
+        self,
+    ) -> AssistantExternalSourceSearchSourceResult:
         if self.status == "success" and not self.results:
-            raise ValueError("successful reference source requires results")
+            raise ValueError("successful external source requires results")
         if self.status != "success" and self.results:
-            raise ValueError("empty or failed reference source cannot contain results")
+            raise ValueError("empty or failed external source cannot contain results")
         return self
 
 
-class AssistantReferenceSearchOutput(AssistantPayload):
-    sources: tuple[AssistantReferenceSearchSourceResult, ...] = Field(
+class AssistantExternalSourceSearchOutput(AssistantPayload):
+    sources: tuple[AssistantExternalSourceSearchSourceResult, ...] = Field(
         min_length=1,
-        max_length=REFERENCE_SEARCH_MAX_SOURCES,
+        max_length=EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
     )
 
 
-class AssistantReferenceFetchSection(AssistantPayload):
+class AssistantExternalSourceFetchSection(AssistantPayload):
     section_id: StrictStr
     title: StrictStr
 
 
-class AssistantReferenceFetchOutput(AssistantPayload):
+class AssistantExternalSourceFetchOutput(AssistantPayload):
     article_id: StrictStr
     title: StrictStr
     content: StrictStr
     next_cursor: StrictStr | None
-    # Default preserves tool results saved before navigation was paginated.
-    next_navigation_cursor: StrictStr | None = None
-    sections: tuple[AssistantReferenceFetchSection, ...] | None = None
+    next_navigation_cursor: StrictStr | None
+    sections: tuple[AssistantExternalSourceFetchSection, ...] | None = None
 
 
-class AssistantReferenceArtifactEntry(AssistantPayload):
-    source: ReferenceSourceName
+class AssistantExternalSourceArtifactEntry(AssistantPayload):
+    source: ExternalSourceName
     article_id: StrictStr
     upstream_source_key: StrictStr
     title: StrictStr
@@ -496,24 +501,24 @@ class AssistantReferenceArtifactEntry(AssistantPayload):
     renderer: Literal["official", "ar5iv"] | None = None
 
 
-class AssistantReferenceToolArtifact(AssistantPayload):
-    entries: tuple[AssistantReferenceArtifactEntry, ...] = Field(
-        max_length=REFERENCE_ARTIFACT_MAX_ENTRIES
+class AssistantExternalSourceToolArtifact(AssistantPayload):
+    entries: tuple[AssistantExternalSourceArtifactEntry, ...] = Field(
+        max_length=EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES
     )
 
 
-class AssistantReferenceSourceStatus(AssistantPayload):
-    source: ReferenceCorpusSourceName
+class AssistantExternalSourceStatus(AssistantPayload):
+    source: ExternalSourceSearchSourceName
     status: Literal["success", "no_results", "error"]
 
 
-class AssistantReferenceToolDisplayData(AssistantPayload):
+class AssistantExternalSourceToolDisplayData(AssistantPayload):
     result_kind: Literal["search", "fetch"]
-    entries: tuple[AssistantReferenceArtifactEntry, ...] = Field(
-        max_length=REFERENCE_ARTIFACT_MAX_ENTRIES
+    entries: tuple[AssistantExternalSourceArtifactEntry, ...] = Field(
+        max_length=EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES
     )
-    source_statuses: tuple[AssistantReferenceSourceStatus, ...] = Field(
-        default=(), max_length=REFERENCE_SEARCH_MAX_SOURCES
+    source_statuses: tuple[AssistantExternalSourceStatus, ...] = Field(
+        default=(), max_length=EXTERNAL_SOURCE_SEARCH_MAX_SOURCES
     )
 
 
@@ -683,8 +688,8 @@ type AssistantToolOutput = (
     | tuple[AssistantRetrievalResult, ...]
     | AssistantDocumentMarkdownRead
     | AssistantStatementSearchResult
-    | AssistantReferenceSearchOutput
-    | AssistantReferenceFetchOutput
+    | AssistantExternalSourceSearchOutput
+    | AssistantExternalSourceFetchOutput
     | AssistantArxivSearchOutput
     | AssistantArxivReadOutput
     | None

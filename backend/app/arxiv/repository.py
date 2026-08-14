@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.arxiv.models import ArxivDocumentSource
 from doc_processing.arxiv import (
-    ArxivReference,
+    ArxivIdentifier,
     ArxivSourceFetch,
     ResolvedArxivMetadata,
     is_compatible_exact_resolution,
@@ -23,24 +23,24 @@ class ArxivDocumentSourceRepository:
         self,
         *,
         document_id: UUID,
-        requested: ArxivReference,
+        requested_identifier: ArxivIdentifier,
         metadata: ResolvedArxivMetadata,
         source: ArxivSourceFetch,
     ) -> ArxivDocumentSource:
-        exact = metadata.reference
-        if exact.requested_version is None:
+        exact_identifier = metadata.identifier
+        if exact_identifier.requested_version is None:
             raise ValueError("Persisted arXiv provenance requires an exact version.")
-        if not is_compatible_exact_resolution(requested, exact):
+        if not is_compatible_exact_resolution(requested_identifier, exact_identifier):
             raise ValueError("Resolved arXiv identity disagrees with the request.")
         record = ArxivDocumentSource(
             document_id=document_id,
-            base_id=exact.base_id,
-            requested_version=requested.requested_version,
-            resolved_arxiv_id=exact.requested_id,
-            resolved_version=exact.requested_version,
-            abstract_url=exact.abstract_url,
-            pdf_url=exact.pdf_url,
-            source_url=exact.source_url,
+            base_id=exact_identifier.base_id,
+            requested_version=requested_identifier.requested_version,
+            resolved_arxiv_id=exact_identifier.requested_id,
+            resolved_version=exact_identifier.requested_version,
+            abstract_url=exact_identifier.abstract_url,
+            pdf_url=exact_identifier.pdf_url,
+            source_url=exact_identifier.source_url,
             metadata_title=metadata.title,
             license_uri=metadata.license_uri,
             source_fetch_status=source.status.value,

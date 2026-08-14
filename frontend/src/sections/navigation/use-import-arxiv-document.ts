@@ -19,19 +19,19 @@ import { upsertDocumentInProjectDocuments } from "@/sections/pdf-viewer/upload/u
 
 export interface ImportArxivDocumentMutationVariables {
   apiUrl: string;
-  arxivReference: string;
+  arxivIdentifier: string;
   extractionSettings: ExtractionPipelineSettings;
   projectId: string;
 }
 
 export interface PendingArxivImport {
-  arxivReference: string;
+  arxivIdentifier: string;
   submittedAt: number;
 }
 
 export function arxivImportErrorMessage(error: unknown): string {
   if (
-    isApiErrorCode(error, "invalid_arxiv_reference") ||
+    isApiErrorCode(error, "invalid_arxiv_identifier") ||
     isApiErrorCode(error, "request_validation_failed")
   ) {
     return "Enter a supported arXiv ID or URL, such as /abs/2012.40013 or /pdf/2012.40013.";
@@ -43,7 +43,7 @@ export function arxivImportErrorMessage(error: unknown): string {
     isApiErrorCode(error, "arxiv_pdf_unavailable") ||
     isApiErrorCode(error, "arxiv_download_too_large")
   ) {
-    return "The arXiv PDF could not be downloaded. Check the reference or try again later.";
+    return "The arXiv PDF could not be downloaded. Check the identifier or try again later.";
   }
   if (isApiErrorCode(error, "arxiv_metadata_unavailable")) {
     return "arXiv metadata is temporarily unavailable. Try again in a moment.";
@@ -75,7 +75,7 @@ export function useImportArxivDocument(
       importArxivProjectDocument(
         variables.apiUrl,
         variables.projectId,
-        variables.arxivReference,
+        variables.arxivIdentifier,
         variables.extractionSettings,
       ),
     onError: (error) => {
@@ -117,7 +117,7 @@ export function usePendingArxivImports(
       const variables = mutation.state
         .variables as ImportArxivDocumentMutationVariables;
       return {
-        arxivReference: variables.arxivReference,
+        arxivIdentifier: variables.arxivIdentifier,
         projectId: variables.projectId,
         submittedAt: mutation.state.submittedAt,
       };
@@ -126,8 +126,8 @@ export function usePendingArxivImports(
 
   return pendingImports
     .filter((pendingImport) => pendingImport.projectId === projectId)
-    .map(({ arxivReference, submittedAt }) => ({
-      arxivReference,
+    .map(({ arxivIdentifier, submittedAt }) => ({
+      arxivIdentifier,
       submittedAt,
     }));
 }

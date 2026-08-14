@@ -258,15 +258,15 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "tool-retrieve_project_context",
         "tool-read_file",
         "tool-statement_search",
-        "tool-reference_search",
-        "tool-reference_fetch",
+        "tool-external_source_search",
+        "tool-external_source_fetch",
         "tool-arxiv_search",
         "tool-arxiv_read",
         "data-statement-search-source",
         "data-rag-sources",
         "data-read-file-result",
         "data-project-documents-result",
-        "data-reference-tool-result",
+        "data-external-source-tool-result",
         "data-statement-mention-annotations",
     }
     top_level_schema_names = {

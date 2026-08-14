@@ -96,8 +96,8 @@ def test_ocr_artifact_mount_can_be_configured_from_environment(
 
 
 def test_wikipedia_zim_uses_standard_local_artifact_by_default() -> None:
-    assert Settings(_env_file=None).reference_wikipedia_zim_path == (
-        REPOSITORY_ROOT / ".runtime" / "references" / "wikipedia-mathematics.zim"
+    assert Settings(_env_file=None).external_source_wikipedia_zim_path == (
+        REPOSITORY_ROOT / ".runtime" / "external_sources" / "wikipedia-mathematics.zim"
     )
 
 
@@ -106,11 +106,37 @@ def test_wikipedia_zim_path_can_be_configured_from_environment(
     tmp_path: Path,
 ) -> None:
     archive = tmp_path / "wikipedia-mathematics.zim"
-    monkeypatch.setenv("REFERENCE_WIKIPEDIA_ZIM_PATH", str(archive))
+    monkeypatch.setenv("EXTERNAL_SOURCE_WIKIPEDIA_ZIM_PATH", str(archive))
 
     settings = Settings(_env_file=None)
 
-    assert settings.reference_wikipedia_zim_path == archive
+    assert settings.external_source_wikipedia_zim_path == archive
+
+
+def test_removed_external_source_environment_names_do_not_configure_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    legacy_path = tmp_path / "legacy"
+    for env_name in (
+        "REFERENCE_WIKIPEDIA_ZIM_PATH",
+        "REFERENCE_CORPORA_DIR",
+        "REFERENCE_NLAB_REPOSITORY_URL",
+        "REFERENCE_NLAB_BRANCH",
+        "REFERENCE_STACKS_REPOSITORY_URL",
+        "REFERENCE_STACKS_BRANCH",
+        "REFERENCE_SYNC_GIT_TIMEOUT_SECONDS",
+        "REFERENCE_CHUNK_SOFT_MIN_CHARS",
+        "REFERENCE_CHUNK_SOFT_MAX_CHARS",
+    ):
+        monkeypatch.setenv(env_name, str(legacy_path))
+
+    settings = Settings(_env_file=None)
+
+    assert settings.external_source_corpora_dir == (
+        REPOSITORY_ROOT / ".runtime" / "external_sources"
+    )
+    assert settings.external_source_wikipedia_zim_path != legacy_path
 
 
 def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:

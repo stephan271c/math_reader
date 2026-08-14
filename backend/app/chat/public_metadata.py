@@ -21,8 +21,8 @@ from pydantic.experimental.missing_sentinel import MISSING
 
 from app.chat.assistant_payloads import (
     AssistantStatementMentionOccurrence,
-    REFERENCE_ARTIFACT_MAX_ENTRIES,
-    REFERENCE_SEARCH_MAX_SOURCES,
+    EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES,
+    EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
     RAG_SOURCE_PREVIEW_MAX_CHARS,
     TOOL_ERROR_TEXT_MAX_CHARS,
     TOOL_DOCUMENT_DISPLAY_MAX_COUNT,
@@ -243,7 +243,7 @@ class PublicProjectDocumentsDisplayData(_PublicMetadataModel):
     truncated: bool
 
 
-class PublicReferenceArtifactEntry(_PublicMetadataModel):
+class PublicExternalSourceArtifactEntry(_PublicMetadataModel):
     source: Literal["nlab", "stacks", "wikipedia", "arxiv"]
     article_id: NonBlankStr
     upstream_source_key: NonBlankStr
@@ -255,18 +255,18 @@ class PublicReferenceArtifactEntry(_PublicMetadataModel):
     renderer: Literal["official", "ar5iv"] | None = None
 
 
-class PublicReferenceSourceStatus(_PublicMetadataModel):
+class PublicExternalSourceStatus(_PublicMetadataModel):
     source: Literal["nlab", "stacks", "wikipedia"]
     status: Literal["success", "no_results", "error"]
 
 
-class PublicReferenceToolDisplayData(_PublicMetadataModel):
+class PublicExternalSourceToolDisplayData(_PublicMetadataModel):
     result_kind: Literal["search", "fetch"]
-    entries: list[PublicReferenceArtifactEntry] = Field(
-        max_length=REFERENCE_ARTIFACT_MAX_ENTRIES
+    entries: list[PublicExternalSourceArtifactEntry] = Field(
+        max_length=EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES
     )
-    source_statuses: list[PublicReferenceSourceStatus] = Field(
-        max_length=REFERENCE_SEARCH_MAX_SOURCES
+    source_statuses: list[PublicExternalSourceStatus] = Field(
+        max_length=EXTERNAL_SOURCE_SEARCH_MAX_SOURCES
     )
 
 
@@ -307,10 +307,10 @@ class PublicProjectDocumentsResultPart(_PublicMetadataModel):
     data: PublicProjectDocumentsDisplayData
 
 
-class PublicReferenceToolResultPart(_PublicMetadataModel):
-    type: Literal["data-reference-tool-result"]
+class PublicExternalSourceToolResultPart(_PublicMetadataModel):
+    type: Literal["data-external-source-tool-result"]
     id: NonBlankStr
-    data: PublicReferenceToolDisplayData
+    data: PublicExternalSourceToolDisplayData
 
 
 class PublicStatementMentionAnnotationsPart(_PublicMetadataModel):
@@ -327,7 +327,7 @@ PublicUiPart = Annotated[
     | PublicRagSourcesPart
     | PublicReadFileResultPart
     | PublicProjectDocumentsResultPart
-    | PublicReferenceToolResultPart
+    | PublicExternalSourceToolResultPart
     | PublicStatementMentionAnnotationsPart,
     Field(union_mode="left_to_right"),
 ]
@@ -546,20 +546,20 @@ def _project_ui_part(part: assistant.AssistantUiPartV3) -> object:
                 truncated=part.data.truncated,
             ),
         )
-    if isinstance(part, assistant.AssistantReferenceToolResultPart):
-        return PublicReferenceToolResultPart.model_construct(
+    if isinstance(part, assistant.AssistantExternalSourceToolResultPart):
+        return PublicExternalSourceToolResultPart.model_construct(
             type=part.type,
             id=part.id,
-            data=PublicReferenceToolDisplayData.model_construct(
+            data=PublicExternalSourceToolDisplayData.model_construct(
                 result_kind=part.data.result_kind,
                 entries=[
-                    PublicReferenceArtifactEntry.model_construct(
+                    PublicExternalSourceArtifactEntry.model_construct(
                         **entry.model_dump(mode="python")
                     )
                     for entry in part.data.entries
                 ],
                 source_statuses=[
-                    PublicReferenceSourceStatus.model_construct(
+                    PublicExternalSourceStatus.model_construct(
                         **status.model_dump(mode="python")
                     )
                     for status in part.data.source_statuses

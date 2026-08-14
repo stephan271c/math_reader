@@ -109,13 +109,13 @@ def _tool_parts() -> list[dict[str, object]]:
             "Using statement search",
         ),
         (
-            "tool-reference_search",
+            "tool-external_source_search",
             {"query": "compactness"},
             {},
             "Searching references",
         ),
         (
-            "tool-reference_fetch",
+            "tool-external_source_fetch",
             {"article_id": "nlab:compactness"},
             {},
             "Reading reference",
@@ -327,7 +327,7 @@ def test_reference_exact_text_and_url_round_trip_without_corpus_lookup() -> None
         "message_schema_version": 3,
         "ui_parts": [
             {
-                "type": "data-reference-tool-result",
+                "type": "data-external-source-tool-result",
                 "id": "reference-1",
                 "data": {
                     "result_kind": "fetch",

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from doc_processing.arxiv import (
-    ArxivReference,
+    ArxivIdentifier,
     ArxivSourceFetch,
     ArxivSourceMagicType,
     ResolvedArxivMetadata,
@@ -56,9 +56,9 @@ async def _seed_arxiv_source(
     payload: bytes = b"source",
     source: ArxivSourceFetch | None = None,
 ) -> None:
-    requested = ArxivReference("2012.40012", None)
+    requested = ArxivIdentifier("2012.40012", None)
     metadata = ResolvedArxivMetadata(
-        reference=ArxivReference("2012.40012", 1),
+        identifier=ArxivIdentifier("2012.40012", 1),
         title="Fixture",
         license_uri=None,
     )
@@ -69,7 +69,7 @@ async def _seed_arxiv_source(
     async with session_factory() as session:
         await ArxivDocumentSourceRepository(session).create(
             document_id=document_id,
-            requested=requested,
+            requested_identifier=requested,
             metadata=metadata,
             source=canonical_source,
         )

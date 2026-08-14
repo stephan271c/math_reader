@@ -234,17 +234,17 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
         ]
     }
     message = _reference_message(
-        tool_name="reference_search", content=content, artifact=artifact
+        tool_name="external_source_search", content=content, artifact=artifact
     )
     assert "canonical_url" not in message.content
     assert "upstream_source_key" not in message.content
     assert "score" not in message.content
 
     result = tool_output_result(message)
-    chunks = tool_data_chunks("call-reference_search", result)
+    chunks = tool_data_chunks("call-external_source_search", result)
 
     assert len(chunks) == 1
-    assert chunks[0].type == "data-reference-tool-result"
+    assert chunks[0].type == "data-external-source-tool-result"
     assert chunks[0].data.entries[0].canonical_url.endswith("/Z0HT")
     assert chunks[0].data.entries[0].exact_model_visible_text == (
         "Synthetic lemma fixture text."
@@ -261,7 +261,7 @@ def test_reference_artifact_rejects_internal_metadata() -> None:
     with pytest.raises(ChatStreamArtifactContractError, match="unexpected fields"):
         tool_output_result(
             _reference_message(
-                tool_name="reference_fetch",
+                tool_name="external_source_fetch",
                 content={
                     "article_id": "nlab:sheaf",
                     "title": "sheaf",
@@ -325,7 +325,7 @@ def test_arxiv_read_artifact_survives_stream_persistence_exactly() -> None:
 
     persisted = _dump_parts(state.completed().persisted_ui_parts)
     artifact_part = next(
-        part for part in persisted if part["type"] == "data-reference-tool-result"
+        part for part in persisted if part["type"] == "data-external-source-tool-result"
     )
     entry = artifact_part["data"]["entries"][0]  # type: ignore[index]
     assert entry["exact_model_visible_text"] == exact_text

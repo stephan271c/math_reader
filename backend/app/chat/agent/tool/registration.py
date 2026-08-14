@@ -18,18 +18,18 @@ from app.chat.assistant_payloads import (
     AssistantArxivSearchInput,
     AssistantNoToolInput,
     AssistantReadFileInput,
-    AssistantReferenceFetchInput,
-    AssistantReferenceSearchInput,
+    AssistantExternalSourceFetchInput,
+    AssistantExternalSourceSearchInput,
     AssistantRetrieveProjectContextInput,
     AssistantStatementSearchInput,
     AssistantToolInput,
     PDF_CHAT_TOOL_INPUT_TYPES,
     PositiveStrictInt,
-    REFERENCE_FETCH_DEFAULT_MAX_CHARS,
-    REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE,
-    ReferenceFetchMaxChars,
-    ReferenceCorpusSourceName,
-    ReferenceSearchLimit,
+    EXTERNAL_SOURCE_FETCH_DEFAULT_MAX_CHARS,
+    EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE,
+    ExternalSourceFetchMaxChars,
+    ExternalSourceSearchSourceName,
+    ExternalSourceSearchLimit,
     RetrievalLimit,
     RetrievalTarget,
 )
@@ -50,7 +50,10 @@ from app.chat.agent.tool.document_target import (
 )
 from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.read_file import read_file_with_sources_impl
-from app.chat.agent.tool.reference import reference_fetch_impl, reference_search_impl
+from app.chat.agent.tool.external_sources import (
+    external_source_fetch_impl,
+    external_source_search_impl,
+)
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.tool.statement_search import statement_search_impl
 from app.chat.agent.tool.runtime import PdfChatToolRuntime
@@ -58,12 +61,12 @@ from app.chat.agent.tool.types import (
     ProjectDocumentsToolResult,
     ReadFileResult,
     RetrievalSourceArtifact,
-    ReferenceToolArtifact,
+    ExternalSourceToolArtifact,
 )
 from app.chat.context.types import PdfChatModelCallContext
 from app.core.config import Settings
 from app.rag.embeddings import EmbeddingRuntime
-from app.references.wikipedia import LazyWikipediaZimAdapter
+from app.external_sources.wikipedia import LazyWikipediaZimAdapter
 from app.statement_index.types import StatementSearchSourceArtifact
 
 
@@ -87,12 +90,12 @@ class _ReadFileRuntimeInput(AssistantReadFileInput):
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _ReferenceSearchRuntimeInput(AssistantReferenceSearchInput):
+class _ExternalSourceSearchRuntimeInput(AssistantExternalSourceSearchInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _ReferenceFetchRuntimeInput(AssistantReferenceFetchInput):
+class _ExternalSourceFetchRuntimeInput(AssistantExternalSourceFetchInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
@@ -135,7 +138,9 @@ def build_pdf_chat_tools(
 ) -> list[BaseTool]:
     """Build fresh LangChain tools whose docstrings are model instructions."""
 
-    wikipedia_adapter = LazyWikipediaZimAdapter(settings.reference_wikipedia_zim_path)
+    wikipedia_adapter = LazyWikipediaZimAdapter(
+        settings.external_source_wikipedia_zim_path
+    )
 
     @tool(args_schema=_ListProjectDocumentsRuntimeInput)
     async def list_project_documents(
@@ -251,32 +256,32 @@ def build_pdf_chat_tools(
         )
 
     @tool(
-        args_schema=_ReferenceSearchRuntimeInput,
+        args_schema=_ExternalSourceSearchRuntimeInput,
         response_format="content_and_artifact",
     )
-    async def reference_search(
+    async def external_source_search(
         query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
-        sources: tuple[ReferenceCorpusSourceName, ...] = (
+        sources: tuple[ExternalSourceSearchSourceName, ...] = (
             "nlab",
             "stacks",
             "wikipedia",
         ),
-        limit_per_source: ReferenceSearchLimit = (
-            REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE
+        limit_per_source: ExternalSourceSearchLimit = (
+            EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE
         ),
-    ) -> tuple[str, ReferenceToolArtifact]:
+    ) -> tuple[str, ExternalSourceToolArtifact]:
         """Search exact source passages in local nLab, Stacks, and Wikipedia.
 
         Choose one or more sources. Results are grouped by source and include
-        an article_id accepted by reference_fetch. A failed source is reported
+        an article_id accepted by external_source_fetch. A failed source is reported
         independently and does not discard successful results from another.
         """
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
         )
-        model_result, artifact = await reference_search_impl(
+        model_result, artifact = await external_source_search_impl(
             session_factory=tool_runtime.session_factory,
             query=query,
             sources=sources,
@@ -286,20 +291,20 @@ def build_pdf_chat_tools(
         return json.dumps(model_result), artifact
 
     @tool(
-        args_schema=_ReferenceFetchRuntimeInput,
+        args_schema=_ExternalSourceFetchRuntimeInput,
         response_format="content_and_artifact",
     )
-    async def reference_fetch(
+    async def external_source_fetch(
         article_id: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
         section_id: StrictStr | None = None,
         cursor: StrictStr | None = None,
         navigation_cursor: StrictStr | None = None,
-        max_chars: ReferenceFetchMaxChars = REFERENCE_FETCH_DEFAULT_MAX_CHARS,
-    ) -> tuple[str, ReferenceToolArtifact]:
-        """Read a bounded stored reference article or structural section.
+        max_chars: ExternalSourceFetchMaxChars = EXTERNAL_SOURCE_FETCH_DEFAULT_MAX_CHARS,
+    ) -> tuple[str, ExternalSourceToolArtifact]:
+        """Read a bounded stored external-source article or structural section.
 
-        Pass only an article_id from reference_search. Use a returned section_id
+        Pass only an article_id from external_source_search. Use a returned section_id
         to navigate, next_cursor to continue the same exact content window, or
         next_navigation_cursor to continue the separate section listing.
         This tool never fetches an arbitrary URL or a project PDF.
@@ -308,7 +313,7 @@ def build_pdf_chat_tools(
             runtime,
             session_factory=session_factory,
         )
-        model_result, artifact = await reference_fetch_impl(
+        model_result, artifact = await external_source_fetch_impl(
             session_factory=tool_runtime.session_factory,
             article_id=article_id,
             section_id=section_id,
@@ -328,7 +333,7 @@ def build_pdf_chat_tools(
         submitted_from: date | None = None,
         submitted_until: date | None = None,
         limit: ArxivSearchLimit = 5,
-    ) -> tuple[str, ReferenceToolArtifact]:
+    ) -> tuple[str, ExternalSourceToolArtifact]:
         """Search official arXiv metadata with bounded optional filters.
 
         Results retain arXiv relevance order. Use a returned exact versioned
@@ -358,7 +363,7 @@ def build_pdf_chat_tools(
         section_id: StrictStr | None = None,
         cursor: StrictStr | None = None,
         max_chars: ArxivReadMaxChars = 8_000,
-    ) -> tuple[str, ReferenceToolArtifact]:
+    ) -> tuple[str, ExternalSourceToolArtifact]:
         """Read bounded HTML-derived Markdown for one exact versioned arXiv ID.
 
         Pass only a bare versioned ID from arxiv_search. Use section_id to
@@ -389,8 +394,8 @@ def build_pdf_chat_tools(
         retrieve_project_context,
         statement_search,
         read_file,
-        reference_search,
-        reference_fetch,
+        external_source_search,
+        external_source_fetch,
         arxiv_search,
         arxiv_read,
     ]

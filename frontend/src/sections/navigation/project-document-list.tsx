@@ -79,7 +79,7 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
 
       {props.pendingArxivImports.map((pendingImport) => (
         <PendingArxivDocumentCard
-          key={`${pendingImport.submittedAt}:${pendingImport.arxivReference}`}
+          key={`${pendingImport.submittedAt}:${pendingImport.arxivIdentifier}`}
           pendingImport={pendingImport}
         />
       ))}

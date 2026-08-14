@@ -14,7 +14,7 @@ from .contracts import (
     ArxivTransportError,
     ResolvedArxivMetadata,
 )
-from .reference import ArxivReference, normalize_arxiv_reference
+from .identifier import ArxivIdentifier, normalize_arxiv_identifier
 
 
 _ALLOWED_HOSTS = frozenset({"arxiv.org", "www.arxiv.org", "export.arxiv.org"})
@@ -42,19 +42,19 @@ def collect_bounded(chunks: Iterable[bytes], *, max_bytes: int) -> bytes:
     return bytes(payload)
 
 
-def artifact_url(reference: ArxivReference, kind: ArtifactKind) -> str:
+def artifact_url(identifier: ArxivIdentifier, kind: ArtifactKind) -> str:
     if kind is ArtifactKind.abstract:
-        return reference.abstract_url
+        return identifier.abstract_url
     if kind is ArtifactKind.metadata:
-        return reference.metadata_url
-    if reference.requested_version is None:
+        return identifier.metadata_url
+    if identifier.requested_version is None:
         raise ValueError("PDF/source acquisition requires an exact arXiv version")
-    return reference.pdf_url if kind is ArtifactKind.pdf else reference.source_url
+    return identifier.pdf_url if kind is ArtifactKind.pdf else identifier.source_url
 
 
 def validate_artifact_url(
-    url: str, *, reference: ArxivReference, kind: ArtifactKind
-) -> ArxivReference:
+    url: str, *, identifier: ArxivIdentifier, kind: ArtifactKind
+) -> ArxivIdentifier:
     """Validate an artifact boundary and return its identity.
 
     An unversioned metadata request may be pinned to one exact version. All
@@ -113,15 +113,15 @@ def validate_artifact_url(
             raise ArxivRedirectError("redirect_identity_mismatch")
         identity_text = parsed.path.removeprefix(prefix)
     try:
-        actual = normalize_arxiv_reference(identity_text)
+        actual = normalize_arxiv_identifier(identity_text)
     except ValueError as exc:
         raise ArxivRedirectError("redirect_identity_mismatch") from exc
     if identity_text != actual.requested_id:
         raise ArxivRedirectError("redirect_identity_mismatch")
-    if actual.base_id != reference.base_id:
+    if actual.base_id != identifier.base_id:
         raise ArxivRedirectError("redirect_identity_mismatch")
-    if reference.requested_version is not None:
-        valid_version = actual.requested_version == reference.requested_version
+    if identifier.requested_version is not None:
+        valid_version = actual.requested_version == identifier.requested_version
     else:
         valid_version = kind in {ArtifactKind.abstract, ArtifactKind.metadata}
     if not valid_version:
@@ -130,37 +130,37 @@ def validate_artifact_url(
 
 
 def parse_metadata(
-    payload: bytes, *, requested: ArxivReference
+    payload: bytes, *, requested_identifier: ArxivIdentifier
 ) -> ResolvedArxivMetadata:
     """Resolve exactly one Atom entry without pooling identities across fields."""
 
     root = parse_atom_xml(payload)
 
-    matches: list[tuple[ArxivReference, ET.Element]] = []
+    matches: list[tuple[ArxivIdentifier, ET.Element]] = []
     for entry in root.findall(f"{{{_ATOM_NAMESPACE}}}entry"):
         try:
-            entry_reference = parse_atom_entry_reference(entry)
+            entry_identifier = parse_atom_entry_identifier(entry)
         except ArxivTransportError:
             continue
-        if entry_reference.base_id != requested.base_id:
+        if entry_identifier.base_id != requested_identifier.base_id:
             continue
 
-        identities = [entry_reference]
+        identities = [entry_identifier]
         for link in entry.findall(f"{{{_ATOM_NAMESPACE}}}link"):
             href = link.get("href")
             if href is None:
                 continue
             try:
-                link_reference = normalize_arxiv_reference(href)
+                link_identifier = normalize_arxiv_identifier(href)
             except ValueError:
                 if _is_identity_bearing_arxiv_link(href):
                     identities = []
                     break
                 continue
-            identities.append(link_reference)
+            identities.append(link_identifier)
 
         if not identities or any(
-            identity.base_id != entry_reference.base_id for identity in identities
+            identity.base_id != entry_identifier.base_id for identity in identities
         ):
             continue
         versions = {
@@ -170,14 +170,17 @@ def parse_metadata(
         }
         if len(versions) != 1:
             continue
-        exact = entry_reference.with_version(versions.pop())
-        if requested.requested_version not in {None, exact.requested_version}:
+        exact_identifier = entry_identifier.with_version(versions.pop())
+        if requested_identifier.requested_version not in {
+            None,
+            exact_identifier.requested_version,
+        }:
             continue
-        matches.append((exact, entry))
+        matches.append((exact_identifier, entry))
 
     if len(matches) != 1:
         raise ArxivTransportError("metadata_identity_mismatch")
-    exact, entry = matches[0]
+    exact_identifier, entry = matches[0]
     title = _normalized(entry.findtext(f"{{{_ATOM_NAMESPACE}}}title"))
     license_element = entry.find(f"{{{_ARXIV_NAMESPACE}}}license")
     license_uri = (
@@ -185,7 +188,7 @@ def parse_metadata(
         if license_element is not None
         else None
     )
-    return ResolvedArxivMetadata(exact, title, license_uri)
+    return ResolvedArxivMetadata(exact_identifier, title, license_uri)
 
 
 def parse_atom_xml(payload: bytes) -> ET.Element:
@@ -197,12 +200,12 @@ def parse_atom_xml(payload: bytes) -> ET.Element:
         raise ArxivTransportError("metadata_malformed") from exc
 
 
-def parse_atom_entry_reference(entry: ET.Element) -> ArxivReference:
+def parse_atom_entry_identifier(entry: ET.Element) -> ArxivIdentifier:
     """Normalize the identity carried by one official Atom entry."""
 
     entry_id = entry.findtext(f"{{{_ATOM_NAMESPACE}}}id")
     try:
-        return normalize_arxiv_reference(entry_id or "")
+        return normalize_arxiv_identifier(entry_id or "")
     except ValueError as exc:
         raise ArxivTransportError("metadata_identity_mismatch") from exc
 
@@ -255,7 +258,7 @@ def _unique_abstract_value(
 def parse_abstract_metadata(
     payload: bytes,
     *,
-    requested: ArxivReference,
+    requested_identifier: ArxivIdentifier,
 ) -> ResolvedArxivMetadata:
     """Resolve exact metadata from arXiv's canonical abstract HTML page."""
 
@@ -276,22 +279,23 @@ def parse_abstract_metadata(
     title = _unique_abstract_value(parser, "citation_title", required=False)
     license_uri = _unique_abstract_value(parser, "license", required=False)
     try:
-        exact = normalize_arxiv_reference(exact_url or "")
-        citation = normalize_arxiv_reference(citation_id or "")
-        canonical = normalize_arxiv_reference(canonical_url or "")
+        exact_identifier = normalize_arxiv_identifier(exact_url or "")
+        citation = normalize_arxiv_identifier(citation_id or "")
+        canonical = normalize_arxiv_identifier(canonical_url or "")
     except ValueError as exc:
         raise ArxivTransportError("metadata_identity_mismatch") from exc
     if (
-        exact.requested_version is None
-        or exact.base_id != requested.base_id
-        or citation.base_id != exact.base_id
+        exact_identifier.requested_version is None
+        or exact_identifier.base_id != requested_identifier.base_id
+        or citation.base_id != exact_identifier.base_id
         or citation.requested_version is not None
-        or canonical.base_id != exact.base_id
-        or canonical.requested_version not in {None, exact.requested_version}
-        or requested.requested_version not in {None, exact.requested_version}
+        or canonical.base_id != exact_identifier.base_id
+        or canonical.requested_version not in {None, exact_identifier.requested_version}
+        or requested_identifier.requested_version
+        not in {None, exact_identifier.requested_version}
     ):
         raise ArxivTransportError("metadata_identity_mismatch")
-    return ResolvedArxivMetadata(exact, title, license_uri)
+    return ResolvedArxivMetadata(exact_identifier, title, license_uri)
 
 
 def _is_identity_bearing_arxiv_link(value: str) -> bool:
@@ -315,7 +319,7 @@ __all__ = [
     "collect_bounded_async",
     "parse_metadata",
     "parse_abstract_metadata",
-    "parse_atom_entry_reference",
+    "parse_atom_entry_identifier",
     "parse_atom_xml",
     "validate_artifact_url",
 ]

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 import hashlib
 
-from .reference import ArxivReference
+from .identifier import ArxivIdentifier
 
 
 class ArtifactKind(StrEnum):
@@ -45,14 +45,14 @@ _MAX_SOURCE_DIAGNOSTIC_LENGTH = 255
 
 @dataclass(frozen=True, slots=True)
 class ResolvedArxivMetadata:
-    reference: ArxivReference
+    identifier: ArxivIdentifier
     title: str | None
     license_uri: str | None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.reference, ArxivReference):
-            raise ValueError("resolved arXiv metadata requires a canonical reference")
-        if self.reference.requested_version is None:
+        if not isinstance(self.identifier, ArxivIdentifier):
+            raise ValueError("resolved arXiv metadata requires a canonical identifier")
+        if self.identifier.requested_version is None:
             raise ValueError("resolved arXiv metadata must be exact-versioned")
 
 
@@ -151,7 +151,7 @@ class HttpResult:
     status_code: int
     payload: bytes | None
     headers: Mapping[str, str]
-    request_reference: ArxivReference
+    request_identifier: ArxivIdentifier
 
 
 class ArxivAcquisitionError(Exception):

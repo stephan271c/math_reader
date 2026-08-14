@@ -10,14 +10,14 @@ from typing import Literal, NotRequired, TypedDict
 
 from app.chat.context.model_document_status import ModelDocumentStatus
 from app.documents.regions import CitationPreferredTarget
-from app.references.contracts import ReferenceEvidence
+from app.external_sources.contracts import ExternalSourceEvidence
 from app.statement_index.types import (
     StatementSearchSourceArtifact as _StatementSearchSourceArtifact,
 )
 
 
-ReferenceSourceName = Literal["nlab", "stacks", "wikipedia", "arxiv"]
-ReferenceCorpusSourceName = Literal["nlab", "stacks", "wikipedia"]
+ExternalSourceName = Literal["nlab", "stacks", "wikipedia", "arxiv"]
+ExternalSourceSearchSourceName = Literal["nlab", "stacks", "wikipedia"]
 
 
 class ProjectDocumentToolResult(TypedDict):
@@ -103,7 +103,7 @@ class RetrievalSourceArtifact(TypedDict):
     sources: list[RetrievalArtifactSource]
 
 
-class ReferenceSearchModelResult(TypedDict):
+class ExternalSourceSearchModelResult(TypedDict):
     """One exact discovery passage visible to the model."""
 
     article_id: str
@@ -111,34 +111,34 @@ class ReferenceSearchModelResult(TypedDict):
     chunk: str
 
 
-class ReferenceSearchModelSource(TypedDict):
+class ExternalSourceSearchModelSource(TypedDict):
     """Source-local result group; ranks are deliberately not serialized."""
 
-    source: ReferenceCorpusSourceName
+    source: ExternalSourceSearchSourceName
     status: Literal["success", "no_results", "error"]
-    results: list[ReferenceSearchModelResult]
+    results: list[ExternalSourceSearchModelResult]
 
 
-class ReferenceSearchModelContent(TypedDict):
-    sources: list[ReferenceSearchModelSource]
+class ExternalSourceSearchModelContent(TypedDict):
+    sources: list[ExternalSourceSearchModelSource]
 
 
-class ReferenceFetchModelSection(TypedDict):
+class ExternalSourceFetchModelSection(TypedDict):
     section_id: str
     title: str
 
 
-class ReferenceFetchModelContent(TypedDict):
+class ExternalSourceFetchModelContent(TypedDict):
     article_id: str
     title: str
     content: str
     next_cursor: str | None
     next_navigation_cursor: str | None
-    sections: NotRequired[list[ReferenceFetchModelSection]]
+    sections: NotRequired[list[ExternalSourceFetchModelSection]]
 
 
-class ReferenceArtifactEntry(TypedDict):
-    source: ReferenceSourceName
+class ExternalSourceArtifactEntry(TypedDict):
+    source: ExternalSourceName
     article_id: str
     upstream_source_key: str
     title: str
@@ -149,16 +149,16 @@ class ReferenceArtifactEntry(TypedDict):
     renderer: NotRequired[Literal["official", "ar5iv"] | None]
 
 
-class ReferenceToolArtifact(TypedDict):
-    entries: list[ReferenceArtifactEntry]
+class ExternalSourceToolArtifact(TypedDict):
+    entries: list[ExternalSourceArtifactEntry]
 
 
-def reference_artifact_entry(
-    evidence: ReferenceEvidence,
-) -> ReferenceArtifactEntry:
+def external_source_artifact_entry(
+    evidence: ExternalSourceEvidence,
+) -> ExternalSourceArtifactEntry:
     """Construct the one source-evidence entry shared by local and arXiv tools."""
 
-    values: ReferenceArtifactEntry = {
+    values: ExternalSourceArtifactEntry = {
         "source": evidence.source,
         "article_id": evidence.article_id,
         "upstream_source_key": evidence.upstream_source_key,
@@ -175,7 +175,9 @@ def reference_artifact_entry(
 
 # Keep this union aligned with registered tools that return UI artifacts.
 ToolArtifact = (
-    RetrievalSourceArtifact | _StatementSearchSourceArtifact | ReferenceToolArtifact
+    RetrievalSourceArtifact
+    | _StatementSearchSourceArtifact
+    | ExternalSourceToolArtifact
 )
 
 
@@ -183,16 +185,16 @@ __all__ = [
     "ProjectDocumentToolResult",
     "ProjectDocumentsToolResult",
     "ReadFileResult",
-    "ReferenceArtifactEntry",
-    "ReferenceCorpusSourceName",
-    "ReferenceFetchModelContent",
-    "ReferenceFetchModelSection",
-    "ReferenceSearchModelContent",
-    "ReferenceSearchModelResult",
-    "ReferenceSearchModelSource",
-    "ReferenceSourceName",
-    "ReferenceToolArtifact",
-    "reference_artifact_entry",
+    "ExternalSourceArtifactEntry",
+    "ExternalSourceSearchSourceName",
+    "ExternalSourceFetchModelContent",
+    "ExternalSourceFetchModelSection",
+    "ExternalSourceSearchModelContent",
+    "ExternalSourceSearchModelResult",
+    "ExternalSourceSearchModelSource",
+    "ExternalSourceName",
+    "ExternalSourceToolArtifact",
+    "external_source_artifact_entry",
     "CitationPreferredTarget",
     "RetrievalArtifactSource",
     "RetrievalMarkdownLocation",

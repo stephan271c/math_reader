@@ -24,11 +24,11 @@ from app.chat.assistant_payloads import (
     AssistantProjectDocumentsResult,
     AssistantRagSourcesPayload,
     AssistantRagSourcesData,
-    AssistantReferenceFetchOutput,
-    AssistantReferenceSearchOutput,
-    AssistantReferenceSourceStatus,
-    AssistantReferenceToolArtifact,
-    AssistantReferenceToolDisplayData,
+    AssistantExternalSourceFetchOutput,
+    AssistantExternalSourceSearchOutput,
+    AssistantExternalSourceStatus,
+    AssistantExternalSourceToolArtifact,
+    AssistantExternalSourceToolDisplayData,
     AssistantReadFileDisplayData,
     AssistantRetrievalResult,
     AssistantStatementSearchSourceData,
@@ -48,7 +48,7 @@ from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
     DataReadFileResultChunk,
     DataProjectDocumentsResultChunk,
-    DataReferenceToolResultChunk,
+    DataExternalSourceToolResultChunk,
     DataStatementSearchSourceChunk,
     ToolInputAvailableChunk,
     ToolOutputAvailableChunk,
@@ -61,8 +61,8 @@ _TOOL_STEP_TITLES = {
     "statement_search": "Using statement search",
     "read_file": "Reading PDF markdown",
     "list_project_documents": "Listing documents",
-    "reference_search": "Searching references",
-    "reference_fetch": "Reading reference",
+    "external_source_search": "Searching external sources",
+    "external_source_fetch": "Reading external source",
     "arxiv_search": "Searching arXiv",
     "arxiv_read": "Reading arXiv paper",
     "invalid_tool": "Tool error",
@@ -90,11 +90,11 @@ _READ_FILE_OUTPUT: TypeAdapter[AssistantDocumentMarkdownRead] = TypeAdapter(
 _STATEMENT_OUTPUT: TypeAdapter[AssistantStatementSearchResult | None] = TypeAdapter(
     AssistantStatementSearchResult | None
 )
-_REFERENCE_SEARCH_OUTPUT: TypeAdapter[AssistantReferenceSearchOutput] = TypeAdapter(
-    AssistantReferenceSearchOutput
+_EXTERNAL_SOURCE_SEARCH_OUTPUT: TypeAdapter[AssistantExternalSourceSearchOutput] = (
+    TypeAdapter(AssistantExternalSourceSearchOutput)
 )
-_REFERENCE_FETCH_OUTPUT: TypeAdapter[AssistantReferenceFetchOutput] = TypeAdapter(
-    AssistantReferenceFetchOutput
+_EXTERNAL_SOURCE_FETCH_OUTPUT: TypeAdapter[AssistantExternalSourceFetchOutput] = (
+    TypeAdapter(AssistantExternalSourceFetchOutput)
 )
 _ARXIV_SEARCH_OUTPUT: TypeAdapter[AssistantArxivSearchOutput] = TypeAdapter(
     AssistantArxivSearchOutput
@@ -105,7 +105,7 @@ _ARXIV_READ_OUTPUT: TypeAdapter[AssistantArxivReadOutput] = TypeAdapter(
 __all__ = [
     "ChatStreamArtifactContractError",
     "RagSourcesArtifact",
-    "ReferenceSourcesArtifact",
+    "ExternalSourcesArtifact",
     "StatementSearchSourcesArtifact",
     "ToolStepLedger",
     "ToolOutputResult",
@@ -241,15 +241,13 @@ class RagSourcesArtifact:
 
 
 @dataclass(frozen=True, slots=True)
-class ReferenceSourcesArtifact:
-    """Strict durable evidence for exact reference text shown to the model."""
+class ExternalSourcesArtifact:
+    """Strict durable evidence for exact external-source text shown to the model."""
 
-    data: AssistantReferenceToolArtifact
+    data: AssistantExternalSourceToolArtifact
 
     @classmethod
-    def from_artifact(
-        cls, artifact: Any, *, tool_name: str
-    ) -> ReferenceSourcesArtifact:
+    def from_artifact(cls, artifact: Any, *, tool_name: str) -> ExternalSourcesArtifact:
         if not isinstance(artifact, dict):
             _raise_artifact_contract(f"{tool_name} artifact must be a mapping.")
         artifact_mapping = cast(dict[str, Any], artifact)
@@ -260,7 +258,9 @@ class ReferenceSourcesArtifact:
             required_keys=frozenset(("entries",)),
         )
         try:
-            return cls(data=AssistantReferenceToolArtifact.model_validate(artifact))
+            return cls(
+                data=AssistantExternalSourceToolArtifact.model_validate(artifact)
+            )
         except ValidationError as exc:
             raise ChatStreamArtifactContractError(
                 f"{tool_name} artifact is malformed: {exc}"
@@ -270,16 +270,16 @@ class ReferenceSourcesArtifact:
         self,
         tool_call_id: str,
         *,
-        output: AssistantReferenceSearchOutput
-        | AssistantReferenceFetchOutput
+        output: AssistantExternalSourceSearchOutput
+        | AssistantExternalSourceFetchOutput
         | AssistantArxivSearchOutput
         | AssistantArxivReadOutput,
         result_kind: Literal["search", "fetch"] | None = None,
-    ) -> DataReferenceToolResultChunk:
-        if isinstance(output, AssistantReferenceSearchOutput):
+    ) -> DataExternalSourceToolResultChunk:
+        if isinstance(output, AssistantExternalSourceSearchOutput):
             resolved_result_kind: Literal["search", "fetch"] = "search"
             statuses = tuple(
-                AssistantReferenceSourceStatus(
+                AssistantExternalSourceStatus(
                     source=source.source,
                     status=source.status,
                 )
@@ -288,9 +288,9 @@ class ReferenceSourcesArtifact:
         else:
             resolved_result_kind = result_kind or "fetch"
             statuses = ()
-        return DataReferenceToolResultChunk(
+        return DataExternalSourceToolResultChunk(
             id=tool_call_id,
-            data=AssistantReferenceToolDisplayData(
+            data=AssistantExternalSourceToolDisplayData(
                 result_kind=resolved_result_kind,
                 entries=self.data.entries,
                 source_statuses=statuses,
@@ -301,7 +301,7 @@ class ReferenceSourcesArtifact:
 ParsedToolArtifact = (
     StatementSearchSourcesArtifact
     | RagSourcesArtifact
-    | ReferenceSourcesArtifact
+    | ExternalSourcesArtifact
     | ToolArtifact
 )
 
@@ -460,7 +460,7 @@ def tool_data_chunks(
     | DataRagSourcesChunk
     | DataReadFileResultChunk
     | DataProjectDocumentsResultChunk
-    | DataReferenceToolResultChunk,
+    | DataExternalSourceToolResultChunk,
     ...,
 ]:
     """Build structured source data chunks from known successful tool artifacts."""
@@ -482,16 +482,17 @@ def tool_data_chunks(
         return (_required_rag_sources_artifact(output_result).data_chunk(tool_call_id),)
     if output_result.tool_name == "list_project_documents":
         return (_project_documents_result_chunk(tool_call_id, output_result),)
-    if output_result.tool_name in {"reference_search", "reference_fetch"}:
+    if output_result.tool_name in {"external_source_search", "external_source_fetch"}:
         output = output_result.output
         if not isinstance(
-            output, (AssistantReferenceSearchOutput, AssistantReferenceFetchOutput)
+            output,
+            (AssistantExternalSourceSearchOutput, AssistantExternalSourceFetchOutput),
         ):
             _raise_artifact_contract(
                 f"Successful {output_result.tool_name} projection requires admitted output."
             )
         return (
-            _required_reference_artifact(output_result).data_chunk(
+            _required_external_source_artifact(output_result).data_chunk(
                 tool_call_id,
                 output=output,
             ),
@@ -505,7 +506,7 @@ def tool_data_chunks(
                 f"Successful {output_result.tool_name} projection requires admitted output."
             )
         return (
-            _required_reference_artifact(output_result).data_chunk(
+            _required_external_source_artifact(output_result).data_chunk(
                 tool_call_id,
                 output=output,
                 result_kind=(
@@ -654,15 +655,15 @@ def _required_rag_sources_artifact(
     )
 
 
-def _required_reference_artifact(
+def _required_external_source_artifact(
     output_result: ToolOutputResult,
-) -> ReferenceSourcesArtifact:
+) -> ExternalSourcesArtifact:
     artifact = output_result.artifact
-    if isinstance(artifact, ReferenceSourcesArtifact):
+    if isinstance(artifact, ExternalSourcesArtifact):
         return artifact
     _raise_artifact_contract(
         f"Successful {output_result.tool_name} output requires a parsed "
-        "reference artifact."
+        "external-source artifact."
     )
 
 
@@ -709,8 +710,8 @@ def _validated_success_tool_output(*, tool_name: str, output: Any) -> Any:
         "retrieve_project_context": _RETRIEVAL_OUTPUT,
         "read_file": _READ_FILE_OUTPUT,
         "statement_search": _STATEMENT_OUTPUT,
-        "reference_search": _REFERENCE_SEARCH_OUTPUT,
-        "reference_fetch": _REFERENCE_FETCH_OUTPUT,
+        "external_source_search": _EXTERNAL_SOURCE_SEARCH_OUTPUT,
+        "external_source_fetch": _EXTERNAL_SOURCE_FETCH_OUTPUT,
         "arxiv_search": _ARXIV_SEARCH_OUTPUT,
         "arxiv_read": _ARXIV_READ_OUTPUT,
     }
@@ -754,10 +755,10 @@ def _known_success_output_matches(tool_name: str, output: object) -> bool:
             isinstance(output, AssistantStatementSearchResult)
             and output.name_resolution is not None
         )
-    if tool_name == "reference_search":
-        return isinstance(output, AssistantReferenceSearchOutput)
-    if tool_name == "reference_fetch":
-        return isinstance(output, AssistantReferenceFetchOutput)
+    if tool_name == "external_source_search":
+        return isinstance(output, AssistantExternalSourceSearchOutput)
+    if tool_name == "external_source_fetch":
+        return isinstance(output, AssistantExternalSourceFetchOutput)
     if tool_name == "arxiv_search":
         return isinstance(output, AssistantArxivSearchOutput)
     if tool_name == "arxiv_read":
@@ -783,12 +784,12 @@ def _validated_success_tool_artifact(
     if tool_name in {"read_file", "retrieve_project_context"}:
         return RagSourcesArtifact.from_artifact(artifact, tool_name=tool_name)
     if tool_name in {
-        "reference_search",
-        "reference_fetch",
+        "external_source_search",
+        "external_source_fetch",
         "arxiv_search",
         "arxiv_read",
     }:
-        return ReferenceSourcesArtifact.from_artifact(artifact, tool_name=tool_name)
+        return ExternalSourcesArtifact.from_artifact(artifact, tool_name=tool_name)
     if not isinstance(artifact, dict):
         return None
     return cast(ToolArtifact, artifact)

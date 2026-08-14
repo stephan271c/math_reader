@@ -18,7 +18,7 @@ from app.chat.assistant_payloads import (
     AssistantPdfRegion,
     AssistantRagCitationSource,
     AssistantRagSourcesData,
-    AssistantReferenceToolDisplayData,
+    AssistantExternalSourceToolDisplayData,
     AssistantReadFileDisplayData,
     AssistantRetrievalStatementContext,
     AssistantStatementSearchNameResolution,
@@ -79,8 +79,8 @@ type AssistantToolPartType = Literal[
     "tool-retrieve_project_context",
     "tool-read_file",
     "tool-statement_search",
-    "tool-reference_search",
-    "tool-reference_fetch",
+    "tool-external_source_search",
+    "tool-external_source_fetch",
     "tool-arxiv_search",
     "tool-arxiv_read",
 ]
@@ -141,9 +141,9 @@ class AssistantProjectDocumentsResultPart(_AssistantDataPart):
     data: AssistantProjectDocumentsDisplayData
 
 
-class AssistantReferenceToolResultPart(_AssistantDataPart):
-    type: Literal["data-reference-tool-result"]
-    data: AssistantReferenceToolDisplayData
+class AssistantExternalSourceToolResultPart(_AssistantDataPart):
+    type: Literal["data-external-source-tool-result"]
+    data: AssistantExternalSourceToolDisplayData
 
 
 class AssistantStatementMentionAnnotationsPart(_CanonicalAssistantValue):
@@ -162,7 +162,7 @@ type AssistantUiPartV3 = Annotated[
     | AssistantRagSourcesPart
     | AssistantReadFileResultPart
     | AssistantProjectDocumentsResultPart
-    | AssistantReferenceToolResultPart
+    | AssistantExternalSourceToolResultPart
     | AssistantStatementMentionAnnotationsPart,
     Field(union_mode="left_to_right"),
 ]
@@ -334,20 +334,20 @@ def assistant_data_part(
         "data-rag-sources",
         "data-read-file-result",
         "data-project-documents-result",
-        "data-reference-tool-result",
+        "data-external-source-tool-result",
     ],
     part_id: str,
     data: AssistantStatementSearchSourceData
     | AssistantRagSourcesData
     | AssistantReadFileDisplayData
     | AssistantProjectDocumentsDisplayData
-    | AssistantReferenceToolDisplayData,
+    | AssistantExternalSourceToolDisplayData,
 ) -> (
     AssistantStatementSearchSourcePart
     | AssistantRagSourcesPart
     | AssistantReadFileResultPart
     | AssistantProjectDocumentsResultPart
-    | AssistantReferenceToolResultPart
+    | AssistantExternalSourceToolResultPart
 ):
     """Embed one admitted source value directly in its durable UI part."""
 
@@ -371,10 +371,10 @@ def assistant_data_part(
         return AssistantProjectDocumentsResultPart.model_construct(
             _fields_set=fields, **values
         )
-    if part_type == "data-reference-tool-result" and isinstance(
-        data, AssistantReferenceToolDisplayData
+    if part_type == "data-external-source-tool-result" and isinstance(
+        data, AssistantExternalSourceToolDisplayData
     ):
-        return AssistantReferenceToolResultPart.model_construct(
+        return AssistantExternalSourceToolResultPart.model_construct(
             _fields_set=fields, **values
         )
     raise ValueError(f"Source data does not match assistant part {part_type!r}.")

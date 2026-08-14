@@ -56,7 +56,7 @@ function ImportHarness({
       />
       {pendingImports.map((pendingImport) => (
         <PendingArxivDocumentCard
-          key={`${pendingImport.submittedAt}:${pendingImport.arxivReference}`}
+          key={`${pendingImport.submittedAt}:${pendingImport.arxivIdentifier}`}
           pendingImport={pendingImport}
         />
       ))}
@@ -132,13 +132,13 @@ test("dialog manages focus and shows only the concise description", async (t) =>
 
 test("keyboard submission accepts both documented URL examples", async (t) => {
   const originalFetch = globalThis.fetch;
-  const requests: Array<{ contentType: string; reference: string }> = [];
+  const requests: Array<{ contentType: string; identifier: string }> = [];
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
-    const body = (await request.clone().json()) as { arxiv_reference: string };
+    const body = (await request.clone().json()) as { arxiv_identifier: string };
     requests.push({
       contentType: request.headers.get("content-type") ?? "",
-      reference: body.arxiv_reference,
+      identifier: body.arxiv_identifier,
     });
     return Response.json(documentFixture(`doc-${requests.length}`));
   };
@@ -150,12 +150,12 @@ test("keyboard submission accepts both documented URL examples", async (t) => {
   const user = userEvent.setup();
   const view = renderImport(client);
 
-  for (const reference of [
+  for (const identifier of [
     "https://arxiv.org/abs/2012.40013",
     "https://arxiv.org/pdf/2012.40013",
   ]) {
     await user.click(view.getByRole("button", { name: "Add from arXiv" }));
-    await user.type(view.getByLabelText("arXiv ID or URL"), reference);
+    await user.type(view.getByLabelText("arXiv ID or URL"), identifier);
     await user.keyboard("{Enter}");
     await waitFor(() => assert.equal(view.queryByRole("dialog"), null));
   }
@@ -163,11 +163,11 @@ test("keyboard submission accepts both documented URL examples", async (t) => {
   assert.deepEqual(requests, [
     {
       contentType: "application/json",
-      reference: "https://arxiv.org/abs/2012.40013",
+      identifier: "https://arxiv.org/abs/2012.40013",
     },
     {
       contentType: "application/json",
-      reference: "https://arxiv.org/pdf/2012.40013",
+      identifier: "https://arxiv.org/pdf/2012.40013",
     },
   ]);
 });
@@ -222,8 +222,8 @@ test("server and network failures settle after releasing the dialog", async (t) 
     {
       response: async () =>
         errorResponse(
-          "invalid_arxiv_reference",
-          "The arXiv reference is invalid.",
+          "invalid_arxiv_identifier",
+          "The arXiv identifier is invalid.",
           422,
         ),
     },
@@ -256,8 +256,11 @@ test("server and network failures settle after releasing the dialog", async (t) 
     const user = userEvent.setup();
     const view = renderImport(client);
     await user.click(view.getByRole("button", { name: "Add from arXiv" }));
-    const submittedReference = `bad-reference-${index}`;
-    await user.type(view.getByLabelText("arXiv ID or URL"), submittedReference);
+    const submittedIdentifier = `bad-identifier-${index}`;
+    await user.type(
+      view.getByLabelText("arXiv ID or URL"),
+      submittedIdentifier,
+    );
     await user.click(view.getByRole("button", { name: "Import paper" }));
 
     assert.equal(view.queryByRole("dialog"), null);

@@ -92,14 +92,14 @@ test("restored Wikipedia evidence visibly retains contributor attribution", () =
     role: "assistant",
     parts: [
       {
-        type: "tool-reference_fetch",
+        type: "tool-external_source_fetch",
         toolCallId: "wikipedia-fetch",
         state: "output-available",
         input: { summary: "Article: wikipedia:signed" },
         output: null,
       },
       {
-        type: "data-reference-tool-result",
+        type: "data-external-source-tool-result",
         id: "wikipedia-fetch",
         data: {
           result_kind: "fetch",
@@ -154,7 +154,7 @@ test("restored arXiv evidence shows exact text, canonical link, and renderer", (
         output: null,
       },
       {
-        type: "data-reference-tool-result",
+        type: "data-external-source-tool-result",
         id: "arxiv-read",
         data: {
           result_kind: "fetch",
