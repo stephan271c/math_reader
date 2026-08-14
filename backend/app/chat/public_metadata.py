@@ -134,230 +134,29 @@ class PublicToolInputSummary(_PublicMetadataModel):
 
 
 class _PublicToolPart(_PublicMetadataModel):
+    type: assistant.AssistantToolPartType
     toolCallId: StrictStr = Field(min_length=1)
     title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
 
 
-class PublicListProjectDocumentsInputPart(_PublicToolPart):
-    type: Literal["tool-list_project_documents"]
+class PublicToolInputPart(_PublicToolPart):
     state: Literal["input-available"]
     input: PublicToolInputSummary
 
 
-class PublicListProjectDocumentsOutputPart(_PublicToolPart):
-    type: Literal["tool-list_project_documents"]
+class PublicToolOutputPart(_PublicToolPart):
     state: Literal["output-available"]
     input: PublicToolInputSummary
 
 
-class PublicListProjectDocumentsErrorPart(_PublicToolPart):
-    type: Literal["tool-list_project_documents"]
-    state: Literal["output-error"]
-    errorText: StrictStr = Field(
-        min_length=1,
-        max_length=TOOL_ERROR_TEXT_MAX_CHARS,
-    )
-    input: PublicToolInputSummary
-
-
-type PublicListProjectDocumentsPart = Annotated[
-    PublicListProjectDocumentsInputPart
-    | PublicListProjectDocumentsOutputPart
-    | PublicListProjectDocumentsErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class PublicRetrieveProjectContextInputPart(_PublicToolPart):
-    type: Literal["tool-retrieve_project_context"]
-    state: Literal["input-available"]
-    input: PublicToolInputSummary
-
-
-class PublicRetrieveProjectContextOutputPart(_PublicToolPart):
-    type: Literal["tool-retrieve_project_context"]
-    state: Literal["output-available"]
-    input: PublicToolInputSummary
-
-
-class PublicRetrieveProjectContextErrorPart(_PublicToolPart):
-    type: Literal["tool-retrieve_project_context"]
-    state: Literal["output-error"]
-    errorText: StrictStr = Field(
-        min_length=1,
-        max_length=TOOL_ERROR_TEXT_MAX_CHARS,
-    )
-    input: PublicToolInputSummary
-
-
-type PublicRetrieveProjectContextPart = Annotated[
-    PublicRetrieveProjectContextInputPart
-    | PublicRetrieveProjectContextOutputPart
-    | PublicRetrieveProjectContextErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class PublicReadFileInputPart(_PublicToolPart):
-    type: Literal["tool-read_file"]
-    state: Literal["input-available"]
-    input: PublicToolInputSummary
-
-
-class PublicReadFileOutputPart(_PublicToolPart):
-    type: Literal["tool-read_file"]
-    state: Literal["output-available"]
-    input: PublicToolInputSummary
-
-
-class PublicReadFileErrorPart(_PublicToolPart):
-    type: Literal["tool-read_file"]
-    state: Literal["output-error"]
-    errorText: StrictStr = Field(
-        min_length=1,
-        max_length=TOOL_ERROR_TEXT_MAX_CHARS,
-    )
-    input: PublicToolInputSummary
-
-
-type PublicReadFilePart = Annotated[
-    PublicReadFileInputPart | PublicReadFileOutputPart | PublicReadFileErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class PublicStatementSearchInputPart(_PublicToolPart):
-    type: Literal["tool-statement_search"]
-    state: Literal["input-available"]
-    input: PublicToolInputSummary
-
-
-class PublicStatementSearchOutputPart(_PublicToolPart):
-    type: Literal["tool-statement_search"]
-    state: Literal["output-available"]
-    input: PublicToolInputSummary
-
-
-class PublicStatementSearchErrorPart(_PublicToolPart):
-    type: Literal["tool-statement_search"]
-    state: Literal["output-error"]
-    errorText: StrictStr = Field(
-        min_length=1,
-        max_length=TOOL_ERROR_TEXT_MAX_CHARS,
-    )
-    input: PublicToolInputSummary
-
-
-type PublicStatementSearchPart = Annotated[
-    PublicStatementSearchInputPart
-    | PublicStatementSearchOutputPart
-    | PublicStatementSearchErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class PublicReferenceSearchInputPart(_PublicToolPart):
-    type: Literal["tool-reference_search"]
-    state: Literal["input-available"]
-    input: PublicToolInputSummary
-
-
-class PublicReferenceSearchOutputPart(_PublicToolPart):
-    type: Literal["tool-reference_search"]
-    state: Literal["output-available"]
-    input: PublicToolInputSummary
-
-
-class PublicReferenceSearchErrorPart(_PublicToolPart):
-    type: Literal["tool-reference_search"]
+class PublicToolErrorPart(_PublicToolPart):
     state: Literal["output-error"]
     errorText: StrictStr = Field(min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS)
     input: PublicToolInputSummary
 
 
-type PublicReferenceSearchPart = Annotated[
-    PublicReferenceSearchInputPart
-    | PublicReferenceSearchOutputPart
-    | PublicReferenceSearchErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class PublicReferenceFetchInputPart(_PublicToolPart):
-    type: Literal["tool-reference_fetch"]
-    state: Literal["input-available"]
-    input: PublicToolInputSummary
-
-
-class PublicReferenceFetchOutputPart(_PublicToolPart):
-    type: Literal["tool-reference_fetch"]
-    state: Literal["output-available"]
-    input: PublicToolInputSummary
-
-
-class PublicReferenceFetchErrorPart(_PublicToolPart):
-    type: Literal["tool-reference_fetch"]
-    state: Literal["output-error"]
-    errorText: StrictStr = Field(min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS)
-    input: PublicToolInputSummary
-
-
-type PublicReferenceFetchPart = Annotated[
-    PublicReferenceFetchInputPart
-    | PublicReferenceFetchOutputPart
-    | PublicReferenceFetchErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class PublicArxivSearchInputPart(_PublicToolPart):
-    type: Literal["tool-arxiv_search"]
-    state: Literal["input-available"]
-    input: PublicToolInputSummary
-
-
-class PublicArxivSearchOutputPart(_PublicToolPart):
-    type: Literal["tool-arxiv_search"]
-    state: Literal["output-available"]
-    input: PublicToolInputSummary
-
-
-class PublicArxivSearchErrorPart(_PublicToolPart):
-    type: Literal["tool-arxiv_search"]
-    state: Literal["output-error"]
-    errorText: StrictStr = Field(min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS)
-    input: PublicToolInputSummary
-
-
-type PublicArxivSearchPart = Annotated[
-    PublicArxivSearchInputPart
-    | PublicArxivSearchOutputPart
-    | PublicArxivSearchErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class PublicArxivReadInputPart(_PublicToolPart):
-    type: Literal["tool-arxiv_read"]
-    state: Literal["input-available"]
-    input: PublicToolInputSummary
-
-
-class PublicArxivReadOutputPart(_PublicToolPart):
-    type: Literal["tool-arxiv_read"]
-    state: Literal["output-available"]
-    input: PublicToolInputSummary
-
-
-class PublicArxivReadErrorPart(_PublicToolPart):
-    type: Literal["tool-arxiv_read"]
-    state: Literal["output-error"]
-    errorText: StrictStr = Field(min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS)
-    input: PublicToolInputSummary
-
-
-type PublicArxivReadPart = Annotated[
-    PublicArxivReadInputPart | PublicArxivReadOutputPart | PublicArxivReadErrorPart,
+type PublicToolPart = Annotated[
+    PublicToolInputPart | PublicToolOutputPart | PublicToolErrorPart,
     Field(discriminator="state"),
 ]
 
@@ -523,21 +322,14 @@ PublicUiPart = Annotated[
     PublicStepStartPart
     | PublicTextPart
     | PublicReasoningPart
-    | PublicListProjectDocumentsPart
-    | PublicRetrieveProjectContextPart
-    | PublicReadFilePart
-    | PublicStatementSearchPart
-    | PublicReferenceSearchPart
-    | PublicReferenceFetchPart
-    | PublicArxivSearchPart
-    | PublicArxivReadPart
+    | PublicToolPart
     | PublicStatementSearchSourcePart
     | PublicRagSourcesPart
     | PublicReadFileResultPart
     | PublicProjectDocumentsResultPart
     | PublicReferenceToolResultPart
     | PublicStatementMentionAnnotationsPart,
-    Field(discriminator="type"),
+    Field(union_mode="left_to_right"),
 ]
 
 
@@ -704,115 +496,12 @@ def _project_ui_part(part: assistant.AssistantUiPartV3) -> object:
         return PublicReasoningPart.model_construct(
             type=part.type, text=part.text, state=part.state
         )
-    if isinstance(part, assistant.AssistantListProjectDocumentsInputPart):
-        return PublicListProjectDocumentsInputPart.model_construct(
-            **_tool_common(part),
-            input=PublicToolInputSummary.model_construct(summary=part.input.summary),
-        )
-    if isinstance(part, assistant.AssistantListProjectDocumentsOutputPart):
-        return PublicListProjectDocumentsOutputPart.model_construct(
-            **_completed_tool_common(part),
-        )
-    if isinstance(part, assistant.AssistantListProjectDocumentsErrorPart):
-        return PublicListProjectDocumentsErrorPart.model_construct(
-            **_completed_tool_common(part),
-            errorText=part.error_text,
-        )
-    if isinstance(part, assistant.AssistantRetrieveProjectContextInputPart):
-        return PublicRetrieveProjectContextInputPart.model_construct(
-            **_tool_common(part),
-            input=PublicToolInputSummary.model_construct(summary=part.input.summary),
-        )
-    if isinstance(part, assistant.AssistantRetrieveProjectContextOutputPart):
-        return PublicRetrieveProjectContextOutputPart.model_construct(
-            **_completed_tool_common(part),
-        )
-    if isinstance(part, assistant.AssistantRetrieveProjectContextErrorPart):
-        return PublicRetrieveProjectContextErrorPart.model_construct(
-            **_completed_tool_common(part),
-            errorText=part.error_text,
-        )
-    if isinstance(part, assistant.AssistantReadFileInputPart):
-        return PublicReadFileInputPart.model_construct(
-            **_tool_common(part),
-            input=PublicToolInputSummary.model_construct(summary=part.input.summary),
-        )
-    if isinstance(part, assistant.AssistantReadFileOutputPart):
-        return PublicReadFileOutputPart.model_construct(
-            **_completed_tool_common(part),
-        )
-    if isinstance(part, assistant.AssistantReadFileErrorPart):
-        return PublicReadFileErrorPart.model_construct(
-            **_completed_tool_common(part),
-            errorText=part.error_text,
-        )
-    if isinstance(part, assistant.AssistantStatementSearchInputPart):
-        return PublicStatementSearchInputPart.model_construct(
-            **_tool_common(part),
-            input=PublicToolInputSummary.model_construct(summary=part.input.summary),
-        )
-    if isinstance(part, assistant.AssistantStatementSearchOutputPart):
-        return PublicStatementSearchOutputPart.model_construct(
-            **_completed_tool_common(part),
-        )
-    if isinstance(part, assistant.AssistantStatementSearchErrorPart):
-        return PublicStatementSearchErrorPart.model_construct(
-            **_completed_tool_common(part),
-            errorText=part.error_text,
-        )
-    if isinstance(part, assistant.AssistantReferenceSearchInputPart):
-        return PublicReferenceSearchInputPart.model_construct(
-            **_tool_common(part),
-            input=PublicToolInputSummary.model_construct(summary=part.input.summary),
-        )
-    if isinstance(part, assistant.AssistantReferenceSearchOutputPart):
-        return PublicReferenceSearchOutputPart.model_construct(
-            **_completed_tool_common(part),
-        )
-    if isinstance(part, assistant.AssistantReferenceSearchErrorPart):
-        return PublicReferenceSearchErrorPart.model_construct(
-            **_completed_tool_common(part),
-            errorText=part.error_text,
-        )
-    if isinstance(part, assistant.AssistantReferenceFetchInputPart):
-        return PublicReferenceFetchInputPart.model_construct(
-            **_tool_common(part),
-            input=PublicToolInputSummary.model_construct(summary=part.input.summary),
-        )
-    if isinstance(part, assistant.AssistantReferenceFetchOutputPart):
-        return PublicReferenceFetchOutputPart.model_construct(
-            **_completed_tool_common(part),
-        )
-    if isinstance(part, assistant.AssistantReferenceFetchErrorPart):
-        return PublicReferenceFetchErrorPart.model_construct(
-            **_completed_tool_common(part),
-            errorText=part.error_text,
-        )
-    if isinstance(part, assistant.AssistantArxivSearchInputPart):
-        return PublicArxivSearchInputPart.model_construct(
-            **_tool_common(part),
-            input=PublicToolInputSummary.model_construct(summary=part.input.summary),
-        )
-    if isinstance(part, assistant.AssistantArxivSearchOutputPart):
-        return PublicArxivSearchOutputPart.model_construct(
-            **_completed_tool_common(part),
-        )
-    if isinstance(part, assistant.AssistantArxivSearchErrorPart):
-        return PublicArxivSearchErrorPart.model_construct(
-            **_completed_tool_common(part),
-            errorText=part.error_text,
-        )
-    if isinstance(part, assistant.AssistantArxivReadInputPart):
-        return PublicArxivReadInputPart.model_construct(
-            **_tool_common(part),
-            input=PublicToolInputSummary.model_construct(summary=part.input.summary),
-        )
-    if isinstance(part, assistant.AssistantArxivReadOutputPart):
-        return PublicArxivReadOutputPart.model_construct(
-            **_completed_tool_common(part),
-        )
-    if isinstance(part, assistant.AssistantArxivReadErrorPart):
-        return PublicArxivReadErrorPart.model_construct(
+    if isinstance(part, assistant.AssistantToolInputPart):
+        return PublicToolInputPart.model_construct(**_completed_tool_common(part))
+    if isinstance(part, assistant.AssistantToolOutputPart):
+        return PublicToolOutputPart.model_construct(**_completed_tool_common(part))
+    if isinstance(part, assistant.AssistantToolErrorPart):
+        return PublicToolErrorPart.model_construct(
             **_completed_tool_common(part),
             errorText=part.error_text,
         )

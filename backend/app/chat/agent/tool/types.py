@@ -6,7 +6,7 @@ artifacts. Model-facing line numbers are one-indexed unless named otherwise.
 
 from __future__ import annotations
 
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict, cast
 
 from app.chat.context.model_document_status import ModelDocumentStatus
 from app.documents.regions import CitationPreferredTarget
@@ -132,6 +132,7 @@ class ReferenceFetchModelContent(TypedDict):
     title: str
     content: str
     next_cursor: str | None
+    next_navigation_cursor: str | None
     sections: NotRequired[list[ReferenceFetchModelSection]]
 
 
@@ -149,6 +150,35 @@ class ReferenceArtifactEntry(TypedDict):
 
 class ReferenceToolArtifact(TypedDict):
     entries: list[ReferenceArtifactEntry]
+
+
+def reference_artifact_entry(
+    *,
+    source: ReferenceSourceName,
+    article_id: str,
+    upstream_source_key: str,
+    title: str,
+    canonical_url: str,
+    section_label_or_tag: str | None,
+    exact_model_visible_text: str,
+    result_kind: Literal["search", "fetch"],
+    renderer: Literal["official", "ar5iv"] | None = None,
+) -> ReferenceArtifactEntry:
+    """Construct the one source-evidence entry shared by local and arXiv tools."""
+
+    values: dict[str, object] = {
+        "source": source,
+        "article_id": article_id,
+        "upstream_source_key": upstream_source_key,
+        "title": title,
+        "canonical_url": canonical_url,
+        "section_label_or_tag": section_label_or_tag,
+        "exact_model_visible_text": exact_model_visible_text,
+        "result_kind": result_kind,
+    }
+    if source == "arxiv":
+        values["renderer"] = renderer
+    return cast(ReferenceArtifactEntry, values)
 
 
 # Keep this union aligned with registered tools that return UI artifacts.
@@ -170,6 +200,7 @@ __all__ = [
     "ReferenceSearchModelSource",
     "ReferenceSourceName",
     "ReferenceToolArtifact",
+    "reference_artifact_entry",
     "CitationPreferredTarget",
     "RetrievalArtifactSource",
     "RetrievalMarkdownLocation",

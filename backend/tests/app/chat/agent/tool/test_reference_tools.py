@@ -4,9 +4,21 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.tool.reference import reference_fetch_impl, reference_search_impl
-from app.references.models import ReferenceDocument, ReferenceSection, ReferenceSource
-from app.references.retrieval import ReferenceMatchKind, ReferenceSearchResult
-from app.references.repository import reference_document_public_id
+from app.chat.assistant_payloads import AssistantReferenceFetchOutput
+from app.references.chunking import build_reference_chunks
+from app.references.models import (
+    ReferenceDocument,
+    ReferenceSection,
+    ReferenceSource,
+)
+from app.references.parsing import parse_stacks_document
+from app.references.retrieval import (
+    ReferenceMatchKind,
+    ReferenceRetrievalService,
+    ReferenceSearchResult,
+    _project_bm25_result,
+)
+from app.references.repository import ReferenceRepository, reference_document_public_id
 from app.references.service import (
     ReferenceHandleError,
     decode_article_id,
@@ -56,6 +68,21 @@ def test_article_handles_are_source_qualified_canonical_and_not_urls() -> None:
     ):
         with pytest.raises(ReferenceHandleError):
             decode_article_id(value)
+
+
+def test_saved_reference_fetch_output_defaults_legacy_navigation_cursor() -> None:
+    restored = AssistantReferenceFetchOutput.model_validate(
+        {
+            "article_id": "stacks:Z0HT",
+            "title": "Descent",
+            "content": "Exact content.",
+            "next_cursor": None,
+            "sections": [],
+        }
+    )
+
+    assert restored.article_id == "stacks:Z0HT"
+    assert restored.next_navigation_cursor is None
 
 
 async def test_reference_search_serializes_no_internal_retrieval_metadata(
@@ -290,6 +317,135 @@ async def test_stacks_tag_fetch_reads_linked_statement_and_proof_by_default(
 
     assert content["content"] == "Lemma statement.\n\nProof text."
     assert artifact["entries"][0]["section_label_or_tag"] == "Z0HT"
+    assert artifact["entries"][0]["canonical_url"].endswith("/tag/Z0HT")
+
+
+async def test_production_tagged_bm25_projection_searches_and_fetches_complete_unit(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = r"""\section{Descent}\label{section-descent}
+\begin{lemma}\label{lemma-descent}Complete statement.\end{lemma}
+\begin{proof}Complete proof.\end{proof}
+"""
+    parsed = parse_stacks_document(
+        "descent.tex",
+        source,
+        tags={"section-descent": "ZE01", "lemma-descent": "ZE02"},
+    )
+    chunks = build_reference_chunks(parsed)
+    async with session_factory() as session, session.begin():
+        stored = await ReferenceRepository(session).replace_document(parsed, chunks)
+        proof_chunk = next(chunk for chunk in stored.chunks if chunk.kind == "proof")
+        projected = _project_bm25_result(
+            source=ReferenceSource.STACKS,
+            chunk=proof_chunk,
+            document=stored,
+        )
+
+    async def fake_search(_self, *_args, **_kwargs):
+        return [projected]
+
+    monkeypatch.setattr(ReferenceRetrievalService, "search", fake_search)
+    monkeypatch.setattr(
+        "app.references.retrieval._is_postgresql_session",
+        lambda _session: True,
+    )
+    searched, search_artifact = await reference_search_impl(
+        session_factory=session_factory,
+        query="Complete statement",
+        sources=("stacks",),
+        limit_per_source=1,
+    )
+
+    result = searched["sources"][0]["results"][0]
+    assert result["article_id"] == "stacks:ZE02"
+    assert result["chunk"] == proof_chunk.canonical_text
+    assert search_artifact["entries"][0]["section_label_or_tag"] == "ZE02"
+    assert search_artifact["entries"][0]["canonical_url"].endswith("/tag/ZE02")
+
+    fetched, fetch_artifact = await reference_fetch_impl(
+        session_factory=session_factory,
+        article_id=result["article_id"],
+        section_id=None,
+        cursor=None,
+        max_chars=1_000,
+    )
+    assert "Complete statement." in fetched["content"]
+    assert "Complete proof." in fetched["content"]
+    assert fetch_artifact["entries"][0]["canonical_url"].endswith("/tag/ZE02")
+
+
+async def test_reference_navigation_pages_all_sections_separately_from_content(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    source_key = "pages/large.md"
+    public_id = reference_document_public_id("nlab", source_key)
+    sections = [
+        ReferenceSection(
+            source="nlab",
+            section_key=f"section-{index}",
+            kind="section",
+            title=f"Section {index}",
+            heading_path=[f"Section {index}"],
+            parent_key=None,
+            ordinal=index,
+            start_offset=0,
+            end_offset=1,
+            content="X",
+            tag=None,
+            linked_section_keys=[],
+        )
+        for index in range(130)
+    ]
+    document = ReferenceDocument(
+        source="nlab",
+        source_key=source_key,
+        public_id=public_id,
+        title="Large",
+        normalized_title="large",
+        canonical_url="https://ncatlab.org/nlab/show/Large",
+        raw_source="X",
+        markdown="X",
+        sections=sections,
+    )
+    async with session_factory() as session:
+        session.add(document)
+        await session.commit()
+
+    article_id = encode_article_id("nlab", public_id)
+    first, _ = await reference_fetch_impl(
+        session_factory=session_factory,
+        article_id=article_id,
+        section_id=None,
+        cursor=None,
+        max_chars=1,
+    )
+    second, _ = await reference_fetch_impl(
+        session_factory=session_factory,
+        article_id=article_id,
+        section_id=None,
+        cursor=None,
+        navigation_cursor=first["next_navigation_cursor"],
+        max_chars=1,
+    )
+    third, _ = await reference_fetch_impl(
+        session_factory=session_factory,
+        article_id=article_id,
+        section_id=None,
+        cursor=None,
+        navigation_cursor=second["next_navigation_cursor"],
+        max_chars=1,
+    )
+
+    assert len(first["sections"]) == 64
+    assert len(second["sections"]) == 64
+    assert [section["title"] for section in third["sections"]] == [
+        "Section 128",
+        "Section 129",
+    ]
+    assert third["next_navigation_cursor"] is None
+    assert first["content"] == second["content"] == third["content"] == "X"
 
 
 class FakeWikipediaAdapter:

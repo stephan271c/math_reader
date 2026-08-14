@@ -9,6 +9,7 @@ from sqlalchemy import bindparam, func, literal_column, select
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import UnboundExecutionError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.references.models import (
     REFERENCE_CHUNK_BM25_INDEX_NAME,
@@ -23,6 +24,7 @@ from doc_processing.retrieval.search_normalization import normalize_bm25_query
 
 MAX_REFERENCE_RESULTS_PER_SOURCE = 20
 BM25_CANDIDATE_MULTIPLIER = 5
+STACKS_TAG_URL = "https://stacks.math.columbia.edu/tag/"
 
 
 class ReferenceMatchKind(StrEnum):
@@ -162,7 +164,7 @@ class ReferenceRetrievalService:
             public_key=tag,
             section_tag=tag,
             title=document.title,
-            canonical_url=document.canonical_url,
+            canonical_url=_stacks_tag_url(tag),
             chunk_key=None,
             section_keys=(section.section_key,),
             kind=section.kind,
@@ -247,7 +249,11 @@ class ReferenceRetrievalService:
                 ReferenceDocument.source_key.not_in(excluded_document_keys)
             )
         candidates = (
-            candidates.order_by(score.asc(), ReferenceSearchChunk.id.asc())
+            candidates.order_by(
+                score.asc(),
+                ReferenceDocument.source_key.asc(),
+                ReferenceSearchChunk.chunk_key.asc(),
+            )
             .limit(limit * BM25_CANDIDATE_MULTIPLIER)
             .cte("reference_bm25_candidates")
             .prefix_with("MATERIALIZED")
@@ -258,28 +264,76 @@ class ReferenceRetrievalService:
                 .join(candidates, candidates.c.chunk_id == ReferenceSearchChunk.id)
                 .join(ReferenceDocument)
                 .where(candidates.c.score < literal_column("0.0"))
-                .order_by(candidates.c.score, ReferenceSearchChunk.id)
+                .options(selectinload(ReferenceDocument.sections))
+                .order_by(
+                    candidates.c.score,
+                    ReferenceDocument.source_key,
+                    ReferenceSearchChunk.chunk_key,
+                )
                 .limit(limit)
             )
         ).all()
         return [
-            ReferenceSearchResult(
-                source=source,
-                source_rank=0,
-                match_kind=ReferenceMatchKind.BM25,
-                source_key=document.source_key,
-                public_key=document.public_id,
-                section_tag=None,
-                title=document.title,
-                canonical_url=document.canonical_url,
-                chunk_key=chunk.chunk_key,
-                section_keys=tuple(chunk.represented_section_keys),
-                kind=chunk.kind,
-                heading_path=tuple(chunk.heading_path),
-                text=chunk.canonical_text,
-            )
+            _project_bm25_result(source=source, chunk=chunk, document=document)
             for chunk, document in rows
         ]
+
+
+def _project_bm25_result(
+    *,
+    source: ReferenceSource,
+    chunk: ReferenceSearchChunk,
+    document: ReferenceDocument,
+) -> ReferenceSearchResult:
+    """Prefer a represented Stacks tag without changing the discovery chunk."""
+
+    tagged_section = (
+        _represented_tagged_section(chunk, document)
+        if source is ReferenceSource.STACKS
+        else None
+    )
+    tag = tagged_section.tag if tagged_section is not None else None
+    return ReferenceSearchResult(
+        source=source,
+        source_rank=0,
+        match_kind=ReferenceMatchKind.BM25,
+        source_key=document.source_key,
+        public_key=tag or document.public_id,
+        section_tag=tag,
+        title=document.title,
+        canonical_url=_stacks_tag_url(tag) if tag else document.canonical_url,
+        chunk_key=chunk.chunk_key,
+        section_keys=tuple(chunk.represented_section_keys),
+        kind=chunk.kind,
+        heading_path=tuple(chunk.heading_path),
+        text=chunk.canonical_text,
+    )
+
+
+def _represented_tagged_section(
+    chunk: ReferenceSearchChunk,
+    document: ReferenceDocument,
+) -> ReferenceSection | None:
+    sections_by_key = {section.section_key: section for section in document.sections}
+    for section_key in chunk.represented_section_keys:
+        section = sections_by_key.get(section_key)
+        if section is not None and section.tag:
+            return section
+    # Proof chunks represent their own source span, but their explicit owner
+    # link is the preferred tagged unit for default statement-plus-proof reads.
+    for section_key in chunk.represented_section_keys:
+        section = sections_by_key.get(section_key)
+        if section is None:
+            continue
+        for linked_key in section.linked_section_keys:
+            linked = sections_by_key.get(linked_key)
+            if linked is not None and linked.tag:
+                return linked
+    return None
+
+
+def _stacks_tag_url(tag: str) -> str:
+    return STACKS_TAG_URL + tag.upper()
 
 
 def _is_postgresql_session(session: AsyncSession) -> bool:

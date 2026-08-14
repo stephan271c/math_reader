@@ -6,7 +6,15 @@ import pytest
 from pydantic import StrictStr, TypeAdapter, ValidationError
 
 from app.chat.assistant_payloads import (
+    AssistantArxivReadInput,
+    AssistantArxivSearchInput,
+    AssistantNoToolInput,
+    AssistantReadFileInput,
+    AssistantReferenceFetchInput,
+    AssistantReferenceSearchInput,
+    AssistantRetrieveProjectContextInput,
     AssistantStatementSearchInput,
+    AssistantToolInput,
     TOOL_ERROR_TEXT_MAX_CHARS,
     TOOL_INPUT_SUMMARY_MAX_CHARS,
 )
@@ -230,6 +238,55 @@ def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
         ]
     }
     assert "output" not in dumped["ui_parts"][0]
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "tool_input"),
+    [
+        ("list_project_documents", AssistantNoToolInput()),
+        ("retrieve_project_context", AssistantRetrieveProjectContextInput(query="q")),
+        ("read_file", AssistantReadFileInput()),
+        ("statement_search", AssistantStatementSearchInput(query="Theorem 1")),
+        ("reference_search", AssistantReferenceSearchInput(query="compactness")),
+        (
+            "reference_fetch",
+            AssistantReferenceFetchInput(article_id="nlab:compactness"),
+        ),
+        ("arxiv_search", AssistantArxivSearchInput(query="compactness")),
+        (
+            "arxiv_read",
+            AssistantArxivReadInput(versioned_arxiv_id="2012.40071v1"),
+        ),
+    ],
+)
+def test_every_registered_tool_lifecycle_round_trips_to_public_projection(
+    tool_name: str,
+    tool_input: AssistantToolInput,
+) -> None:
+    pending = assistant_tool_input_part(
+        tool_name=tool_name,
+        tool_call_id=f"{tool_name}-call",
+        tool_input=tool_input,
+        title=f"Using {tool_name}",
+    )
+    states = (
+        pending,
+        assistant_tool_output_part(pending, error_text=None),
+        assistant_tool_output_part(pending, error_text="Tool failed safely."),
+    )
+
+    for part in states:
+        metadata = AssistantMessageMetadataV3(
+            message_schema_version=3,
+            ui_parts=(part,),
+            canonical_checkpoint=_checkpoint(),
+        )
+        dumped = _public_dump(metadata)
+        projected = dumped["ui_parts"][0]
+        assert projected["type"] == f"tool-{tool_name}"
+        assert projected["state"] == part.state
+        assert projected["input"] == {"summary": part.input.summary}
+        assert ("errorText" in projected) is (part.state == "output-error")
 
 
 def test_completed_tool_part_rejects_raw_input_and_output() -> None:
@@ -566,10 +623,29 @@ def test_unsupported_version_fails_loudly(version: object) -> None:
         )
 
 
-def test_public_ui_part_schema_dispatches_by_type() -> None:
+def test_public_ui_part_schema_has_one_closed_tool_lifecycle() -> None:
     schema = TypeAdapter(PublicUiPart).json_schema()
 
-    assert schema["discriminator"]["propertyName"] == "type"
+    definitions = schema["$defs"]
+    assert set(definitions["AssistantToolPartType"]["enum"]) == {
+        "tool-list_project_documents",
+        "tool-retrieve_project_context",
+        "tool-read_file",
+        "tool-statement_search",
+        "tool-reference_search",
+        "tool-reference_fetch",
+        "tool-arxiv_search",
+        "tool-arxiv_read",
+    }
+    tool_state_refs = {
+        candidate["$ref"].rsplit("/", 1)[-1]
+        for candidate in definitions["PublicToolPart"]["oneOf"]
+    }
+    assert tool_state_refs == {
+        "PublicToolInputPart",
+        "PublicToolOutputPart",
+        "PublicToolErrorPart",
+    }
 
 
 @pytest.mark.parametrize(

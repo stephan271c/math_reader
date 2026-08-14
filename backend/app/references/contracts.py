@@ -45,6 +45,9 @@ class ParsedReferenceDocument:
     def __post_init__(self) -> None:
         if not self.source or not self.source_key:
             raise ValueError("reference source and source_key must not be blank")
+        keys = [section.key for section in self.sections]
+        if len(keys) != len(set(keys)):
+            raise ValueError("reference section keys must be unique within a document")
         for section in self.sections:
             if (
                 self.markdown[section.start_offset : section.end_offset]

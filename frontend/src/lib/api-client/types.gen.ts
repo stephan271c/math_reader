@@ -122,6 +122,8 @@ export type ArxivDocumentImportRequest = {
     extraction_config?: ExtractionPipelineConfig | null;
 };
 
+export type AssistantToolPartType = 'tool-list_project_documents' | 'tool-retrieve_project_context' | 'tool-read_file' | 'tool-statement_search' | 'tool-reference_search' | 'tool-reference_fetch' | 'tool-arxiv_search' | 'tool-arxiv_read';
+
 /**
  * CatalogRead
  */
@@ -212,7 +214,7 @@ export type ChatAssistantHistoryMessageRead = {
     /**
      * Parts
      */
-    parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicReferenceSearchPart | PublicReferenceFetchPart | PublicArxivSearchPart | PublicArxivReadPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicReferenceToolResultPart | PublicStatementMentionAnnotationsPart>;
+    parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicToolPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicReferenceToolResultPart | PublicStatementMentionAnnotationsPart>;
     /**
      * Role
      */
@@ -1120,168 +1122,6 @@ export type ProviderRead = {
 };
 
 /**
- * PublicArxivReadErrorPart
- */
-export type PublicArxivReadErrorPart = {
-    /**
-     * Errortext
-     */
-    errorText: string;
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-error';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-arxiv_read';
-};
-
-/**
- * PublicArxivReadInputPart
- */
-export type PublicArxivReadInputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'input-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-arxiv_read';
-};
-
-/**
- * PublicArxivReadOutputPart
- */
-export type PublicArxivReadOutputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-arxiv_read';
-};
-
-export type PublicArxivReadPart = ({
-    state: 'input-available';
-} & PublicArxivReadInputPart) | ({
-    state: 'output-available';
-} & PublicArxivReadOutputPart) | ({
-    state: 'output-error';
-} & PublicArxivReadErrorPart);
-
-/**
- * PublicArxivSearchErrorPart
- */
-export type PublicArxivSearchErrorPart = {
-    /**
-     * Errortext
-     */
-    errorText: string;
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-error';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-arxiv_search';
-};
-
-/**
- * PublicArxivSearchInputPart
- */
-export type PublicArxivSearchInputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'input-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-arxiv_search';
-};
-
-/**
- * PublicArxivSearchOutputPart
- */
-export type PublicArxivSearchOutputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-arxiv_search';
-};
-
-export type PublicArxivSearchPart = ({
-    state: 'input-available';
-} & PublicArxivSearchInputPart) | ({
-    state: 'output-available';
-} & PublicArxivSearchOutputPart) | ({
-    state: 'output-error';
-} & PublicArxivSearchErrorPart);
-
-/**
  * PublicChatSelection
  *
  * Selection fields used by sent cards and PDF navigation.
@@ -1382,87 +1222,6 @@ export type PublicCitationPdfTarget = {
      */
     regions: Array<AppPdfRegionPayload>;
 };
-
-/**
- * PublicListProjectDocumentsErrorPart
- */
-export type PublicListProjectDocumentsErrorPart = {
-    /**
-     * Errortext
-     */
-    errorText: string;
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-error';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-list_project_documents';
-};
-
-/**
- * PublicListProjectDocumentsInputPart
- */
-export type PublicListProjectDocumentsInputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'input-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-list_project_documents';
-};
-
-/**
- * PublicListProjectDocumentsOutputPart
- */
-export type PublicListProjectDocumentsOutputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-list_project_documents';
-};
-
-export type PublicListProjectDocumentsPart = ({
-    state: 'input-available';
-} & PublicListProjectDocumentsInputPart) | ({
-    state: 'output-available';
-} & PublicListProjectDocumentsOutputPart) | ({
-    state: 'output-error';
-} & PublicListProjectDocumentsErrorPart);
 
 /**
  * PublicProjectDocumentDisplay
@@ -1617,87 +1376,6 @@ export type PublicReadFileDisplayData = {
 };
 
 /**
- * PublicReadFileErrorPart
- */
-export type PublicReadFileErrorPart = {
-    /**
-     * Errortext
-     */
-    errorText: string;
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-error';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-read_file';
-};
-
-/**
- * PublicReadFileInputPart
- */
-export type PublicReadFileInputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'input-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-read_file';
-};
-
-/**
- * PublicReadFileOutputPart
- */
-export type PublicReadFileOutputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-read_file';
-};
-
-export type PublicReadFilePart = ({
-    state: 'input-available';
-} & PublicReadFileInputPart) | ({
-    state: 'output-available';
-} & PublicReadFileOutputPart) | ({
-    state: 'output-error';
-} & PublicReadFileErrorPart);
-
-/**
  * PublicReadFileResultPart
  */
 export type PublicReadFileResultPart = {
@@ -1773,168 +1451,6 @@ export type PublicReferenceArtifactEntry = {
 };
 
 /**
- * PublicReferenceFetchErrorPart
- */
-export type PublicReferenceFetchErrorPart = {
-    /**
-     * Errortext
-     */
-    errorText: string;
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-error';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-reference_fetch';
-};
-
-/**
- * PublicReferenceFetchInputPart
- */
-export type PublicReferenceFetchInputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'input-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-reference_fetch';
-};
-
-/**
- * PublicReferenceFetchOutputPart
- */
-export type PublicReferenceFetchOutputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-reference_fetch';
-};
-
-export type PublicReferenceFetchPart = ({
-    state: 'input-available';
-} & PublicReferenceFetchInputPart) | ({
-    state: 'output-available';
-} & PublicReferenceFetchOutputPart) | ({
-    state: 'output-error';
-} & PublicReferenceFetchErrorPart);
-
-/**
- * PublicReferenceSearchErrorPart
- */
-export type PublicReferenceSearchErrorPart = {
-    /**
-     * Errortext
-     */
-    errorText: string;
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-error';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-reference_search';
-};
-
-/**
- * PublicReferenceSearchInputPart
- */
-export type PublicReferenceSearchInputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'input-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-reference_search';
-};
-
-/**
- * PublicReferenceSearchOutputPart
- */
-export type PublicReferenceSearchOutputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-reference_search';
-};
-
-export type PublicReferenceSearchPart = ({
-    state: 'input-available';
-} & PublicReferenceSearchInputPart) | ({
-    state: 'output-available';
-} & PublicReferenceSearchOutputPart) | ({
-    state: 'output-error';
-} & PublicReferenceSearchErrorPart);
-
-/**
  * PublicReferenceSourceStatus
  */
 export type PublicReferenceSourceStatus = {
@@ -1980,87 +1496,6 @@ export type PublicReferenceToolResultPart = {
      */
     type: 'data-reference-tool-result';
 };
-
-/**
- * PublicRetrieveProjectContextErrorPart
- */
-export type PublicRetrieveProjectContextErrorPart = {
-    /**
-     * Errortext
-     */
-    errorText: string;
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-error';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-retrieve_project_context';
-};
-
-/**
- * PublicRetrieveProjectContextInputPart
- */
-export type PublicRetrieveProjectContextInputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'input-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-retrieve_project_context';
-};
-
-/**
- * PublicRetrieveProjectContextOutputPart
- */
-export type PublicRetrieveProjectContextOutputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-retrieve_project_context';
-};
-
-export type PublicRetrieveProjectContextPart = ({
-    state: 'input-available';
-} & PublicRetrieveProjectContextInputPart) | ({
-    state: 'output-available';
-} & PublicRetrieveProjectContextOutputPart) | ({
-    state: 'output-error';
-} & PublicRetrieveProjectContextErrorPart);
 
 /**
  * PublicStatementMentionAnnotationsData
@@ -2114,56 +1549,6 @@ export type PublicStatementMentionOccurrence = {
 };
 
 /**
- * PublicStatementSearchErrorPart
- */
-export type PublicStatementSearchErrorPart = {
-    /**
-     * Errortext
-     */
-    errorText: string;
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-error';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-statement_search';
-};
-
-/**
- * PublicStatementSearchInputPart
- */
-export type PublicStatementSearchInputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'input-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-statement_search';
-};
-
-/**
  * PublicStatementSearchNameResolution
  */
 export type PublicStatementSearchNameResolution = {
@@ -2184,37 +1569,6 @@ export type PublicStatementSearchNameResolution = {
      */
     type_match_method: string | null;
 };
-
-/**
- * PublicStatementSearchOutputPart
- */
-export type PublicStatementSearchOutputPart = {
-    input: PublicToolInputSummary;
-    /**
-     * State
-     */
-    state: 'output-available';
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: 'tool-statement_search';
-};
-
-export type PublicStatementSearchPart = ({
-    state: 'input-available';
-} & PublicStatementSearchInputPart) | ({
-    state: 'output-available';
-} & PublicStatementSearchOutputPart) | ({
-    state: 'output-error';
-} & PublicStatementSearchErrorPart);
 
 /**
  * PublicStatementSearchSourceData
@@ -2302,6 +1656,50 @@ export type PublicTextPart = {
 };
 
 /**
+ * PublicToolErrorPart
+ */
+export type PublicToolErrorPart = {
+    /**
+     * Errortext
+     */
+    errorText: string;
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'output-error';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    type: AssistantToolPartType;
+};
+
+/**
+ * PublicToolInputPart
+ */
+export type PublicToolInputPart = {
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'input-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    type: AssistantToolPartType;
+};
+
+/**
  * PublicToolInputSummary
  */
 export type PublicToolInputSummary = {
@@ -2310,6 +1708,34 @@ export type PublicToolInputSummary = {
      */
     summary: string;
 };
+
+/**
+ * PublicToolOutputPart
+ */
+export type PublicToolOutputPart = {
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'output-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    type: AssistantToolPartType;
+};
+
+export type PublicToolPart = ({
+    state: 'input-available';
+} & PublicToolInputPart) | ({
+    state: 'output-available';
+} & PublicToolOutputPart) | ({
+    state: 'output-error';
+} & PublicToolErrorPart);
 
 /**
  * RAGIndexingState

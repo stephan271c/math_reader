@@ -126,6 +126,102 @@ def test_stacks_parser_accepts_reverse_tag_map_and_ignores_commented_structure()
     assert "Exact $\\alpha \\leq \\beta$" in statement.content
 
 
+def test_stacks_parser_tags_heading_equation_and_item_as_stable_units() -> None:
+    source = r"""\section{Tagged section}
+\label{section-tagged}
+Introduction.
+\begin{lemma}
+\label{lemma-tagged}
+Statement before nested structure.
+\begin{equation}
+\label{equation-tagged}
+x + y = z
+\end{equation}
+\begin{enumerate}
+\item
+\label{item-tagged}
+First item.
+\item Untagged item.
+\end{enumerate}
+\end{lemma}
+\begin{proof}Linked proof.\end{proof}
+"""
+
+    document = parse_stacks_document(
+        "tagged.tex",
+        source,
+        tags={
+            "section-tagged": "ZA01",
+            "lemma-tagged": "ZA02",
+            "equation-tagged": "ZA03",
+            "item-tagged": "ZA04",
+        },
+    )
+
+    by_tag = {section.tag: section for section in document.sections if section.tag}
+    assert set(by_tag) == {"ZA01", "ZA02", "ZA03", "ZA04"}
+    assert by_tag["ZA01"].key == "tag:ZA01"
+    assert by_tag["ZA01"].kind == "section"
+    assert by_tag["ZA02"].kind == "tagged_statement"
+    assert by_tag["ZA03"].kind == "tagged_equation"
+    assert by_tag["ZA04"].kind == "tagged_item"
+    assert "Untagged item" not in by_tag["ZA04"].content
+    proof = next(section for section in document.sections if section.kind == "proof")
+    assert by_tag["ZA02"].linked_section_keys == (proof.key,)
+    assert proof.linked_section_keys == (by_tag["ZA02"].key,)
+
+
+def test_stacks_parser_attaches_phantom_tag_and_recognizes_plural_remarks() -> None:
+    source = r"""\title{Chapter}
+\phantomsection
+\label{section-phantom}
+\section{Remarks}
+\label{section-remarks}
+\begin{remarks}
+\label{remarks-useful}
+Useful remarks.
+\end{remarks}
+"""
+
+    document = parse_stacks_document(
+        "chapter.tex",
+        source,
+        tags={
+            "section-phantom": "ZB01",
+            "section-remarks": "ZB02",
+            "remarks-useful": "ZB03",
+        },
+    )
+
+    by_tag = {section.tag: section for section in document.sections if section.tag}
+    assert by_tag["ZB01"].kind == "lead"
+    assert by_tag["ZB01"].key == "tag:ZB01"
+    assert by_tag["ZB02"].kind == "section"
+    assert by_tag["ZB03"].kind == "tagged_statement"
+
+
+def test_stacks_item_does_not_claim_nested_equation_label() -> None:
+    source = r"""\section{Nested equation}
+\begin{enumerate}
+\item Before equation.
+\begin{equation}\label{equation-in-item}x=y\end{equation}
+After equation.
+\end{enumerate}
+"""
+
+    document = parse_stacks_document(
+        "nested-equation.tex",
+        source,
+        tags={"equation-in-item": "ZB04"},
+    )
+
+    tagged = [section for section in document.sections if section.tag]
+    assert [(section.tag, section.kind, section.key) for section in tagged] == [
+        ("ZB04", "tagged_equation", "tag:ZB04")
+    ]
+    assert len({section.key for section in document.sections}) == len(document.sections)
+
+
 def test_parser_dispatch_rejects_unadmitted_sources() -> None:
     assert parse_reference_file("nlab", "page.md", "Lead.").source == "nlab"
     assert parse_reference_file("stacks", "page.tex", "Text.").source == "stacks"

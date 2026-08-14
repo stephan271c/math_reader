@@ -6,6 +6,10 @@ from datetime import date
 from typing import Literal, NotRequired, TypedDict
 
 from app.arxiv.research import ArxivResearchService
+from app.chat.agent.tool.types import (
+    ReferenceToolArtifact,
+    reference_artifact_entry,
+)
 from doc_processing.arxiv.research import ArxivMetadataResult, ArxivReadWindow
 
 
@@ -42,22 +46,6 @@ class ArxivReadModelContent(TypedDict):
     sections: NotRequired[list[ArxivReadModelSection]]
 
 
-class ArxivArtifactEntry(TypedDict):
-    source: Literal["arxiv"]
-    article_id: str
-    upstream_source_key: str
-    title: str
-    canonical_url: str
-    section_label_or_tag: str | None
-    exact_model_visible_text: str
-    result_kind: Literal["search", "fetch"]
-    renderer: Literal["official", "ar5iv"] | None
-
-
-class ArxivToolArtifact(TypedDict):
-    entries: list[ArxivArtifactEntry]
-
-
 async def arxiv_search_impl(
     *,
     service: ArxivResearchService,
@@ -67,7 +55,7 @@ async def arxiv_search_impl(
     submitted_from: date | None,
     submitted_until: date | None,
     limit: int,
-) -> tuple[ArxivSearchModelContent, ArxivToolArtifact]:
+) -> tuple[ArxivSearchModelContent, ReferenceToolArtifact]:
     """Search official metadata and separate model JSON from durable evidence."""
 
     from doc_processing.arxiv.research import ArxivSearchQuery
@@ -86,7 +74,7 @@ async def arxiv_search_impl(
         {"results": [_search_model_result(result) for result in results]},
         {
             "entries": [
-                ArxivArtifactEntry(
+                reference_artifact_entry(
                     source="arxiv",
                     article_id=result.versioned_arxiv_id,
                     upstream_source_key=result.versioned_arxiv_id,
@@ -110,7 +98,7 @@ async def arxiv_read_impl(
     section_id: str | None,
     cursor: str | None,
     max_chars: int,
-) -> tuple[ArxivReadModelContent, ArxivToolArtifact]:
+) -> tuple[ArxivReadModelContent, ReferenceToolArtifact]:
     """Read one admitted renderer window and persist exactly what the model saw."""
 
     result = await service.read(
@@ -121,7 +109,7 @@ async def arxiv_read_impl(
     )
     return _read_model_content(result), {
         "entries": [
-            ArxivArtifactEntry(
+            reference_artifact_entry(
                 source="arxiv",
                 article_id=result.versioned_arxiv_id,
                 upstream_source_key=result.versioned_arxiv_id,
@@ -168,12 +156,10 @@ def _read_model_content(result: ArxivReadWindow) -> ArxivReadModelContent:
 
 
 __all__ = [
-    "ArxivArtifactEntry",
     "ArxivReadModelContent",
     "ArxivReadModelSection",
     "ArxivSearchModelContent",
     "ArxivSearchModelResult",
-    "ArxivToolArtifact",
     "arxiv_read_impl",
     "arxiv_search_impl",
 ]

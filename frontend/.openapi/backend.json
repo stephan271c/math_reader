@@ -203,6 +203,19 @@
         "title": "ArxivDocumentImportRequest",
         "type": "object"
       },
+      "AssistantToolPartType": {
+        "enum": [
+          "tool-list_project_documents",
+          "tool-retrieve_project_context",
+          "tool-read_file",
+          "tool-statement_search",
+          "tool-reference_search",
+          "tool-reference_fetch",
+          "tool-arxiv_search",
+          "tool-arxiv_read"
+        ],
+        "type": "string"
+      },
       "CatalogRead": {
         "properties": {
           "models": {
@@ -332,29 +345,7 @@
           },
           "parts": {
             "items": {
-              "discriminator": {
-                "mapping": {
-                  "data-project-documents-result": "#/components/schemas/PublicProjectDocumentsResultPart",
-                  "data-rag-sources": "#/components/schemas/PublicRagSourcesPart",
-                  "data-read-file-result": "#/components/schemas/PublicReadFileResultPart",
-                  "data-reference-tool-result": "#/components/schemas/PublicReferenceToolResultPart",
-                  "data-statement-mention-annotations": "#/components/schemas/PublicStatementMentionAnnotationsPart",
-                  "data-statement-search-source": "#/components/schemas/PublicStatementSearchSourcePart",
-                  "reasoning": "#/components/schemas/PublicReasoningPart",
-                  "step-start": "#/components/schemas/PublicStepStartPart",
-                  "text": "#/components/schemas/PublicTextPart",
-                  "tool-arxiv_read": "#/components/schemas/PublicArxivReadPart",
-                  "tool-arxiv_search": "#/components/schemas/PublicArxivSearchPart",
-                  "tool-list_project_documents": "#/components/schemas/PublicListProjectDocumentsPart",
-                  "tool-read_file": "#/components/schemas/PublicReadFilePart",
-                  "tool-reference_fetch": "#/components/schemas/PublicReferenceFetchPart",
-                  "tool-reference_search": "#/components/schemas/PublicReferenceSearchPart",
-                  "tool-retrieve_project_context": "#/components/schemas/PublicRetrieveProjectContextPart",
-                  "tool-statement_search": "#/components/schemas/PublicStatementSearchPart"
-                },
-                "propertyName": "type"
-              },
-              "oneOf": [
+              "anyOf": [
                 {
                   "$ref": "#/components/schemas/PublicStepStartPart"
                 },
@@ -365,28 +356,7 @@
                   "$ref": "#/components/schemas/PublicReasoningPart"
                 },
                 {
-                  "$ref": "#/components/schemas/PublicListProjectDocumentsPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicRetrieveProjectContextPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicReadFilePart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicStatementSearchPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicReferenceSearchPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicReferenceFetchPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicArxivSearchPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicArxivReadPart"
+                  "$ref": "#/components/schemas/PublicToolPart"
                 },
                 {
                   "$ref": "#/components/schemas/PublicStatementSearchSourcePart"
@@ -2006,284 +1976,6 @@
         "title": "ProviderRead",
         "type": "object"
       },
-      "PublicArxivReadErrorPart": {
-        "additionalProperties": false,
-        "properties": {
-          "errorText": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Errortext",
-            "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-error",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-arxiv_read",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "errorText",
-          "input"
-        ],
-        "title": "PublicArxivReadErrorPart",
-        "type": "object"
-      },
-      "PublicArxivReadInputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "input-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-arxiv_read",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicArxivReadInputPart",
-        "type": "object"
-      },
-      "PublicArxivReadOutputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-arxiv_read",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicArxivReadOutputPart",
-        "type": "object"
-      },
-      "PublicArxivReadPart": {
-        "discriminator": {
-          "mapping": {
-            "input-available": "#/components/schemas/PublicArxivReadInputPart",
-            "output-available": "#/components/schemas/PublicArxivReadOutputPart",
-            "output-error": "#/components/schemas/PublicArxivReadErrorPart"
-          },
-          "propertyName": "state"
-        },
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/PublicArxivReadInputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicArxivReadOutputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicArxivReadErrorPart"
-          }
-        ]
-      },
-      "PublicArxivSearchErrorPart": {
-        "additionalProperties": false,
-        "properties": {
-          "errorText": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Errortext",
-            "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-error",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-arxiv_search",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "errorText",
-          "input"
-        ],
-        "title": "PublicArxivSearchErrorPart",
-        "type": "object"
-      },
-      "PublicArxivSearchInputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "input-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-arxiv_search",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicArxivSearchInputPart",
-        "type": "object"
-      },
-      "PublicArxivSearchOutputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-arxiv_search",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicArxivSearchOutputPart",
-        "type": "object"
-      },
-      "PublicArxivSearchPart": {
-        "discriminator": {
-          "mapping": {
-            "input-available": "#/components/schemas/PublicArxivSearchInputPart",
-            "output-available": "#/components/schemas/PublicArxivSearchOutputPart",
-            "output-error": "#/components/schemas/PublicArxivSearchErrorPart"
-          },
-          "propertyName": "state"
-        },
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/PublicArxivSearchInputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicArxivSearchOutputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicArxivSearchErrorPart"
-          }
-        ]
-      },
       "PublicChatSelection": {
         "additionalProperties": false,
         "description": "Selection fields used by sent cards and PDF navigation.",
@@ -2454,145 +2146,6 @@
         ],
         "title": "PublicCitationPdfTarget",
         "type": "object"
-      },
-      "PublicListProjectDocumentsErrorPart": {
-        "additionalProperties": false,
-        "properties": {
-          "errorText": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Errortext",
-            "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-error",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-list_project_documents",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "errorText",
-          "input"
-        ],
-        "title": "PublicListProjectDocumentsErrorPart",
-        "type": "object"
-      },
-      "PublicListProjectDocumentsInputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "input-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-list_project_documents",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicListProjectDocumentsInputPart",
-        "type": "object"
-      },
-      "PublicListProjectDocumentsOutputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-list_project_documents",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicListProjectDocumentsOutputPart",
-        "type": "object"
-      },
-      "PublicListProjectDocumentsPart": {
-        "discriminator": {
-          "mapping": {
-            "input-available": "#/components/schemas/PublicListProjectDocumentsInputPart",
-            "output-available": "#/components/schemas/PublicListProjectDocumentsOutputPart",
-            "output-error": "#/components/schemas/PublicListProjectDocumentsErrorPart"
-          },
-          "propertyName": "state"
-        },
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/PublicListProjectDocumentsInputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicListProjectDocumentsOutputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicListProjectDocumentsErrorPart"
-          }
-        ]
       },
       "PublicProjectDocumentDisplay": {
         "additionalProperties": false,
@@ -2855,145 +2408,6 @@
         "title": "PublicReadFileDisplayData",
         "type": "object"
       },
-      "PublicReadFileErrorPart": {
-        "additionalProperties": false,
-        "properties": {
-          "errorText": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Errortext",
-            "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-error",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-read_file",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "errorText",
-          "input"
-        ],
-        "title": "PublicReadFileErrorPart",
-        "type": "object"
-      },
-      "PublicReadFileInputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "input-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-read_file",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicReadFileInputPart",
-        "type": "object"
-      },
-      "PublicReadFileOutputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-read_file",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicReadFileOutputPart",
-        "type": "object"
-      },
-      "PublicReadFilePart": {
-        "discriminator": {
-          "mapping": {
-            "input-available": "#/components/schemas/PublicReadFileInputPart",
-            "output-available": "#/components/schemas/PublicReadFileOutputPart",
-            "output-error": "#/components/schemas/PublicReadFileErrorPart"
-          },
-          "propertyName": "state"
-        },
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/PublicReadFileInputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicReadFileOutputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicReadFileErrorPart"
-          }
-        ]
-      },
       "PublicReadFileResultPart": {
         "additionalProperties": false,
         "properties": {
@@ -3130,284 +2544,6 @@
         "title": "PublicReferenceArtifactEntry",
         "type": "object"
       },
-      "PublicReferenceFetchErrorPart": {
-        "additionalProperties": false,
-        "properties": {
-          "errorText": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Errortext",
-            "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-error",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-reference_fetch",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "errorText",
-          "input"
-        ],
-        "title": "PublicReferenceFetchErrorPart",
-        "type": "object"
-      },
-      "PublicReferenceFetchInputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "input-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-reference_fetch",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicReferenceFetchInputPart",
-        "type": "object"
-      },
-      "PublicReferenceFetchOutputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-reference_fetch",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicReferenceFetchOutputPart",
-        "type": "object"
-      },
-      "PublicReferenceFetchPart": {
-        "discriminator": {
-          "mapping": {
-            "input-available": "#/components/schemas/PublicReferenceFetchInputPart",
-            "output-available": "#/components/schemas/PublicReferenceFetchOutputPart",
-            "output-error": "#/components/schemas/PublicReferenceFetchErrorPart"
-          },
-          "propertyName": "state"
-        },
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/PublicReferenceFetchInputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicReferenceFetchOutputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicReferenceFetchErrorPart"
-          }
-        ]
-      },
-      "PublicReferenceSearchErrorPart": {
-        "additionalProperties": false,
-        "properties": {
-          "errorText": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Errortext",
-            "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-error",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-reference_search",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "errorText",
-          "input"
-        ],
-        "title": "PublicReferenceSearchErrorPart",
-        "type": "object"
-      },
-      "PublicReferenceSearchInputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "input-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-reference_search",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicReferenceSearchInputPart",
-        "type": "object"
-      },
-      "PublicReferenceSearchOutputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-reference_search",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicReferenceSearchOutputPart",
-        "type": "object"
-      },
-      "PublicReferenceSearchPart": {
-        "discriminator": {
-          "mapping": {
-            "input-available": "#/components/schemas/PublicReferenceSearchInputPart",
-            "output-available": "#/components/schemas/PublicReferenceSearchOutputPart",
-            "output-error": "#/components/schemas/PublicReferenceSearchErrorPart"
-          },
-          "propertyName": "state"
-        },
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/PublicReferenceSearchInputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicReferenceSearchOutputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicReferenceSearchErrorPart"
-          }
-        ]
-      },
       "PublicReferenceSourceStatus": {
         "additionalProperties": false,
         "properties": {
@@ -3498,145 +2634,6 @@
         "title": "PublicReferenceToolResultPart",
         "type": "object"
       },
-      "PublicRetrieveProjectContextErrorPart": {
-        "additionalProperties": false,
-        "properties": {
-          "errorText": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Errortext",
-            "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-error",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-retrieve_project_context",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "errorText",
-          "input"
-        ],
-        "title": "PublicRetrieveProjectContextErrorPart",
-        "type": "object"
-      },
-      "PublicRetrieveProjectContextInputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "input-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-retrieve_project_context",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicRetrieveProjectContextInputPart",
-        "type": "object"
-      },
-      "PublicRetrieveProjectContextOutputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-retrieve_project_context",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicRetrieveProjectContextOutputPart",
-        "type": "object"
-      },
-      "PublicRetrieveProjectContextPart": {
-        "discriminator": {
-          "mapping": {
-            "input-available": "#/components/schemas/PublicRetrieveProjectContextInputPart",
-            "output-available": "#/components/schemas/PublicRetrieveProjectContextOutputPart",
-            "output-error": "#/components/schemas/PublicRetrieveProjectContextErrorPart"
-          },
-          "propertyName": "state"
-        },
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/PublicRetrieveProjectContextInputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicRetrieveProjectContextOutputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicRetrieveProjectContextErrorPart"
-          }
-        ]
-      },
       "PublicStatementMentionAnnotationsData": {
         "additionalProperties": false,
         "properties": {
@@ -3724,87 +2721,6 @@
         "title": "PublicStatementMentionOccurrence",
         "type": "object"
       },
-      "PublicStatementSearchErrorPart": {
-        "additionalProperties": false,
-        "properties": {
-          "errorText": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Errortext",
-            "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-error",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-statement_search",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "errorText",
-          "input"
-        ],
-        "title": "PublicStatementSearchErrorPart",
-        "type": "object"
-      },
-      "PublicStatementSearchInputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "input-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-statement_search",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicStatementSearchInputPart",
-        "type": "object"
-      },
       "PublicStatementSearchNameResolution": {
         "additionalProperties": false,
         "properties": {
@@ -3841,64 +2757,6 @@
         ],
         "title": "PublicStatementSearchNameResolution",
         "type": "object"
-      },
-      "PublicStatementSearchOutputPart": {
-        "additionalProperties": false,
-        "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicToolInputSummary"
-          },
-          "state": {
-            "const": "output-available",
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "type": {
-            "const": "tool-statement_search",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "toolCallId",
-          "title",
-          "type",
-          "state",
-          "input"
-        ],
-        "title": "PublicStatementSearchOutputPart",
-        "type": "object"
-      },
-      "PublicStatementSearchPart": {
-        "discriminator": {
-          "mapping": {
-            "input-available": "#/components/schemas/PublicStatementSearchInputPart",
-            "output-available": "#/components/schemas/PublicStatementSearchOutputPart",
-            "output-error": "#/components/schemas/PublicStatementSearchErrorPart"
-          },
-          "propertyName": "state"
-        },
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/PublicStatementSearchInputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicStatementSearchOutputPart"
-          },
-          {
-            "$ref": "#/components/schemas/PublicStatementSearchErrorPart"
-          }
-        ]
       },
       "PublicStatementSearchSourceData": {
         "additionalProperties": false,
@@ -4048,6 +2906,83 @@
         "title": "PublicTextPart",
         "type": "object"
       },
+      "PublicToolErrorPart": {
+        "additionalProperties": false,
+        "properties": {
+          "errorText": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Errortext",
+            "type": "string"
+          },
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
+          "state": {
+            "const": "output-error",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/AssistantToolPartType"
+          }
+        },
+        "required": [
+          "type",
+          "toolCallId",
+          "title",
+          "state",
+          "errorText",
+          "input"
+        ],
+        "title": "PublicToolErrorPart",
+        "type": "object"
+      },
+      "PublicToolInputPart": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
+          "state": {
+            "const": "input-available",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/AssistantToolPartType"
+          }
+        },
+        "required": [
+          "type",
+          "toolCallId",
+          "title",
+          "state",
+          "input"
+        ],
+        "title": "PublicToolInputPart",
+        "type": "object"
+      },
       "PublicToolInputSummary": {
         "additionalProperties": false,
         "properties": {
@@ -4063,6 +2998,62 @@
         ],
         "title": "PublicToolInputSummary",
         "type": "object"
+      },
+      "PublicToolOutputPart": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
+          "state": {
+            "const": "output-available",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/AssistantToolPartType"
+          }
+        },
+        "required": [
+          "type",
+          "toolCallId",
+          "title",
+          "state",
+          "input"
+        ],
+        "title": "PublicToolOutputPart",
+        "type": "object"
+      },
+      "PublicToolPart": {
+        "discriminator": {
+          "mapping": {
+            "input-available": "#/components/schemas/PublicToolInputPart",
+            "output-available": "#/components/schemas/PublicToolOutputPart",
+            "output-error": "#/components/schemas/PublicToolErrorPart"
+          },
+          "propertyName": "state"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PublicToolInputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicToolOutputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicToolErrorPart"
+          }
+        ]
       },
       "RAGIndexingState": {
         "description": "Durable lifecycle of the current source-fenced RAG generation.",

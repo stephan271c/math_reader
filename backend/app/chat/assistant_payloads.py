@@ -146,6 +146,9 @@ class AssistantReferenceFetchInput(AssistantPayload):
     article_id: Annotated[StrictStr, Field(min_length=1, max_length=2048)]
     section_id: Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None = None
     cursor: Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None = None
+    navigation_cursor: (
+        Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None
+    ) = None
     max_chars: ReferenceFetchMaxChars = REFERENCE_FETCH_DEFAULT_MAX_CHARS
 
 
@@ -466,6 +469,8 @@ class AssistantReferenceFetchOutput(AssistantPayload):
     title: StrictStr
     content: StrictStr
     next_cursor: StrictStr | None
+    # Default preserves tool results saved before navigation was paginated.
+    next_navigation_cursor: StrictStr | None = None
     sections: tuple[AssistantReferenceFetchSection, ...] | None = None
 
 

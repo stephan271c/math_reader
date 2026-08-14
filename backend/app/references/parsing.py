@@ -38,15 +38,24 @@ _STATEMENT_ENVIRONMENTS = frozenset(
         "lemma",
         "proposition",
         "remark",
+        "remarks",
         "situation",
         "theorem",
         "warning",
     }
 )
+_TAGGED_EQUATION_ENVIRONMENTS = frozenset({"equation", "eqnarray"})
+_LIST_ENVIRONMENTS = frozenset({"description", "enumerate", "itemize"})
 _ENV_TOKEN_RE = re.compile(r"\\(?P<action>begin|end)\s*\{(?P<name>[A-Za-z*@]+)\}")
-_LABEL_RE = re.compile(r"\\label\s*\{([^{}]+)\}")
 _DIRECT_TAG_RE = re.compile(r"\\tag\s*\{([0-9A-Za-z]{4})\}")
 _TITLE_RE = re.compile(r"\\title\s*\{")
+_ITEM_TOKEN_RE = re.compile(
+    r"\\(?:(?P<action>begin|end)\s*\{(?P<name>[A-Za-z*@]+)\}"
+    r"|(?P<item>item)\b|label\s*\{(?P<label>[^{}]+)\})"
+)
+_LEADING_LABEL_RE = re.compile(
+    r"(?:\s|%[^\n]*(?:\n|$))*\\label\s*\{(?P<label>[^{}]+)\}"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,14 +64,23 @@ class _Heading:
     marker_end: int
     level: int
     title: str
+    tag: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class _Environment:
     start: int
+    marker_end: int
     end: int
     name: str
     optional_title: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _TaggedItem:
+    start: int
+    end: int
+    label: str
 
 
 def parse_reference_file(
@@ -131,21 +149,33 @@ def parse_stacks_document(
 ) -> ParsedReferenceDocument:
     """Parse Stacks headings, tagged statements, and linked proofs faithfully."""
 
+    admitted_tags = tags or {}
     document_title = (
         title or _stacks_title(raw_source) or _title_from_source_key(source_key)
     ).strip()
-    headings = _stacks_headings(raw_source)
+    headings = _stacks_headings(raw_source, admitted_tags)
     heading_sections = list(_heading_sections(raw_source, headings, lead_title="Lead"))
+    heading_sections[0] = _tag_stacks_lead(
+        raw_source,
+        heading_sections[0],
+        admitted_tags,
+    )
     environments = _stacks_environments(raw_source)
     structural_sections = _stacks_environment_sections(
         raw_source,
         heading_sections,
         environments,
-        tags or {},
+        admitted_tags,
+    )
+    item_sections = _stacks_item_sections(
+        raw_source,
+        heading_sections,
+        _stacks_tagged_items(raw_source),
+        admitted_tags,
     )
     sections = tuple(
         sorted(
-            [*heading_sections, *structural_sections],
+            [*heading_sections, *structural_sections, *item_sections],
             key=lambda section: (
                 section.start_offset,
                 section.end_offset,
@@ -198,7 +228,7 @@ def _nlab_headings(text: str) -> tuple[_Heading, ...]:
     return tuple(headings)
 
 
-def _stacks_headings(text: str) -> tuple[_Heading, ...]:
+def _stacks_headings(text: str, tags: Mapping[str, str]) -> tuple[_Heading, ...]:
     headings: list[_Heading] = []
     command_re = re.compile(
         r"\\(?P<command>" + "|".join(_STACKS_HEADING_COMMANDS) + r")\*?\s*"
@@ -213,12 +243,14 @@ def _stacks_headings(text: str) -> tuple[_Heading, ...]:
         if position >= len(text) or text[position] != "{":
             continue
         heading_title, marker_end = _read_balanced(text, position, "{", "}")
+        label = _leading_label(text, marker_end)
         headings.append(
             _Heading(
                 start=match.start(),
                 marker_end=marker_end,
                 level=_STACKS_HEADING_COMMANDS[match.group("command")],
                 title=heading_title.strip(),
+                tag=_resolve_tag(label, "", tags),
             )
         )
     return tuple(headings)
@@ -257,7 +289,7 @@ def _heading_sections(
         end = headings[index + 1].start if index + 1 < len(headings) else len(text)
         sections.append(
             ReferenceSection(
-                key=key,
+                key=f"tag:{heading.tag}" if heading.tag else key,
                 kind="section",
                 title=heading.title,
                 heading_path=heading_path,
@@ -266,14 +298,21 @@ def _heading_sections(
                 start_offset=heading.start,
                 end_offset=end,
                 content=text[heading.start : end],
+                tag=heading.tag,
             )
         )
-        stack.append((heading.level, key, heading.title))
+        stack.append(
+            (
+                heading.level,
+                f"tag:{heading.tag}" if heading.tag else key,
+                heading.title,
+            )
+        )
     return tuple(sections)
 
 
 def _stacks_environments(text: str) -> tuple[_Environment, ...]:
-    stack: list[tuple[str, int, str | None]] = []
+    stack: list[tuple[str, int, int, str | None]] = []
     found: list[_Environment] = []
     for token in _ENV_TOKEN_RE.finditer(text):
         if _is_commented(text, token.start()):
@@ -284,17 +323,22 @@ def _stacks_environments(text: str) -> tuple[_Environment, ...]:
             optional_title = None
             position = _skip_space(text, token.end())
             if position < len(text) and text[position] == "[":
-                optional_title, _ = _read_balanced(text, position, "[", "]")
-            stack.append((name, token.start(), optional_title))
+                optional_title, position = _read_balanced(text, position, "[", "]")
+            stack.append((name, token.start(), position, optional_title))
             continue
         for index in range(len(stack) - 1, -1, -1):
             if stack[index][0] != name:
                 continue
-            _, start, optional_title = stack.pop(index)
-            if name in _STATEMENT_ENVIRONMENTS or name == "proof":
+            _, start, marker_end, optional_title = stack.pop(index)
+            if (
+                name in _STATEMENT_ENVIRONMENTS
+                or name in _TAGGED_EQUATION_ENVIRONMENTS
+                or name == "proof"
+            ):
                 found.append(
                     _Environment(
                         start=start,
+                        marker_end=marker_end,
                         end=token.end(),
                         name=name,
                         optional_title=optional_title,
@@ -340,15 +384,37 @@ def _stacks_environment_sections(
                 )
             )
             continue
-        label_match = _LABEL_RE.search(body)
-        label = label_match.group(1).strip() if label_match else None
-        tag = _resolve_tag(label, body, tags)
+        label = _leading_label(text, environment.marker_end)
+        tag = _resolve_tag(
+            label,
+            body if environment.name in _TAGGED_EQUATION_ENVIRONMENTS else "",
+            tags,
+        )
+        if environment.name in _TAGGED_EQUATION_ENVIRONMENTS:
+            if tag is None:
+                continue
+            key = f"tag:{tag}"
+            sections.append(
+                ReferenceSection(
+                    key=key,
+                    kind="tagged_equation",
+                    title="Equation",
+                    heading_path=heading_path,
+                    parent_key=parent_key,
+                    ordinal=len(sections),
+                    start_offset=environment.start,
+                    end_offset=environment.end,
+                    content=body,
+                    tag=tag,
+                )
+            )
+            continue
         identity = (
             f"tag:{tag}"
             if tag
             else f"{parent_key}:{environment.name}:{_slug(label or environment.optional_title or str(environment.start))}"
         )
-        key = _unique_key(identity, used_keys)
+        key = identity if tag else _unique_key(identity, used_keys)
         latest_statement_by_parent[parent_key] = key
         display_title = environment.name.replace("_", " ").title()
         if environment.optional_title:
@@ -381,6 +447,108 @@ def _stacks_environment_sections(
         else section
         for section in sections
     )
+
+
+def _tag_stacks_lead(
+    text: str,
+    lead: ReferenceSection,
+    tags: Mapping[str, str],
+) -> ReferenceSection:
+    """Attach the chapter's phantom public anchor to its lead projection."""
+
+    phantom = re.search(r"\\phantomsection\b", lead.content)
+    if phantom is None or _is_commented(text, lead.start_offset + phantom.start()):
+        return lead
+    label = _leading_label(lead.content, phantom.end())
+    tag = _resolve_tag(label, "", tags)
+    return replace(lead, key=f"tag:{tag}", tag=tag) if tag else lead
+
+
+def _leading_label(text: str, position: int) -> str | None:
+    match = _LEADING_LABEL_RE.match(text, position)
+    return match.group("label").strip() if match else None
+
+
+def _stacks_tagged_items(text: str) -> tuple[_TaggedItem, ...]:
+    """Locate labelled list items without attempting to interpret general TeX."""
+
+    lists: list[dict[str, object]] = []
+    found: list[_TaggedItem] = []
+
+    def close_current(owner: dict[str, object], end: int) -> None:
+        start = owner.get("item_start")
+        label = owner.get("item_label")
+        if isinstance(start, int) and isinstance(label, str):
+            found.append(_TaggedItem(start=start, end=end, label=label))
+        owner["item_start"] = None
+        owner["item_label"] = None
+
+    for token in _ITEM_TOKEN_RE.finditer(text):
+        if _is_commented(text, token.start()):
+            continue
+        action = token.group("action")
+        name = (token.group("name") or "").rstrip("*").lower()
+        if action == "begin" and name in _LIST_ENVIRONMENTS:
+            lists.append({"name": name, "item_start": None, "item_label": None})
+            continue
+        if action == "end" and name in _LIST_ENVIRONMENTS:
+            for index in range(len(lists) - 1, -1, -1):
+                if lists[index]["name"] != name:
+                    continue
+                owner = lists[index]
+                close_current(owner, token.start())
+                del lists[index:]
+                break
+            continue
+        if token.group("item") is not None:
+            if lists:
+                owner = lists[-1]
+                close_current(owner, token.start())
+                owner["item_start"] = token.start()
+            continue
+        label = token.group("label")
+        if (
+            label is not None
+            and label.strip().startswith("item-")
+            and lists
+            and lists[-1].get("item_start") is not None
+        ):
+            # Labels belong to the innermost active item. Retaining the first
+            # label avoids adopting a nested or later unrelated identity.
+            if lists[-1].get("item_label") is None:
+                lists[-1]["item_label"] = label.strip()
+    return tuple(sorted(found, key=lambda item: (item.start, item.end)))
+
+
+def _stacks_item_sections(
+    text: str,
+    headings: list[ReferenceSection],
+    items: tuple[_TaggedItem, ...],
+    tags: Mapping[str, str],
+) -> tuple[ReferenceSection, ...]:
+    sections: list[ReferenceSection] = []
+    for item in items:
+        tag = _resolve_tag(item.label, "", tags)
+        if tag is None:
+            continue
+        parent = _containing_heading(headings, item.start)
+        parent_key = parent.key if parent is not None else "lead"
+        heading_path = parent.heading_path if parent is not None else ()
+        sections.append(
+            ReferenceSection(
+                key=f"tag:{tag}",
+                kind="tagged_item",
+                title="List item",
+                heading_path=heading_path,
+                parent_key=parent_key,
+                ordinal=len(sections),
+                start_offset=item.start,
+                end_offset=item.end,
+                content=text[item.start : item.end],
+                tag=tag,
+            )
+        )
+    return tuple(sections)
 
 
 def _resolve_tag(label: str | None, body: str, tags: Mapping[str, str]) -> str | None:

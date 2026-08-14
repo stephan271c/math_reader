@@ -108,6 +108,30 @@ def _tool_parts() -> list[dict[str, object]]:
             _statement_output(),
             "Using statement search",
         ),
+        (
+            "tool-reference_search",
+            {"query": "compactness"},
+            {},
+            "Searching references",
+        ),
+        (
+            "tool-reference_fetch",
+            {"article_id": "nlab:compactness"},
+            {},
+            "Reading reference",
+        ),
+        (
+            "tool-arxiv_search",
+            {"query": "compactness"},
+            {},
+            "Searching arXiv",
+        ),
+        (
+            "tool-arxiv_read",
+            {"versioned_arxiv_id": "2012.40071v1"},
+            {},
+            "Reading arXiv",
+        ),
     ]
     parts: list[dict[str, object]] = []
     for index, (part_type, tool_input, output, title) in enumerate(definitions):

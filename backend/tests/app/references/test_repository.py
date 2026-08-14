@@ -75,6 +75,43 @@ async def test_tag_resolution_returns_owning_document_statement_and_proof(
         assert [section.kind for section in linked] == ["proof"]
 
 
+async def test_exact_tag_resolution_covers_heading_equation_and_item(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    source = r"""\section{Tagged}\label{section-tagged}
+\begin{equation}\label{equation-tagged}x=y\end{equation}
+\begin{enumerate}
+\item\label{item-tagged}One.
+\item Two.
+\end{enumerate}
+"""
+    document = parse_stacks_document(
+        "tagged.tex",
+        source,
+        tags={
+            "section-tagged": "ZD01",
+            "equation-tagged": "ZD02",
+            "item-tagged": "ZD03",
+        },
+    )
+    async with session_factory() as session, session.begin():
+        await ReferenceRepository(session).replace_document(
+            document,
+            build_reference_chunks(document),
+        )
+
+    async with session_factory() as session:
+        repository = ReferenceRepository(session)
+        resolved = {
+            tag: await repository.get_tagged_document_section(tag)
+            for tag in ("zd01", "zd02", "zd03")
+        }
+        assert all(value is not None for value in resolved.values())
+        assert resolved["zd01"][1].kind == "section"  # type: ignore[index]
+        assert resolved["zd02"][1].kind == "tagged_equation"  # type: ignore[index]
+        assert resolved["zd03"][1].kind == "tagged_item"  # type: ignore[index]
+
+
 async def test_commit_state_is_fenced_and_advanced_explicitly(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

@@ -5,12 +5,20 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.references.models import ReferenceSource, normalize_reference_sources
+from app.references.models import (
+    ReferenceDocument,
+    ReferenceSearchChunk,
+    ReferenceSection,
+    ReferenceSource,
+    normalize_reference_sources,
+)
 from app.references.retrieval import (
     MAX_REFERENCE_RESULTS_PER_SOURCE,
     ReferenceRetrievalDatabaseBoundaryError,
     ReferenceRetrievalService,
+    _project_bm25_result,
 )
+from app.references.repository import reference_document_public_id
 
 
 def test_source_selection_is_ordered_validated_and_deduplicated() -> None:
@@ -56,3 +64,56 @@ async def test_retrieval_keeps_source_ranks_independent_and_in_requested_order()
     assert [
         call.kwargs["source"] for call in service._search_source.await_args_list
     ] == [ReferenceSource.STACKS, ReferenceSource.NLAB]
+
+
+def test_bm25_projection_prefers_represented_stacks_tag_and_canonical_url() -> None:
+    public_id = reference_document_public_id("stacks", "fixture-algebra.tex")
+    document = ReferenceDocument(
+        source="stacks",
+        source_key="fixture-algebra.tex",
+        public_id=public_id,
+        title="Algebra",
+        normalized_title="algebra",
+        canonical_url="https://stacks.math.columbia.edu/",
+        raw_source="raw",
+        markdown="Exact tagged source.",
+        sections=[
+            ReferenceSection(
+                source="stacks",
+                section_key="tag:Z0HT",
+                kind="tagged_statement",
+                title="Lemma",
+                heading_path=["Descent"],
+                parent_key=None,
+                ordinal=0,
+                start_offset=0,
+                end_offset=20,
+                content="Exact tagged source.",
+                tag="Z0HT",
+                linked_section_keys=[],
+            )
+        ],
+    )
+    chunk = ReferenceSearchChunk(
+        source="stacks",
+        chunk_key="tag:Z0HT",
+        represented_section_keys=["tag:Z0HT"],
+        kind="tagged_statement",
+        heading_path=["Descent"],
+        canonical_text="Exact tagged source.",
+        search_text="exact tagged source",
+        is_oversized=False,
+        diagnostics=[],
+        embedding=None,
+    )
+
+    result = _project_bm25_result(
+        source=ReferenceSource.STACKS,
+        chunk=chunk,
+        document=document,
+    )
+
+    assert result.public_key == "Z0HT"
+    assert result.section_tag == "Z0HT"
+    assert result.canonical_url == "https://stacks.math.columbia.edu/tag/Z0HT"
+    assert result.text == chunk.canonical_text

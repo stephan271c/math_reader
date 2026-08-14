@@ -19,6 +19,9 @@ from app.references.parsing import parse_reference_file
 from app.references.repository import ReferenceRepository
 
 
+_SOURCE_SYNC_LOCKS = {source: asyncio.Lock() for source in ReferenceSource}
+
+
 @dataclass(frozen=True, slots=True)
 class CorpusGitSpec:
     source: ReferenceSource
@@ -53,14 +56,28 @@ class CorpusSyncResult:
         return self.previous_commit == self.current_commit
 
 
+@dataclass(frozen=True, slots=True)
+class CorpusSyncProgress:
+    """Content-free progress suitable for a trusted local command boundary."""
+
+    source: ReferenceSource
+    stage: str
+    completed_documents: int = 0
+    total_documents: int = 0
+
+
 class CommandRunner(Protocol):
     def __call__(
         self, arguments: tuple[str, ...], *, cwd: Path | None, timeout: float
     ) -> str: ...
 
 
+class ProgressReporter(Protocol):
+    def __call__(self, progress: CorpusSyncProgress) -> None: ...
+
+
 class GitCorpusWorkspace:
-    """Maintain a no-checkout shallow clone and read commit-addressed blobs."""
+    """Maintain one shallow checkout and read its prepared commit locally."""
 
     def __init__(
         self,
@@ -74,11 +91,24 @@ class GitCorpusWorkspace:
         self.spec = spec
         self.timeout_seconds = timeout_seconds
         self._run_command = command_runner or _run_git_command
+        self._prepared_commit: str | None = None
 
     def prepare(self, previous_commit: str | None) -> CorpusUpdatePlan:
         self._fetch()
         current_commit = self._git("rev-parse", "FETCH_HEAD").strip()
         _require_commit_hash(current_commit)
+
+        if previous_commit is not None and current_commit != previous_commit:
+            _require_commit_hash(previous_commit)
+            if not self._has_commit(previous_commit):
+                self._git("fetch", "--depth=1", "origin", previous_commit)
+
+        # Checkout may hydrate an older blobless workspace. It deliberately
+        # happens during preparation, before the synchronizer opens its write
+        # transaction, and pins all later file reads to this local view.
+        self._git("checkout", "--detach", "--force", current_commit)
+        self._prepared_commit = current_commit
+
         if current_commit == previous_commit:
             return CorpusUpdatePlan(
                 source=self.spec.source,
@@ -92,9 +122,6 @@ class GitCorpusWorkspace:
             changed, deleted = self._initial_paths(current_commit), ()
             tag_manifest_changed = self.spec.source is ReferenceSource.STACKS
         else:
-            _require_commit_hash(previous_commit)
-            if not self._has_commit(previous_commit):
-                self._git("fetch", "--depth=1", "origin", previous_commit)
             changed, deleted, tag_manifest_changed = self._diff_paths(
                 previous_commit, current_commit
             )
@@ -120,7 +147,15 @@ class GitCorpusWorkspace:
     def read_blob(self, commit: str, source_key: str) -> str:
         _require_commit_hash(commit)
         _require_safe_source_key(source_key)
-        return self._git("show", f"{commit}:{source_key}")
+        if commit != self._prepared_commit:
+            raise RuntimeError(
+                "Reference file read does not match the prepared upstream commit."
+            )
+        root = self.path.resolve()
+        source_path = (self.path / Path(*PurePosixPath(source_key).parts)).resolve()
+        if not source_path.is_relative_to(root):
+            raise ValueError("Reference source key resolves outside its workspace.")
+        return source_path.read_text(encoding="utf-8")
 
     def _fetch(self) -> None:
         if not (self.path / ".git").is_dir():
@@ -133,8 +168,6 @@ class GitCorpusWorkspace:
                 (
                     "git",
                     "clone",
-                    "--filter=blob:none",
-                    "--no-checkout",
                     "--depth=1",
                     "--branch",
                     self.spec.branch,
@@ -213,32 +246,56 @@ class ReferenceCorpusSynchronizer:
         *,
         settings: Settings,
         command_runner: CommandRunner | None = None,
+        progress_reporter: ProgressReporter | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings
         self.command_runner = command_runner
+        self.progress_reporter = progress_reporter
 
     async def synchronize(self, source: ReferenceSource | str) -> CorpusSyncResult:
         source_value = ReferenceSource(source)
+        # The checked-out corpus view is intentionally mutable. Keep preparation
+        # and every local read under one process-owned source lock so another
+        # synchronizer cannot replace that view between reads.
+        async with _SOURCE_SYNC_LOCKS[source_value]:
+            return await self._synchronize_locked(source_value)
+
+    async def _synchronize_locked(
+        self, source_value: ReferenceSource
+    ) -> CorpusSyncResult:
         async with self.session_factory() as read_session:
             previous_commit = await ReferenceRepository(read_session).current_commit(
                 source_value
             )
         workspace = self._workspace(source_value)
+        self._report_progress(source_value, stage="preparing")
         plan = await asyncio.to_thread(workspace.prepare, previous_commit)
         if plan.is_current:
+            self._report_progress(source_value, stage="current")
             return _sync_result(plan, changed=0, deleted=0)
 
         chunking_config = ReferenceChunkingConfig(
             soft_min_chars=self.settings.reference_chunk_soft_min_chars,
             soft_max_chars=self.settings.reference_chunk_soft_max_chars,
         )
+        total_documents = len(plan.deleted_source_keys) + len(plan.changed_source_keys)
+        self._report_progress(
+            source_value,
+            stage="applying",
+            total_documents=total_documents,
+        )
+        completed_documents = 0
         async with self.session_factory() as write_session:
             async with write_session.begin():
                 repository = ReferenceRepository(write_session)
                 await repository.lock_and_require_commit(source_value, previous_commit)
                 for source_key in plan.deleted_source_keys:
                     await repository.delete_document(source_value, source_key)
+                    completed_documents += 1
+                    self._report_apply_progress(
+                        source_value, completed_documents, total_documents
+                    )
                 for source_key in plan.changed_source_keys:
                     raw_source = await asyncio.to_thread(
                         workspace.read_blob, plan.current_commit, source_key
@@ -264,6 +321,10 @@ class ReferenceCorpusSynchronizer:
                     )
                     chunks = build_reference_chunks(document, config=chunking_config)
                     await repository.replace_document(document, chunks)
+                    completed_documents += 1
+                    self._report_apply_progress(
+                        source_value, completed_documents, total_documents
+                    )
                 # This must stay last: transaction rollback preserves both the
                 # previous corpus and its commit after any earlier failure.
                 await repository.record_completed_sync(
@@ -274,6 +335,35 @@ class ReferenceCorpusSynchronizer:
             changed=len(plan.changed_source_keys),
             deleted=len(plan.deleted_source_keys),
         )
+
+    def _report_apply_progress(
+        self, source: ReferenceSource, completed: int, total: int
+    ) -> None:
+        if completed == total or completed % 100 == 0:
+            self._report_progress(
+                source,
+                stage="applying",
+                completed_documents=completed,
+                total_documents=total,
+            )
+
+    def _report_progress(
+        self,
+        source: ReferenceSource,
+        *,
+        stage: str,
+        completed_documents: int = 0,
+        total_documents: int = 0,
+    ) -> None:
+        if self.progress_reporter is not None:
+            self.progress_reporter(
+                CorpusSyncProgress(
+                    source=source,
+                    stage=stage,
+                    completed_documents=completed_documents,
+                    total_documents=total_documents,
+                )
+            )
 
     def _workspace(self, source: ReferenceSource) -> GitCorpusWorkspace:
         spec = corpus_git_specs(self.settings)[source]

@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "cutoff": 5,
   "description": "Small lexical baseline spanning exact identity, terminology, formulas, ambiguity, and intentional misses.",
   "queries": [
     {"id": "nlab-exact-title", "query": "sheaf", "sources": ["nlab"], "relevant": ["nlab:sheaf"], "kind": "exact_title"},

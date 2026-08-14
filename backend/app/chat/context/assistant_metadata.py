@@ -81,25 +81,45 @@ class AssistantReasoningPart(_CanonicalAssistantValue):
     state: Literal["done"]
 
 
+type AssistantToolName = Literal[
+    "list_project_documents",
+    "retrieve_project_context",
+    "read_file",
+    "statement_search",
+    "reference_search",
+    "reference_fetch",
+    "arxiv_search",
+    "arxiv_read",
+]
+type AssistantToolPartType = Literal[
+    "tool-list_project_documents",
+    "tool-retrieve_project_context",
+    "tool-read_file",
+    "tool-statement_search",
+    "tool-reference_search",
+    "tool-reference_fetch",
+    "tool-arxiv_search",
+    "tool-arxiv_read",
+]
+
+
 class _AssistantToolPart(_CanonicalAssistantValue):
+    type: AssistantToolPartType
     tool_call_id: StrictStr = Field(alias="toolCallId")
     title: StrictStr
 
 
-class AssistantListProjectDocumentsInputPart(_AssistantToolPart):
-    type: Literal["tool-list_project_documents"]
+class AssistantToolInputPart(_AssistantToolPart):
     state: Literal["input-available"]
     input: AssistantToolInputSummary
 
 
-class AssistantListProjectDocumentsOutputPart(_AssistantToolPart):
-    type: Literal["tool-list_project_documents"]
+class AssistantToolOutputPart(_AssistantToolPart):
     state: Literal["output-available"]
     input: AssistantToolInputSummary
 
 
-class AssistantListProjectDocumentsErrorPart(_AssistantToolPart):
-    type: Literal["tool-list_project_documents"]
+class AssistantToolErrorPart(_AssistantToolPart):
     state: Literal["output-error"]
     error_text: Annotated[
         StrictStr,
@@ -108,220 +128,8 @@ class AssistantListProjectDocumentsErrorPart(_AssistantToolPart):
     input: AssistantToolInputSummary
 
 
-type AssistantListProjectDocumentsPart = Annotated[
-    AssistantListProjectDocumentsInputPart
-    | AssistantListProjectDocumentsOutputPart
-    | AssistantListProjectDocumentsErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class AssistantRetrieveProjectContextInputPart(_AssistantToolPart):
-    type: Literal["tool-retrieve_project_context"]
-    state: Literal["input-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantRetrieveProjectContextOutputPart(_AssistantToolPart):
-    type: Literal["tool-retrieve_project_context"]
-    state: Literal["output-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantRetrieveProjectContextErrorPart(_AssistantToolPart):
-    type: Literal["tool-retrieve_project_context"]
-    state: Literal["output-error"]
-    error_text: Annotated[
-        StrictStr,
-        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
-    ]
-    input: AssistantToolInputSummary
-
-
-type AssistantRetrieveProjectContextPart = Annotated[
-    AssistantRetrieveProjectContextInputPart
-    | AssistantRetrieveProjectContextOutputPart
-    | AssistantRetrieveProjectContextErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class AssistantReadFileInputPart(_AssistantToolPart):
-    type: Literal["tool-read_file"]
-    state: Literal["input-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantReadFileOutputPart(_AssistantToolPart):
-    type: Literal["tool-read_file"]
-    state: Literal["output-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantReadFileErrorPart(_AssistantToolPart):
-    type: Literal["tool-read_file"]
-    state: Literal["output-error"]
-    error_text: Annotated[
-        StrictStr,
-        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
-    ]
-    input: AssistantToolInputSummary
-
-
-type AssistantReadFilePart = Annotated[
-    AssistantReadFileInputPart
-    | AssistantReadFileOutputPart
-    | AssistantReadFileErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class AssistantStatementSearchInputPart(_AssistantToolPart):
-    type: Literal["tool-statement_search"]
-    state: Literal["input-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantStatementSearchOutputPart(_AssistantToolPart):
-    type: Literal["tool-statement_search"]
-    state: Literal["output-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantStatementSearchErrorPart(_AssistantToolPart):
-    type: Literal["tool-statement_search"]
-    state: Literal["output-error"]
-    error_text: Annotated[
-        StrictStr,
-        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
-    ]
-    input: AssistantToolInputSummary
-
-
-type AssistantStatementSearchPart = Annotated[
-    AssistantStatementSearchInputPart
-    | AssistantStatementSearchOutputPart
-    | AssistantStatementSearchErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class AssistantReferenceSearchInputPart(_AssistantToolPart):
-    type: Literal["tool-reference_search"]
-    state: Literal["input-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantReferenceSearchOutputPart(_AssistantToolPart):
-    type: Literal["tool-reference_search"]
-    state: Literal["output-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantReferenceSearchErrorPart(_AssistantToolPart):
-    type: Literal["tool-reference_search"]
-    state: Literal["output-error"]
-    error_text: Annotated[
-        StrictStr,
-        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
-    ]
-    input: AssistantToolInputSummary
-
-
-type AssistantReferenceSearchPart = Annotated[
-    AssistantReferenceSearchInputPart
-    | AssistantReferenceSearchOutputPart
-    | AssistantReferenceSearchErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class AssistantReferenceFetchInputPart(_AssistantToolPart):
-    type: Literal["tool-reference_fetch"]
-    state: Literal["input-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantReferenceFetchOutputPart(_AssistantToolPart):
-    type: Literal["tool-reference_fetch"]
-    state: Literal["output-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantReferenceFetchErrorPart(_AssistantToolPart):
-    type: Literal["tool-reference_fetch"]
-    state: Literal["output-error"]
-    error_text: Annotated[
-        StrictStr,
-        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
-    ]
-    input: AssistantToolInputSummary
-
-
-type AssistantReferenceFetchPart = Annotated[
-    AssistantReferenceFetchInputPart
-    | AssistantReferenceFetchOutputPart
-    | AssistantReferenceFetchErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class AssistantArxivSearchInputPart(_AssistantToolPart):
-    type: Literal["tool-arxiv_search"]
-    state: Literal["input-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantArxivSearchOutputPart(_AssistantToolPart):
-    type: Literal["tool-arxiv_search"]
-    state: Literal["output-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantArxivSearchErrorPart(_AssistantToolPart):
-    type: Literal["tool-arxiv_search"]
-    state: Literal["output-error"]
-    error_text: Annotated[
-        StrictStr,
-        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
-    ]
-    input: AssistantToolInputSummary
-
-
-type AssistantArxivSearchPart = Annotated[
-    AssistantArxivSearchInputPart
-    | AssistantArxivSearchOutputPart
-    | AssistantArxivSearchErrorPart,
-    Field(discriminator="state"),
-]
-
-
-class AssistantArxivReadInputPart(_AssistantToolPart):
-    type: Literal["tool-arxiv_read"]
-    state: Literal["input-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantArxivReadOutputPart(_AssistantToolPart):
-    type: Literal["tool-arxiv_read"]
-    state: Literal["output-available"]
-    input: AssistantToolInputSummary
-
-
-class AssistantArxivReadErrorPart(_AssistantToolPart):
-    type: Literal["tool-arxiv_read"]
-    state: Literal["output-error"]
-    error_text: Annotated[
-        StrictStr,
-        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
-    ]
-    input: AssistantToolInputSummary
-
-
-type AssistantArxivReadPart = Annotated[
-    AssistantArxivReadInputPart
-    | AssistantArxivReadOutputPart
-    | AssistantArxivReadErrorPart,
+type AssistantToolPart = Annotated[
+    AssistantToolInputPart | AssistantToolOutputPart | AssistantToolErrorPart,
     Field(discriminator="state"),
 ]
 
@@ -366,21 +174,14 @@ type AssistantUiPartV3 = Annotated[
     AssistantStepStartPart
     | AssistantTextPart
     | AssistantReasoningPart
-    | AssistantListProjectDocumentsPart
-    | AssistantRetrieveProjectContextPart
-    | AssistantReadFilePart
-    | AssistantStatementSearchPart
-    | AssistantReferenceSearchPart
-    | AssistantReferenceFetchPart
-    | AssistantArxivSearchPart
-    | AssistantArxivReadPart
+    | AssistantToolPart
     | AssistantStatementSearchSourcePart
     | AssistantRagSourcesPart
     | AssistantReadFileResultPart
     | AssistantProjectDocumentsResultPart
     | AssistantReferenceToolResultPart
     | AssistantStatementMentionAnnotationsPart,
-    Field(discriminator="type"),
+    Field(union_mode="left_to_right"),
 ]
 
 
@@ -454,26 +255,6 @@ class AssistantMessageMetadataV3(_CanonicalAssistantValue):
 
 type AssistantMessageMetadata = AssistantMessageMetadataV3
 type AssistantMetadataStorage = dict[str, object]
-type AssistantToolInputPart = (
-    AssistantListProjectDocumentsInputPart
-    | AssistantRetrieveProjectContextInputPart
-    | AssistantReadFileInputPart
-    | AssistantStatementSearchInputPart
-    | AssistantReferenceSearchInputPart
-    | AssistantReferenceFetchInputPart
-    | AssistantArxivSearchInputPart
-    | AssistantArxivReadInputPart
-)
-type AssistantToolPart = (
-    AssistantListProjectDocumentsPart
-    | AssistantRetrieveProjectContextPart
-    | AssistantReadFilePart
-    | AssistantStatementSearchPart
-    | AssistantReferenceSearchPart
-    | AssistantReferenceFetchPart
-    | AssistantArxivSearchPart
-    | AssistantArxivReadPart
-)
 
 
 class AssistantMetadataDecodeError(ValueError):
@@ -522,20 +303,16 @@ def assistant_metadata_from_storage(
         ) from exc
 
 
-def _input_part_values(
-    *,
-    part_type: str,
-    tool_call_id: str,
-    input_summary: AssistantToolInputSummary,
-    title: str,
-) -> dict[str, object]:
-    return {
-        "type": part_type,
-        "tool_call_id": tool_call_id,
-        "state": "input-available",
-        "input": input_summary,
-        "title": title,
-    }
+_TOOL_INPUT_TYPES: dict[AssistantToolName, type[AssistantPayload]] = {
+    "list_project_documents": AssistantNoToolInput,
+    "retrieve_project_context": AssistantRetrieveProjectContextInput,
+    "read_file": AssistantReadFileInput,
+    "statement_search": AssistantStatementSearchInput,
+    "reference_search": AssistantReferenceSearchInput,
+    "reference_fetch": AssistantReferenceFetchInput,
+    "arxiv_search": AssistantArxivSearchInput,
+    "arxiv_read": AssistantArxivReadInput,
+}
 
 
 def assistant_tool_input_part(
@@ -547,64 +324,17 @@ def assistant_tool_input_part(
 ) -> AssistantToolInputPart:
     """Embed one already admitted application tool input without reparsing it."""
 
-    common = _input_part_values(
-        part_type=f"tool-{tool_name}",
-        tool_call_id=tool_call_id,
-        input_summary=compact_tool_input_summary(tool_input),
-        title=title,
-    )
-    fields = set(common)
-    if tool_name == "list_project_documents" and isinstance(
-        tool_input, AssistantNoToolInput
-    ):
-        return AssistantListProjectDocumentsInputPart.model_construct(
-            _fields_set=fields, **common
-        )
-    if tool_name == "retrieve_project_context" and isinstance(
-        tool_input, AssistantRetrieveProjectContextInput
-    ):
-        return AssistantRetrieveProjectContextInputPart.model_construct(
-            _fields_set=fields, **common
-        )
-    if tool_name == "read_file" and isinstance(tool_input, AssistantReadFileInput):
-        return AssistantReadFileInputPart.model_construct(_fields_set=fields, **common)
-    if tool_name == "statement_search" and isinstance(
-        tool_input, AssistantStatementSearchInput
-    ):
-        return AssistantStatementSearchInputPart.model_construct(
-            _fields_set=fields, **common
-        )
-    if tool_name == "reference_search" and isinstance(
-        tool_input, AssistantReferenceSearchInput
-    ):
-        return AssistantReferenceSearchInputPart.model_construct(
-            _fields_set=fields, **common
-        )
-    if tool_name == "reference_fetch" and isinstance(
-        tool_input, AssistantReferenceFetchInput
-    ):
-        return AssistantReferenceFetchInputPart.model_construct(
-            _fields_set=fields, **common
-        )
-    if tool_name == "arxiv_search" and isinstance(
-        tool_input, AssistantArxivSearchInput
-    ):
-        return AssistantArxivSearchInputPart.model_construct(
-            _fields_set=fields, **common
-        )
-    if tool_name == "arxiv_read" and isinstance(tool_input, AssistantArxivReadInput):
-        return AssistantArxivReadInputPart.model_construct(_fields_set=fields, **common)
-    raise ValueError(f"Unsupported canonical assistant tool {tool_name!r}.")
-
-
-def _tool_common(part: AssistantToolInputPart, *, state: str) -> dict[str, object]:
-    return {
-        "type": part.type,
-        "tool_call_id": part.tool_call_id,
-        "state": state,
-        "title": part.title,
-        "input": part.input,
+    expected_input = _TOOL_INPUT_TYPES.get(cast(AssistantToolName, tool_name))
+    if expected_input is None or not isinstance(tool_input, expected_input):
+        raise ValueError(f"Unsupported canonical assistant tool {tool_name!r}.")
+    values: dict[str, object] = {
+        "type": cast(AssistantToolPartType, f"tool-{tool_name}"),
+        "tool_call_id": tool_call_id,
+        "state": "input-available",
+        "input": compact_tool_input_summary(tool_input),
+        "title": title,
     }
+    return AssistantToolInputPart.model_construct(_fields_set=set(values), **values)
 
 
 def assistant_tool_output_part(
@@ -614,69 +344,17 @@ def assistant_tool_output_part(
 ) -> AssistantToolPart:
     """Finalize one compact tool state without retaining model input or output."""
 
+    values: dict[str, object] = {
+        "type": part.type,
+        "tool_call_id": part.tool_call_id,
+        "state": "output-error" if error_text is not None else "output-available",
+        "title": part.title,
+        "input": part.input,
+    }
     if error_text is not None:
-        common = _tool_common(part, state="output-error")
-        values = {**common, "error_text": error_text}
-        fields = set(values)
-        if isinstance(part, AssistantListProjectDocumentsInputPart):
-            return AssistantListProjectDocumentsErrorPart.model_construct(
-                _fields_set=fields, **values
-            )
-        if isinstance(part, AssistantRetrieveProjectContextInputPart):
-            return AssistantRetrieveProjectContextErrorPart.model_construct(
-                _fields_set=fields, **values
-            )
-        if isinstance(part, AssistantReadFileInputPart):
-            return AssistantReadFileErrorPart.model_construct(
-                _fields_set=fields, **values
-            )
-        if isinstance(part, AssistantStatementSearchInputPart):
-            return AssistantStatementSearchErrorPart.model_construct(
-                _fields_set=fields, **values
-            )
-        if isinstance(part, AssistantReferenceSearchInputPart):
-            return AssistantReferenceSearchErrorPart.model_construct(
-                _fields_set=fields, **values
-            )
-        if isinstance(part, AssistantReferenceFetchInputPart):
-            return AssistantReferenceFetchErrorPart.model_construct(
-                _fields_set=fields, **values
-            )
-        if isinstance(part, AssistantArxivSearchInputPart):
-            return AssistantArxivSearchErrorPart.model_construct(
-                _fields_set=fields, **values
-            )
-        return AssistantArxivReadErrorPart.model_construct(_fields_set=fields, **values)
-
-    common = _tool_common(part, state="output-available")
-    fields = set(common)
-    if isinstance(part, AssistantListProjectDocumentsInputPart):
-        return AssistantListProjectDocumentsOutputPart.model_construct(
-            _fields_set=fields, **common
-        )
-    if isinstance(part, AssistantRetrieveProjectContextInputPart):
-        return AssistantRetrieveProjectContextOutputPart.model_construct(
-            _fields_set=fields, **common
-        )
-    if isinstance(part, AssistantReadFileInputPart):
-        return AssistantReadFileOutputPart.model_construct(_fields_set=fields, **common)
-    if isinstance(part, AssistantStatementSearchInputPart):
-        return AssistantStatementSearchOutputPart.model_construct(
-            _fields_set=fields, **common
-        )
-    if isinstance(part, AssistantReferenceSearchInputPart):
-        return AssistantReferenceSearchOutputPart.model_construct(
-            _fields_set=fields, **common
-        )
-    if isinstance(part, AssistantReferenceFetchInputPart):
-        return AssistantReferenceFetchOutputPart.model_construct(
-            _fields_set=fields, **common
-        )
-    if isinstance(part, AssistantArxivSearchInputPart):
-        return AssistantArxivSearchOutputPart.model_construct(
-            _fields_set=fields, **common
-        )
-    return AssistantArxivReadOutputPart.model_construct(_fields_set=fields, **common)
+        values["error_text"] = error_text
+        return AssistantToolErrorPart.model_construct(_fields_set=set(values), **values)
+    return AssistantToolOutputPart.model_construct(_fields_set=set(values), **values)
 
 
 def assistant_data_part(

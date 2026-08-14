@@ -5,7 +5,6 @@ from __future__ import annotations
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.tool.types import (
-    ReferenceArtifactEntry,
     ReferenceCorpusSourceName,
     ReferenceFetchModelContent,
     ReferenceFetchModelSection,
@@ -13,6 +12,7 @@ from app.chat.agent.tool.types import (
     ReferenceSearchModelResult,
     ReferenceSearchModelSource,
     ReferenceToolArtifact,
+    reference_artifact_entry,
 )
 from app.references.service import fetch_reference, search_references
 from app.references.wikipedia import WikipediaReferenceAdapter
@@ -52,7 +52,7 @@ async def reference_search_impl(
     }
     return model_content, {
         "entries": [
-            ReferenceArtifactEntry(
+            reference_artifact_entry(
                 source=item.source,
                 article_id=item.article_id,
                 upstream_source_key=item.upstream_source_key,
@@ -74,6 +74,7 @@ async def reference_fetch_impl(
     section_id: str | None,
     cursor: str | None,
     max_chars: int,
+    navigation_cursor: str | None = None,
     wikipedia_adapter: WikipediaReferenceAdapter | None = None,
 ) -> tuple[ReferenceFetchModelContent, ReferenceToolArtifact]:
     response = await fetch_reference(
@@ -81,6 +82,7 @@ async def reference_fetch_impl(
         article_id=article_id,
         section_id=section_id,
         cursor=cursor,
+        navigation_cursor=navigation_cursor,
         max_chars=max_chars,
         wikipedia_adapter=wikipedia_adapter,
     )
@@ -89,6 +91,7 @@ async def reference_fetch_impl(
         "title": response.title,
         "content": response.content,
         "next_cursor": response.next_cursor,
+        "next_navigation_cursor": response.next_navigation_cursor,
         "sections": [
             ReferenceFetchModelSection(
                 section_id=section.section_id,
@@ -100,7 +103,7 @@ async def reference_fetch_impl(
     item = response.evidence
     return model_content, {
         "entries": [
-            ReferenceArtifactEntry(
+            reference_artifact_entry(
                 source=item.source,
                 article_id=item.article_id,
                 upstream_source_key=item.upstream_source_key,

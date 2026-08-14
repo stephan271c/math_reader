@@ -8,7 +8,7 @@ import asyncio
 from app.core.config import get_settings
 from app.db.session import task_session_factory_context
 from app.references.models import ReferenceSource
-from app.references.sync import ReferenceCorpusSynchronizer
+from app.references.sync import CorpusSyncProgress, ReferenceCorpusSynchronizer
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -17,7 +17,6 @@ def build_parser() -> argparse.ArgumentParser:
         "sources",
         nargs="*",
         choices=[source.value for source in ReferenceSource],
-        default=[source.value for source in ReferenceSource],
         help="Corpora to synchronize (default: both).",
     )
     return parser
@@ -25,8 +24,24 @@ def build_parser() -> argparse.ArgumentParser:
 
 async def _run(sources: list[str]) -> None:
     settings = get_settings()
+
+    def report(progress: CorpusSyncProgress) -> None:
+        source = progress.source.value
+        if progress.stage == "preparing":
+            print(f"{source}: preparing commit-pinned local checkout", flush=True)
+        elif progress.stage == "applying":
+            print(
+                f"{source}: applying documents "
+                f"{progress.completed_documents}/{progress.total_documents}",
+                flush=True,
+            )
+
     async with task_session_factory_context() as session_factory:
-        synchronizer = ReferenceCorpusSynchronizer(session_factory, settings=settings)
+        synchronizer = ReferenceCorpusSynchronizer(
+            session_factory,
+            settings=settings,
+            progress_reporter=report,
+        )
         for value in sources:
             result = await synchronizer.synchronize(ReferenceSource(value))
             state = "current" if result.was_current else "updated"
@@ -39,7 +54,8 @@ async def _run(sources: list[str]) -> None:
 
 def main() -> None:
     arguments = build_parser().parse_args()
-    asyncio.run(_run(arguments.sources))
+    sources = arguments.sources or [source.value for source in ReferenceSource]
+    asyncio.run(_run(sources))
 
 
 if __name__ == "__main__":

@@ -269,31 +269,34 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "data-reference-tool-result",
         "data-statement-mention-annotations",
     }
-    assert ui_parts["discriminator"]["propertyName"] == "type"
-    assert set(ui_parts["discriminator"]["mapping"]) == expected_part_types
-
-    public_part_schema_names: set[str] = set()
-    for variant in ui_parts["oneOf"]:
-        schema_name = variant["$ref"].rsplit("/", 1)[-1]
-        variant_schema = components[schema_name]
-        if "discriminator" not in variant_schema:
-            public_part_schema_names.add(schema_name)
-            continue
-        assert variant_schema["discriminator"]["propertyName"] == "state"
-        assert set(variant_schema["discriminator"]["mapping"]) == {
-            "input-available",
-            "output-available",
-            "output-error",
-        }
-        public_part_schema_names.update(
-            member["$ref"].rsplit("/", 1)[-1] for member in variant_schema["oneOf"]
-        )
-
+    top_level_schema_names = {
+        variant["$ref"].rsplit("/", 1)[-1] for variant in ui_parts["anyOf"]
+    }
+    tool_lifecycle = components["PublicToolPart"]
+    assert tool_lifecycle["discriminator"]["propertyName"] == "state"
+    assert set(tool_lifecycle["discriminator"]["mapping"]) == {
+        "input-available",
+        "output-available",
+        "output-error",
+    }
+    tool_schema_names = {
+        member["$ref"].rsplit("/", 1)[-1] for member in tool_lifecycle["oneOf"]
+    }
+    assert tool_schema_names == {
+        "PublicToolInputPart",
+        "PublicToolOutputPart",
+        "PublicToolErrorPart",
+    }
+    public_part_schema_names = (top_level_schema_names - {"PublicToolPart"}) | (
+        tool_schema_names
+    )
     public_part_types = {
         components[schema_name]["properties"]["type"].get("const")
-        for schema_name in public_part_schema_names
+        for schema_name in top_level_schema_names - {"PublicToolPart"}
     }
-    assert public_part_types == expected_part_types
+    assert public_part_types | set(components["AssistantToolPartType"]["enum"]) == (
+        expected_part_types
+    )
 
     assert {
         "PersistedUiPart",
@@ -315,9 +318,9 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
 
     for content_part_name in ("PublicTextPart", "PublicReasoningPart"):
         assert "state" in components[content_part_name]["required"]
-    pending_tool = components["PublicRetrieveProjectContextInputPart"]
-    completed_tool = components["PublicRetrieveProjectContextOutputPart"]
-    failed_tool = components["PublicRetrieveProjectContextErrorPart"]
+    pending_tool = components["PublicToolInputPart"]
+    completed_tool = components["PublicToolOutputPart"]
+    failed_tool = components["PublicToolErrorPart"]
     assert set(pending_tool["properties"]) == {
         "type",
         "toolCallId",

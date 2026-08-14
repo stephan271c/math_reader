@@ -35,7 +35,6 @@ from app.chat.assistant_payloads import (
 )
 from app.arxiv.research import ArxivResearchService
 from app.chat.agent.tool.arxiv import (
-    ArxivToolArtifact,
     arxiv_read_impl,
     arxiv_search_impl,
 )
@@ -317,12 +316,14 @@ def build_pdf_chat_tools(
         runtime: ToolRuntime[PdfChatModelCallContext],
         section_id: StrictStr | None = None,
         cursor: StrictStr | None = None,
+        navigation_cursor: StrictStr | None = None,
         max_chars: ReferenceFetchMaxChars = REFERENCE_FETCH_DEFAULT_MAX_CHARS,
     ) -> tuple[str, ReferenceToolArtifact]:
         """Read a bounded stored reference article or structural section.
 
         Pass only an article_id from reference_search. Use a returned section_id
-        to navigate or next_cursor to continue the same exact content window.
+        to navigate, next_cursor to continue the same exact content window, or
+        next_navigation_cursor to continue the separate section listing.
         This tool never fetches an arbitrary URL or a project PDF.
         """
         tool_runtime = PdfChatToolRuntime.from_langchain(
@@ -334,6 +335,7 @@ def build_pdf_chat_tools(
             article_id=article_id,
             section_id=section_id,
             cursor=cursor,
+            navigation_cursor=navigation_cursor,
             max_chars=max_chars,
             wikipedia_adapter=wikipedia_adapter,
         )
@@ -348,7 +350,7 @@ def build_pdf_chat_tools(
         submitted_from: date | None = None,
         submitted_until: date | None = None,
         limit: ArxivSearchLimit = 5,
-    ) -> tuple[str, ArxivToolArtifact]:
+    ) -> tuple[str, ReferenceToolArtifact]:
         """Search official arXiv metadata with bounded optional filters.
 
         Results retain arXiv relevance order. Use a returned exact versioned
@@ -375,7 +377,7 @@ def build_pdf_chat_tools(
         section_id: StrictStr | None = None,
         cursor: StrictStr | None = None,
         max_chars: ArxivReadMaxChars = 8_000,
-    ) -> tuple[str, ArxivToolArtifact]:
+    ) -> tuple[str, ReferenceToolArtifact]:
         """Read bounded HTML-derived Markdown for one exact versioned arXiv ID.
 
         Pass only a bare versioned ID from arxiv_search. Use section_id to

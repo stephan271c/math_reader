@@ -13,17 +13,10 @@ from pydantic import ValidationError
 from app.chat.assistant_payloads import AssistantToolInput, safe_tool_error_text
 from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
 from app.chat.context.assistant_metadata import (
-    AssistantArxivReadInputPart,
-    AssistantArxivSearchInputPart,
-    AssistantListProjectDocumentsInputPart,
-    AssistantReadFileInputPart,
     AssistantReasoningPart,
-    AssistantReferenceFetchInputPart,
-    AssistantReferenceSearchInputPart,
-    AssistantRetrieveProjectContextInputPart,
     AssistantStepStartPart,
-    AssistantStatementSearchInputPart,
     AssistantTextPart,
+    AssistantToolInputPart,
     AssistantUiPartV3,
     assistant_data_part,
     assistant_tool_input_part,
@@ -232,21 +225,8 @@ class AssistantStreamState:
         if index is None:
             raise RuntimeError("Completed tool state is missing its persisted input.")
         current = self._ordered_ui_parts[index]
-        if (
-            not isinstance(
-                current,
-                (
-                    AssistantListProjectDocumentsInputPart,
-                    AssistantRetrieveProjectContextInputPart,
-                    AssistantReadFileInputPart,
-                    AssistantStatementSearchInputPart,
-                    AssistantReferenceSearchInputPart,
-                    AssistantReferenceFetchInputPart,
-                    AssistantArxivSearchInputPart,
-                    AssistantArxivReadInputPart,
-                ),
-            )
-            or current.tool_call_id != tool_call_id
+        if not isinstance(current, AssistantToolInputPart) or (
+            current.tool_call_id != tool_call_id
         ):
             raise RuntimeError("Persisted tool lifecycle state is inconsistent.")
         updated = assistant_tool_output_part(

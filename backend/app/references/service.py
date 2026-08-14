@@ -23,7 +23,11 @@ from app.references.models import (
     ReferenceSection,
     ReferenceSource,
 )
-from app.references.retrieval import ReferenceRetrievalService, ReferenceSearchResult
+from app.references.retrieval import (
+    STACKS_TAG_URL,
+    ReferenceRetrievalService,
+    ReferenceSearchResult,
+)
 from app.references.wikipedia import WikipediaReferenceAdapter
 
 
@@ -85,6 +89,7 @@ class ReferenceFetchResponse:
     title: str
     content: str
     next_cursor: str | None
+    next_navigation_cursor: str | None
     sections: tuple[ReferenceNavigationSection, ...]
     evidence: ReferenceEvidence
 
@@ -170,12 +175,17 @@ async def fetch_reference(
     article_id: str,
     section_id: str | None,
     cursor: str | None,
+    navigation_cursor: str | None,
     max_chars: int,
     wikipedia_adapter: WikipediaReferenceAdapter | None = None,
 ) -> ReferenceFetchResponse:
     """Resolve and page an article or structural section from stored authority."""
 
     if article_id.startswith("wikipedia:"):
+        if navigation_cursor is not None:
+            raise ReferenceHandleError(
+                "Reference navigation cursor is unsupported for Wikipedia."
+            )
         if wikipedia_adapter is None:
             raise ReferenceNotFoundError("Local Wikipedia is not configured.")
         result = await asyncio.to_thread(
@@ -198,6 +208,7 @@ async def fetch_reference(
             title=result.title,
             content=result.content,
             next_cursor=result.next_cursor,
+            next_navigation_cursor=None,
             sections=tuple(
                 ReferenceNavigationSection(
                     section_id=section.section_id,
@@ -229,6 +240,20 @@ async def fetch_reference(
         if type(offset) is not int or offset < 0:
             raise ReferenceHandleError("Reference cursor offset is invalid.")
         cursor_offset = offset
+    navigation_offset = 0
+    if navigation_cursor is not None:
+        navigation_payload = _decode_token(
+            navigation_cursor,
+            token_kind="navigation_cursor",
+        )
+        if navigation_payload.get("article_id") != article_id:
+            raise ReferenceHandleError(
+                "Reference navigation cursor belongs to another article."
+            )
+        offset = navigation_payload.get("offset")
+        if type(offset) is not int or offset < 0:
+            raise ReferenceHandleError("Reference navigation cursor offset is invalid.")
+        navigation_offset = offset
 
     async with session_factory() as session:
         document, default_section = await _resolve_document(
@@ -278,6 +303,15 @@ async def fetch_reference(
             if end_offset < len(complete_text)
             else None
         )
+        ordered_sections = sorted(document.sections, key=lambda item: item.ordinal)
+        if navigation_offset > len(ordered_sections):
+            raise ReferenceHandleError(
+                "Reference navigation cursor is past the section list end."
+            )
+        navigation_end = min(
+            len(ordered_sections),
+            navigation_offset + REFERENCE_TOC_MAX_SECTIONS,
+        )
         navigation = tuple(
             ReferenceNavigationSection(
                 section_id=_encode_token(
@@ -289,9 +323,18 @@ async def fetch_reference(
                 ),
                 title=_section_title(section),
             )
-            for section in sorted(document.sections, key=lambda item: item.ordinal)[
-                :REFERENCE_TOC_MAX_SECTIONS
-            ]
+            for section in ordered_sections[navigation_offset:navigation_end]
+        )
+        next_navigation_cursor = (
+            _encode_token(
+                {
+                    "kind": "navigation_cursor",
+                    "article_id": article_id,
+                    "offset": navigation_end,
+                }
+            )
+            if navigation_end < len(ordered_sections)
+            else None
         )
         section_label = (
             selected_section.tag or selected_section.title
@@ -304,7 +347,12 @@ async def fetch_reference(
             article_id=article_id,
             upstream_source_key=document.source_key,
             title=document.title,
-            canonical_url=document.canonical_url,
+            canonical_url=_fetch_canonical_url(
+                source=source,
+                public_key=public_key,
+                document=document,
+                selected_section=selected_section,
+            ),
             section_label_or_tag=section_label,
             exact_model_visible_text=content,
             result_kind="fetch",
@@ -314,6 +362,7 @@ async def fetch_reference(
             title=document.title,
             content=content,
             next_cursor=next_cursor,
+            next_navigation_cursor=next_navigation_cursor,
             sections=navigation,
             evidence=evidence,
         )
@@ -427,6 +476,21 @@ def _section_title(section: ReferenceSection) -> str:
 
 def _looks_like_stacks_tag(value: str) -> bool:
     return len(value) == 4 and value.isalnum()
+
+
+def _fetch_canonical_url(
+    *,
+    source: ReferenceSource,
+    public_key: str,
+    document: ReferenceDocument,
+    selected_section: ReferenceSection | None,
+) -> str:
+    if source is not ReferenceSource.STACKS:
+        return document.canonical_url
+    tag = public_key if _looks_like_stacks_tag(public_key) else None
+    if tag is None and selected_section is not None:
+        tag = selected_section.tag
+    return STACKS_TAG_URL + tag.upper() if tag else document.canonical_url
 
 
 def _valid_public_key(source: ReferenceSource, value: str) -> bool:

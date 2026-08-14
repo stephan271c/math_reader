@@ -15,9 +15,8 @@ from app.chat.assistant_payloads import (
 )
 from app.chat.context.assistant_metadata import (
     AssistantCitationContext,
-    AssistantListProjectDocumentsOutputPart,
     AssistantReasoningPart,
-    AssistantStatementSearchOutputPart,
+    AssistantToolOutputPart,
     AssistantTextPart,
 )
 from app.chat.context.current_pdf import CurrentPdfContext
@@ -454,11 +453,11 @@ async def test_repository_json_is_detached_from_completed_stream_state(
     )
 
     completed_tool = cast(
-        AssistantListProjectDocumentsOutputPart,
+        AssistantToolOutputPart,
         completed.persisted_ui_parts[1],
     )
     completed_statement = cast(
-        AssistantStatementSearchOutputPart,
+        AssistantToolOutputPart,
         completed.persisted_ui_parts[3],
     )
     assert completed_statement.input == AssistantToolInputSummary(

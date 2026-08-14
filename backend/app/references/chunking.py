@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from hashlib import sha256
 import re
 
 from app.references.contracts import (
@@ -27,6 +28,7 @@ _FENCED_BLOCK_RE = re.compile(
 _DISPLAY_DOLLAR_RE = re.compile(r"(?s)\$\$.*?\$\$")
 _DISPLAY_BRACKET_RE = re.compile(r"(?s)\\\[.*?\\\]")
 _TEX_ENV_START_RE = re.compile(r"\\begin\s*\{(?P<name>[A-Za-z*@]+)\}")
+_STORAGE_KEY_MAX_CHARS = 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +72,12 @@ def build_reference_chunks(
         base_key = "+".join(unit.represented_section_keys)
         count = key_counts.get(base_key, 0) + 1
         key_counts[base_key] = count
-        chunk_key = base_key if count == 1 else f"{base_key}:part:{count}"
+        raw_chunk_key = base_key if count == 1 else f"{base_key}:part:{count}"
+        chunk_key = (
+            raw_chunk_key
+            if len(raw_chunk_key) <= _STORAGE_KEY_MAX_CHARS
+            else f"sections:sha256:{sha256(raw_chunk_key.encode()).hexdigest()}"
+        )
         oversized = len(unit.text) > config.soft_max_chars
         chunks.append(
             ReferenceSearchChunk(
@@ -101,53 +108,98 @@ def _document_units(document: ParsedReferenceDocument) -> tuple[_Unit, ...]:
     atoms = [
         section
         for section in document.sections
-        if section.kind in {"tagged_statement", "statement", "proof"}
+        if section.kind not in {"lead", "section"}
     ]
     units: list[_Unit] = []
     for heading in headings:
-        children = sorted(
-            (
-                atom
-                for atom in atoms
-                if heading.start_offset <= atom.start_offset
-                and atom.end_offset <= heading.end_offset
-            ),
-            key=lambda atom: (atom.start_offset, atom.end_offset),
+        children = tuple(
+            atom
+            for atom in atoms
+            if heading.start_offset <= atom.start_offset
+            and atom.end_offset <= heading.end_offset
         )
-        cursor = heading.start_offset
-        for atom in children:
-            if atom.start_offset > cursor:
-                gap = _span_unit(
-                    heading,
-                    document.markdown,
-                    cursor,
-                    atom.start_offset,
-                    kind="passage",
-                )
-                if gap is not None:
-                    units.append(gap)
-            atom_unit = _section_unit(atom)
-            if atom_unit is not None:
-                units.append(atom_unit)
-            cursor = max(cursor, atom.end_offset)
-        if cursor < heading.end_offset:
+        units.extend(_partition_section(heading, children, document.markdown))
+    return tuple(sorted(units, key=lambda unit: (unit.start_offset, unit.end_offset)))
+
+
+def _partition_section(
+    owner: ReferenceSection,
+    descendants: tuple[ReferenceSection, ...],
+    projection: str,
+) -> tuple[_Unit, ...]:
+    """Partition overlapping Stacks structure into one source-faithful stream."""
+
+    ordered = sorted(
+        descendants,
+        key=lambda section: (
+            section.start_offset,
+            -section.end_offset,
+            section.ordinal,
+        ),
+    )
+    direct: list[ReferenceSection] = []
+    for candidate in ordered:
+        if any(
+            parent.start_offset <= candidate.start_offset
+            and candidate.end_offset <= parent.end_offset
+            and (parent.start_offset, parent.end_offset)
+            != (candidate.start_offset, candidate.end_offset)
+            for parent in ordered
+            if parent is not candidate
+        ):
+            continue
+        direct.append(candidate)
+    if not direct:
+        unit = _section_unit(owner)
+        return (unit,) if unit is not None else ()
+
+    units: list[_Unit] = []
+    cursor = owner.start_offset
+    for child in direct:
+        if child.start_offset > cursor:
             gap = _span_unit(
-                heading,
-                document.markdown,
+                owner,
+                projection,
                 cursor,
-                heading.end_offset,
+                child.start_offset,
                 kind="passage",
             )
             if gap is not None:
                 units.append(gap)
-    return tuple(sorted(units, key=lambda unit: (unit.start_offset, unit.end_offset)))
+        nested = tuple(
+            candidate
+            for candidate in descendants
+            if candidate is not child
+            and child.start_offset <= candidate.start_offset
+            and candidate.end_offset <= child.end_offset
+        )
+        units.extend(_partition_section(child, nested, projection))
+        cursor = max(cursor, child.end_offset)
+    if cursor < owner.end_offset:
+        gap = _span_unit(
+            owner,
+            projection,
+            cursor,
+            owner.end_offset,
+            kind="passage",
+        )
+        if gap is not None:
+            units.append(gap)
+    return tuple(units)
 
 
 def _section_unit(section: ReferenceSection) -> _Unit | None:
     if not section.content.strip():
         return None
-    independent = section.kind in {"tagged_statement", "statement", "proof"} or bool(
-        _INDEPENDENT_TITLE_RE.match(section.title)
+    independent = (
+        bool(section.tag)
+        or section.kind
+        in {
+            "tagged_statement",
+            "statement",
+            "proof",
+        }
+        or bool(_INDEPENDENT_TITLE_RE.match(section.title))
     )
     return _Unit(
         represented_section_keys=(section.key,),
