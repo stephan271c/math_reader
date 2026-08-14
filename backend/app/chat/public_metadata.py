@@ -393,7 +393,7 @@ class PublicProjectDocumentsDisplayData(_PublicMetadataModel):
 
 
 class PublicReferenceArtifactEntry(_PublicMetadataModel):
-    source: Literal["nlab", "stacks"]
+    source: Literal["nlab", "stacks", "wikipedia"]
     article_id: NonBlankStr
     upstream_source_key: NonBlankStr
     title: StrictStr
@@ -404,7 +404,7 @@ class PublicReferenceArtifactEntry(_PublicMetadataModel):
 
 
 class PublicReferenceSourceStatus(_PublicMetadataModel):
-    source: Literal["nlab", "stacks"]
+    source: Literal["nlab", "stacks", "wikipedia"]
     status: Literal["success", "no_results", "error"]
 
 

@@ -310,13 +310,13 @@ def test_reference_exact_text_and_url_round_trip_without_corpus_lookup() -> None
                     "source_statuses": [],
                     "entries": [
                         {
-                            "source": "stacks",
-                            "article_id": "stacks:Z0HT",
-                            "upstream_source_key": "internal/descent.tex",
-                            "title": "Descent",
-                            "canonical_url": "https://stacks.math.columbia.edu/tag/Z0HT",
-                            "section_label_or_tag": "Z0HT",
-                            "exact_model_visible_text": "Exact historical lemma and proof.",
+                            "source": "wikipedia",
+                            "article_id": "wikipedia:signed-article",
+                            "upstream_source_key": "A/Zeta_widget_(fixture)",
+                            "title": "Zeta widget (fixture)",
+                            "canonical_url": "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+                            "section_label_or_tag": "Definition",
+                            "exact_model_visible_text": "Exact historical Wikipedia text.",
                             "result_kind": "fetch",
                         }
                     ],

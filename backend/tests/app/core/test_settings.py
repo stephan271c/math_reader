@@ -95,6 +95,24 @@ def test_ocr_artifact_mount_can_be_configured_from_environment(
     assert settings.ocr_artifacts_mount_dir == mount_dir
 
 
+def test_wikipedia_zim_uses_standard_local_artifact_by_default() -> None:
+    assert Settings(_env_file=None).reference_wikipedia_zim_path == (
+        REPOSITORY_ROOT / ".runtime" / "references" / "wikipedia-mathematics.zim"
+    )
+
+
+def test_wikipedia_zim_path_can_be_configured_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    archive = tmp_path / "wikipedia-mathematics.zim"
+    monkeypatch.setenv("REFERENCE_WIKIPEDIA_ZIM_PATH", str(archive))
+
+    settings = Settings(_env_file=None)
+
+    assert settings.reference_wikipedia_zim_path == archive
+
+
 def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for env_name in (
         "APP_EXTRACTION_CHUNK_MAX_CHARS",

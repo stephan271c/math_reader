@@ -72,6 +72,11 @@ class Settings(BaseSettings):
         default=100 * 1024 * 1024,
         ge=1,
     )
+    reference_wikipedia_zim_path: Path | None = Field(
+        default_factory=lambda: (
+            _REPOSITORY_ROOT / ".runtime" / "references" / "wikipedia-mathematics.zim"
+        )
+    )
     # Independent emergency kill switch for trusted-local AUX execution.
     tex_aux_compilation_enabled: bool = True
     tex_aux_timeout_seconds: float = Field(default=45.0, gt=0.0)

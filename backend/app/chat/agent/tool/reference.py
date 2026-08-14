@@ -15,6 +15,7 @@ from app.chat.agent.tool.types import (
     ReferenceToolArtifact,
 )
 from app.references.service import fetch_reference, search_references
+from app.references.wikipedia import WikipediaReferenceAdapter
 
 
 async def reference_search_impl(
@@ -23,12 +24,14 @@ async def reference_search_impl(
     query: str,
     sources: tuple[ReferenceCorpusSourceName, ...],
     limit_per_source: int,
+    wikipedia_adapter: WikipediaReferenceAdapter | None = None,
 ) -> tuple[ReferenceSearchModelContent, ReferenceToolArtifact]:
     response = await search_references(
         session_factory=session_factory,
         query=query,
         sources=sources,
         limit_per_source=limit_per_source,
+        wikipedia_adapter=wikipedia_adapter,
     )
     model_content: ReferenceSearchModelContent = {
         "sources": [
@@ -71,6 +74,7 @@ async def reference_fetch_impl(
     section_id: str | None,
     cursor: str | None,
     max_chars: int,
+    wikipedia_adapter: WikipediaReferenceAdapter | None = None,
 ) -> tuple[ReferenceFetchModelContent, ReferenceToolArtifact]:
     response = await fetch_reference(
         session_factory=session_factory,
@@ -78,6 +82,7 @@ async def reference_fetch_impl(
         section_id=section_id,
         cursor=cursor,
         max_chars=max_chars,
+        wikipedia_adapter=wikipedia_adapter,
     )
     model_content: ReferenceFetchModelContent = {
         "article_id": response.article_id,

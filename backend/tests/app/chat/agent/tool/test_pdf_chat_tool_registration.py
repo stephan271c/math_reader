@@ -90,11 +90,17 @@ def test_reference_tool_inputs_are_strict_and_bounded() -> None:
     )
     assert admitted.sources == ("stacks", "nlab")
 
-    with pytest.raises(ValueError):
-        canonicalize_pdf_chat_tool_input(
-            tool_name="reference_search",
-            tool_input={"query": "descent", "sources": ["wikipedia"]},
-        )
+    wikipedia = canonicalize_pdf_chat_tool_input(
+        tool_name="reference_search",
+        tool_input={"query": "Noether", "sources": ["wikipedia"]},
+    )
+    assert wikipedia.sources == ("wikipedia",)
+
+    defaults = canonicalize_pdf_chat_tool_input(
+        tool_name="reference_search",
+        tool_input={"query": "groups"},
+    )
+    assert defaults.sources == ("nlab", "stacks", "wikipedia")
     with pytest.raises(ValueError):
         canonicalize_pdf_chat_tool_input(
             tool_name="reference_search",

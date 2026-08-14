@@ -234,11 +234,9 @@ function ToolPresentationDetails({
       <div className="space-y-2 border-t border-border px-3 py-2">
         {result.source_statuses.map((item) =>
           item.status === "success" ? null : (
-            <p
-              key={item.source}
-              className="text-xs text-muted-foreground"
-            >
-              {referenceSourceLabel(item.source)}: {referenceStatusLabel(item.status)}
+            <p key={item.source} className="text-xs text-muted-foreground">
+              {referenceSourceLabel(item.source)}:{" "}
+              {referenceStatusLabel(item.status)}
             </p>
           ),
         )}
@@ -264,6 +262,11 @@ function ToolPresentationDetails({
                       ? ` · ${entry.section_label_or_tag}`
                       : ""}
                   </p>
+                  {entry.source === "wikipedia" ? (
+                    <p className="mt-0.5 text-muted-foreground">
+                      Wikipedia contributors · CC BY-SA
+                    </p>
+                  ) : null}
                 </div>
               </div>
               <p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-foreground/80">
@@ -379,8 +382,10 @@ function documentStatusLabel(status: string): string {
   }
 }
 
-function referenceSourceLabel(source: "nlab" | "stacks"): string {
-  return source === "nlab" ? "nLab" : "Stacks Project";
+function referenceSourceLabel(source: "nlab" | "stacks" | "wikipedia"): string {
+  if (source === "nlab") return "nLab";
+  if (source === "wikipedia") return "Wikipedia";
+  return "Stacks Project";
 }
 
 function referenceStatusLabel(

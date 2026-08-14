@@ -49,6 +49,7 @@ from app.chat.agent.tool.types import (
 from app.chat.context.types import PdfChatModelCallContext
 from app.core.config import Settings
 from app.rag.embeddings import EmbeddingRuntime
+from app.references.wikipedia import LazyWikipediaZimAdapter
 from app.statement_index.types import StatementSearchSourceArtifact
 
 
@@ -130,6 +131,8 @@ def build_pdf_chat_tools(
     embedding_runtime: EmbeddingRuntime,
 ) -> list[BaseTool]:
     """Build fresh LangChain tools whose docstrings are model instructions."""
+
+    wikipedia_adapter = LazyWikipediaZimAdapter(settings.reference_wikipedia_zim_path)
 
     @tool(args_schema=_ListProjectDocumentsRuntimeInput)
     async def list_project_documents(
@@ -251,14 +254,18 @@ def build_pdf_chat_tools(
     async def reference_search(
         query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
-        sources: tuple[ReferenceCorpusSourceName, ...] = ("nlab", "stacks"),
+        sources: tuple[ReferenceCorpusSourceName, ...] = (
+            "nlab",
+            "stacks",
+            "wikipedia",
+        ),
         limit_per_source: ReferenceSearchLimit = (
             REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE
         ),
     ) -> tuple[str, ReferenceToolArtifact]:
-        """Search exact source passages in the local nLab and Stacks corpora.
+        """Search exact source passages in local nLab, Stacks, and Wikipedia.
 
-        Choose one or both sources. Results are grouped by source and include
+        Choose one or more sources. Results are grouped by source and include
         an article_id accepted by reference_fetch. A failed source is reported
         independently and does not discard successful results from another.
         """
@@ -271,6 +278,7 @@ def build_pdf_chat_tools(
             query=query,
             sources=sources,
             limit_per_source=limit_per_source,
+            wikipedia_adapter=wikipedia_adapter,
         )
         return json.dumps(model_result), artifact
 
@@ -301,6 +309,7 @@ def build_pdf_chat_tools(
             section_id=section_id,
             cursor=cursor,
             max_chars=max_chars,
+            wikipedia_adapter=wikipedia_adapter,
         )
         return json.dumps(model_result), artifact
 

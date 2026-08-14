@@ -15,8 +15,8 @@ from app.statement_index.types import (
 )
 
 
-ReferenceSourceName = Literal["nlab", "stacks"]
-ReferenceCorpusSourceName = Literal["nlab", "stacks"]
+ReferenceSourceName = Literal["nlab", "stacks", "wikipedia"]
+ReferenceCorpusSourceName = Literal["nlab", "stacks", "wikipedia"]
 
 
 class ProjectDocumentToolResult(TypedDict):

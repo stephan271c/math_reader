@@ -1595,7 +1595,7 @@ export type PublicReferenceArtifactEntry = {
     /**
      * Source
      */
-    source: 'nlab' | 'stacks';
+    source: 'nlab' | 'stacks' | 'wikipedia';
     /**
      * Title
      */
@@ -1775,7 +1775,7 @@ export type PublicReferenceSourceStatus = {
     /**
      * Source
      */
-    source: 'nlab' | 'stacks';
+    source: 'nlab' | 'stacks' | 'wikipedia';
     /**
      * Status
      */

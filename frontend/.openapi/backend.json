@@ -2799,7 +2799,8 @@
           "source": {
             "enum": [
               "nlab",
-              "stacks"
+              "stacks",
+              "wikipedia"
             ],
             "title": "Source",
             "type": "string"
@@ -3111,7 +3112,8 @@
           "source": {
             "enum": [
               "nlab",
-              "stacks"
+              "stacks",
+              "wikipedia"
             ],
             "title": "Source",
             "type": "string"
@@ -3140,7 +3142,7 @@
             "items": {
               "$ref": "#/components/schemas/PublicReferenceArtifactEntry"
             },
-            "maxItems": 10,
+            "maxItems": 15,
             "title": "Entries",
             "type": "array"
           },
@@ -3156,7 +3158,7 @@
             "items": {
               "$ref": "#/components/schemas/PublicReferenceSourceStatus"
             },
-            "maxItems": 2,
+            "maxItems": 3,
             "title": "Source Statuses",
             "type": "array"
           }

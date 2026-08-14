@@ -12,6 +12,11 @@ from app.references.service import (
     decode_article_id,
     encode_article_id,
 )
+from app.references.wikipedia import (
+    WikipediaFetchResult,
+    WikipediaSearchResult,
+    WikipediaSectionLink,
+)
 
 
 def _result(*, source: ReferenceSource, public_key: str) -> ReferenceSearchResult:
@@ -285,3 +290,127 @@ async def test_stacks_tag_fetch_reads_linked_statement_and_proof_by_default(
 
     assert content["content"] == "Lemma statement.\n\nProof text."
     assert artifact["entries"][0]["section_label_or_tag"] == "Z0HT"
+
+
+class FakeWikipediaAdapter:
+    article_id = "wikipedia:signed-article-handle"
+    section_id = "wikipedia-section:signed-section-handle"
+
+    def search(self, query: str, *, limit: int = 5):
+        assert query == "fixture operation key"
+        assert limit == 2
+        return (
+            WikipediaSearchResult(
+                article_id=self.article_id,
+                title="Zeta widget (fixture)",
+                chunk="A group has an associative operation and identity.",
+                article_path="A/Zeta_widget_(fixture)",
+                canonical_url="https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+            ),
+        )
+
+    def fetch(
+        self,
+        article_id: str,
+        *,
+        section_id: str | None = None,
+        cursor: str | None = None,
+        max_chars: int = 8_000,
+    ):
+        assert article_id == self.article_id
+        assert section_id == self.section_id
+        assert cursor is None
+        assert max_chars == 100
+        return WikipediaFetchResult(
+            article_id=article_id,
+            title="Zeta widget (fixture)",
+            content="## Definition\n\nA zeta widget has a fixture key $e$.",
+            next_cursor="wikipedia-cursor:signed-cursor",
+            sections=(
+                WikipediaSectionLink(
+                    section_id=self.section_id,
+                    title="Definition",
+                ),
+            ),
+            article_path="A/Zeta_widget_(fixture)",
+            canonical_url="https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+        )
+
+
+async def test_wikipedia_search_and_fetch_preserve_exact_offline_evidence() -> None:
+    adapter = FakeWikipediaAdapter()
+    content, artifact = await reference_search_impl(
+        session_factory=object(),  # type: ignore[arg-type]
+        query="fixture operation key",
+        sources=("wikipedia",),
+        limit_per_source=2,
+        wikipedia_adapter=adapter,
+    )
+
+    assert content == {
+        "sources": [
+            {
+                "source": "wikipedia",
+                "status": "success",
+                "results": [
+                    {
+                        "article_id": adapter.article_id,
+                        "title": "Zeta widget (fixture)",
+                        "chunk": "A group has an associative operation and identity.",
+                    }
+                ],
+            }
+        ]
+    }
+    assert artifact["entries"] == [
+        {
+            "source": "wikipedia",
+            "article_id": adapter.article_id,
+            "upstream_source_key": "A/Zeta_widget_(fixture)",
+            "title": "Zeta widget (fixture)",
+            "canonical_url": "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+            "section_label_or_tag": None,
+            "exact_model_visible_text": (
+                "A group has an associative operation and identity."
+            ),
+            "result_kind": "search",
+        }
+    ]
+
+    fetched, fetch_artifact = await reference_fetch_impl(
+        session_factory=object(),  # type: ignore[arg-type]
+        article_id=adapter.article_id,
+        section_id=adapter.section_id,
+        cursor=None,
+        max_chars=100,
+        wikipedia_adapter=adapter,
+    )
+    assert fetched["content"] == "## Definition\n\nA zeta widget has a fixture key $e$."
+    assert fetched["sections"] == [
+        {"section_id": adapter.section_id, "title": "Definition"}
+    ]
+    assert fetch_artifact["entries"][0] == {
+        "source": "wikipedia",
+        "article_id": adapter.article_id,
+        "upstream_source_key": "A/Zeta_widget_(fixture)",
+        "title": "Zeta widget (fixture)",
+        "canonical_url": "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+        "section_label_or_tag": "Definition",
+        "exact_model_visible_text": "## Definition\n\nA zeta widget has a fixture key $e$.",
+        "result_kind": "fetch",
+    }
+
+
+async def test_unconfigured_wikipedia_failure_is_source_local() -> None:
+    content, artifact = await reference_search_impl(
+        session_factory=object(),  # type: ignore[arg-type]
+        query="groups",
+        sources=("wikipedia",),
+        limit_per_source=2,
+        wikipedia_adapter=None,
+    )
+
+    assert content == {
+        "sources": [{"source": "wikipedia", "status": "error", "results": []}]
+    }
+    assert artifact == {"entries": []}

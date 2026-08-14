@@ -6,6 +6,7 @@ rows and retrieval diagnostics never cross its public result boundary.
 
 from __future__ import annotations
 
+import asyncio
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from dataclasses import dataclass
 import json
@@ -23,11 +24,13 @@ from app.references.models import (
     ReferenceSource,
 )
 from app.references.retrieval import ReferenceRetrievalService, ReferenceSearchResult
+from app.references.wikipedia import WikipediaReferenceAdapter
 
 
 REFERENCE_SEARCH_RESULT_MAX_CHARS = 10_000
 REFERENCE_TOC_MAX_SECTIONS = 64
 _OPAQUE_PUBLIC_ID = re.compile(r"[A-Za-z0-9_-]{43}\Z")
+ReferenceServiceSource = Literal["nlab", "stacks", "wikipedia"]
 
 
 class ReferenceHandleError(ValueError):
@@ -40,7 +43,7 @@ class ReferenceNotFoundError(LookupError):
 
 @dataclass(frozen=True, slots=True)
 class ReferenceEvidence:
-    source: Literal["nlab", "stacks"]
+    source: ReferenceServiceSource
     article_id: str
     upstream_source_key: str
     title: str
@@ -59,7 +62,7 @@ class ReferenceSearchItem:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceSearchGroup:
-    source: Literal["nlab", "stacks"]
+    source: ReferenceServiceSource
     status: Literal["success", "no_results", "error"]
     results: tuple[ReferenceSearchItem, ...]
 
@@ -90,8 +93,9 @@ async def search_references(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     query: str,
-    sources: tuple[Literal["nlab", "stacks"], ...],
+    sources: tuple[ReferenceServiceSource, ...],
     limit_per_source: int,
+    wikipedia_adapter: WikipediaReferenceAdapter | None = None,
 ) -> ReferenceSearchResponse:
     """Search sources in isolated sessions so one source failure stays local."""
 
@@ -99,12 +103,44 @@ async def search_references(
     evidence: list[ReferenceEvidence] = []
     for source_name in sources:
         try:
-            async with session_factory() as session:
-                raw_results = await ReferenceRetrievalService(session).search(
+            if source_name == "wikipedia":
+                if wikipedia_adapter is None:
+                    raise RuntimeError("Local Wikipedia is not configured.")
+                wikipedia_results = await asyncio.to_thread(
+                    wikipedia_adapter.search,
                     query,
-                    sources=(ReferenceSource(source_name),),
-                    limit_per_source=limit_per_source,
+                    limit=limit_per_source,
                 )
+                items = tuple(
+                    ReferenceSearchItem(
+                        article_id=result.article_id,
+                        title=result.title,
+                        chunk=result.chunk,
+                    )
+                    for result in wikipedia_results
+                )
+                wikipedia_evidence = tuple(
+                    ReferenceEvidence(
+                        source="wikipedia",
+                        article_id=result.article_id,
+                        upstream_source_key=result.article_path,
+                        title=result.title,
+                        canonical_url=result.canonical_url,
+                        section_label_or_tag=None,
+                        exact_model_visible_text=result.chunk,
+                        result_kind="search",
+                    )
+                    for result in wikipedia_results
+                )
+            else:
+                async with session_factory() as session:
+                    raw_results = await ReferenceRetrievalService(session).search(
+                        query,
+                        sources=(ReferenceSource(source_name),),
+                        limit_per_source=limit_per_source,
+                    )
+                items = tuple(_search_item(result) for result in raw_results)
+                wikipedia_evidence = ()
         except Exception:
             groups.append(
                 ReferenceSearchGroup(
@@ -114,7 +150,6 @@ async def search_references(
                 )
             )
             continue
-        items = tuple(_search_item(result) for result in raw_results)
         groups.append(
             ReferenceSearchGroup(
                 source=source_name,
@@ -122,7 +157,10 @@ async def search_references(
                 results=items,
             )
         )
-        evidence.extend(_search_evidence(result) for result in raw_results)
+        if source_name == "wikipedia":
+            evidence.extend(wikipedia_evidence)
+        else:
+            evidence.extend(_search_evidence(result) for result in raw_results)
     return ReferenceSearchResponse(groups=tuple(groups), evidence=tuple(evidence))
 
 
@@ -133,8 +171,51 @@ async def fetch_reference(
     section_id: str | None,
     cursor: str | None,
     max_chars: int,
+    wikipedia_adapter: WikipediaReferenceAdapter | None = None,
 ) -> ReferenceFetchResponse:
     """Resolve and page an article or structural section from stored authority."""
+
+    if article_id.startswith("wikipedia:"):
+        if wikipedia_adapter is None:
+            raise ReferenceNotFoundError("Local Wikipedia is not configured.")
+        result = await asyncio.to_thread(
+            wikipedia_adapter.fetch,
+            article_id,
+            section_id=section_id,
+            cursor=cursor,
+            max_chars=max_chars,
+        )
+        section_label = next(
+            (
+                section.title
+                for section in result.sections
+                if section.section_id == section_id
+            ),
+            None,
+        )
+        return ReferenceFetchResponse(
+            article_id=result.article_id,
+            title=result.title,
+            content=result.content,
+            next_cursor=result.next_cursor,
+            sections=tuple(
+                ReferenceNavigationSection(
+                    section_id=section.section_id,
+                    title=section.title,
+                )
+                for section in result.sections
+            ),
+            evidence=ReferenceEvidence(
+                source="wikipedia",
+                article_id=result.article_id,
+                upstream_source_key=result.article_path,
+                title=result.title,
+                canonical_url=result.canonical_url,
+                section_label_or_tag=section_label,
+                exact_model_visible_text=result.content,
+                result_kind="fetch",
+            ),
+        )
 
     source, public_key = decode_article_id(article_id)
     cursor_offset = 0

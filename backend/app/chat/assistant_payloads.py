@@ -52,11 +52,11 @@ NonNegativeStrictInt = Annotated[StrictInt, Field(ge=0)]
 RetrievalLimit = Annotated[StrictInt, Field(ge=1, le=20)]
 ReadFileLimit = Annotated[StrictInt, Field(ge=1, le=MAX_READ_FILE_LIMIT)]
 RetrievalTarget = Literal["project", "current_pdf", "document"]
-ReferenceSourceName = Literal["nlab", "stacks"]
-ReferenceCorpusSourceName = Literal["nlab", "stacks"]
+ReferenceSourceName = Literal["nlab", "stacks", "wikipedia"]
+ReferenceCorpusSourceName = Literal["nlab", "stacks", "wikipedia"]
 
 REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE = 5
-REFERENCE_SEARCH_MAX_SOURCES = 2
+REFERENCE_SEARCH_MAX_SOURCES = 3
 REFERENCE_FETCH_DEFAULT_MAX_CHARS = 6_000
 REFERENCE_FETCH_MAX_CHARS = 12_000
 REFERENCE_FETCH_MIN_CHARS = 1
@@ -115,7 +115,7 @@ class AssistantStatementSearchInput(AssistantPayload):
 class AssistantReferenceSearchInput(AssistantPayload):
     query: Annotated[StrictStr, Field(min_length=1)]
     sources: tuple[ReferenceCorpusSourceName, ...] = Field(
-        default=("nlab", "stacks"),
+        default=("nlab", "stacks", "wikipedia"),
         min_length=1,
         max_length=REFERENCE_SEARCH_MAX_SOURCES,
     )

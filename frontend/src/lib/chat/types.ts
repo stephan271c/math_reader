@@ -76,7 +76,7 @@ export interface RagSourcesData {
 }
 
 export interface ReferenceArtifactEntryData {
-  source: "nlab" | "stacks";
+  source: "nlab" | "stacks" | "wikipedia";
   article_id: string;
   upstream_source_key: string;
   title: string;
@@ -90,7 +90,7 @@ export interface ReferenceToolResultData {
   result_kind: "search" | "fetch";
   entries: ReferenceArtifactEntryData[];
   source_statuses: Array<{
-    source: "nlab" | "stacks";
+    source: "nlab" | "stacks" | "wikipedia";
     status: "success" | "no_results" | "error";
   }>;
 }

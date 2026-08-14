@@ -196,6 +196,17 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 ],
             },
             {"source": "nlab", "status": "error", "results": []},
+            {
+                "source": "wikipedia",
+                "status": "success",
+                "results": [
+                    {
+                        "article_id": "wikipedia:signed-article",
+                        "title": "Zeta widget (fixture)",
+                        "chunk": "A model has an identity $e$.",
+                    }
+                ],
+            },
         ]
     }
     artifact = {
@@ -209,7 +220,17 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "section_label_or_tag": "Z0HT",
                 "exact_model_visible_text": "Synthetic lemma fixture text.",
                 "result_kind": "search",
-            }
+            },
+            {
+                "source": "wikipedia",
+                "article_id": "wikipedia:signed-article",
+                "upstream_source_key": "A/Zeta_widget_(fixture)",
+                "title": "Zeta widget (fixture)",
+                "canonical_url": "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+                "section_label_or_tag": None,
+                "exact_model_visible_text": "A model has an identity $e$.",
+                "result_kind": "search",
+            },
         ]
     }
     message = _reference_message(
@@ -228,9 +249,11 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
     assert chunks[0].data.entries[0].exact_model_visible_text == (
         "Synthetic lemma fixture text."
     )
+    assert chunks[0].data.entries[1].upstream_source_key == "A/Zeta_widget_(fixture)"
     assert [(item.source, item.status) for item in chunks[0].data.source_statuses] == [
         ("stacks", "success"),
         ("nlab", "error"),
+        ("wikipedia", "success"),
     ]
 
 

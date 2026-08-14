@@ -86,6 +86,60 @@ test("assistant loading indicator exposes an accessible status", () => {
   );
 });
 
+test("restored Wikipedia evidence visibly retains contributor attribution", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-wikipedia",
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-reference_fetch",
+        toolCallId: "wikipedia-fetch",
+        state: "output-available",
+        input: { summary: "Article: wikipedia:signed" },
+        output: null,
+      },
+      {
+        type: "data-reference-tool-result",
+        id: "wikipedia-fetch",
+        data: {
+          result_kind: "fetch",
+          source_statuses: [],
+          entries: [
+            {
+              source: "wikipedia",
+              article_id: "wikipedia:signed",
+              upstream_source_key: "A/Zeta_widget_(fixture)",
+              title: "Zeta widget (fixture)",
+              canonical_url:
+                "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+              section_label_or_tag: "Definition",
+              exact_model_visible_text: "A model has an identity $e$.",
+              result_kind: "fetch",
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => true,
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message }],
+  );
+
+  assert.ok(view.getByText("Wikipedia contributors · CC BY-SA"));
+  assert.equal(
+    view
+      .getByRole("link", { name: "Zeta widget (fixture)" })
+      .getAttribute("href"),
+    "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+  );
+  assert.ok(view.getByText("A model has an identity $e$."));
+});
+
 test("running assistant messages leave the unfinished indicator to the thread renderer", async () => {
   const message: AssistantChatMessage = {
     id: "assistant-running",
