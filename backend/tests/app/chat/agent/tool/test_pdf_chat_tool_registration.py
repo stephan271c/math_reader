@@ -76,6 +76,8 @@ def test_pdf_chat_tools_match_the_canonical_tool_set(session_factory) -> None:
         "read_file",
         "reference_search",
         "reference_fetch",
+        "arxiv_search",
+        "arxiv_read",
     }
 
 
@@ -105,6 +107,41 @@ def test_reference_tool_inputs_are_strict_and_bounded() -> None:
         canonicalize_pdf_chat_tool_input(
             tool_name="reference_search",
             tool_input={"query": "descent", "limit_per_source": 6},
+        )
+
+
+def test_arxiv_tool_inputs_require_versioned_ids_and_bounded_windows() -> None:
+    admitted = canonicalize_pdf_chat_tool_input(
+        tool_name="arxiv_search",
+        tool_input={
+            "query": "derived categories",
+            "authors": ["Fixture Author"],
+            "categories": ["math.AG"],
+            "submitted_from": "2024-01-01",
+            "submitted_until": "2024-12-31",
+            "limit": 4,
+        },
+    )
+    assert admitted.authors == ("Noether",)
+    assert admitted.categories == ("math.AG",)
+
+    canonicalize_pdf_chat_tool_input(
+        tool_name="arxiv_read",
+        tool_input={"versioned_arxiv_id": "2012.40076v2", "max_chars": 8_000},
+    )
+    with pytest.raises(ValueError):
+        canonicalize_pdf_chat_tool_input(
+            tool_name="arxiv_read",
+            tool_input={"versioned_arxiv_id": "2012.40076"},
+        )
+    with pytest.raises(ValueError):
+        canonicalize_pdf_chat_tool_input(
+            tool_name="arxiv_read",
+            tool_input={
+                "versioned_arxiv_id": "2012.40076v2",
+                "section_id": "section-1",
+                "cursor": "cursor",
+            },
         )
     with pytest.raises(ValueError):
         canonicalize_pdf_chat_tool_input(

@@ -328,6 +328,7 @@ test("reference projection retains exact historical text and canonical link", ()
               section_label_or_tag: "Z0HT",
               exact_model_visible_text: "Lemma and proof exactly as fetched.",
               result_kind: "fetch",
+              renderer: null,
             },
           ],
         },
@@ -349,5 +350,61 @@ test("reference projection retains exact historical text and canonical link", ()
       presentation.result.entries[0]?.canonical_url,
       "https://stacks.math.columbia.edu/tag/ZT04",
     );
+  }
+});
+
+test("restored arXiv projection retains exact text, identity, and renderer", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-arxiv",
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-arxiv_read",
+        toolCallId: "arxiv-1",
+        state: "output-available",
+        input: { summary: "arXiv: 2012.40076v2" },
+        output: null,
+      },
+      {
+        type: "data-reference-tool-result",
+        id: "arxiv-1",
+        data: {
+          result_kind: "fetch",
+          source_statuses: [],
+          entries: [
+            {
+              source: "arxiv",
+              article_id: "2012.40076v2",
+              upstream_source_key: "2012.40076v2",
+              title: "Exact Paper",
+              canonical_url: "https://arxiv.org/abs/2012.40076v2",
+              section_label_or_tag: "Main theorem",
+              exact_model_visible_text: "Exact $x+y$ window.",
+              result_kind: "fetch",
+              renderer: "ar5iv",
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const part = message.parts[0];
+  assert.ok("toolCallId" in part);
+
+  const presentation = buildToolPresentation(message, part);
+
+  assert.equal(presentation?.kind, "reference");
+  if (presentation?.kind === "reference") {
+    assert.deepEqual(presentation.result.entries[0], {
+      source: "arxiv",
+      article_id: "2012.40076v2",
+      upstream_source_key: "2012.40076v2",
+      title: "Exact Paper",
+      canonical_url: "https://arxiv.org/abs/2012.40076v2",
+      section_label_or_tag: "Main theorem",
+      exact_model_visible_text: "Exact $x+y$ window.",
+      result_kind: "fetch",
+      renderer: "ar5iv",
+    });
   }
 });

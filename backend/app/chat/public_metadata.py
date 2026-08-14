@@ -310,6 +310,58 @@ type PublicReferenceFetchPart = Annotated[
 ]
 
 
+class PublicArxivSearchInputPart(_PublicToolPart):
+    type: Literal["tool-arxiv_search"]
+    state: Literal["input-available"]
+    input: PublicToolInputSummary
+
+
+class PublicArxivSearchOutputPart(_PublicToolPart):
+    type: Literal["tool-arxiv_search"]
+    state: Literal["output-available"]
+    input: PublicToolInputSummary
+
+
+class PublicArxivSearchErrorPart(_PublicToolPart):
+    type: Literal["tool-arxiv_search"]
+    state: Literal["output-error"]
+    errorText: StrictStr = Field(min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS)
+    input: PublicToolInputSummary
+
+
+type PublicArxivSearchPart = Annotated[
+    PublicArxivSearchInputPart
+    | PublicArxivSearchOutputPart
+    | PublicArxivSearchErrorPart,
+    Field(discriminator="state"),
+]
+
+
+class PublicArxivReadInputPart(_PublicToolPart):
+    type: Literal["tool-arxiv_read"]
+    state: Literal["input-available"]
+    input: PublicToolInputSummary
+
+
+class PublicArxivReadOutputPart(_PublicToolPart):
+    type: Literal["tool-arxiv_read"]
+    state: Literal["output-available"]
+    input: PublicToolInputSummary
+
+
+class PublicArxivReadErrorPart(_PublicToolPart):
+    type: Literal["tool-arxiv_read"]
+    state: Literal["output-error"]
+    errorText: StrictStr = Field(min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS)
+    input: PublicToolInputSummary
+
+
+type PublicArxivReadPart = Annotated[
+    PublicArxivReadInputPart | PublicArxivReadOutputPart | PublicArxivReadErrorPart,
+    Field(discriminator="state"),
+]
+
+
 class PublicCitationLineTarget(_PublicMetadataModel):
     kind: Literal["lines"]
     regions: list[AppLineRegionPayload]
@@ -393,7 +445,7 @@ class PublicProjectDocumentsDisplayData(_PublicMetadataModel):
 
 
 class PublicReferenceArtifactEntry(_PublicMetadataModel):
-    source: Literal["nlab", "stacks", "wikipedia"]
+    source: Literal["nlab", "stacks", "wikipedia", "arxiv"]
     article_id: NonBlankStr
     upstream_source_key: NonBlankStr
     title: StrictStr
@@ -401,6 +453,7 @@ class PublicReferenceArtifactEntry(_PublicMetadataModel):
     section_label_or_tag: StrictStr | None
     exact_model_visible_text: StrictStr
     result_kind: Literal["search", "fetch"]
+    renderer: Literal["official", "ar5iv"] | None = None
 
 
 class PublicReferenceSourceStatus(_PublicMetadataModel):
@@ -476,6 +529,8 @@ PublicUiPart = Annotated[
     | PublicStatementSearchPart
     | PublicReferenceSearchPart
     | PublicReferenceFetchPart
+    | PublicArxivSearchPart
+    | PublicArxivReadPart
     | PublicStatementSearchSourcePart
     | PublicRagSourcesPart
     | PublicReadFileResultPart
@@ -730,6 +785,34 @@ def _project_ui_part(part: assistant.AssistantUiPartV3) -> object:
         )
     if isinstance(part, assistant.AssistantReferenceFetchErrorPart):
         return PublicReferenceFetchErrorPart.model_construct(
+            **_completed_tool_common(part),
+            errorText=part.error_text,
+        )
+    if isinstance(part, assistant.AssistantArxivSearchInputPart):
+        return PublicArxivSearchInputPart.model_construct(
+            **_tool_common(part),
+            input=PublicToolInputSummary.model_construct(summary=part.input.summary),
+        )
+    if isinstance(part, assistant.AssistantArxivSearchOutputPart):
+        return PublicArxivSearchOutputPart.model_construct(
+            **_completed_tool_common(part),
+        )
+    if isinstance(part, assistant.AssistantArxivSearchErrorPart):
+        return PublicArxivSearchErrorPart.model_construct(
+            **_completed_tool_common(part),
+            errorText=part.error_text,
+        )
+    if isinstance(part, assistant.AssistantArxivReadInputPart):
+        return PublicArxivReadInputPart.model_construct(
+            **_tool_common(part),
+            input=PublicToolInputSummary.model_construct(summary=part.input.summary),
+        )
+    if isinstance(part, assistant.AssistantArxivReadOutputPart):
+        return PublicArxivReadOutputPart.model_construct(
+            **_completed_tool_common(part),
+        )
+    if isinstance(part, assistant.AssistantArxivReadErrorPart):
+        return PublicArxivReadErrorPart.model_construct(
             **_completed_tool_common(part),
             errorText=part.error_text,
         )

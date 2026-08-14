@@ -260,6 +260,8 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "tool-statement_search",
         "tool-reference_search",
         "tool-reference_fetch",
+        "tool-arxiv_search",
+        "tool-arxiv_read",
         "data-statement-search-source",
         "data-rag-sources",
         "data-read-file-result",

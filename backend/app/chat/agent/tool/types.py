@@ -15,7 +15,7 @@ from app.statement_index.types import (
 )
 
 
-ReferenceSourceName = Literal["nlab", "stacks", "wikipedia"]
+ReferenceSourceName = Literal["nlab", "stacks", "wikipedia", "arxiv"]
 ReferenceCorpusSourceName = Literal["nlab", "stacks", "wikipedia"]
 
 
@@ -144,6 +144,7 @@ class ReferenceArtifactEntry(TypedDict):
     section_label_or_tag: str | None
     exact_model_visible_text: str
     result_kind: Literal["search", "fetch"]
+    renderer: NotRequired[Literal["official", "ar5iv"] | None]
 
 
 class ReferenceToolArtifact(TypedDict):

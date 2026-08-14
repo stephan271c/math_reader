@@ -267,6 +267,11 @@ function ToolPresentationDetails({
                       Wikipedia contributors · CC BY-SA
                     </p>
                   ) : null}
+                  {entry.source === "arxiv" && entry.renderer ? (
+                    <p className="mt-0.5 text-muted-foreground">
+                      Renderer: {arxivRendererLabel(entry.renderer)}
+                    </p>
+                  ) : null}
                 </div>
               </div>
               <p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-foreground/80">
@@ -382,10 +387,17 @@ function documentStatusLabel(status: string): string {
   }
 }
 
-function referenceSourceLabel(source: "nlab" | "stacks" | "wikipedia"): string {
+function referenceSourceLabel(
+  source: "nlab" | "stacks" | "wikipedia" | "arxiv",
+): string {
   if (source === "nlab") return "nLab";
   if (source === "wikipedia") return "Wikipedia";
+  if (source === "arxiv") return "arXiv";
   return "Stacks Project";
+}
+
+function arxivRendererLabel(renderer: "official" | "ar5iv"): string {
+  return renderer === "official" ? "Official arXiv HTML" : "ar5iv HTML";
 }
 
 function referenceStatusLabel(

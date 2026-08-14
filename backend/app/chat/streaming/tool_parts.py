@@ -16,6 +16,8 @@ from langchain_core.messages import ToolMessage
 from pydantic import TypeAdapter, ValidationError
 
 from app.chat.assistant_payloads import (
+    AssistantArxivReadOutput,
+    AssistantArxivSearchOutput,
     AssistantDocumentMarkdownRead,
     AssistantProjectDocumentDisplay,
     AssistantProjectDocumentsDisplayData,
@@ -61,6 +63,8 @@ _TOOL_STEP_TITLES = {
     "list_project_documents": "Listing documents",
     "reference_search": "Searching references",
     "reference_fetch": "Reading reference",
+    "arxiv_search": "Searching arXiv",
+    "arxiv_read": "Reading arXiv paper",
     "invalid_tool": "Tool error",
 }
 _STATEMENT_SEARCH_ARTIFACT_KEYS = frozenset(
@@ -91,6 +95,12 @@ _REFERENCE_SEARCH_OUTPUT: TypeAdapter[AssistantReferenceSearchOutput] = TypeAdap
 )
 _REFERENCE_FETCH_OUTPUT: TypeAdapter[AssistantReferenceFetchOutput] = TypeAdapter(
     AssistantReferenceFetchOutput
+)
+_ARXIV_SEARCH_OUTPUT: TypeAdapter[AssistantArxivSearchOutput] = TypeAdapter(
+    AssistantArxivSearchOutput
+)
+_ARXIV_READ_OUTPUT: TypeAdapter[AssistantArxivReadOutput] = TypeAdapter(
+    AssistantArxivReadOutput
 )
 __all__ = [
     "ChatStreamArtifactContractError",
@@ -260,10 +270,14 @@ class ReferenceSourcesArtifact:
         self,
         tool_call_id: str,
         *,
-        output: AssistantReferenceSearchOutput | AssistantReferenceFetchOutput,
+        output: AssistantReferenceSearchOutput
+        | AssistantReferenceFetchOutput
+        | AssistantArxivSearchOutput
+        | AssistantArxivReadOutput,
+        result_kind: Literal["search", "fetch"] | None = None,
     ) -> DataReferenceToolResultChunk:
         if isinstance(output, AssistantReferenceSearchOutput):
-            result_kind: Literal["search", "fetch"] = "search"
+            resolved_result_kind: Literal["search", "fetch"] = "search"
             statuses = tuple(
                 AssistantReferenceSourceStatus(
                     source=source.source,
@@ -272,12 +286,12 @@ class ReferenceSourcesArtifact:
                 for source in output.sources
             )
         else:
-            result_kind = "fetch"
+            resolved_result_kind = result_kind or "fetch"
             statuses = ()
         return DataReferenceToolResultChunk(
             id=tool_call_id,
             data=AssistantReferenceToolDisplayData(
-                result_kind=result_kind,
+                result_kind=resolved_result_kind,
                 entries=self.data.entries,
                 source_statuses=statuses,
             ),
@@ -482,6 +496,23 @@ def tool_data_chunks(
                 output=output,
             ),
         )
+    if output_result.tool_name in {"arxiv_search", "arxiv_read"}:
+        output = output_result.output
+        if not isinstance(
+            output, (AssistantArxivSearchOutput, AssistantArxivReadOutput)
+        ):
+            _raise_artifact_contract(
+                f"Successful {output_result.tool_name} projection requires admitted output."
+            )
+        return (
+            _required_reference_artifact(output_result).data_chunk(
+                tool_call_id,
+                output=output,
+                result_kind=(
+                    "search" if output_result.tool_name == "arxiv_search" else "fetch"
+                ),
+            ),
+        )
     return ()
 
 
@@ -680,6 +711,8 @@ def _validated_success_tool_output(*, tool_name: str, output: Any) -> Any:
         "statement_search": _STATEMENT_OUTPUT,
         "reference_search": _REFERENCE_SEARCH_OUTPUT,
         "reference_fetch": _REFERENCE_FETCH_OUTPUT,
+        "arxiv_search": _ARXIV_SEARCH_OUTPUT,
+        "arxiv_read": _ARXIV_READ_OUTPUT,
     }
     adapter = adapters.get(tool_name)
     if adapter is None:
@@ -725,6 +758,10 @@ def _known_success_output_matches(tool_name: str, output: object) -> bool:
         return isinstance(output, AssistantReferenceSearchOutput)
     if tool_name == "reference_fetch":
         return isinstance(output, AssistantReferenceFetchOutput)
+    if tool_name == "arxiv_search":
+        return isinstance(output, AssistantArxivSearchOutput)
+    if tool_name == "arxiv_read":
+        return isinstance(output, AssistantArxivReadOutput)
     return True
 
 
@@ -745,7 +782,12 @@ def _validated_success_tool_artifact(
         return _validated_statement_search_artifact(output=output, artifact=artifact)
     if tool_name in {"read_file", "retrieve_project_context"}:
         return RagSourcesArtifact.from_artifact(artifact, tool_name=tool_name)
-    if tool_name in {"reference_search", "reference_fetch"}:
+    if tool_name in {
+        "reference_search",
+        "reference_fetch",
+        "arxiv_search",
+        "arxiv_read",
+    }:
         return ReferenceSourcesArtifact.from_artifact(artifact, tool_name=tool_name)
     if not isinstance(artifact, dict):
         return None

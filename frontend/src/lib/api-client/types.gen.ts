@@ -212,7 +212,7 @@ export type ChatAssistantHistoryMessageRead = {
     /**
      * Parts
      */
-    parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicReferenceSearchPart | PublicReferenceFetchPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicReferenceToolResultPart | PublicStatementMentionAnnotationsPart>;
+    parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicReferenceSearchPart | PublicReferenceFetchPart | PublicArxivSearchPart | PublicArxivReadPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicReferenceToolResultPart | PublicStatementMentionAnnotationsPart>;
     /**
      * Role
      */
@@ -1120,6 +1120,168 @@ export type ProviderRead = {
 };
 
 /**
+ * PublicArxivReadErrorPart
+ */
+export type PublicArxivReadErrorPart = {
+    /**
+     * Errortext
+     */
+    errorText: string;
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'output-error';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-arxiv_read';
+};
+
+/**
+ * PublicArxivReadInputPart
+ */
+export type PublicArxivReadInputPart = {
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'input-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-arxiv_read';
+};
+
+/**
+ * PublicArxivReadOutputPart
+ */
+export type PublicArxivReadOutputPart = {
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'output-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-arxiv_read';
+};
+
+export type PublicArxivReadPart = ({
+    state: 'input-available';
+} & PublicArxivReadInputPart) | ({
+    state: 'output-available';
+} & PublicArxivReadOutputPart) | ({
+    state: 'output-error';
+} & PublicArxivReadErrorPart);
+
+/**
+ * PublicArxivSearchErrorPart
+ */
+export type PublicArxivSearchErrorPart = {
+    /**
+     * Errortext
+     */
+    errorText: string;
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'output-error';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-arxiv_search';
+};
+
+/**
+ * PublicArxivSearchInputPart
+ */
+export type PublicArxivSearchInputPart = {
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'input-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-arxiv_search';
+};
+
+/**
+ * PublicArxivSearchOutputPart
+ */
+export type PublicArxivSearchOutputPart = {
+    input: PublicToolInputSummary;
+    /**
+     * State
+     */
+    state: 'output-available';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: 'tool-arxiv_search';
+};
+
+export type PublicArxivSearchPart = ({
+    state: 'input-available';
+} & PublicArxivSearchInputPart) | ({
+    state: 'output-available';
+} & PublicArxivSearchOutputPart) | ({
+    state: 'output-error';
+} & PublicArxivSearchErrorPart);
+
+/**
  * PublicChatSelection
  *
  * Selection fields used by sent cards and PDF navigation.
@@ -1585,6 +1747,10 @@ export type PublicReferenceArtifactEntry = {
      */
     exact_model_visible_text: string;
     /**
+     * Renderer
+     */
+    renderer?: 'official' | 'ar5iv' | null;
+    /**
      * Result Kind
      */
     result_kind: 'search' | 'fetch';
@@ -1595,7 +1761,7 @@ export type PublicReferenceArtifactEntry = {
     /**
      * Source
      */
-    source: 'nlab' | 'stacks' | 'wikipedia';
+    source: 'nlab' | 'stacks' | 'wikipedia' | 'arxiv';
     /**
      * Title
      */

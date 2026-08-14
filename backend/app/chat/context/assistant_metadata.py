@@ -9,6 +9,8 @@ from uuid import UUID
 from pydantic import Field, StrictStr, ValidationError, model_validator
 
 from app.chat.assistant_payloads import (
+    AssistantArxivReadInput,
+    AssistantArxivSearchInput,
     AssistantCitationLineTarget,
     AssistantCitationPdfTarget,
     AssistantLineRegion,
@@ -264,6 +266,66 @@ type AssistantReferenceFetchPart = Annotated[
 ]
 
 
+class AssistantArxivSearchInputPart(_AssistantToolPart):
+    type: Literal["tool-arxiv_search"]
+    state: Literal["input-available"]
+    input: AssistantToolInputSummary
+
+
+class AssistantArxivSearchOutputPart(_AssistantToolPart):
+    type: Literal["tool-arxiv_search"]
+    state: Literal["output-available"]
+    input: AssistantToolInputSummary
+
+
+class AssistantArxivSearchErrorPart(_AssistantToolPart):
+    type: Literal["tool-arxiv_search"]
+    state: Literal["output-error"]
+    error_text: Annotated[
+        StrictStr,
+        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
+    ]
+    input: AssistantToolInputSummary
+
+
+type AssistantArxivSearchPart = Annotated[
+    AssistantArxivSearchInputPart
+    | AssistantArxivSearchOutputPart
+    | AssistantArxivSearchErrorPart,
+    Field(discriminator="state"),
+]
+
+
+class AssistantArxivReadInputPart(_AssistantToolPart):
+    type: Literal["tool-arxiv_read"]
+    state: Literal["input-available"]
+    input: AssistantToolInputSummary
+
+
+class AssistantArxivReadOutputPart(_AssistantToolPart):
+    type: Literal["tool-arxiv_read"]
+    state: Literal["output-available"]
+    input: AssistantToolInputSummary
+
+
+class AssistantArxivReadErrorPart(_AssistantToolPart):
+    type: Literal["tool-arxiv_read"]
+    state: Literal["output-error"]
+    error_text: Annotated[
+        StrictStr,
+        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
+    ]
+    input: AssistantToolInputSummary
+
+
+type AssistantArxivReadPart = Annotated[
+    AssistantArxivReadInputPart
+    | AssistantArxivReadOutputPart
+    | AssistantArxivReadErrorPart,
+    Field(discriminator="state"),
+]
+
+
 class _AssistantDataPart(_CanonicalAssistantValue):
     id: StrictStr
 
@@ -310,6 +372,8 @@ type AssistantUiPartV3 = Annotated[
     | AssistantStatementSearchPart
     | AssistantReferenceSearchPart
     | AssistantReferenceFetchPart
+    | AssistantArxivSearchPart
+    | AssistantArxivReadPart
     | AssistantStatementSearchSourcePart
     | AssistantRagSourcesPart
     | AssistantReadFileResultPart
@@ -397,6 +461,8 @@ type AssistantToolInputPart = (
     | AssistantStatementSearchInputPart
     | AssistantReferenceSearchInputPart
     | AssistantReferenceFetchInputPart
+    | AssistantArxivSearchInputPart
+    | AssistantArxivReadInputPart
 )
 type AssistantToolPart = (
     AssistantListProjectDocumentsPart
@@ -405,6 +471,8 @@ type AssistantToolPart = (
     | AssistantStatementSearchPart
     | AssistantReferenceSearchPart
     | AssistantReferenceFetchPart
+    | AssistantArxivSearchPart
+    | AssistantArxivReadPart
 )
 
 
@@ -518,6 +586,14 @@ def assistant_tool_input_part(
         return AssistantReferenceFetchInputPart.model_construct(
             _fields_set=fields, **common
         )
+    if tool_name == "arxiv_search" and isinstance(
+        tool_input, AssistantArxivSearchInput
+    ):
+        return AssistantArxivSearchInputPart.model_construct(
+            _fields_set=fields, **common
+        )
+    if tool_name == "arxiv_read" and isinstance(tool_input, AssistantArxivReadInput):
+        return AssistantArxivReadInputPart.model_construct(_fields_set=fields, **common)
     raise ValueError(f"Unsupported canonical assistant tool {tool_name!r}.")
 
 
@@ -566,9 +642,11 @@ def assistant_tool_output_part(
             return AssistantReferenceFetchErrorPart.model_construct(
                 _fields_set=fields, **values
             )
-        return AssistantReferenceFetchErrorPart.model_construct(
-            _fields_set=fields, **values
-        )
+        if isinstance(part, AssistantArxivSearchInputPart):
+            return AssistantArxivSearchErrorPart.model_construct(
+                _fields_set=fields, **values
+            )
+        return AssistantArxivReadErrorPart.model_construct(_fields_set=fields, **values)
 
     common = _tool_common(part, state="output-available")
     fields = set(common)
@@ -594,9 +672,11 @@ def assistant_tool_output_part(
         return AssistantReferenceFetchOutputPart.model_construct(
             _fields_set=fields, **common
         )
-    return AssistantReferenceFetchOutputPart.model_construct(
-        _fields_set=fields, **common
-    )
+    if isinstance(part, AssistantArxivSearchInputPart):
+        return AssistantArxivSearchOutputPart.model_construct(
+            _fields_set=fields, **common
+        )
+    return AssistantArxivReadOutputPart.model_construct(_fields_set=fields, **common)
 
 
 def assistant_data_part(

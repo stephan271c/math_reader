@@ -274,6 +274,66 @@ def test_reference_artifact_rejects_internal_metadata() -> None:
         )
 
 
+def test_arxiv_read_artifact_survives_stream_persistence_exactly() -> None:
+    exact_text = "## Main theorem\n\nFor every $x$, exact source text."
+    message = _reference_message(
+        tool_name="arxiv_read",
+        content={
+            "versioned_arxiv_id": "2012.40076v2",
+            "title": "Exact Paper",
+            "content": exact_text,
+            "section_id": "section-2",
+            "section_title": "Main theorem",
+            "renderer": "ar5iv",
+            "canonical_abstract_url": "https://arxiv.org/abs/2012.40076v2",
+            "next_cursor": None,
+            "sections": [],
+        },
+        artifact={
+            "entries": [
+                {
+                    "source": "arxiv",
+                    "article_id": "2012.40076v2",
+                    "upstream_source_key": "2012.40076v2",
+                    "title": "Exact Paper",
+                    "canonical_url": "https://arxiv.org/abs/2012.40076v2",
+                    "section_label_or_tag": "Main theorem",
+                    "exact_model_visible_text": exact_text,
+                    "result_kind": "fetch",
+                    "renderer": "ar5iv",
+                }
+            ]
+        },
+    )
+    output_result = tool_output_result(message)
+    chunks = tool_data_chunks("call-arxiv_read", output_result)
+    state = AssistantStreamState()
+    state.start_tool_call(
+        tool_call_id="call-arxiv_read",
+        tool_name="arxiv_read",
+        tool_input=canonicalize_pdf_chat_tool_input(
+            tool_name="arxiv_read",
+            tool_input={"versioned_arxiv_id": "2012.40076v2"},
+        ),
+        title="Reading arXiv paper",
+    )
+    state.complete_tool_call(
+        tool_call_id="call-arxiv_read",
+        output_result=output_result,
+        data_chunks=chunks,
+    )
+
+    persisted = _dump_parts(state.completed().persisted_ui_parts)
+    artifact_part = next(
+        part for part in persisted if part["type"] == "data-reference-tool-result"
+    )
+    entry = artifact_part["data"]["entries"][0]  # type: ignore[index]
+    assert entry["exact_model_visible_text"] == exact_text
+    assert entry["article_id"] == "2012.40076v2"
+    assert entry["canonical_url"] == "https://arxiv.org/abs/2012.40076v2"
+    assert entry["renderer"] == "ar5iv"
+
+
 def test_statement_search_data_part_persists_compact_artifact() -> None:
     artifact = _statement_artifact()
     output_result = tool_output_result(_statement_message(artifact))

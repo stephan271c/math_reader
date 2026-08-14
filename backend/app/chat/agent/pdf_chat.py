@@ -38,6 +38,7 @@ from app.chat.agent.tool_call_safety import (
     build_tool_call_safety_tools,
 )
 from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.arxiv.research import ArxivResearchService
 from app.chat.correlation import parse_optional_uuid_boundary
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.observability import (
@@ -283,6 +284,7 @@ def create_pdf_chat_agent(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
     embedding_runtime: EmbeddingRuntime,
+    arxiv_research_service: ArxivResearchService | None = None,
 ) -> PdfChatAgent:
     """Build the checkpointed, session-bound production PDF chat agent."""
     return _compile_pdf_chat_agent(
@@ -294,6 +296,7 @@ def create_pdf_chat_agent(
             session_factory=session_factory,
             settings=settings,
             embedding_runtime=embedding_runtime,
+            arxiv_research_service=arxiv_research_service,
         ),
         middleware=(),
     )

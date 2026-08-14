@@ -20,6 +20,7 @@ private fields and impose consumer-facing constraints.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import date
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -45,6 +46,7 @@ from app.documents.regions import (
     normalize_pdf_regions_for_app,
     pdf_regions_to_payload,
 )
+from doc_processing.arxiv.research import admit_versioned_arxiv_id
 
 
 PositiveStrictInt = Annotated[StrictInt, Field(ge=1)]
@@ -52,7 +54,7 @@ NonNegativeStrictInt = Annotated[StrictInt, Field(ge=0)]
 RetrievalLimit = Annotated[StrictInt, Field(ge=1, le=20)]
 ReadFileLimit = Annotated[StrictInt, Field(ge=1, le=MAX_READ_FILE_LIMIT)]
 RetrievalTarget = Literal["project", "current_pdf", "document"]
-ReferenceSourceName = Literal["nlab", "stacks", "wikipedia"]
+ReferenceSourceName = Literal["nlab", "stacks", "wikipedia", "arxiv"]
 ReferenceCorpusSourceName = Literal["nlab", "stacks", "wikipedia"]
 
 REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE = 5
@@ -60,8 +62,8 @@ REFERENCE_SEARCH_MAX_SOURCES = 3
 REFERENCE_FETCH_DEFAULT_MAX_CHARS = 6_000
 REFERENCE_FETCH_MAX_CHARS = 12_000
 REFERENCE_FETCH_MIN_CHARS = 1
-REFERENCE_ARTIFACT_MAX_ENTRIES = (
-    REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE * REFERENCE_SEARCH_MAX_SOURCES
+REFERENCE_ARTIFACT_MAX_ENTRIES = max(
+    20, REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE * REFERENCE_SEARCH_MAX_SOURCES
 )
 ReferenceSearchLimit = Annotated[
     StrictInt, Field(ge=1, le=REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE)
@@ -69,6 +71,8 @@ ReferenceSearchLimit = Annotated[
 ReferenceFetchMaxChars = Annotated[
     StrictInt, Field(ge=REFERENCE_FETCH_MIN_CHARS, le=REFERENCE_FETCH_MAX_CHARS)
 ]
+ArxivSearchLimit = Annotated[StrictInt, Field(ge=1, le=20)]
+ArxivReadMaxChars = Annotated[StrictInt, Field(ge=1, le=20_000)]
 
 TOOL_INPUT_SUMMARY_MAX_CHARS = 200
 TOOL_ERROR_TEXT_MAX_CHARS = 200
@@ -145,6 +149,43 @@ class AssistantReferenceFetchInput(AssistantPayload):
     max_chars: ReferenceFetchMaxChars = REFERENCE_FETCH_DEFAULT_MAX_CHARS
 
 
+class AssistantArxivSearchInput(AssistantPayload):
+    query: Annotated[StrictStr, Field(min_length=1, max_length=512)]
+    authors: tuple[Annotated[StrictStr, Field(min_length=1, max_length=160)], ...] = (
+        Field(default=(), max_length=8)
+    )
+    categories: tuple[Annotated[StrictStr, Field(min_length=1, max_length=32)], ...] = (
+        Field(default=(), max_length=8)
+    )
+    submitted_from: date | None = None
+    submitted_until: date | None = None
+    limit: ArxivSearchLimit = 5
+
+    @model_validator(mode="after")
+    def require_ordered_date_range(self) -> AssistantArxivSearchInput:
+        if (
+            self.submitted_from is not None
+            and self.submitted_until is not None
+            and self.submitted_from > self.submitted_until
+        ):
+            raise ValueError("arXiv submitted date range is reversed")
+        return self
+
+
+class AssistantArxivReadInput(AssistantPayload):
+    versioned_arxiv_id: Annotated[StrictStr, Field(min_length=1, max_length=72)]
+    section_id: Annotated[StrictStr, Field(min_length=1, max_length=64)] | None = None
+    cursor: Annotated[StrictStr, Field(min_length=1, max_length=512)] | None = None
+    max_chars: ArxivReadMaxChars = 8_000
+
+    @model_validator(mode="after")
+    def require_one_navigation_mode(self) -> AssistantArxivReadInput:
+        admit_versioned_arxiv_id(self.versioned_arxiv_id)
+        if self.section_id is not None and self.cursor is not None:
+            raise ValueError("arXiv section_id and cursor are mutually exclusive")
+        return self
+
+
 type AssistantToolInput = (
     AssistantNoToolInput
     | AssistantRetrieveProjectContextInput
@@ -152,6 +193,8 @@ type AssistantToolInput = (
     | AssistantStatementSearchInput
     | AssistantReferenceSearchInput
     | AssistantReferenceFetchInput
+    | AssistantArxivSearchInput
+    | AssistantArxivReadInput
 )
 
 
@@ -179,8 +222,12 @@ def compact_tool_input_summary(
         text = f"Query: {tool_input.query}"
     elif isinstance(tool_input, AssistantReferenceSearchInput):
         text = f"Query: {tool_input.query} ({', '.join(tool_input.sources)})"
-    else:
+    elif isinstance(tool_input, AssistantReferenceFetchInput):
         text = f"Article: {tool_input.article_id}"
+    elif isinstance(tool_input, AssistantArxivSearchInput):
+        text = f"Query: {tool_input.query}"
+    else:
+        text = f"arXiv: {tool_input.versioned_arxiv_id}"
     normalized = (
         text
         if isinstance(
@@ -189,6 +236,7 @@ def compact_tool_input_summary(
                 AssistantRetrieveProjectContextInput,
                 AssistantStatementSearchInput,
                 AssistantReferenceSearchInput,
+                AssistantArxivSearchInput,
             ),
         )
         else " ".join(text.split())
@@ -430,6 +478,7 @@ class AssistantReferenceArtifactEntry(AssistantPayload):
     section_label_or_tag: StrictStr | None
     exact_model_visible_text: StrictStr
     result_kind: Literal["search", "fetch"]
+    renderer: Literal["official", "ar5iv"] | None = None
 
 
 class AssistantReferenceToolArtifact(AssistantPayload):
@@ -451,6 +500,39 @@ class AssistantReferenceToolDisplayData(AssistantPayload):
     source_statuses: tuple[AssistantReferenceSourceStatus, ...] = Field(
         default=(), max_length=REFERENCE_SEARCH_MAX_SOURCES
     )
+
+
+class AssistantArxivSearchResult(AssistantPayload):
+    versioned_arxiv_id: StrictStr
+    title: StrictStr
+    authors: tuple[StrictStr, ...]
+    abstract: StrictStr
+    categories: tuple[StrictStr, ...]
+    published: StrictStr
+    updated: StrictStr
+    canonical_abstract_url: StrictStr
+    html_availability: Literal["unknown", "available", "unavailable"]
+
+
+class AssistantArxivSearchOutput(AssistantPayload):
+    results: tuple[AssistantArxivSearchResult, ...] = Field(max_length=20)
+
+
+class AssistantArxivReadSection(AssistantPayload):
+    section_id: StrictStr
+    title: StrictStr
+
+
+class AssistantArxivReadOutput(AssistantPayload):
+    versioned_arxiv_id: StrictStr
+    title: StrictStr
+    content: StrictStr
+    section_id: StrictStr
+    section_title: StrictStr
+    renderer: Literal["official", "ar5iv"]
+    canonical_abstract_url: StrictStr
+    next_cursor: StrictStr | None
+    sections: tuple[AssistantArxivReadSection, ...] | None = None
 
 
 class AssistantPdfRegion(AssistantPayload):
@@ -588,5 +670,7 @@ type AssistantToolOutput = (
     | AssistantStatementSearchResult
     | AssistantReferenceSearchOutput
     | AssistantReferenceFetchOutput
+    | AssistantArxivSearchOutput
+    | AssistantArxivReadOutput
     | None
 )

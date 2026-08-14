@@ -76,7 +76,7 @@ export interface RagSourcesData {
 }
 
 export interface ReferenceArtifactEntryData {
-  source: "nlab" | "stacks" | "wikipedia";
+  source: "nlab" | "stacks" | "wikipedia" | "arxiv";
   article_id: string;
   upstream_source_key: string;
   title: string;
@@ -84,6 +84,7 @@ export interface ReferenceArtifactEntryData {
   section_label_or_tag: string | null;
   exact_model_visible_text: string;
   result_kind: "search" | "fetch";
+  renderer?: "official" | "ar5iv" | null;
 }
 
 export interface ReferenceToolResultData {
@@ -142,6 +143,14 @@ export interface PdfChatTools extends UITools {
     output: null;
   };
   reference_fetch: {
+    input: { summary: string };
+    output: null;
+  };
+  arxiv_search: {
+    input: { summary: string };
+    output: null;
+  };
+  arxiv_read: {
     input: { summary: string };
     output: null;
   };

@@ -101,6 +101,8 @@ function toPdfChatPart(part: PublicUiPart): PdfChatPart {
     case "tool-statement_search":
     case "tool-reference_search":
     case "tool-reference_fetch":
+    case "tool-arxiv_search":
+    case "tool-arxiv_read":
       return compactToolPart(part);
     default:
       return impossiblePublicUiPart(part);

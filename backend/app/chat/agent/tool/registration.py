@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from functools import cache
 import json
 from typing import Any
@@ -12,6 +13,10 @@ from pydantic import ConfigDict, StrictStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.assistant_payloads import (
+    ArxivReadMaxChars,
+    ArxivSearchLimit,
+    AssistantArxivReadInput,
+    AssistantArxivSearchInput,
     AssistantNoToolInput,
     AssistantReadFileInput,
     AssistantReferenceFetchInput,
@@ -27,6 +32,12 @@ from app.chat.assistant_payloads import (
     ReferenceSearchLimit,
     RetrievalLimit,
     RetrievalTarget,
+)
+from app.arxiv.research import ArxivResearchService
+from app.chat.agent.tool.arxiv import (
+    ArxivToolArtifact,
+    arxiv_read_impl,
+    arxiv_search_impl,
 )
 from app.chat.context.read_file_limits import DEFAULT_READ_FILE_LIMIT
 from app.chat.agent.tool.document_target import (
@@ -59,6 +70,8 @@ StatementSearchInput = AssistantStatementSearchInput
 ReadFileInput = AssistantReadFileInput
 ReferenceSearchInput = AssistantReferenceSearchInput
 ReferenceFetchInput = AssistantReferenceFetchInput
+ArxivSearchInput = AssistantArxivSearchInput
+ArxivReadInput = AssistantArxivReadInput
 
 
 class _ListProjectDocumentsRuntimeInput(ListProjectDocumentsInput):
@@ -87,6 +100,16 @@ class _ReferenceSearchRuntimeInput(ReferenceSearchInput):
 
 
 class _ReferenceFetchRuntimeInput(ReferenceFetchInput):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+    runtime: ToolRuntime[PdfChatModelCallContext]
+
+
+class _ArxivSearchRuntimeInput(ArxivSearchInput):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+    runtime: ToolRuntime[PdfChatModelCallContext]
+
+
+class _ArxivReadRuntimeInput(ArxivReadInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
@@ -121,6 +144,8 @@ def _pdf_chat_tool_input_schemas() -> dict[str, type[AssistantToolInput]]:
         "read_file": ReadFileInput,
         "reference_search": ReferenceSearchInput,
         "reference_fetch": ReferenceFetchInput,
+        "arxiv_search": ArxivSearchInput,
+        "arxiv_read": ArxivReadInput,
     }
 
 
@@ -129,6 +154,7 @@ def build_pdf_chat_tools(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
     embedding_runtime: EmbeddingRuntime,
+    arxiv_research_service: ArxivResearchService | None = None,
 ) -> list[BaseTool]:
     """Build fresh LangChain tools whose docstrings are model instructions."""
 
@@ -313,6 +339,60 @@ def build_pdf_chat_tools(
         )
         return json.dumps(model_result), artifact
 
+    @tool(args_schema=_ArxivSearchRuntimeInput, response_format="content_and_artifact")
+    async def arxiv_search(
+        query: StrictStr,
+        runtime: ToolRuntime[PdfChatModelCallContext],
+        authors: tuple[StrictStr, ...] = (),
+        categories: tuple[StrictStr, ...] = (),
+        submitted_from: date | None = None,
+        submitted_until: date | None = None,
+        limit: ArxivSearchLimit = 5,
+    ) -> tuple[str, ArxivToolArtifact]:
+        """Search official arXiv metadata with bounded optional filters.
+
+        Results retain arXiv relevance order. Use a returned exact versioned
+        arXiv ID with arxiv_read; never pass a URL to the read tool.
+        """
+        del runtime
+        if arxiv_research_service is None:
+            raise RuntimeError("arXiv research service is unavailable")
+        content, artifact = await arxiv_search_impl(
+            service=arxiv_research_service,
+            query=query,
+            authors=authors,
+            categories=categories,
+            submitted_from=submitted_from,
+            submitted_until=submitted_until,
+            limit=limit,
+        )
+        return json.dumps(content), artifact
+
+    @tool(args_schema=_ArxivReadRuntimeInput, response_format="content_and_artifact")
+    async def arxiv_read(
+        versioned_arxiv_id: StrictStr,
+        runtime: ToolRuntime[PdfChatModelCallContext],
+        section_id: StrictStr | None = None,
+        cursor: StrictStr | None = None,
+        max_chars: ArxivReadMaxChars = 8_000,
+    ) -> tuple[str, ArxivToolArtifact]:
+        """Read bounded HTML-derived Markdown for one exact versioned arXiv ID.
+
+        Pass only a bare versioned ID from arxiv_search. Use section_id to
+        navigate or the opaque cursor to continue; arbitrary URLs are rejected.
+        """
+        del runtime
+        if arxiv_research_service is None:
+            raise RuntimeError("arXiv research service is unavailable")
+        content, artifact = await arxiv_read_impl(
+            service=arxiv_research_service,
+            versioned_arxiv_id=versioned_arxiv_id,
+            section_id=section_id,
+            cursor=cursor,
+            max_chars=max_chars,
+        )
+        return json.dumps(content), artifact
+
     return [
         list_project_documents,
         retrieve_project_context,
@@ -320,4 +400,6 @@ def build_pdf_chat_tools(
         read_file,
         reference_search,
         reference_fetch,
+        arxiv_search,
+        arxiv_read,
     ]

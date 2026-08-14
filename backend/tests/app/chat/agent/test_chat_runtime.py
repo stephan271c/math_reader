@@ -8,6 +8,7 @@ from fastapi import FastAPI
 import pytest
 
 import app.chat.agent.runtime as runtime
+from app.arxiv.research import ArxivResearchService
 from app.core.config import get_settings
 from app.main import create_app
 
@@ -17,6 +18,7 @@ class _RuntimeTracker:
         self.entered = 0
         self.exited = 0
         self.created_with: list[Any] = []
+        self.arxiv_services: list[ArxivResearchService] = []
 
 
 def _patch_runtime(monkeypatch, tracker: _RuntimeTracker) -> None:
@@ -34,7 +36,9 @@ def _patch_runtime(monkeypatch, tracker: _RuntimeTracker) -> None:
         session_factory: Any,
         settings: Any,
         embedding_runtime: Any,
+        arxiv_research_service: ArxivResearchService,
     ):
+        tracker.arxiv_services.append(arxiv_research_service)
         agent = {"checkpointer": checkpointer}
         tracker.created_with.append(
             {
@@ -52,7 +56,7 @@ def _patch_runtime(monkeypatch, tracker: _RuntimeTracker) -> None:
 
 def _install_runtime_dependencies(app: FastAPI) -> None:
     app.state.session_factory = object()
-    app.state.settings = object()
+    app.state.settings = get_settings()
     app.state.embedding_runtime = object()
 
 
@@ -67,6 +71,7 @@ async def test_start_pdf_chat_agent_stores_agent(monkeypatch) -> None:
     assert agent is app.state.pdf_chat_agent
     assert app.state.pdf_chat_checkpoint_history.checkpointer == "checkpointer-1"
     assert tracker.entered == 1
+    assert len(tracker.arxiv_services) == 1
     assert tracker.created_with == [
         {
             "checkpointer": "checkpointer-1",
@@ -92,6 +97,7 @@ async def test_start_pdf_chat_agent_rejects_duplicate_start(monkeypatch) -> None
 
     assert app.state.pdf_chat_agent is agent
     assert tracker.entered == 1
+    assert len(tracker.arxiv_services) == 1
     assert tracker.created_with == [
         {
             "checkpointer": "checkpointer-1",

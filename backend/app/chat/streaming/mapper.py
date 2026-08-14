@@ -13,6 +13,8 @@ from pydantic import ValidationError
 from app.chat.assistant_payloads import AssistantToolInput, safe_tool_error_text
 from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
 from app.chat.context.assistant_metadata import (
+    AssistantArxivReadInputPart,
+    AssistantArxivSearchInputPart,
     AssistantListProjectDocumentsInputPart,
     AssistantReadFileInputPart,
     AssistantReasoningPart,
@@ -240,6 +242,8 @@ class AssistantStreamState:
                     AssistantStatementSearchInputPart,
                     AssistantReferenceSearchInputPart,
                     AssistantReferenceFetchInputPart,
+                    AssistantArxivSearchInputPart,
+                    AssistantArxivReadInputPart,
                 ),
             )
             or current.tool_call_id != tool_call_id

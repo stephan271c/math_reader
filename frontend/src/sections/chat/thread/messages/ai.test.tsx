@@ -115,6 +115,7 @@ test("restored Wikipedia evidence visibly retains contributor attribution", () =
               section_label_or_tag: "Definition",
               exact_model_visible_text: "A model has an identity $e$.",
               result_kind: "fetch",
+              renderer: null,
             },
           ],
         },
@@ -138,6 +139,58 @@ test("restored Wikipedia evidence visibly retains contributor attribution", () =
     "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
   );
   assert.ok(view.getByText("A model has an identity $e$."));
+});
+
+test("restored arXiv evidence shows exact text, canonical link, and renderer", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-arxiv",
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-arxiv_read",
+        toolCallId: "arxiv-read",
+        state: "output-available",
+        input: { summary: "arXiv: 2012.40076v2" },
+        output: null,
+      },
+      {
+        type: "data-reference-tool-result",
+        id: "arxiv-read",
+        data: {
+          result_kind: "fetch",
+          source_statuses: [],
+          entries: [
+            {
+              source: "arxiv",
+              article_id: "2012.40076v2",
+              upstream_source_key: "2012.40076v2",
+              title: "Exact Paper",
+              canonical_url: "https://arxiv.org/abs/2012.40076v2",
+              section_label_or_tag: "Main theorem",
+              exact_model_visible_text: "Exact $x+y$ source window.",
+              result_kind: "fetch",
+              renderer: "ar5iv",
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => true,
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message }],
+  );
+
+  assert.equal(
+    view.getByRole("link", { name: "Exact Paper" }).getAttribute("href"),
+    "https://arxiv.org/abs/2012.40076v2",
+  );
+  assert.ok(view.getByText("Exact $x+y$ source window."));
+  assert.ok(view.getByText("Renderer: ar5iv HTML"));
 });
 
 test("running assistant messages leave the unfinished indicator to the thread renderer", async () => {

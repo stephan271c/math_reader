@@ -307,6 +307,7 @@ test("reference history adaptation retains exact stored evidence", () => {
             section_label_or_tag: "Definition",
             exact_model_visible_text: "Exact historical Wikipedia text.",
             result_kind: "fetch",
+            renderer: null,
           },
         ],
       },

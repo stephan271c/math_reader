@@ -343,6 +343,8 @@
                   "reasoning": "#/components/schemas/PublicReasoningPart",
                   "step-start": "#/components/schemas/PublicStepStartPart",
                   "text": "#/components/schemas/PublicTextPart",
+                  "tool-arxiv_read": "#/components/schemas/PublicArxivReadPart",
+                  "tool-arxiv_search": "#/components/schemas/PublicArxivSearchPart",
                   "tool-list_project_documents": "#/components/schemas/PublicListProjectDocumentsPart",
                   "tool-read_file": "#/components/schemas/PublicReadFilePart",
                   "tool-reference_fetch": "#/components/schemas/PublicReferenceFetchPart",
@@ -379,6 +381,12 @@
                 },
                 {
                   "$ref": "#/components/schemas/PublicReferenceFetchPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicArxivSearchPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicArxivReadPart"
                 },
                 {
                   "$ref": "#/components/schemas/PublicStatementSearchSourcePart"
@@ -1998,6 +2006,284 @@
         "title": "ProviderRead",
         "type": "object"
       },
+      "PublicArxivReadErrorPart": {
+        "additionalProperties": false,
+        "properties": {
+          "errorText": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Errortext",
+            "type": "string"
+          },
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
+          "state": {
+            "const": "output-error",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
+          },
+          "type": {
+            "const": "tool-arxiv_read",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "toolCallId",
+          "title",
+          "type",
+          "state",
+          "errorText",
+          "input"
+        ],
+        "title": "PublicArxivReadErrorPart",
+        "type": "object"
+      },
+      "PublicArxivReadInputPart": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
+          "state": {
+            "const": "input-available",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
+          },
+          "type": {
+            "const": "tool-arxiv_read",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "toolCallId",
+          "title",
+          "type",
+          "state",
+          "input"
+        ],
+        "title": "PublicArxivReadInputPart",
+        "type": "object"
+      },
+      "PublicArxivReadOutputPart": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
+          "state": {
+            "const": "output-available",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
+          },
+          "type": {
+            "const": "tool-arxiv_read",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "toolCallId",
+          "title",
+          "type",
+          "state",
+          "input"
+        ],
+        "title": "PublicArxivReadOutputPart",
+        "type": "object"
+      },
+      "PublicArxivReadPart": {
+        "discriminator": {
+          "mapping": {
+            "input-available": "#/components/schemas/PublicArxivReadInputPart",
+            "output-available": "#/components/schemas/PublicArxivReadOutputPart",
+            "output-error": "#/components/schemas/PublicArxivReadErrorPart"
+          },
+          "propertyName": "state"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PublicArxivReadInputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicArxivReadOutputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicArxivReadErrorPart"
+          }
+        ]
+      },
+      "PublicArxivSearchErrorPart": {
+        "additionalProperties": false,
+        "properties": {
+          "errorText": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Errortext",
+            "type": "string"
+          },
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
+          "state": {
+            "const": "output-error",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
+          },
+          "type": {
+            "const": "tool-arxiv_search",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "toolCallId",
+          "title",
+          "type",
+          "state",
+          "errorText",
+          "input"
+        ],
+        "title": "PublicArxivSearchErrorPart",
+        "type": "object"
+      },
+      "PublicArxivSearchInputPart": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
+          "state": {
+            "const": "input-available",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
+          },
+          "type": {
+            "const": "tool-arxiv_search",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "toolCallId",
+          "title",
+          "type",
+          "state",
+          "input"
+        ],
+        "title": "PublicArxivSearchInputPart",
+        "type": "object"
+      },
+      "PublicArxivSearchOutputPart": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
+          "state": {
+            "const": "output-available",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
+          },
+          "type": {
+            "const": "tool-arxiv_search",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "toolCallId",
+          "title",
+          "type",
+          "state",
+          "input"
+        ],
+        "title": "PublicArxivSearchOutputPart",
+        "type": "object"
+      },
+      "PublicArxivSearchPart": {
+        "discriminator": {
+          "mapping": {
+            "input-available": "#/components/schemas/PublicArxivSearchInputPart",
+            "output-available": "#/components/schemas/PublicArxivSearchOutputPart",
+            "output-error": "#/components/schemas/PublicArxivSearchErrorPart"
+          },
+          "propertyName": "state"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PublicArxivSearchInputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicArxivSearchOutputPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicArxivSearchErrorPart"
+          }
+        ]
+      },
       "PublicChatSelection": {
         "additionalProperties": false,
         "description": "Selection fields used by sent cards and PDF navigation.",
@@ -2777,6 +3063,21 @@
             "title": "Exact Model Visible Text",
             "type": "string"
           },
+          "renderer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "official",
+                  "ar5iv"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Renderer"
+          },
           "result_kind": {
             "enum": [
               "search",
@@ -2800,7 +3101,8 @@
             "enum": [
               "nlab",
               "stacks",
-              "wikipedia"
+              "wikipedia",
+              "arxiv"
             ],
             "title": "Source",
             "type": "string"
@@ -3142,7 +3444,7 @@
             "items": {
               "$ref": "#/components/schemas/PublicReferenceArtifactEntry"
             },
-            "maxItems": 15,
+            "maxItems": 20,
             "title": "Entries",
             "type": "array"
           },

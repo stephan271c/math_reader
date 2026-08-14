@@ -116,7 +116,9 @@ export function buildToolPresentation(
 
   if (
     part.type === "tool-reference_search" ||
-    part.type === "tool-reference_fetch"
+    part.type === "tool-reference_fetch" ||
+    part.type === "tool-arxiv_search" ||
+    part.type === "tool-arxiv_read"
   ) {
     const resultPart = message.parts.find(
       (candidate) =>
