@@ -721,6 +721,50 @@ export type ErrorResponse = {
 };
 
 /**
+ * ExternalSourcePreferenceSource
+ *
+ * Every source whose agent access is controlled by a durable preference.
+ */
+export type ExternalSourcePreferenceSource = 'nlab' | 'stacks' | 'arxiv' | 'wikipedia';
+
+/**
+ * ExternalSourceSettingResponse
+ *
+ * Committed external-source preference returned to API clients.
+ */
+export type ExternalSourceSettingResponse = {
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Preference Version
+     */
+    preference_version: number;
+    source: ExternalSourcePreferenceSource;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * ExternalSourceSettingUpdate
+ *
+ * The only mutable field in an external-source preference.
+ */
+export type ExternalSourceSettingUpdate = {
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+};
+
+/**
  * ExtractionPipelineConfig
  *
  * Browser-owned extraction options; routing is backend-owned.
@@ -4409,6 +4453,108 @@ export type RemoveProjectDocumentResponses = {
 };
 
 export type RemoveProjectDocumentResponse = RemoveProjectDocumentResponses[keyof RemoveProjectDocumentResponses];
+
+export type ListExternalSourceSettingsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/settings/external-sources';
+};
+
+export type ListExternalSourceSettingsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ListExternalSourceSettingsError = ListExternalSourceSettingsErrors[keyof ListExternalSourceSettingsErrors];
+
+export type ListExternalSourceSettingsResponses = {
+    /**
+     * Response Listexternalsourcesettings
+     *
+     * Successful Response
+     */
+    200: Array<ExternalSourceSettingResponse>;
+};
+
+export type ListExternalSourceSettingsResponse = ListExternalSourceSettingsResponses[keyof ListExternalSourceSettingsResponses];
+
+export type UpdateExternalSourceSettingData = {
+    body: ExternalSourceSettingUpdate;
+    path: {
+        source: ExternalSourcePreferenceSource;
+    };
+    query?: never;
+    url: '/api/v1/settings/external-sources/{source}';
+};
+
+export type UpdateExternalSourceSettingErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type UpdateExternalSourceSettingError = UpdateExternalSourceSettingErrors[keyof UpdateExternalSourceSettingErrors];
+
+export type UpdateExternalSourceSettingResponses = {
+    /**
+     * Successful Response
+     */
+    200: ExternalSourceSettingResponse;
+};
+
+export type UpdateExternalSourceSettingResponse = UpdateExternalSourceSettingResponses[keyof UpdateExternalSourceSettingResponses];
 
 export type GetOcrSettingsData = {
     body?: never;

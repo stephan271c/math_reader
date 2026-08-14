@@ -100,7 +100,7 @@ def test_external_source_tool_inputs_are_strict_and_bounded() -> None:
         tool_name="external_source_search",
         tool_input={"query": "groups"},
     )
-    assert defaults.sources == ("nlab", "stacks", "wikipedia")
+    assert defaults.sources == ()
     with pytest.raises(ValueError):
         canonicalize_pdf_chat_tool_input(
             tool_name="external_source_search",

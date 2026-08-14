@@ -98,6 +98,14 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ): "observeChatThread",
         ("get", "/api/v1/settings/ocr"): "getOcrSettings",
         ("put", "/api/v1/settings/ocr"): "updateOcrSettings",
+        (
+            "get",
+            "/api/v1/settings/external-sources",
+        ): "listExternalSourceSettings",
+        (
+            "put",
+            "/api/v1/settings/external-sources/{source}",
+        ): "updateExternalSourceSetting",
         ("get", "/api/v1/llm/providers"): "listLlmProviders",
         (
             "get",
@@ -148,7 +156,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 46
+    assert len(actual) == 48
 
 
 def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> None:

@@ -25,6 +25,7 @@ from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
 from app.external_sources.models import (
+    ExternalSourceSetting,
     ExternalSourceSyncState,
     ExternalSourceDocument,
     ExternalSourceSearchChunk,
@@ -55,6 +56,7 @@ __all__ = [
     "Project",
     "ProjectDocument",
     "ExternalSourceSyncState",
+    "ExternalSourceSetting",
     "ExternalSourceDocument",
     "ExternalSourceSearchChunk",
     "ExternalSourceSection",

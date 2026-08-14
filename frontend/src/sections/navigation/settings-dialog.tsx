@@ -17,11 +17,16 @@ import { mutationKeys } from "@/lib/query-keys";
 import { LanguageModelSettingsPanel } from "@/sections/navigation/language-model-settings-panel";
 import { OPEN_LANGUAGE_MODEL_SETTINGS_EVENT } from "@/sections/navigation/language-model-settings-event";
 import { OcrSettingsPanel } from "@/sections/navigation/ocr-settings-panel";
+import { ExternalSourceSettingsPanel } from "@/sections/navigation/external-source-settings-panel";
 
-type SettingsSection = "language-models" | "ocr-service";
+type SettingsSection = "language-models" | "ocr-service" | "external-sources";
 
 function isSettingsSection(value: string): value is SettingsSection {
-  return value === "language-models" || value === "ocr-service";
+  return (
+    value === "language-models" ||
+    value === "ocr-service" ||
+    value === "external-sources"
+  );
 }
 
 export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
@@ -31,6 +36,10 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
     useIsMutating({
       exact: true,
       mutationKey: mutationKeys.ocrSettings(apiUrl),
+    }) > 0;
+  const isSavingExternalSource =
+    useIsMutating({
+      mutationKey: mutationKeys.externalSourceSettings(apiUrl),
     }) > 0;
 
   useEffect(() => {
@@ -50,7 +59,7 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
   }, []);
 
   function handleOpenChange(nextOpen: boolean) {
-    if (!nextOpen && isSavingOcr) {
+    if (!nextOpen && (isSavingOcr || isSavingExternalSource)) {
       return;
     }
     if (nextOpen) {
@@ -109,6 +118,12 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
               >
                 OCR service
               </TabsTrigger>
+              <TabsTrigger
+                value="external-sources"
+                className="justify-start px-3 py-2"
+              >
+                External sources
+              </TabsTrigger>
             </TabsList>
 
             <div className="min-h-0 overflow-hidden">
@@ -125,6 +140,13 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
                 className="mt-0 h-full overflow-y-auto data-[state=inactive]:hidden"
               >
                 <OcrSettingsPanel key={apiUrl} apiUrl={apiUrl} />
+              </TabsContent>
+              <TabsContent
+                forceMount
+                value="external-sources"
+                className="mt-0 h-full overflow-y-auto data-[state=inactive]:hidden"
+              >
+                <ExternalSourceSettingsPanel apiUrl={apiUrl} />
               </TabsContent>
             </div>
           </Tabs>

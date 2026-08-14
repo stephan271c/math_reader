@@ -5,7 +5,15 @@ from __future__ import annotations
 from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.dependencies import get_session
+from app.external_sources.models import ExternalSourcePreferenceSource
+from app.settings.external_sources import (
+    ExternalSourceSettingResponse,
+    ExternalSourceSettingUpdate,
+    ExternalSourceSettingsService,
+)
 from app.settings.ocr import (
     OcrPreference,
     OcrSettingsService,
@@ -14,6 +22,8 @@ from app.settings.ocr import (
 
 
 router = APIRouter(prefix="/settings")
+
+SessionDependency = Annotated[AsyncSession, Depends(get_session)]
 
 
 def get_ocr_settings_service(request: Request) -> OcrSettingsService:
@@ -49,3 +59,32 @@ def update_ocr_settings(
     service: OcrSettingsServiceDependency,
 ) -> OcrSettingsStatus:
     return service.update(preference)
+
+
+@router.get(
+    "/external-sources",
+    response_model=list[ExternalSourceSettingResponse],
+    operation_id="listExternalSourceSettings",
+)
+async def list_external_source_settings(
+    session: SessionDependency,
+) -> tuple[ExternalSourceSettingResponse, ...]:
+    settings = await ExternalSourceSettingsService(session).list()
+    return tuple(ExternalSourceSettingResponse.model_validate(row) for row in settings)
+
+
+@router.put(
+    "/external-sources/{source}",
+    response_model=ExternalSourceSettingResponse,
+    operation_id="updateExternalSourceSetting",
+)
+async def update_external_source_setting(
+    source: ExternalSourcePreferenceSource,
+    update: ExternalSourceSettingUpdate,
+    session: SessionDependency,
+) -> ExternalSourceSettingResponse:
+    setting = await ExternalSourceSettingsService(session).update(
+        source,
+        enabled=update.enabled,
+    )
+    return ExternalSourceSettingResponse.model_validate(setting)

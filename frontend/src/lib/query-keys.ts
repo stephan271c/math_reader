@@ -13,6 +13,8 @@ export const queryKeys = {
     ["backend", apiUrl, "llm", "chat-model-catalog"] as const,
   ocrSettings: (apiUrl: string) =>
     ["backend", apiUrl, "settings", "ocr"] as const,
+  externalSourceSettings: (apiUrl: string) =>
+    ["backend", apiUrl, "settings", "external-sources"] as const,
   projects: (apiUrl: string) => ["backend", apiUrl, "projects"] as const,
   projectDocuments: (apiUrl: string, projectId: string) =>
     ["backend", apiUrl, "projects", projectId, "documents"] as const,
@@ -149,6 +151,10 @@ export const mutationKeys = {
     ["backend", apiUrl, "llm", "task-selection-update"] as const,
   ocrSettings: (apiUrl: string) =>
     ["backend", apiUrl, "settings", "ocr", "update"] as const,
+  externalSourceSettings: (apiUrl: string) =>
+    ["backend", apiUrl, "settings", "external-sources", "update"] as const,
+  externalSourceSetting: (apiUrl: string, source: string) =>
+    [...mutationKeys.externalSourceSettings(apiUrl), source] as const,
   documentProcessingRetry: (apiUrl: string) =>
     ["backend", apiUrl, "documents", "processing-retry"] as const,
   importArxivDocument: (apiUrl: string) =>

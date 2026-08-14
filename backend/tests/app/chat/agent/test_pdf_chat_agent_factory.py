@@ -43,6 +43,10 @@ async def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(
         "retrieve_project_context",
         "statement_search",
         "read_file",
+        "external_source_search",
+        "external_source_fetch",
+        "arxiv_search",
+        "arxiv_read",
         "invalid_tool",
     }
 

@@ -42,6 +42,35 @@ class ExternalSource(StrEnum):
     STACKS = "stacks"
 
 
+class ExternalSourcePreferenceSource(StrEnum):
+    """Every source whose agent access is controlled by a durable preference."""
+
+    NLAB = "nlab"
+    STACKS = "stacks"
+    ARXIV = "arxiv"
+    WIKIPEDIA = "wikipedia"
+
+
+class ExternalSourceSetting(TimestampMixin, Base):
+    """One authoritative, versioned access preference for an external source."""
+
+    __tablename__ = "external_source_settings"
+    __table_args__ = (
+        CheckConstraint(
+            "source IN ('nlab', 'stacks', 'arxiv', 'wikipedia')",
+            name="ck_external_source_settings_source",
+        ),
+        CheckConstraint(
+            "preference_version >= 1",
+            name="ck_external_source_settings_version",
+        ),
+    )
+
+    source: Mapped[str] = mapped_column(NulStrippingString(32), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    preference_version: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class ExternalSourceSyncState(TimestampMixin, Base):
     """The last upstream commit completely reflected in one mutable corpus."""
 

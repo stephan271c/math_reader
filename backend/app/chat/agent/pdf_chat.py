@@ -38,6 +38,9 @@ from app.chat.agent.tool_call_safety import (
     build_tool_call_safety_tools,
 )
 from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.chat.agent.external_source_authorization import (
+    ExternalSourceToolAuthorizationMiddleware,
+)
 from app.arxiv.research import ArxivResearchService
 from app.chat.correlation import parse_optional_uuid_boundary
 from app.chat.context.types import PdfChatModelCallContext
@@ -336,6 +339,9 @@ def _compile_pdf_chat_agent(
             SelectPdfChatModelMiddleware(),
             *safety_middleware,
             *extra_middleware,
+            ExternalSourceToolAuthorizationMiddleware(
+                session_factory=session_factory,
+            ),
             RecordPdfChatModelCallMiddleware(
                 session_factory=session_factory,
                 settings=settings,

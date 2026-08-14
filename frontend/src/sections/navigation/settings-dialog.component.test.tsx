@@ -35,6 +35,40 @@ function glmStatus() {
   };
 }
 
+function externalSourceSettings() {
+  const timestamp = "2026-08-14T12:00:00Z";
+  return [
+    {
+      source: "nlab" as const,
+      enabled: true,
+      preference_version: 1,
+      created_at: timestamp,
+      updated_at: timestamp,
+    },
+    {
+      source: "stacks" as const,
+      enabled: true,
+      preference_version: 1,
+      created_at: timestamp,
+      updated_at: timestamp,
+    },
+    {
+      source: "arxiv" as const,
+      enabled: true,
+      preference_version: 1,
+      created_at: timestamp,
+      updated_at: timestamp,
+    },
+    {
+      source: "wikipedia" as const,
+      enabled: false,
+      preference_version: 1,
+      created_at: timestamp,
+      updated_at: timestamp,
+    },
+  ];
+}
+
 function deferred<T>(): {
   promise: Promise<T>;
   resolve: (value: T) => void;
@@ -74,6 +108,8 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
     const request = input instanceof Request ? input : new Request(input, init);
     if (request.url.endsWith("/settings/ocr"))
       return Response.json(glmStatus());
+    if (request.url.endsWith("/settings/external-sources"))
+      return Response.json(externalSourceSettings());
     if (request.url.endsWith("/llm/providers")) {
       return Response.json([
         {
@@ -114,6 +150,9 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
   assert.ok(view.getByRole("heading", { name: "Configuration" }));
   const languageTab = view.getByRole("tab", { name: "Language models" });
   const ocrTab = view.getByRole("tab", { name: "OCR service" });
+  const externalSourcesTab = view.getByRole("tab", {
+    name: "External sources",
+  });
   const languagePanelId = languageTab.getAttribute("aria-controls");
   assert.ok(languagePanelId);
   const languagePanel = document.getElementById(languagePanelId);
@@ -158,6 +197,13 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
     view.queryByText(/Choose the application-wide OCR provider/),
     null,
   );
+  ocrTab.focus();
+  await user.keyboard("{ArrowDown}");
+  await waitFor(() => {
+    assert.equal(externalSourcesTab.matches(":focus"), true);
+    assert.equal(externalSourcesTab.getAttribute("aria-selected"), "true");
+  });
+  assert.ok(view.getByRole("heading", { name: "External sources" }));
 
   await user.click(view.getByRole("button", { name: "Close" }));
   await user.click(view.getByRole("button", { name: "Settings" }));
@@ -250,6 +296,9 @@ test("manual connections use manual models without remote refresh", async (t) =>
 
     if (request.url.endsWith("/settings/ocr")) {
       return Response.json(glmStatus());
+    }
+    if (request.url.endsWith("/settings/external-sources")) {
+      return Response.json(externalSourceSettings());
     }
     if (request.url.endsWith("/llm/providers")) {
       return Response.json(providers);
@@ -432,6 +481,9 @@ test("pending OCR save rejects every dialog dismissal and keeps a failure visibl
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     if (request.method === "GET") {
+      if (request.url.endsWith("/settings/external-sources")) {
+        return Response.json(externalSourceSettings());
+      }
       return Response.json(glmStatus());
     }
     putCount += 1;
@@ -502,9 +554,12 @@ test("successful pending OCR save remains visible and closing resumes after sett
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
-    return request.method === "GET"
-      ? Response.json(glmStatus())
-      : pendingPut.promise;
+    if (request.method === "GET") {
+      return request.url.endsWith("/settings/external-sources")
+        ? Response.json(externalSourceSettings())
+        : Response.json(glmStatus());
+    }
+    return pendingPut.promise;
   };
   t.after(() => {
     pendingPut.resolve(Response.json(glmStatus()));
@@ -537,6 +592,70 @@ test("successful pending OCR save remains visible and closing resumes after sett
   });
 });
 
+test("external source mutation stays pending across settings tab navigation", async (t) => {
+  const client = createQueryClient();
+  const pendingPut = deferred<Response>();
+  let putCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.method === "GET") {
+      return request.url.endsWith("/settings/external-sources")
+        ? Response.json(externalSourceSettings())
+        : Response.json(glmStatus());
+    }
+    if (request.url.endsWith("/settings/external-sources/nlab")) {
+      putCount += 1;
+      return pendingPut.promise;
+    }
+    throw new Error(`Unexpected settings request: ${request.url}`);
+  };
+  t.after(() => {
+    pendingPut.resolve(Response.json(externalSourceSettings()[0]));
+    client.clear();
+    globalThis.fetch = originalFetch;
+  });
+
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  await user.click(view.getByRole("button", { name: "Settings" }));
+  await user.click(view.getByRole("tab", { name: "External sources" }));
+  const nlab = await view.findByRole("switch", { name: /^nLab/ });
+  await user.click(nlab);
+  await waitFor(() => assert.equal(putCount, 1));
+  assert.equal((nlab as HTMLButtonElement).disabled, true);
+
+  await user.click(view.getByRole("tab", { name: "OCR service" }));
+  await user.click(view.getByRole("tab", { name: "External sources" }));
+  const pendingNlab = view.getByRole("switch", { name: /^nLab/ });
+  assert.equal((pendingNlab as HTMLButtonElement).disabled, true);
+  await user.click(pendingNlab);
+  assert.equal(putCount, 1);
+
+  await user.click(view.getByRole("button", { name: "Close" }));
+  assert.ok(view.getByRole("dialog"));
+
+  pendingPut.resolve(
+    Response.json(
+      {
+        error: {
+          code: "external_source_settings_error",
+          message: "Could not save nLab.",
+          request_id: "request-write",
+        },
+      },
+      { status: 500 },
+    ),
+  );
+  assert.equal(
+    (await view.findByRole("alert")).textContent,
+    "Could not save nLab.",
+  );
+  assert.equal(pendingNlab.getAttribute("aria-checked"), "true");
+  await user.click(view.getByRole("button", { name: "Close" }));
+  await waitFor(() => assert.equal(view.queryByRole("dialog"), null));
+});
+
 test("a pending OCR save for another API URL does not block ordinary close", async (t) => {
   const client = createQueryClient();
   const pendingOtherSave = deferred<void>();
@@ -546,7 +665,12 @@ test("a pending OCR save for another API URL does not block ordinary close", asy
   });
   const otherExecution = otherMutation.execute(undefined);
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => Response.json(glmStatus());
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    return request.url.endsWith("/settings/external-sources")
+      ? Response.json(externalSourceSettings())
+      : Response.json(glmStatus());
+  };
   t.after(async () => {
     pendingOtherSave.resolve();
     await otherExecution;

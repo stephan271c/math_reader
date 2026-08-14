@@ -42,6 +42,11 @@ from app.chat.agent.tool.arxiv import (
     arxiv_search_impl,
     arxiv_tool_error_message,
 )
+from app.chat.agent.external_source_authorization import (
+    authorize_local_search_sources,
+    require_arxiv_authorized,
+    require_external_source_fetch_authorized,
+)
 from app.chat.context.read_file_limits import DEFAULT_READ_FILE_LIMIT
 from app.chat.agent.tool.document_target import (
     resolve_read_file_document_id,
@@ -262,21 +267,18 @@ def build_pdf_chat_tools(
     async def external_source_search(
         query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
-        sources: tuple[ExternalSourceSearchSourceName, ...] = (
-            "nlab",
-            "stacks",
-            "wikipedia",
-        ),
+        sources: tuple[ExternalSourceSearchSourceName, ...] = (),
         limit_per_source: ExternalSourceSearchLimit = (
             EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE
         ),
     ) -> tuple[str, ExternalSourceToolArtifact]:
-        """Search exact source passages in local nLab, Stacks, and Wikipedia.
+        """Search exact passages in the currently enabled local sources.
 
-        Choose one or more sources. Results are grouped by source and include
-        an article_id accepted by external_source_fetch. A failed source is reported
-        independently and does not discard successful results from another.
+        Omit sources to search every enabled source, or choose an enabled subset.
+        Results are grouped by source and include an article_id accepted by
+        external_source_fetch.
         """
+        sources = await authorize_local_search_sources(session_factory, sources)
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
@@ -309,6 +311,7 @@ def build_pdf_chat_tools(
         next_navigation_cursor to continue the separate section listing.
         This tool never fetches an arbitrary URL or a project PDF.
         """
+        await require_external_source_fetch_authorized(session_factory, article_id)
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
@@ -340,6 +343,7 @@ def build_pdf_chat_tools(
         arXiv ID with arxiv_read; never pass a URL to the read tool.
         """
         del runtime
+        await require_arxiv_authorized(session_factory)
         if arxiv_research_service is None:
             raise RuntimeError("arXiv research service is unavailable")
         try:
@@ -370,6 +374,7 @@ def build_pdf_chat_tools(
         navigate or the opaque cursor to continue; arbitrary URLs are rejected.
         """
         del runtime
+        await require_arxiv_authorized(session_factory)
         if arxiv_research_service is None:
             raise RuntimeError("arXiv research service is unavailable")
         try:
@@ -388,6 +393,8 @@ def build_pdf_chat_tools(
     arxiv_search.handle_validation_error = ARXIV_SEARCH_VALIDATION_ERROR_MESSAGE
     arxiv_read.handle_tool_error = True
     arxiv_read.handle_validation_error = ARXIV_READ_VALIDATION_ERROR_MESSAGE
+    external_source_search.handle_tool_error = True
+    external_source_fetch.handle_tool_error = True
 
     return [
         list_project_documents,

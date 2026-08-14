@@ -311,7 +311,9 @@ def test_pdf_chat_model_call_correlation_uses_routed_correlation_context() -> No
     assert correlation.chat_turn_id == turn_id
 
 
-async def test_pdf_chat_agent_preserves_system_messages_before_model_call() -> None:
+async def test_pdf_chat_agent_preserves_system_messages_before_model_call(
+    session_factory,
+) -> None:
     captured_messages: list[Any] = []
 
     class CapturingChatModel(ScriptedToolChatModel):
@@ -333,6 +335,7 @@ async def test_pdf_chat_agent_preserves_system_messages_before_model_call() -> N
     agent = create_pdf_chat_agent(
         model=CapturingChatModel(responses=[AIMessage(content="Done.")]),
         checkpointer=create_memory_checkpointer(),
+        session_factory=session_factory,
     )
 
     await agent.ainvoke(
@@ -369,6 +372,7 @@ async def test_pdf_chat_agent_preserves_system_messages_before_model_call() -> N
 
 async def test_pdf_chat_agent_astream_uses_explicit_model_call_context(
     monkeypatch: pytest.MonkeyPatch,
+    session_factory,
 ) -> None:
     def unexpected_provider_model(**_kwargs: object) -> None:
         raise AssertionError("Explicit models must bypass provider construction.")
@@ -380,6 +384,7 @@ async def test_pdf_chat_agent_astream_uses_explicit_model_call_context(
     agent = create_pdf_chat_agent(
         model=ScriptedToolChatModel(responses=[AIMessage(content="Streamed.")]),
         checkpointer=create_memory_checkpointer(),
+        session_factory=session_factory,
     )
 
     chunks = [
@@ -396,9 +401,9 @@ async def test_pdf_chat_agent_astream_uses_explicit_model_call_context(
     assert chunks
 
 
-async def test_pdf_chat_agent_keeps_initial_and_later_system_messages_separate() -> (
-    None
-):
+async def test_pdf_chat_agent_keeps_initial_and_later_system_messages_separate(
+    session_factory,
+) -> None:
     captured_calls: list[list[Any]] = []
 
     class CapturingChatModel(ScriptedToolChatModel):
@@ -425,6 +430,7 @@ async def test_pdf_chat_agent_keeps_initial_and_later_system_messages_separate()
             ]
         ),
         checkpointer=create_memory_checkpointer(),
+        session_factory=session_factory,
     )
     config = {"configurable": {"thread_id": "preserve-system-thread"}}
 
@@ -533,7 +539,7 @@ async def test_agent_uses_retrieval_tool_for_one_turn(
     ]
 
 
-async def test_agent_allows_tool_from_custom_middleware() -> None:
+async def test_agent_allows_tool_from_custom_middleware(session_factory) -> None:
     @tool
     def custom_lookup(query: str) -> str:
         """Look up custom middleware data."""
@@ -582,6 +588,7 @@ async def test_agent_allows_tool_from_custom_middleware() -> None:
     agent = create_pdf_chat_agent(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
+        session_factory=session_factory,
         middleware=[CustomToolMiddleware()],
     )
 
@@ -602,7 +609,7 @@ async def test_agent_allows_tool_from_custom_middleware() -> None:
     assert not any(message.name == "invalid_tool" for message in tool_messages)
 
 
-async def test_agent_hides_invalid_tool_from_model_bound_tools() -> None:
+async def test_agent_hides_invalid_tool_from_model_bound_tools(session_factory) -> None:
     @tool
     def custom_lookup(query: str) -> str:
         """Look up custom middleware data."""
@@ -624,6 +631,7 @@ async def test_agent_hides_invalid_tool_from_model_bound_tools() -> None:
     agent = create_pdf_chat_agent(
         model=RecordingToolChatModel(responses=[AIMessage(content="Done.")]),
         checkpointer=create_memory_checkpointer(),
+        session_factory=session_factory,
         middleware=[CustomToolMiddleware()],
     )
 

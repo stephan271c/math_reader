@@ -121,8 +121,7 @@ class AssistantStatementSearchInput(AssistantPayload):
 class AssistantExternalSourceSearchInput(AssistantPayload):
     query: Annotated[StrictStr, Field(min_length=1)]
     sources: tuple[ExternalSourceSearchSourceName, ...] = Field(
-        default=("nlab", "stacks", "wikipedia"),
-        min_length=1,
+        default=(),
         max_length=EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
     )
     limit_per_source: ExternalSourceSearchLimit = (
@@ -238,7 +237,12 @@ def compact_tool_input_summary(
     elif isinstance(tool_input, AssistantStatementSearchInput):
         text = f"Query: {tool_input.query}"
     elif isinstance(tool_input, AssistantExternalSourceSearchInput):
-        text = f"Query: {tool_input.query} ({', '.join(tool_input.sources)})"
+        source_text = (
+            ", ".join(tool_input.sources)
+            if tool_input.sources
+            else "enabled external sources"
+        )
+        text = f"Query: {tool_input.query} ({source_text})"
     elif isinstance(tool_input, AssistantExternalSourceFetchInput):
         text = f"Article: {tool_input.article_id}"
     elif isinstance(tool_input, AssistantArxivSearchInput):
