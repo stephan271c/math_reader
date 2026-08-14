@@ -325,21 +325,36 @@ async def test_production_tagged_bm25_projection_searches_and_fetches_complete_u
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = r"""\section{Descent}\label{section-descent}
-\begin{lemma}\label{lemma-descent}Complete statement.\end{lemma}
+\begin{lemma}\label{lemma-descent}
+Complete statement before the tagged item.
+\begin{enumerate}
+\item\label{item-detail}Nested tagged detail.
+\item Untagged detail.
+\end{enumerate}
+Complete statement conclusion.
+\end{lemma}
 \begin{proof}Complete proof.\end{proof}
 """
     parsed = parse_stacks_document(
         "descent.tex",
         source,
-        tags={"section-descent": "ZE01", "lemma-descent": "ZE02"},
+        tags={
+            "section-descent": "ZE01",
+            "lemma-descent": "ZE02",
+            "item-detail": "ZE03",
+        },
     )
     chunks = build_reference_chunks(parsed)
     async with session_factory() as session, session.begin():
         stored = await ReferenceRepository(session).replace_document(parsed, chunks)
-        proof_chunk = next(chunk for chunk in stored.chunks if chunk.kind == "proof")
+        lemma_chunk = next(
+            chunk
+            for chunk in stored.chunks
+            if "Complete statement before" in chunk.canonical_text
+        )
         projected = _project_bm25_result(
             source=ReferenceSource.STACKS,
-            chunk=proof_chunk,
+            chunk=lemma_chunk,
             document=stored,
         )
 
@@ -360,7 +375,8 @@ async def test_production_tagged_bm25_projection_searches_and_fetches_complete_u
 
     result = searched["sources"][0]["results"][0]
     assert result["article_id"] == "stacks:ZE02"
-    assert result["chunk"] == proof_chunk.canonical_text
+    assert lemma_chunk.represented_section_keys == ["tag:ZE02"]
+    assert result["chunk"] == lemma_chunk.canonical_text
     assert search_artifact["entries"][0]["section_label_or_tag"] == "ZE02"
     assert search_artifact["entries"][0]["canonical_url"].endswith("/tag/ZE02")
 
@@ -371,9 +387,82 @@ async def test_production_tagged_bm25_projection_searches_and_fetches_complete_u
         cursor=None,
         max_chars=1_000,
     )
-    assert "Complete statement." in fetched["content"]
+    assert "Complete statement before the tagged item." in fetched["content"]
+    assert "Nested tagged detail." in fetched["content"]
     assert "Complete proof." in fetched["content"]
     assert fetch_artifact["entries"][0]["canonical_url"].endswith("/tag/ZE02")
+
+
+async def test_tagged_fetch_selected_tag_controls_canonical_url(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document = ReferenceDocument(
+        source="stacks",
+        source_key="two-tags.tex",
+        public_id=reference_document_public_id("stacks", "two-tags.tex"),
+        title="Two tags",
+        normalized_title="two tags",
+        canonical_url="https://stacks.math.columbia.edu/",
+        raw_source="First.\nSecond.",
+        markdown="First.\nSecond.",
+        sections=[
+            ReferenceSection(
+                source="stacks",
+                section_key="tag:ZF01",
+                kind="tagged_statement",
+                title="First",
+                heading_path=[],
+                parent_key=None,
+                ordinal=0,
+                start_offset=0,
+                end_offset=6,
+                content="First.",
+                tag="ZF01",
+                linked_section_keys=[],
+            ),
+            ReferenceSection(
+                source="stacks",
+                section_key="tag:ZF02",
+                kind="tagged_statement",
+                title="Second",
+                heading_path=[],
+                parent_key=None,
+                ordinal=1,
+                start_offset=7,
+                end_offset=14,
+                content="Second.",
+                tag="ZF02",
+                linked_section_keys=[],
+            ),
+        ],
+    )
+    async with session_factory() as session:
+        session.add(document)
+        await session.commit()
+
+    first, _ = await reference_fetch_impl(
+        session_factory=session_factory,
+        article_id="stacks:ZF01",
+        section_id=None,
+        cursor=None,
+        max_chars=100,
+    )
+    second_section_id = next(
+        section["section_id"]
+        for section in first["sections"]
+        if section["title"].endswith("(ZF02)")
+    )
+    selected, artifact = await reference_fetch_impl(
+        session_factory=session_factory,
+        article_id="stacks:ZF01",
+        section_id=second_section_id,
+        cursor=None,
+        max_chars=100,
+    )
+
+    assert selected["content"] == "Second."
+    assert artifact["entries"][0]["section_label_or_tag"] == "ZF02"
+    assert artifact["entries"][0]["canonical_url"].endswith("/tag/ZF02")
 
 
 async def test_reference_navigation_pages_all_sections_separately_from_content(

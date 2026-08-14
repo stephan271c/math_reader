@@ -134,17 +134,13 @@ def parse_metadata(
 ) -> ResolvedArxivMetadata:
     """Resolve exactly one Atom entry without pooling identities across fields."""
 
-    try:
-        root = ET.fromstring(payload)
-    except ET.ParseError as exc:
-        raise ArxivTransportError("metadata_malformed") from exc
+    root = parse_atom_xml(payload)
 
     matches: list[tuple[ArxivReference, ET.Element]] = []
     for entry in root.findall(f"{{{_ATOM_NAMESPACE}}}entry"):
-        entry_id = entry.findtext(f"{{{_ATOM_NAMESPACE}}}id")
         try:
-            entry_reference = normalize_arxiv_reference(entry_id or "")
-        except ValueError:
+            entry_reference = parse_atom_entry_reference(entry)
+        except ArxivTransportError:
             continue
         if entry_reference.base_id != requested.base_id:
             continue
@@ -190,6 +186,25 @@ def parse_metadata(
         else None
     )
     return ResolvedArxivMetadata(exact, title, license_uri)
+
+
+def parse_atom_xml(payload: bytes) -> ET.Element:
+    """Parse one official Atom payload with the shared transport taxonomy."""
+
+    try:
+        return ET.fromstring(payload)
+    except (ET.ParseError, ValueError) as exc:
+        raise ArxivTransportError("metadata_malformed") from exc
+
+
+def parse_atom_entry_reference(entry: ET.Element) -> ArxivReference:
+    """Normalize the identity carried by one official Atom entry."""
+
+    entry_id = entry.findtext(f"{{{_ATOM_NAMESPACE}}}id")
+    try:
+        return normalize_arxiv_reference(entry_id or "")
+    except ValueError as exc:
+        raise ArxivTransportError("metadata_identity_mismatch") from exc
 
 
 class _AbstractMetadataParser(HTMLParser):
@@ -300,5 +315,7 @@ __all__ = [
     "collect_bounded_async",
     "parse_metadata",
     "parse_abstract_metadata",
+    "parse_atom_entry_reference",
+    "parse_atom_xml",
     "validate_artifact_url",
 ]

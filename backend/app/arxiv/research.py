@@ -8,16 +8,20 @@ whole request and spaces request starts.  Callers should share one gate for all
 
 from __future__ import annotations
 
-import asyncio
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
-from email.utils import parsedate_to_datetime
 from time import monotonic
 from typing import Generic, TypeVar
 
 import httpx
 
+from app.arxiv.admission import (
+    ArxivRequestGate,
+    retry_after_seconds,
+)
+from doc_processing.arxiv import ArxivDownloadLimitError
+from doc_processing.arxiv.acquisition import collect_bounded_async
 from doc_processing.arxiv.research import (
     ArxivAtomParseError,
     ArxivHtmlConversionError,
@@ -26,6 +30,8 @@ from doc_processing.arxiv.research import (
     ArxivRenderer,
     ArxivResearchContractError,
     ArxivSearchQuery,
+    admit_arxiv_read_cursor,
+    admit_versioned_arxiv_id,
     convert_arxiv_html,
     parse_arxiv_atom,
     read_arxiv_window,
@@ -77,37 +83,6 @@ class _HttpPayload:
     status_code: int
     headers: httpx.Headers
     content: bytes
-
-
-class ArxivRequestGate:
-    """Serialize requests and keep their start times at least three seconds apart."""
-
-    def __init__(
-        self,
-        *,
-        minimum_interval_seconds: float = 3.0,
-        clock: Callable[[], float] = monotonic,
-        sleeper: Callable[[float], Awaitable[None]] = asyncio.sleep,
-    ) -> None:
-        if minimum_interval_seconds < 3.0:
-            raise ValueError("arXiv metadata requests require at least three seconds")
-        self._minimum_interval_seconds = minimum_interval_seconds
-        self._clock = clock
-        self._sleeper = sleeper
-        self._lock = asyncio.Lock()
-        self._last_started_at: float | None = None
-
-    async def run(self, operation: Callable[[], Awaitable[_T]]) -> _T:
-        """Run one operation while owning the sole admitted connection."""
-
-        async with self._lock:
-            now = self._clock()
-            if self._last_started_at is not None:
-                delay = self._minimum_interval_seconds - (now - self._last_started_at)
-                if delay > 0:
-                    await self._sleeper(delay)
-            self._last_started_at = self._clock()
-            return await operation()
 
 
 class BoundedTtlCache(Generic[_T]):
@@ -182,19 +157,22 @@ class ArxivResearchService:
             return cached
 
         async def request_once() -> tuple[ArxivMetadataResult, ...]:
-            # A queued duplicate checks again after it acquires the global gate.
-            queued_cache = self._cache.get(query)
-            if queued_cache is not None:
-                return queued_cache
+            retry_after: float | None = None
+
+            def record_retry_after(headers: httpx.Headers) -> None:
+                nonlocal retry_after
+                retry_after = retry_after_seconds(headers)
+                if retry_after is not None:
+                    self._gate.defer_for(retry_after)
+
             response = await self._bounded_get(
                 "https://export.arxiv.org/api/query",
                 params=query.api_params(),
                 max_bytes=self._metadata_max_bytes,
+                on_headers=record_retry_after,
             )
             if response.status_code == 429:
-                raise ArxivResearchRateLimitedError(
-                    _retry_after_seconds(response.headers)
-                )
+                raise ArxivResearchRateLimitedError(retry_after)
             if response.status_code != 200:
                 raise ArxivMetadataUnavailableError(
                     f"arXiv metadata returned HTTP {response.status_code}"
@@ -208,7 +186,10 @@ class ArxivResearchService:
             self._cache.put(query, results)
             return results
 
-        return await self._gate.run(request_once)
+        return await self._gate.run(
+            request_once,
+            before_admission=lambda: self._cache.get(query),
+        )
 
     async def read(
         self,
@@ -220,16 +201,28 @@ class ArxivResearchService:
     ) -> ArxivReadWindow:
         """Fetch one selected paper and return a bounded Markdown window."""
 
-        renderers = [ArxivRenderer.official]
-        if self._allow_ar5iv:
-            renderers.append(ArxivRenderer.ar5iv)
+        exact_id = admit_versioned_arxiv_id(versioned_arxiv_id)
+        if section_id is not None and cursor is not None:
+            raise ArxivResearchContractError(
+                "section_id and cursor are mutually exclusive"
+            )
+        if cursor is not None:
+            continuation = admit_arxiv_read_cursor(
+                cursor,
+                versioned_arxiv_id=exact_id,
+            )
+            renderers = [continuation.renderer]
+        else:
+            renderers = [ArxivRenderer.official]
+            if self._allow_ar5iv:
+                renderers.append(ArxivRenderer.ar5iv)
         attempts: list[tuple[ArxivRenderer, str]] = []
         for renderer in renderers:
             try:
-                payload = await self._fetch_renderer(versioned_arxiv_id, renderer)
+                payload = await self._fetch_renderer(exact_id, renderer)
                 converted = convert_arxiv_html(
                     payload,
-                    versioned_arxiv_id=versioned_arxiv_id,
+                    versioned_arxiv_id=exact_id,
                     renderer=renderer,
                 )
                 return read_arxiv_window(
@@ -266,7 +259,7 @@ class ArxivResearchService:
             max_bytes=self._html_max_bytes,
         )
         if response.status_code == 429:
-            raise ArxivResearchRateLimitedError(_retry_after_seconds(response.headers))
+            raise ArxivResearchRateLimitedError(retry_after_seconds(response.headers))
         if 300 <= response.status_code < 400:
             raise ArxivRendererIdentityError(
                 f"{renderer.value} renderer attempted a redirect"
@@ -289,6 +282,7 @@ class ArxivResearchService:
         *,
         params: tuple[tuple[str, str], ...] | None,
         max_bytes: int,
+        on_headers: Callable[[httpx.Headers], None] | None = None,
     ) -> _HttpPayload:
         try:
             async with self._http_client.stream(
@@ -297,6 +291,15 @@ class ArxivResearchService:
                 params=params,
                 follow_redirects=False,
             ) as response:
+                headers = httpx.Headers(response.headers)
+                if on_headers is not None:
+                    on_headers(headers)
+                if response.status_code != 200:
+                    return _HttpPayload(
+                        status_code=response.status_code,
+                        headers=headers,
+                        content=b"",
+                    )
                 content_length = response.headers.get("content-length")
                 if content_length is not None:
                     try:
@@ -306,38 +309,24 @@ class ArxivResearchService:
                             )
                     except ValueError:
                         pass
-                payload = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
-                    payload.extend(chunk)
-                    if len(payload) > max_bytes:
-                        raise ArxivResponseTooLargeError(
-                            "arXiv response exceeded its byte limit"
-                        )
+                try:
+                    payload = await collect_bounded_async(
+                        response.aiter_bytes(chunk_size=64 * 1024),
+                        max_bytes=max_bytes,
+                    )
+                except ArxivDownloadLimitError as exc:
+                    raise ArxivResponseTooLargeError(
+                        "arXiv response exceeded its byte limit"
+                    ) from exc
                 return _HttpPayload(
                     status_code=response.status_code,
-                    headers=httpx.Headers(response.headers),
-                    content=bytes(payload),
+                    headers=headers,
+                    content=payload,
                 )
         except ArxivResearchServiceError:
             raise
         except httpx.HTTPError as exc:
             raise ArxivResearchServiceError("arXiv request failed") from exc
-
-
-def _retry_after_seconds(headers: httpx.Headers) -> float | None:
-    value = headers.get("retry-after")
-    if value is None:
-        return None
-    try:
-        return max(0.0, float(value))
-    except ValueError:
-        try:
-            retry_at = parsedate_to_datetime(value)
-        except (TypeError, ValueError):
-            return None
-        if retry_at.tzinfo is None:
-            return None
-        return max(0.0, retry_at.timestamp() - __import__("time").time())
 
 
 __all__ = [

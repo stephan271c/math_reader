@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from datetime import date
+import xml.etree.ElementTree as ET
 
 import pytest
 
 from doc_processing.arxiv.research import (
     ArxivAtomParseError,
+    ArxivHtmlConversionError,
     ArxivRenderer,
     ArxivResearchContractError,
     ArxivSearchQuery,
@@ -117,33 +119,187 @@ def test_atom_parser_rejects_malformed_or_unversioned_entries(payload: bytes) ->
         parse_arxiv_atom(payload, limit=5)
 
 
-def test_html_conversion_prefers_tex_annotation_and_retains_mathml_fallback() -> None:
+def test_html_conversion_keeps_title_as_metadata_and_defaults_to_body_lead() -> None:
     document = convert_arxiv_html(
-        b"""<!doctype html><html><head><title>Exact Paper</title></head>
+        b"""<!doctype html><html><head><title>Exact &amp; Paper</title>
+        <meta name="citation_title" content="not body">
+        <script>head script is not paper</script></head>
         <body><nav>not paper</nav><main>
+        <div class="ltx_abstract"><p>A substantive abstract before headings.</p></div>
         <h1>Introduction</h1>
-        <p>Inline <math alttext="wrong">
-          <semantics><mrow><mi>x</mi></mrow>
-          <annotation encoding="application/x-tex">\\alpha + x</annotation>
-          </semantics></math> survives.</p>
+        <p>The first substantive section.</p>
         <h2>Fallback</h2>
-        <p><math display="block"><mrow><mi>y</mi><mo>=</mo><mn>2</mn></mrow></math></p>
+        <p>Another section.</p>
         </main></body></html>""",
         versioned_arxiv_id="2012.40076v2",
         renderer=ArxivRenderer.official,
     )
 
-    assert document.title == "Exact Paper"
+    assert document.title == "Exact & Paper"
     assert [(section.section_id, section.title) for section in document.sections] == [
         ("lead", "Overview"),
         ("section-1", "Introduction"),
         ("section-2", "Fallback"),
     ]
+    default_window = read_arxiv_window(document)
+    assert default_window.content == "A substantive abstract before headings."
     markdown = "\n".join(section.markdown for section in document.sections)
-    assert "$\\alpha + x$" in markdown
-    assert "wrong" not in markdown
-    assert '<math display="block"><mrow><mi>y</mi>' in markdown
+    assert "Exact & Paper" not in markdown
+    assert "head script is not paper" not in markdown
     assert "not paper" not in markdown
+
+
+def test_html_conversion_defaults_to_first_heading_without_a_body_lead() -> None:
+    document = convert_arxiv_html(
+        b"""<html><head><title>Heading Paper</title></head><body>
+        <h1>Introduction</h1><p>Actual paper content.</p></body></html>""",
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.official,
+    )
+
+    assert [(section.section_id, section.title) for section in document.sections] == [
+        ("section-1", "Introduction")
+    ]
+    assert read_arxiv_window(document).content == (
+        "# Introduction\n\nActual paper content."
+    )
+
+
+def test_html_conversion_rejects_title_without_substantive_body() -> None:
+    with pytest.raises(ArxivHtmlConversionError):
+        convert_arxiv_html(
+            b"""<html><head><title>Only a title</title>
+            <style>body { display: none }</style></head>
+            <body><nav>navigation</nav><footer>footer</footer></body></html>""",
+            versioned_arxiv_id="2012.40076v2",
+            renderer=ArxivRenderer.official,
+        )
+
+
+@pytest.mark.parametrize(
+    "encoding",
+    [
+        "application/tex",
+        "APPLICATION/TEX",
+        "application/x-tex",
+        "application/x-latex",
+        "text/x-tex",
+    ],
+)
+def test_html_conversion_decodes_visible_and_tex_references_exactly_once(
+    encoding: str,
+) -> None:
+    document = convert_arxiv_html(
+        f"""<html><head><title>Entity Paper</title></head><body>
+        <p>Visible: &lt; &gt; &amp; &quot; &apos; &#60; &#x3e;.</p>
+        <p>Inline <math alttext="wrong"><semantics><mrow><mi>x</mi></mrow>
+        <annotation encoding="{encoding}">a &lt; b &gt; c &amp; d &quot;q&quot; &apos;s&apos; &#60; &#x3e;</annotation></semantics></math>.</p>
+        <p><math display="block"><semantics><mrow><mi>y</mi></mrow>
+        <annotation encoding="{encoding}">y &gt; &#48;</annotation>
+        </semantics></math></p></body></html>""".encode(),
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.official,
+    )
+
+    markdown = document.sections[0].markdown
+    assert "Visible: < > & \" ' < >." in markdown
+    assert "$a < b > c & d \"q\" 's' < >$" in markdown
+    assert "$$y > 0$$" in markdown
+    assert "wrong" not in markdown
+    assert "&lt;" not in markdown
+
+
+def test_html_conversion_without_tex_retains_mathml_not_alttext() -> None:
+    document = convert_arxiv_html(
+        b"""<html><head><title>Fallback Paper</title></head><body><p>Formula
+        <math alttext="$not_tex$" aria-label="also not TeX">
+        <mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow></math>.</p></body></html>""",
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.official,
+    )
+
+    markdown = document.sections[0].markdown
+    assert markdown.startswith("Formula\n        <math")
+    start = markdown.index("<math")
+    end = markdown.index("</math>") + len("</math>")
+    root = ET.fromstring(markdown[start:end])
+    assert "".join(root.itertext()).replace("\n", "").replace(" ", "") == "x+1"
+    assert root.attrib["alttext"] == "$not_tex$"
+    assert root.attrib["aria-label"] == "also not TeX"
+
+
+@pytest.mark.parametrize(
+    ("display", "annotation", "expected"),
+    [
+        (None, r"\[x + 1\]", "$x + 1$"),
+        (None, "$$x + 1$$", "$x + 1$"),
+        ("block", "$x + 1$", "$$x + 1$$"),
+        ("block", r"\(x + 1\)", "$$x + 1$$"),
+    ],
+)
+def test_tex_delimiters_follow_math_display_context(
+    display: str | None,
+    annotation: str,
+    expected: str,
+) -> None:
+    display_attribute = f' display="{display}"' if display is not None else ""
+    document = convert_arxiv_html(
+        (
+            "<html><head><title>Delimiter Paper</title></head><body><p>"
+            f'<math{display_attribute}><annotation encoding="application/x-tex">'
+            f"{annotation}</annotation></math></p></body></html>"
+        ).encode(),
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.official,
+    )
+
+    assert document.sections[0].markdown == expected
+
+
+def test_html_conversion_retains_valid_mathml_without_double_escaping() -> None:
+    document = convert_arxiv_html(
+        b"""<html><head><title>MathML Paper</title></head><body><p>
+        <math display="block" data-note="a &lt; b &amp; c"><mrow><mi>a</mi>
+        <mspace width="1&amp;2"/><mo>&lt;</mo><mi>b</mi><mo>&amp;</mo><mi>c</mi>
+        <mo>&#62;</mo><mo>&#x3e;</mo></mrow></math>
+        </p></body></html>""",
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.official,
+    )
+
+    markdown = document.sections[0].markdown
+    start = markdown.index("<math")
+    end = markdown.index("</math>") + len("</math>")
+    raw_mathml = markdown[start:end]
+    root = ET.fromstring(raw_mathml)
+    assert "".join(root.itertext()).replace("\n", "").replace(" ", "") == "a<b&c>>"
+    assert root.attrib["data-note"] == "a < b & c"
+    mspace = root.find(".//mspace")
+    assert mspace is not None
+    assert mspace.attrib == {"width": "1&2"}
+    assert "&amp;lt;" not in raw_mathml
+    assert "&amp;amp;" not in raw_mathml
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"<p><strong></strong><em> </em><code></code><a href='/'> </a><br></p>",
+        b"<h1> </h1>",
+        b"<math><mrow><mspace width='1em'/></mrow></math>",
+    ],
+)
+def test_html_conversion_rejects_formatting_without_visible_or_math_content(
+    body: bytes,
+) -> None:
+    with pytest.raises(ArxivHtmlConversionError):
+        convert_arxiv_html(
+            b"<html><head><title>Formatting</title></head><body>"
+            + body
+            + b"</body></html>",
+            versioned_arxiv_id="2012.40076v2",
+            renderer=ArxivRenderer.official,
+        )
 
 
 def test_bounded_section_windows_are_exact_and_cursor_is_identity_bound() -> None:
@@ -160,7 +316,7 @@ def test_bounded_section_windows_are_exact_and_cursor_is_identity_bound() -> Non
     assert first.next_cursor is not None
 
     second = read_arxiv_window(document, cursor=first.next_cursor, max_chars=60)
-    section = document.sections[1]
+    section = document.sections[0]
     assert section.markdown.startswith(first.content + second.content)
 
     other = convert_arxiv_html(
@@ -170,3 +326,23 @@ def test_bounded_section_windows_are_exact_and_cursor_is_identity_bound() -> Non
     )
     with pytest.raises(ArxivResearchContractError, match="another paper"):
         read_arxiv_window(other, cursor=first.next_cursor)
+
+    other_renderer = convert_arxiv_html(
+        b"<html><head><title>Cursor Paper</title></head><body>text</body></html>",
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.ar5iv,
+    )
+    with pytest.raises(ArxivResearchContractError, match="another renderer"):
+        read_arxiv_window(other_renderer, cursor=first.next_cursor)
+
+
+@pytest.mark.parametrize("cursor", ["not-base64", "e30", "a" * 513])
+def test_read_rejects_malformed_cursors(cursor: str) -> None:
+    document = convert_arxiv_html(
+        b"<html><head><title>Paper</title></head><body>text</body></html>",
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.official,
+    )
+
+    with pytest.raises(ArxivResearchContractError, match="invalid arXiv cursor"):
+        read_arxiv_window(document, cursor=cursor)

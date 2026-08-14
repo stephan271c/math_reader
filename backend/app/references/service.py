@@ -487,9 +487,9 @@ def _fetch_canonical_url(
 ) -> str:
     if source is not ReferenceSource.STACKS:
         return document.canonical_url
-    tag = public_key if _looks_like_stacks_tag(public_key) else None
-    if tag is None and selected_section is not None:
-        tag = selected_section.tag
+    tag = selected_section.tag if selected_section is not None else None
+    if tag is None and _looks_like_stacks_tag(public_key):
+        tag = public_key
     return STACKS_TAG_URL + tag.upper() if tag else document.canonical_url
 
 

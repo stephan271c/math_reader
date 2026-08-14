@@ -21,6 +21,7 @@ from langchain.tools import tool
 from langgraph.runtime import Runtime
 from sqlalchemy import select
 
+from app.arxiv.research import ArxivHtmlUnavailableError
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.chat_model import (
     OpenRouterChatLiteLLM,
@@ -40,6 +41,7 @@ from app.chat.agent.runtime_config import (
     PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
     pdf_chat_agent_config,
 )
+from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.agent.zai_chat_model import ZaiChatModel
@@ -49,6 +51,7 @@ from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalService
 from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
+from doc_processing.arxiv.research import ArxivRenderer
 
 from tests.app.chat_agent_helpers import (
     ScriptedToolChatModel,
@@ -1116,6 +1119,112 @@ async def test_agent_can_make_multiple_tool_calls_before_answering(
         result["messages"][-1].content
         == "The theorem statement is confirmed by retrieval and OCR lines."
     )
+
+
+async def test_agent_continues_to_local_reference_after_arxiv_failure(
+    session_factory,
+    monkeypatch,
+) -> None:
+    secret_diagnostic = "secret renderer URL and upstream body"
+
+    class FailingArxivService:
+        async def read(self, *args, **kwargs):
+            del args, kwargs
+            raise ArxivHtmlUnavailableError(
+                ((ArxivRenderer.official, secret_diagnostic),)
+            )
+
+    async def local_reference_search(**kwargs):
+        assert kwargs["sources"] == ("stacks",)
+        return (
+            {
+                "sources": [
+                    {
+                        "source": "stacks",
+                        "status": "success",
+                        "results": [
+                            {
+                                "article_id": "stacks:Z001",
+                                "title": "Local fallback",
+                                "chunk": "Local reference evidence.",
+                            }
+                        ],
+                    }
+                ]
+            },
+            {"entries": []},
+        )
+
+    arxiv_service = FailingArxivService()
+
+    def build_tools_with_failing_arxiv(**kwargs):
+        return build_pdf_chat_tools(
+            **kwargs,
+            arxiv_research_service=arxiv_service,  # type: ignore[arg-type]
+        )
+
+    monkeypatch.setattr(
+        "tests.app.chat_agent_helpers.build_pdf_chat_tools",
+        build_tools_with_failing_arxiv,
+    )
+    monkeypatch.setattr(
+        "app.chat.agent.tool.registration.reference_search_impl",
+        local_reference_search,
+    )
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "arxiv_read",
+                        "args": {"versioned_arxiv_id": "2012.40076v2"},
+                        "id": "call-arxiv-failure",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "reference_search",
+                        "args": {
+                            "query": "derived categories",
+                            "sources": ["stacks"],
+                            "limit_per_source": 1,
+                        },
+                        "id": "call-local-reference",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="I used the local reference fallback."),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=create_memory_checkpointer(),
+        session_factory=session_factory,
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Research derived categories")]},
+        config={"configurable": {"thread_id": "thread-arxiv-fallback"}},
+        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
+    )
+
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
+    assert [(message.name, message.status) for message in tool_messages] == [
+        ("arxiv_read", "error"),
+        ("reference_search", "success"),
+    ]
+    assert "HTML is unavailable" in tool_messages[0].content
+    assert secret_diagnostic not in tool_messages[0].content
+    assert "Local reference evidence." in tool_messages[1].content
+    assert result["messages"][-1].content == "I used the local reference fallback."
 
 
 async def test_agent_uses_selection_prompt_context_and_persists_messages(

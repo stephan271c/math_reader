@@ -8,7 +8,7 @@ import json
 from typing import Any
 
 from langchain.tools import ToolRuntime, tool
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
 from pydantic import ConfigDict, StrictStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -35,8 +35,12 @@ from app.chat.assistant_payloads import (
 )
 from app.arxiv.research import ArxivResearchService
 from app.chat.agent.tool.arxiv import (
+    ARXIV_READ_VALIDATION_ERROR_MESSAGE,
+    ARXIV_RECOVERABLE_TOOL_ERRORS,
+    ARXIV_SEARCH_VALIDATION_ERROR_MESSAGE,
     arxiv_read_impl,
     arxiv_search_impl,
+    arxiv_tool_error_message,
 )
 from app.chat.context.read_file_limits import DEFAULT_READ_FILE_LIMIT
 from app.chat.agent.tool.document_target import (
@@ -359,15 +363,18 @@ def build_pdf_chat_tools(
         del runtime
         if arxiv_research_service is None:
             raise RuntimeError("arXiv research service is unavailable")
-        content, artifact = await arxiv_search_impl(
-            service=arxiv_research_service,
-            query=query,
-            authors=authors,
-            categories=categories,
-            submitted_from=submitted_from,
-            submitted_until=submitted_until,
-            limit=limit,
-        )
+        try:
+            content, artifact = await arxiv_search_impl(
+                service=arxiv_research_service,
+                query=query,
+                authors=authors,
+                categories=categories,
+                submitted_from=submitted_from,
+                submitted_until=submitted_until,
+                limit=limit,
+            )
+        except ARXIV_RECOVERABLE_TOOL_ERRORS as exc:
+            raise ToolException(arxiv_tool_error_message(exc)) from exc
         return json.dumps(content), artifact
 
     @tool(args_schema=_ArxivReadRuntimeInput, response_format="content_and_artifact")
@@ -386,14 +393,22 @@ def build_pdf_chat_tools(
         del runtime
         if arxiv_research_service is None:
             raise RuntimeError("arXiv research service is unavailable")
-        content, artifact = await arxiv_read_impl(
-            service=arxiv_research_service,
-            versioned_arxiv_id=versioned_arxiv_id,
-            section_id=section_id,
-            cursor=cursor,
-            max_chars=max_chars,
-        )
+        try:
+            content, artifact = await arxiv_read_impl(
+                service=arxiv_research_service,
+                versioned_arxiv_id=versioned_arxiv_id,
+                section_id=section_id,
+                cursor=cursor,
+                max_chars=max_chars,
+            )
+        except ARXIV_RECOVERABLE_TOOL_ERRORS as exc:
+            raise ToolException(arxiv_tool_error_message(exc)) from exc
         return json.dumps(content), artifact
+
+    arxiv_search.handle_tool_error = True
+    arxiv_search.handle_validation_error = ARXIV_SEARCH_VALIDATION_ERROR_MESSAGE
+    arxiv_read.handle_tool_error = True
+    arxiv_read.handle_validation_error = ARXIV_READ_VALIDATION_ERROR_MESSAGE
 
     return [
         list_project_documents,

@@ -257,8 +257,9 @@ async def app(
         session_factory: async_sessionmaker[AsyncSession],
         settings,
         embedding_runtime,
+        arxiv_research_service,
     ):
-        del session_factory, settings, embedding_runtime
+        del session_factory, settings, embedding_runtime, arxiv_research_service
         return create_test_pdf_chat_agent(
             model=EchoChatModel(),
             checkpointer=checkpointer,

@@ -50,3 +50,17 @@ def test_heading_hierarchy_keeps_parent_section_context() -> None:
     ]
     assert "child text" in document.sections[0].markdown
     assert "next text" not in document.sections[0].markdown
+
+
+def test_conversion_ignores_complete_head_and_starts_with_body_content() -> None:
+    document = html_to_markdown(
+        "<html><head><title>Synthetic title</title>"
+        "<meta name='description' content='metadata'>"
+        "<style>discard style</style></head><body>"
+        "<h1>Real heading</h1><p>Substantive article text.</p></body></html>"
+    )
+
+    assert "Synthetic title" not in document.markdown
+    assert "discard style" not in document.markdown
+    assert document.markdown.startswith("# Real heading")
+    assert "Substantive article text." in document.sections[0].markdown

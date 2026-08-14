@@ -4,16 +4,13 @@ from __future__ import annotations
 
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from dataclasses import dataclass
-import hashlib
-import hmac
 import importlib
 import json
 from pathlib import Path, PurePosixPath
 import re
-import secrets
 from threading import RLock
 from typing import Any, Final, Literal, Protocol, runtime_checkable
-from urllib.parse import quote
+from urllib.parse import quote, unquote_to_bytes
 
 from app.references.html_markdown import (
     MarkdownDocument,
@@ -27,8 +24,10 @@ _ARTICLE_PREFIX: Final = "wikipedia:"
 _SECTION_PREFIX: Final = "wikipedia-section:"
 _CURSOR_PREFIX: Final = "wikipedia-cursor:"
 _TOKEN_VERSION: Final = 1
+_WINDOW_HARD_MAX_CHARS: Final = 64_000
 _WORD_RE: Final = re.compile(r"[\w-]+", re.UNICODE)
 _HANDLE_TOKEN_RE: Final = re.compile(r"[A-Za-z0-9_-]+")
+_LEGACY_ZIM_NAMESPACE_RE: Final = re.compile(r"^[A-Z]/")
 
 
 class WikipediaZimError(RuntimeError):
@@ -41,10 +40,6 @@ class WikipediaZimUnavailableError(WikipediaZimError):
 
 class WikipediaHandleError(ValueError):
     """A model-supplied article, section, or cursor handle is invalid."""
-
-
-class WikipediaArticleChangedError(WikipediaZimError):
-    """A pagination cursor refers to content from a different archive snapshot."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,9 +58,6 @@ class ZimArticle:
 @runtime_checkable
 class WikipediaZimBackend(Protocol):
     """Dependency-neutral boundary around a searchable ZIM reader."""
-
-    @property
-    def snapshot_id(self) -> str: ...
 
     def search(self, query: str, *, limit: int) -> tuple[ZimSearchHit, ...]: ...
 
@@ -123,25 +115,26 @@ class WikipediaZimAdapter:
         self,
         backend: WikipediaZimBackend,
         *,
-        handle_secret: bytes | None = None,
         max_search_results: int = 10,
         search_chunk_chars: int = 4_000,
         max_fetch_chars: int = 12_000,
         max_sections: int = 100,
+        window_hard_max_chars: int = _WINDOW_HARD_MAX_CHARS,
     ) -> None:
         if max_search_results < 1 or search_chunk_chars < 1 or max_fetch_chars < 1:
             raise ValueError("Wikipedia result and character bounds must be positive.")
         if max_sections < 1:
             raise ValueError("Wikipedia section bound must be positive.")
-        secret = handle_secret or secrets.token_bytes(32)
-        if not isinstance(secret, bytes) or len(secret) < 16:
-            raise ValueError("Wikipedia handle secret must contain at least 16 bytes.")
+        if window_hard_max_chars < max(search_chunk_chars, max_fetch_chars):
+            raise ValueError(
+                "Wikipedia hard window bound must cover configured soft bounds."
+            )
         self._backend = backend
-        self._secret = secret
         self._max_search_results = max_search_results
         self._search_chunk_chars = search_chunk_chars
         self._max_fetch_chars = max_fetch_chars
         self._max_sections = max_sections
+        self._window_hard_max_chars = window_hard_max_chars
 
     def search(
         self, query: str, *, limit: int = 5
@@ -169,7 +162,9 @@ class WikipediaZimAdapter:
                     chunk=_best_search_chunk(
                         document,
                         query=normalized_query,
+                        article_title=article.title or hit.title,
                         max_chars=self._search_chunk_chars,
+                        hard_max_chars=self._window_hard_max_chars,
                     ),
                     article_path=path,
                     canonical_url=canonical_wikipedia_url(path),
@@ -194,73 +189,66 @@ class WikipediaZimAdapter:
         ):
             raise ValueError("Wikipedia fetch max_chars must be a positive integer.")
         admitted_max = min(max_chars, self._max_fetch_chars)
-        article_payload = self._decode(
-            _ARTICLE_PREFIX, article_id, expected_kind="article"
-        )
-        path = _required_article_path(_payload_str(article_payload, "path"))
+        path = _decode_article_id(article_id)
         selected_section: int | None = None
+        selected_section_title: str | None = None
         offset = 0
-        expected_digest: str | None = None
         if section_id is not None:
-            section_payload = self._decode(
+            section_payload = _decode_navigation_token(
                 _SECTION_PREFIX, section_id, expected_kind="section"
             )
-            if _payload_str(section_payload, "path") != path:
+            if section_payload["path"] != path:
                 raise WikipediaHandleError(
                     "Wikipedia section belongs to another article."
                 )
-            selected_section = _payload_int(section_payload, "section")
+            selected_section = section_payload["section"]
+            selected_section_title = section_payload["section_title"]
         if cursor is not None:
-            cursor_payload = self._decode(
+            cursor_payload = _decode_navigation_token(
                 _CURSOR_PREFIX, cursor, expected_kind="cursor"
             )
-            if _payload_str(cursor_payload, "path") != path:
+            if cursor_payload["path"] != path:
                 raise WikipediaHandleError(
                     "Wikipedia cursor belongs to another article."
                 )
-            cursor_section = cursor_payload.get("section")
-            if cursor_section is not None and not isinstance(cursor_section, int):
-                raise WikipediaHandleError("Wikipedia cursor section is malformed.")
-            if section_id is not None and cursor_section != selected_section:
+            cursor_section = cursor_payload["section"]
+            cursor_section_title = cursor_payload["section_title"]
+            if section_id is not None and (
+                cursor_section != selected_section
+                or cursor_section_title != selected_section_title
+            ):
                 raise WikipediaHandleError("Wikipedia cursor and section disagree.")
             selected_section = cursor_section
-            offset = _payload_int(cursor_payload, "offset")
-            expected_digest = _payload_str(cursor_payload, "digest")
+            selected_section_title = cursor_section_title
+            offset = cursor_payload["offset"]
 
         article = self._backend.get_article(path)
         resolved_path = _required_article_path(article.path)
-        if resolved_path != path:
-            # Search handles are minted from redirect-resolved paths. Reject a
-            # later redirect change instead of silently changing identity.
-            raise WikipediaArticleChangedError(
-                "Wikipedia article path changed since search."
-            )
         document = html_to_markdown(article.html)
-        target = _fetch_target(document, selected_section)
-        digest = hashlib.sha256(target.encode("utf-8")).hexdigest()
-        if expected_digest is not None and not hmac.compare_digest(
-            expected_digest, digest
-        ):
-            raise WikipediaArticleChangedError(
-                "Wikipedia content changed while following a pagination cursor."
-            )
+        target = _fetch_target(
+            document,
+            selected_section,
+            section_title=selected_section_title,
+        )
         if offset < 0 or offset > len(target):
             raise WikipediaHandleError(
                 "Wikipedia cursor offset is outside the content."
             )
-        end = min(len(target), offset + admitted_max)
-        content = target[offset:end]
+        content, end = _bounded_window(
+            target,
+            offset=offset,
+            max_chars=admitted_max,
+            hard_max_chars=self._window_hard_max_chars,
+        )
         next_cursor = None
         if end < len(target):
-            next_cursor = self._encode(
+            next_cursor = _encode_navigation_token(
                 _CURSOR_PREFIX,
-                {
-                    "kind": "cursor",
-                    "path": path,
-                    "section": selected_section,
-                    "offset": end,
-                    "digest": digest,
-                },
+                kind="cursor",
+                path=path,
+                section=selected_section,
+                section_title=selected_section_title,
+                offset=end,
             )
         title = _required_title(article.title)
         return WikipediaFetchResult(
@@ -270,88 +258,47 @@ class WikipediaZimAdapter:
             next_cursor=next_cursor,
             sections=tuple(
                 WikipediaSectionLink(
-                    section_id=self._encode(
+                    section_id=_encode_navigation_token(
                         _SECTION_PREFIX,
-                        {"kind": "section", "path": path, "section": section.index},
+                        kind="section",
+                        path=path,
+                        section=section.index,
+                        section_title=section.title,
                     ),
                     title=section.title,
                 )
                 for section in document.sections[: self._max_sections]
             ),
-            article_path=path,
-            canonical_url=canonical_wikipedia_url(path),
+            article_path=resolved_path,
+            canonical_url=canonical_wikipedia_url(resolved_path),
         )
 
     def _article_id(self, path: str) -> str:
-        return self._encode(_ARTICLE_PREFIX, {"kind": "article", "path": path})
-
-    def _encode(self, prefix: str, payload: dict[str, object]) -> str:
-        body = json.dumps(
-            {"v": _TOKEN_VERSION, **payload},
-            ensure_ascii=True,
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
-        signature = hmac.digest(self._secret, body, "sha256")[:16]
-        return prefix + urlsafe_b64encode(body + signature).rstrip(b"=").decode("ascii")
-
-    def _decode(
-        self,
-        prefix: str,
-        value: str,
-        *,
-        expected_kind: Literal["article", "section", "cursor"],
-    ) -> dict[str, Any]:
-        if not isinstance(value, str) or not value.startswith(prefix):
-            raise WikipediaHandleError(f"Expected a {prefix.rstrip(':')} handle.")
-        token = value[len(prefix) :]
-        if not token or len(token) > 8_192 or _HANDLE_TOKEN_RE.fullmatch(token) is None:
-            raise WikipediaHandleError("Wikipedia handle has an invalid length.")
-        try:
-            raw = urlsafe_b64decode(token + "=" * (-len(token) % 4))
-        except Exception as exc:
-            raise WikipediaHandleError("Wikipedia handle encoding is invalid.") from exc
-        if len(raw) <= 16:
-            raise WikipediaHandleError("Wikipedia handle is truncated.")
-        body, signature = raw[:-16], raw[-16:]
-        expected = hmac.digest(self._secret, body, "sha256")[:16]
-        if not hmac.compare_digest(signature, expected):
-            raise WikipediaHandleError("Wikipedia handle signature is invalid.")
-        try:
-            payload = json.loads(body)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise WikipediaHandleError("Wikipedia handle payload is invalid.") from exc
-        if not isinstance(payload, dict) or payload.get("v") != _TOKEN_VERSION:
-            raise WikipediaHandleError("Wikipedia handle version is unsupported.")
-        if payload.get("kind") != expected_kind:
-            raise WikipediaHandleError("Wikipedia handle has the wrong kind.")
-        return payload
+        return _ARTICLE_PREFIX + quote(_required_article_path(path), safe="")
 
 
 class LazyWikipediaZimAdapter:
     """Open the optional archive only when Wikipedia is actually requested.
 
     A completed atomic archive update changes the file stamp. The next request
-    then constructs a fresh reader while preserving the process-owned handle
-    secret, so existing article handles continue to identify the same path.
+    then constructs a fresh reader. Article handles encode only the admitted
+    article path, so they remain useful across both reader and process restarts.
     """
 
     def __init__(
         self,
         archive_path: Path | None,
         *,
-        handle_secret: bytes | None = None,
         max_article_bytes: int = 4_000_000,
         backend_factory: type[LibzimWikipediaBackend] | None = None,
     ) -> None:
         self._archive_path = (
             archive_path.resolve() if archive_path is not None else None
         )
-        self._handle_secret = handle_secret or secrets.token_bytes(32)
         self._max_article_bytes = max_article_bytes
         self._backend_factory = backend_factory or LibzimWikipediaBackend
         self._lock = RLock()
-        self._stamp: tuple[int, int] | None = None
+        self._stamp: tuple[int, int, int, int] | None = None
         self._adapter: WikipediaZimAdapter | None = None
 
     def search(
@@ -386,7 +333,7 @@ class LazyWikipediaZimAdapter:
             raise WikipediaZimUnavailableError(
                 f"Configured Wikipedia ZIM is unavailable: {path}"
             ) from exc
-        stamp = (stat.st_size, stat.st_mtime_ns)
+        stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
         with self._lock:
             if self._adapter is not None and self._stamp == stamp:
                 return self._adapter
@@ -394,10 +341,7 @@ class LazyWikipediaZimAdapter:
                 path,
                 max_article_bytes=self._max_article_bytes,
             )
-            self._adapter = WikipediaZimAdapter(
-                backend,
-                handle_secret=self._handle_secret,
-            )
+            self._adapter = WikipediaZimAdapter(backend)
             self._stamp = stamp
             return self._adapter
 
@@ -440,12 +384,6 @@ class LibzimWikipediaBackend:
         self._query_type = search.Query
         self._max_article_bytes = max_article_bytes
         self._lock = RLock()
-        stat = path.stat()
-        self._snapshot_id = f"{path.name}:{stat.st_size}:{stat.st_mtime_ns}"
-
-    @property
-    def snapshot_id(self) -> str:
-        return self._snapshot_id
 
     def search(self, query: str, *, limit: int) -> tuple[ZimSearchHit, ...]:
         if limit < 1:
@@ -515,48 +453,372 @@ def _required_title(value: str) -> str:
 
 
 def _required_article_path(value: str) -> str:
-    if not isinstance(value, str) or not value or len(value) > 2_048 or "\x00" in value:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 2_048
+        or any(ord(character) < 32 for character in value)
+        or "\\" in value
+        or ":" in value
+    ):
         raise WikipediaZimError("Wikipedia article path is invalid.")
     path = PurePosixPath(value)
-    if path.is_absolute() or ".." in path.parts or value.startswith(("-", ".")):
+    if (
+        path.is_absolute()
+        or path.as_posix() != value
+        or any(part in {"", ".", ".."} for part in path.parts)
+        or value.startswith(("-", ".", "_"))
+        or (
+            _LEGACY_ZIM_NAMESPACE_RE.match(value) is not None
+            and not value.startswith("A/")
+        )
+    ):
         raise WikipediaZimError("Wikipedia article path is invalid.")
     return value
 
 
-def _payload_str(payload: dict[str, Any], key: str) -> str:
-    value = payload.get(key)
-    if not isinstance(value, str):
-        raise WikipediaHandleError(f"Wikipedia handle field {key!r} is malformed.")
-    return value
+def _decode_article_id(value: str) -> str:
+    if not isinstance(value, str) or not value.startswith(_ARTICLE_PREFIX):
+        raise WikipediaHandleError("Expected a wikipedia article handle.")
+    token = value[len(_ARTICLE_PREFIX) :]
+    if not token or len(token) > 6_144:
+        raise WikipediaHandleError("Wikipedia article handle has an invalid length.")
+    try:
+        path = unquote_to_bytes(token).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise WikipediaHandleError(
+            "Wikipedia article handle encoding is invalid."
+        ) from exc
+    if quote(path, safe="") != token:
+        raise WikipediaHandleError("Wikipedia article handle encoding is invalid.")
+    try:
+        return _required_article_path(path)
+    except WikipediaZimError as exc:
+        raise WikipediaHandleError("Wikipedia article handle path is invalid.") from exc
 
 
-def _payload_int(payload: dict[str, Any], key: str) -> int:
-    value = payload.get(key)
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise WikipediaHandleError(f"Wikipedia handle field {key!r} is malformed.")
-    return value
+def _encode_navigation_token(
+    prefix: str,
+    *,
+    kind: Literal["section", "cursor"],
+    path: str,
+    section: int | None,
+    section_title: str | None,
+    offset: int | None = None,
+) -> str:
+    if (section is None) != (section_title is None):
+        raise ValueError(
+            "Wikipedia navigation section and semantic identity must agree."
+        )
+    if section_title is not None:
+        section_title = _required_navigation_section_title(section_title)
+    payload: dict[str, object] = {
+        "v": _TOKEN_VERSION,
+        "k": "s" if kind == "section" else "c",
+        "p": _required_article_path(path),
+        "s": section,
+        "t": section_title,
+    }
+    if kind == "cursor":
+        payload["o"] = offset
+    body = json.dumps(
+        payload,
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return prefix + urlsafe_b64encode(body).rstrip(b"=").decode("ascii")
+
+
+def _decode_navigation_token(
+    prefix: str,
+    value: str,
+    *,
+    expected_kind: Literal["section", "cursor"],
+) -> dict[str, Any]:
+    if not isinstance(value, str) or not value.startswith(prefix):
+        raise WikipediaHandleError(f"Expected a {prefix.rstrip(':')} handle.")
+    token = value[len(prefix) :]
+    if not token or len(token) > 8_192 or _HANDLE_TOKEN_RE.fullmatch(token) is None:
+        raise WikipediaHandleError("Wikipedia navigation token has an invalid length.")
+    try:
+        body = urlsafe_b64decode(token + "=" * (-len(token) % 4))
+    except Exception as exc:
+        raise WikipediaHandleError(
+            "Wikipedia navigation token encoding is invalid."
+        ) from exc
+    if urlsafe_b64encode(body).rstrip(b"=").decode("ascii") != token:
+        raise WikipediaHandleError("Wikipedia navigation token encoding is invalid.")
+    try:
+        payload = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise WikipediaHandleError(
+            "Wikipedia navigation token payload is invalid."
+        ) from exc
+    expected_keys = (
+        {"v", "k", "p", "s", "t"}
+        if expected_kind == "section"
+        else {"v", "k", "p", "s", "t", "o"}
+    )
+    expected_marker = "s" if expected_kind == "section" else "c"
+    if not isinstance(payload, dict) or set(payload) != expected_keys:
+        raise WikipediaHandleError("Wikipedia navigation token shape is invalid.")
+    if payload.get("v") != _TOKEN_VERSION:
+        raise WikipediaHandleError("Wikipedia navigation token version is unsupported.")
+    if payload.get("k") != expected_marker:
+        raise WikipediaHandleError("Wikipedia navigation token has the wrong kind.")
+    encoded_path = payload.get("p")
+    if not isinstance(encoded_path, str):
+        raise WikipediaHandleError("Wikipedia navigation token path is invalid.")
+    try:
+        path = _required_article_path(encoded_path)
+    except WikipediaZimError as exc:
+        raise WikipediaHandleError(
+            "Wikipedia navigation token path is invalid."
+        ) from exc
+    section = payload.get("s")
+    section_title = payload.get("t")
+    if expected_kind == "section":
+        if isinstance(section, bool) or not isinstance(section, int) or section < 0:
+            raise WikipediaHandleError(
+                "Wikipedia navigation token section is malformed."
+            )
+        if not isinstance(section_title, str):
+            raise WikipediaHandleError(
+                "Wikipedia navigation token section identity is malformed."
+            )
+    elif section is not None and (
+        isinstance(section, bool) or not isinstance(section, int) or section < 0
+    ):
+        raise WikipediaHandleError("Wikipedia navigation token section is malformed.")
+    elif section is None and section_title is not None:
+        raise WikipediaHandleError(
+            "Wikipedia navigation token section identity is malformed."
+        )
+    elif section is not None and not isinstance(section_title, str):
+        raise WikipediaHandleError(
+            "Wikipedia navigation token section identity is malformed."
+        )
+    if isinstance(section_title, str):
+        section_title = _required_navigation_section_title(section_title)
+    result: dict[str, Any] = {
+        "path": path,
+        "section": section,
+        "section_title": section_title,
+    }
+    if expected_kind == "cursor":
+        offset = payload.get("o")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise WikipediaHandleError(
+                "Wikipedia navigation token offset is malformed."
+            )
+        result["offset"] = offset
+    return result
 
 
 def _best_search_chunk(
-    document: MarkdownDocument, *, query: str, max_chars: int
+    document: MarkdownDocument,
+    *,
+    query: str,
+    article_title: str,
+    max_chars: int,
+    hard_max_chars: int,
 ) -> str:
     tokens = {token.casefold() for token in _WORD_RE.findall(query) if len(token) > 1}
+    normalized_title = " ".join(article_title.split()).casefold()
 
-    def score(section: MarkdownSection) -> tuple[int, int]:
+    def score(section: MarkdownSection) -> tuple[int, int, int]:
         haystack = section.markdown.casefold()
-        return (sum(token in haystack for token in tokens), -section.index)
+        normalized_section = " ".join(section.markdown.lstrip("# ").split()).casefold()
+        return (
+            sum(token in haystack for token in tokens),
+            int(normalized_section != normalized_title),
+            -section.index,
+        )
 
     target = (
         max(document.sections, key=score).markdown
         if document.sections
         else document.markdown
     )
-    return target[:max_chars]
+    return _bounded_window(
+        target,
+        offset=0,
+        max_chars=max_chars,
+        hard_max_chars=hard_max_chars,
+    )[0]
 
 
-def _fetch_target(document: MarkdownDocument, section_index: int | None) -> str:
+def _fetch_target(
+    document: MarkdownDocument,
+    section_index: int | None,
+    *,
+    section_title: str | None,
+) -> str:
     if section_index is None:
+        if section_title is not None:
+            raise WikipediaHandleError("Wikipedia section identity is malformed.")
         return document.markdown
     if section_index < 0 or section_index >= len(document.sections):
         raise WikipediaHandleError("Wikipedia section handle is outside the article.")
-    return document.sections[section_index].markdown
+    section = document.sections[section_index]
+    if section.title != section_title:
+        raise WikipediaHandleError(
+            "Wikipedia section no longer identifies the same article section."
+        )
+    return section.markdown
+
+
+def _required_navigation_section_title(value: str) -> str:
+    if (
+        not value
+        or len(value) > 1_000
+        or any(ord(character) < 32 for character in value)
+    ):
+        raise WikipediaHandleError(
+            "Wikipedia navigation token section identity is malformed."
+        )
+    return value
+
+
+def _bounded_window(
+    text: str,
+    *,
+    offset: int,
+    max_chars: int,
+    hard_max_chars: int,
+) -> tuple[str, int]:
+    """Return one readable window and the exact exclusive continuation offset."""
+
+    if offset < 0 or offset > len(text):
+        raise WikipediaHandleError("Wikipedia window offset is outside the content.")
+    if max_chars < 1 or hard_max_chars < max_chars:
+        raise ValueError("Wikipedia window bounds are invalid.")
+    if offset == len(text):
+        return "", offset
+
+    atoms = _analyze_wikipedia_math(text).protected_spans
+    if any(atom_start < offset < atom_end for atom_start, atom_end in atoms):
+        raise WikipediaHandleError(
+            "Wikipedia cursor offset falls inside mathematical content."
+        )
+    soft_end = min(len(text), offset + max_chars)
+    if soft_end == len(text):
+        return text[offset:], len(text)
+
+    floor = offset + max(1, max_chars // 2)
+    paragraph = text.rfind("\n\n", floor, soft_end)
+    if paragraph >= floor:
+        end = paragraph + 2
+    else:
+        whitespace = max(
+            text.rfind(" ", floor, soft_end),
+            text.rfind("\n", floor, soft_end),
+            text.rfind("\t", floor, soft_end),
+        )
+        end = whitespace + 1 if whitespace >= floor else soft_end
+
+    hard_end = min(len(text), offset + hard_max_chars)
+    for atom_start, atom_end in atoms:
+        if atom_end <= offset:
+            continue
+        if atom_start >= end:
+            break
+        if atom_start < end < atom_end:
+            if atom_end <= hard_end:
+                end = atom_end
+                break
+            if atom_start > offset:
+                end = atom_start
+                break
+            raise WikipediaZimError(
+                "Wikipedia mathematical block exceeds the hard window limit."
+            )
+    if end <= offset:
+        raise WikipediaZimError("Wikipedia content has no safe bounded window.")
+    return text[offset:end], end
+
+
+@dataclass(frozen=True, slots=True)
+class _WikipediaMathAnalysis:
+    protected_spans: tuple[tuple[int, int], ...]
+    is_complete: bool
+
+
+def _analyze_wikipedia_math(text: str) -> _WikipediaMathAnalysis:
+    """Scan supported TeX and MathML once for spans and delimiter balance."""
+
+    protected_spans: list[tuple[int, int]] = []
+    is_complete = True
+    index = 0
+    lowered = text.casefold()
+    while index < len(text):
+        if lowered.startswith("</math", index) and _tag_boundary(text, index + 6):
+            is_complete = False
+            index += 1
+            continue
+        if text.startswith((r"\)", r"\]"), index) and not _is_escaped(text, index):
+            is_complete = False
+            index += 1
+            continue
+        if lowered.startswith("<math", index) and _tag_boundary(text, index + 5):
+            tag_end = text.find(">", index + 5)
+            closing = lowered.find("</math", tag_end + 1) if tag_end >= 0 else -1
+            closing_end = text.find(">", closing + 6) if closing >= 0 else -1
+            if closing_end >= 0:
+                protected_spans.append((index, closing_end + 1))
+                index = closing_end + 1
+                continue
+            is_complete = False
+        opener_size = 0
+        closing_delimiter: str | None = None
+        if text.startswith("$$", index) and not _is_escaped(text, index):
+            opener_size = 2
+            closing_delimiter = "$$"
+        elif text[index] == "$" and not _is_escaped(text, index):
+            opener_size = 1
+            closing_delimiter = "$"
+        elif text.startswith(r"\(", index) and not _is_escaped(text, index):
+            opener_size = 2
+            closing_delimiter = r"\)"
+        elif text.startswith(r"\[", index) and not _is_escaped(text, index):
+            opener_size = 2
+            closing_delimiter = r"\]"
+        if closing_delimiter is not None:
+            closing = _find_unescaped(text, closing_delimiter, index + opener_size)
+            if closing >= 0:
+                atom_end = closing + len(closing_delimiter)
+                protected_spans.append((index, atom_end))
+                index = atom_end
+                continue
+            is_complete = False
+        index += 1
+    return _WikipediaMathAnalysis(tuple(protected_spans), is_complete)
+
+
+def wikipedia_math_is_complete(text: str) -> bool:
+    """Return whether supported TeX and MathML delimiters are balanced."""
+
+    return _analyze_wikipedia_math(text).is_complete
+
+
+def _find_unescaped(text: str, delimiter: str, start: int) -> int:
+    candidate = text.find(delimiter, start)
+    while candidate >= 0:
+        if not _is_escaped(text, candidate):
+            return candidate
+        candidate = text.find(delimiter, candidate + 1)
+    return -1
+
+
+def _is_escaped(text: str, index: int) -> bool:
+    backslashes = 0
+    cursor = index - 1
+    while cursor >= 0 and text[cursor] == "\\":
+        backslashes += 1
+        cursor -= 1
+    return backslashes % 2 == 1
+
+
+def _tag_boundary(text: str, index: int) -> bool:
+    return index >= len(text) or text[index].isspace() or text[index] in {">", "/"}

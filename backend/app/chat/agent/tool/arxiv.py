@@ -5,12 +5,28 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal, NotRequired, TypedDict
 
-from app.arxiv.research import ArxivResearchService
+from app.arxiv.research import (
+    ArxivHtmlResponseError,
+    ArxivHtmlUnavailableError,
+    ArxivMetadataResponseError,
+    ArxivMetadataUnavailableError,
+    ArxivRendererIdentityError,
+    ArxivResearchRateLimitedError,
+    ArxivResearchService,
+    ArxivResearchServiceError,
+    ArxivResponseTooLargeError,
+)
 from app.chat.agent.tool.types import (
     ReferenceToolArtifact,
     reference_artifact_entry,
 )
-from doc_processing.arxiv.research import ArxivMetadataResult, ArxivReadWindow
+from doc_processing.arxiv.research import (
+    ArxivAtomParseError,
+    ArxivHtmlConversionError,
+    ArxivMetadataResult,
+    ArxivReadWindow,
+    ArxivResearchContractError,
+)
 
 
 class ArxivSearchModelResult(TypedDict):
@@ -44,6 +60,71 @@ class ArxivReadModelContent(TypedDict):
     canonical_abstract_url: str
     next_cursor: str | None
     sections: NotRequired[list[ArxivReadModelSection]]
+
+
+ARXIV_RECOVERABLE_TOOL_ERRORS = (
+    ArxivResearchContractError,
+    ArxivResearchServiceError,
+)
+ARXIV_SEARCH_VALIDATION_ERROR_MESSAGE = (
+    "The arXiv search arguments are invalid. Use a non-empty query and valid "
+    "bounded filters, dates, and limit."
+)
+ARXIV_READ_VALIDATION_ERROR_MESSAGE = (
+    "The arXiv read arguments are invalid. Reuse an exact versioned ID, section, "
+    "or cursor returned by the arXiv tools."
+)
+
+
+def arxiv_tool_error_message(
+    error: ArxivResearchContractError | ArxivResearchServiceError,
+) -> str:
+    """Return bounded model guidance without exposing upstream error details."""
+
+    if isinstance(error, ArxivResearchRateLimitedError):
+        return (
+            "arXiv is rate limited. Try again later, or use a local or reference "
+            "source."
+        )
+    if isinstance(
+        error,
+        (
+            ArxivMetadataUnavailableError,
+            ArxivMetadataResponseError,
+            ArxivAtomParseError,
+        ),
+    ):
+        return (
+            "arXiv metadata is temporarily unavailable. Try again later, or use "
+            "a local or reference source."
+        )
+    if isinstance(error, ArxivResponseTooLargeError):
+        return (
+            "The arXiv response exceeded the safe size limit. Narrow the search "
+            "or use another source."
+        )
+    if isinstance(error, ArxivRendererIdentityError):
+        return (
+            "The arXiv renderer response could not be verified. Use the search "
+            "abstract or another source."
+        )
+    if isinstance(
+        error,
+        (ArxivHtmlUnavailableError, ArxivHtmlResponseError, ArxivHtmlConversionError),
+    ):
+        return (
+            "Readable arXiv HTML is unavailable for this paper. Use its search "
+            "abstract or another source."
+        )
+    if isinstance(error, ArxivResearchContractError):
+        return (
+            "The arXiv request is invalid. Correct the search filters or reuse an "
+            "exact ID, section, or cursor returned by the arXiv tools."
+        )
+    return (
+        "arXiv is temporarily unavailable. Try again later, or use a local or "
+        "reference source."
+    )
 
 
 async def arxiv_search_impl(
@@ -156,10 +237,14 @@ def _read_model_content(result: ArxivReadWindow) -> ArxivReadModelContent:
 
 
 __all__ = [
+    "ARXIV_READ_VALIDATION_ERROR_MESSAGE",
+    "ARXIV_RECOVERABLE_TOOL_ERRORS",
+    "ARXIV_SEARCH_VALIDATION_ERROR_MESSAGE",
     "ArxivReadModelContent",
     "ArxivReadModelSection",
     "ArxivSearchModelContent",
     "ArxivSearchModelResult",
+    "arxiv_tool_error_message",
     "arxiv_read_impl",
     "arxiv_search_impl",
 ]

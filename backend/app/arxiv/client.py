@@ -9,6 +9,7 @@ from urllib.parse import urljoin
 
 import httpx
 
+from app.arxiv.admission import ArxivRequestGate, retry_after_seconds
 from app.arxiv.exceptions import (
     ArxivDocumentNotFoundError,
     ArxivDownloadTooLargeError,
@@ -62,9 +63,16 @@ _RETRYABLE_EXCEPTIONS = (
 class ArxivClient:
     """Resolve metadata, then own concurrent bounded PDF and source requests."""
 
-    def __init__(self, http_client: httpx.AsyncClient, settings: Settings) -> None:
+    def __init__(
+        self,
+        http_client: httpx.AsyncClient,
+        settings: Settings,
+        *,
+        metadata_request_gate: ArxivRequestGate,
+    ) -> None:
         self.http_client = http_client
         self.settings = settings
+        self.metadata_request_gate = metadata_request_gate
 
     async def acquire(
         self,
@@ -384,6 +392,10 @@ class ArxivClient:
     ) -> HttpResult:
         original_url = artifact_url(reference, kind)
         validate_artifact_url(original_url, reference=reference, kind=kind)
+        is_metadata_traffic = kind in {
+            ArtifactKind.metadata,
+            ArtifactKind.abstract,
+        }
         for attempt in range(_MAX_ATTEMPTS):
             current_url = original_url
             current_reference = reference
@@ -391,63 +403,83 @@ class ArxivClient:
             try:
                 while True:
                     redirect_target: tuple[str, ArxivReference] | None = None
-                    async with self.http_client.stream(
-                        "GET", current_url, follow_redirects=False
-                    ) as response:
-                        headers = {
-                            name.lower(): value
-                            for name, value in response.headers.items()
-                        }
-                        if response.status_code in _REDIRECT_STATUSES:
-                            location = response.headers.get("location")
-                            if not location or not location.strip():
-                                raise ArxivRedirectError("redirect_missing_location")
-                            if any(
-                                ord(character) < 0x20 or ord(character) == 0x7F
-                                for character in location
-                            ):
-                                raise ArxivRedirectError("unsafe_redirect")
-                            if redirects_followed >= _MAX_REDIRECTS:
-                                raise ArxivRedirectError("too_many_redirects")
-                            try:
-                                target_url = urljoin(current_url, location)
-                            except ValueError as exc:
-                                raise ArxivRedirectError("unsafe_redirect") from exc
-                            target_reference = validate_artifact_url(
-                                target_url,
-                                reference=current_reference,
-                                kind=kind,
-                            )
-                            redirect_target = (target_url, target_reference)
-                        elif response.status_code != 200:
-                            result = HttpResult(
-                                response.status_code,
-                                None,
-                                headers,
-                                current_reference,
-                            )
-                        else:
-                            content_length = response.headers.get("content-length")
-                            if content_length is not None:
+                    result: HttpResult | None = None
+
+                    async def request_once() -> None:
+                        nonlocal redirect_target, result
+                        async with self.http_client.stream(
+                            "GET", current_url, follow_redirects=False
+                        ) as response:
+                            headers = {
+                                name.lower(): value
+                                for name, value in response.headers.items()
+                            }
+                            if is_metadata_traffic:
+                                retry_after = retry_after_seconds(headers)
+                                if retry_after is not None:
+                                    self.metadata_request_gate.defer_for(retry_after)
+                            if response.status_code in _REDIRECT_STATUSES:
+                                location = response.headers.get("location")
+                                if not location or not location.strip():
+                                    raise ArxivRedirectError(
+                                        "redirect_missing_location"
+                                    )
+                                if any(
+                                    ord(character) < 0x20 or ord(character) == 0x7F
+                                    for character in location
+                                ):
+                                    raise ArxivRedirectError("unsafe_redirect")
+                                if redirects_followed >= _MAX_REDIRECTS:
+                                    raise ArxivRedirectError("too_many_redirects")
                                 try:
-                                    if int(content_length) > max_bytes:
-                                        raise ArxivDownloadLimitError()
-                                except ValueError:
-                                    pass
-                            payload = await collect_bounded_async(
-                                response.aiter_bytes(chunk_size=64 * 1024),
-                                max_bytes=max_bytes,
-                            )
-                            return HttpResult(
-                                200,
-                                payload,
-                                headers,
-                                current_reference,
-                            )
+                                    target_url = urljoin(current_url, location)
+                                except ValueError as exc:
+                                    raise ArxivRedirectError("unsafe_redirect") from exc
+                                target_reference = validate_artifact_url(
+                                    target_url,
+                                    reference=current_reference,
+                                    kind=kind,
+                                )
+                                redirect_target = (target_url, target_reference)
+                            elif response.status_code != 200:
+                                result = HttpResult(
+                                    response.status_code,
+                                    None,
+                                    headers,
+                                    current_reference,
+                                )
+                            else:
+                                content_length = response.headers.get("content-length")
+                                if content_length is not None:
+                                    try:
+                                        if int(content_length) > max_bytes:
+                                            raise ArxivDownloadLimitError()
+                                    except ValueError:
+                                        pass
+                                payload = await collect_bounded_async(
+                                    response.aiter_bytes(chunk_size=64 * 1024),
+                                    max_bytes=max_bytes,
+                                )
+                                result = HttpResult(
+                                    200,
+                                    payload,
+                                    headers,
+                                    current_reference,
+                                )
+
+                    if is_metadata_traffic:
+                        await self.metadata_request_gate.run(request_once)
+                    else:
+                        await request_once()
+
+                    if result is not None and result.status_code == 200:
+                        return result
                     if redirect_target is not None:
                         current_url, current_reference = redirect_target
                         redirects_followed += 1
                         continue
+                    if result is None:
+                        raise AssertionError("arXiv request produced no result")
                     if result.status_code not in _RETRYABLE_STATUSES:
                         return result
                     if attempt == _MAX_ATTEMPTS - 1:

@@ -375,6 +375,14 @@ def _can_combine(left: _Unit, right: _Unit, soft_max_chars: int) -> bool:
     if len(left.text) + len(right.text) > soft_max_chars:
         return False
     left_keys = set(left.represented_section_keys)
+    right_keys = set(right.represented_section_keys)
+    if left_keys != right_keys and any(
+        key.startswith("tag:") for key in left_keys | right_keys
+    ):
+        # A chunk must have one unambiguous preferred Stacks identity. This is
+        # especially important when a tagged statement is partitioned around
+        # a nested tagged equation or item.
+        return False
     introduction_with_first_child = right.parent_key in left_keys
     lead_with_first_heading = left.kind == "lead" and right.kind in {
         "section",

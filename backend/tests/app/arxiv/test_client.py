@@ -8,6 +8,7 @@ import threading
 import httpx
 import pytest
 
+from app.arxiv.admission import ArxivRequestGate
 from app.arxiv.client import ArxivClient
 from app.arxiv.exceptions import (
     ArxivDocumentNotFoundError,
@@ -90,8 +91,16 @@ def _client(
     settings: Settings | None = None,
 ) -> tuple[ArxivClient, httpx.AsyncClient]:
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    async def no_wait(_seconds: float) -> None:
+        return None
+
     return (
-        ArxivClient(http_client, settings or Settings(_env_file=None)),
+        ArxivClient(
+            http_client,
+            settings or Settings(_env_file=None),
+            metadata_request_gate=ArxivRequestGate(sleeper=no_wait),
+        ),
         http_client,
     )
 
@@ -476,6 +485,51 @@ async def test_metadata_transient_response_is_retried_then_succeeds(
 
     assert metadata.reference.requested_id == "2012.34567v2"
     assert requests == 2
+
+
+async def test_metadata_retry_after_extends_shared_admission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = 0
+    clock_value = 0.0
+    sleeps: list[float] = []
+
+    def clock() -> float:
+        return clock_value
+
+    async def sleeper(seconds: float) -> None:
+        nonlocal clock_value
+        sleeps.append(seconds)
+        clock_value += seconds
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            return httpx.Response(
+                503,
+                headers={"Retry-After": "8"},
+                request=request,
+            )
+        return httpx.Response(200, content=_atom(), request=request)
+
+    monkeypatch.setattr("app.arxiv.client._RETRY_DELAY_SECONDS", 0)
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client = ArxivClient(
+        http_client,
+        Settings(_env_file=None),
+        metadata_request_gate=ArxivRequestGate(clock=clock, sleeper=sleeper),
+    )
+    try:
+        metadata = await client.resolve_metadata(
+            normalize_arxiv_reference("2012.34567")
+        )
+    finally:
+        await http_client.aclose()
+
+    assert metadata.reference.requested_id == "2012.34567v2"
+    assert requests == 2
+    assert sleeps == [8.0]
 
 
 async def test_metadata_503_falls_back_to_canonical_abstract_page(

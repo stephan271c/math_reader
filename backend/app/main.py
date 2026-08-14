@@ -20,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 # routers use the application session factory.
 import app.db.models  # noqa: F401
 from app.api.router import api_router
+from app.arxiv.admission import ArxivRequestGate
 from app.arxiv.client import ArxivClient, build_httpx_client
 from app.chat.agent.runtime import (
     close_pdf_chat_agent,
@@ -98,10 +99,17 @@ async def _lifespan(app: FastAPI):
         ocr_config_repository,
         active=active_ocr_preference,
     )
+    # One client can serve imports and research: the process gate owns legacy
+    # metadata API concurrency, while the normal pool leaves PDF/source/HTML
+    # work independent of that admission policy.
     arxiv_http_client = build_httpx_client(app.state.settings)
+    arxiv_request_gate = ArxivRequestGate()
+    app.state.arxiv_http_client = arxiv_http_client
+    app.state.arxiv_request_gate = arxiv_request_gate
     app.state.arxiv_client = ArxivClient(
         arxiv_http_client,
         app.state.settings,
+        metadata_request_gate=arxiv_request_gate,
     )
     # Retention cleanup is best effort; serving should not wait on startup
     # maintenance once required chat startup checks have completed.

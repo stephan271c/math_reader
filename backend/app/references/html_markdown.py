@@ -84,7 +84,7 @@ def _restore_math(markdown: str, formulas: tuple[str, ...]) -> str:
 
 
 class _MarkdownParser(HTMLParser):
-    _IGNORED = frozenset({"script", "style", "noscript", "svg"})
+    _IGNORED = frozenset({"head", "script", "style", "noscript", "svg"})
     _BLOCKS = frozenset(
         {
             "article",

@@ -594,7 +594,11 @@ async def test_arxiv_import_network_retries_persist_and_dispatch_once(
 
     monkeypatch.setattr("app.arxiv.client._RETRY_DELAY_SECONDS", 0)
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    app.state.arxiv_client = ArxivClient(http_client, app.state.settings)
+    app.state.arxiv_client = ArxivClient(
+        http_client,
+        app.state.settings,
+        metadata_request_gate=app.state.arxiv_request_gate,
+    )
     try:
         response = await client.post(
             f"/api/v1/projects/{project_id}/documents/arxiv",

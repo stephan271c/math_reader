@@ -207,6 +207,11 @@ After.
     assert "".join(chunk.canonical_text for chunk in chunks) == source
     represented = {key for chunk in chunks for key in chunk.represented_section_keys}
     assert {"tag:ZC01", "tag:ZC02", "tag:ZC03", "tag:ZC04"} <= represented
+    assert all(
+        len({key for key in chunk.represented_section_keys if key.startswith("tag:")})
+        <= 1
+        for chunk in chunks
+    )
 
 
 def test_chunker_reports_unsplittable_oversized_paragraph_without_hard_split() -> None:

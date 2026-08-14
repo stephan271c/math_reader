@@ -8,6 +8,7 @@ from fastapi import FastAPI
 import pytest
 
 import app.chat.agent.runtime as runtime
+from app.arxiv.admission import ArxivRequestGate
 from app.arxiv.research import ArxivResearchService
 from app.core.config import get_settings
 from app.main import create_app
@@ -58,6 +59,8 @@ def _install_runtime_dependencies(app: FastAPI) -> None:
     app.state.session_factory = object()
     app.state.settings = get_settings()
     app.state.embedding_runtime = object()
+    app.state.arxiv_http_client = object()
+    app.state.arxiv_request_gate = ArxivRequestGate()
 
 
 async def test_start_pdf_chat_agent_stores_agent(monkeypatch) -> None:
@@ -134,12 +137,22 @@ async def test_create_app_lifespan_starts_and_closes_agent(monkeypatch) -> None:
         assert app.state.pdf_chat_agent == {"checkpointer": "checkpointer-1"}
         assert tracker.entered == 1
         assert tracker.exited == 0
+        shared_http_client = app.state.arxiv_http_client
+        assert shared_http_client.is_closed is False
+        [research_service] = tracker.arxiv_services
+        assert research_service._http_client is shared_http_client
+        assert research_service._gate is app.state.arxiv_request_gate
+        assert (
+            app.state.arxiv_client.metadata_request_gate is app.state.arxiv_request_gate
+        )
+        assert app.state.arxiv_client.http_client is app.state.arxiv_http_client
 
     assert app.state.pdf_chat_agent is None
     assert app.state.pdf_chat_checkpoint_history is None
     assert app.state.pdf_chat_checkpoint_forker is None
     assert app.state.pdf_chat_agent_exit_stack is None
     assert tracker.exited == 1
+    assert shared_http_client.is_closed is True
     get_settings.cache_clear()
 
 

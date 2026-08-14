@@ -5,15 +5,26 @@ import asyncio
 import httpx
 import pytest
 
+from app.arxiv.client import ArxivClient
 from app.arxiv.research import (
     ArxivHtmlUnavailableError,
+    ArxivRendererIdentityError,
     ArxivRequestGate,
     ArxivResearchRateLimitedError,
     ArxivResearchService,
+    ArxivResearchServiceError,
     ArxivResponseTooLargeError,
     BoundedTtlCache,
 )
-from doc_processing.arxiv.research import ArxivRenderer, ArxivSearchQuery
+from app.core.config import Settings
+from doc_processing.arxiv import normalize_arxiv_reference
+from doc_processing.arxiv.research import (
+    ArxivRenderer,
+    ArxivResearchContractError,
+    ArxivSearchQuery,
+    convert_arxiv_html,
+    read_arxiv_window,
+)
 
 
 def _atom() -> bytes:
@@ -48,6 +59,33 @@ class _Clock:
         self.value += seconds
 
 
+class _FailingBodyStream(httpx.AsyncByteStream):
+    def __init__(self) -> None:
+        self.iterated = False
+
+    async def __aiter__(self):
+        self.iterated = True
+        yield b"partial"
+        raise httpx.ReadError("metadata body failed")
+
+
+class _ChunkedBodyStream(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b"1234"
+        yield b"5678"
+
+
+class _BlockingBodyStream(httpx.AsyncByteStream):
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __aiter__(self):
+        self.entered.set()
+        await self.release.wait()
+        yield b"late"
+
+
 async def test_request_gate_serializes_whole_operations_and_spaces_starts() -> None:
     clock = _Clock()
     gate = ArxivRequestGate(clock=clock, sleeper=clock.sleep)
@@ -77,6 +115,37 @@ async def test_request_gate_serializes_whole_operations_and_spaces_starts() -> N
     assert await second_task == "second"
     assert order == ["first-start", "first-end", "second-start"]
     assert clock.sleeps == [3.0]
+
+
+async def test_cancelled_gate_waiter_does_not_consume_or_corrupt_admission() -> None:
+    clock = _Clock()
+    sleep_started = asyncio.Event()
+    release_sleep = asyncio.Event()
+    sleeps: list[float] = []
+
+    async def blocking_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        sleep_started.set()
+        await release_sleep.wait()
+
+    gate = ArxivRequestGate(clock=clock, sleeper=blocking_sleep)
+
+    async def completed() -> str:
+        return "completed"
+
+    assert await gate.run(completed) == "completed"
+    cancelled = asyncio.create_task(gate.run(completed))
+    await sleep_started.wait()
+    cancelled.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+
+    sleep_started.clear()
+    next_waiter = asyncio.create_task(gate.run(completed))
+    await sleep_started.wait()
+    release_sleep.set()
+    assert await next_waiter == "completed"
+    assert sleeps == [3.0, 3.0]
 
 
 def test_bounded_ttl_cache_expires_and_evicts_least_recently_used() -> None:
@@ -153,8 +222,8 @@ async def test_concurrent_identical_searches_single_flight_through_gate_cache() 
         assert await first == await second
 
     assert calls == 1
-    # The second waiter acquired the gate but rechecked cache before starting I/O.
-    assert clock.sleeps == [3.0]
+    # The queued cache hit returns before waiting or consuming another admission.
+    assert clock.sleeps == []
 
 
 async def test_search_rate_limit_is_typed_and_not_cached() -> None:
@@ -178,7 +247,238 @@ async def test_search_rate_limit_is_typed_and_not_cached() -> None:
         assert exc_info.value.retry_after_seconds == 7
         assert len(await service.search(ArxivSearchQuery("retry"))) == 1
     assert calls == 2
+    assert clock.sleeps == [7.0]
+
+
+@pytest.mark.parametrize("declared_size", [None, "1000"])
+async def test_search_rate_limit_does_not_consume_disposable_error_body(
+    declared_size: str | None,
+) -> None:
+    stream = _FailingBodyStream()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        headers = {"Retry-After": "7"}
+        if declared_size is not None:
+            headers["Content-Length"] = declared_size
+        return httpx.Response(
+            429,
+            headers=headers,
+            stream=stream,
+            request=request,
+        )
+
+    clock = _Clock()
+    gate = ArxivRequestGate(clock=clock, sleeper=clock.sleep)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(
+            client,
+            request_gate=gate,
+            metadata_max_bytes=10,
+        )
+        with pytest.raises(ArxivResearchRateLimitedError) as exc_info:
+            await service.search(ArxivSearchQuery("rate limited"))
+
+    assert exc_info.value.retry_after_seconds == 7
+    assert stream.iterated is False
+
+    async def completed() -> None:
+        return None
+
+    await gate.run(completed)
+    assert clock.sleeps == [7.0]
+
+
+async def test_search_rejects_overflow_retry_after_before_gate_deferral() -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "1e309"},
+                request=request,
+            )
+        return httpx.Response(200, content=_atom(), request=request)
+
+    clock = _Clock()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(
+            client,
+            request_gate=ArxivRequestGate(clock=clock, sleeper=clock.sleep),
+        )
+        with pytest.raises(ArxivResearchRateLimitedError) as exc_info:
+            await service.search(ArxivSearchQuery("overflow retry"))
+        assert exc_info.value.retry_after_seconds is None
+        assert len(await service.search(ArxivSearchQuery("overflow retry"))) == 1
+
     assert clock.sleeps == [3.0]
+
+
+async def test_search_records_retry_after_before_content_length_overflow() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Content-Length": "100", "Retry-After": "9"},
+            request=request,
+        )
+
+    clock = _Clock()
+    gate = ArxivRequestGate(clock=clock, sleeper=clock.sleep)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(
+            client,
+            request_gate=gate,
+            metadata_max_bytes=10,
+        )
+        with pytest.raises(ArxivResponseTooLargeError):
+            await service.search(ArxivSearchQuery("overflow"))
+
+    async def completed() -> None:
+        return None
+
+    await gate.run(completed)
+    assert clock.sleeps == [9.0]
+
+
+async def test_search_records_retry_after_before_midstream_failure() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Retry-After": "8"},
+            stream=_FailingBodyStream(),
+            request=request,
+        )
+
+    clock = _Clock()
+    gate = ArxivRequestGate(clock=clock, sleeper=clock.sleep)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(client, request_gate=gate)
+        with pytest.raises(ArxivResearchServiceError):
+            await service.search(ArxivSearchQuery("failure"))
+
+    async def completed() -> None:
+        return None
+
+    await gate.run(completed)
+    assert clock.sleeps == [8.0]
+
+
+async def test_successful_renderer_body_failure_keeps_transport_classification() -> (
+    None
+):
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            stream=_FailingBodyStream(),
+            request=request,
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(client, request_gate=ArxivRequestGate())
+        with pytest.raises(ArxivResearchServiceError, match="request failed"):
+            await service.read("2012.40076v2")
+
+
+@pytest.mark.parametrize("target", ["metadata", "renderer"])
+async def test_successful_streamed_bodies_remain_byte_bounded(target: str) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            stream=_ChunkedBodyStream(),
+            request=request,
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(
+            client,
+            request_gate=ArxivRequestGate(),
+            metadata_max_bytes=5,
+            html_max_bytes=5,
+        )
+        with pytest.raises(ArxivResponseTooLargeError):
+            if target == "metadata":
+                await service.search(ArxivSearchQuery("streamed overflow"))
+            else:
+                await service.read("2012.40076v2")
+
+
+async def test_search_records_retry_after_before_body_cancellation() -> None:
+    stream = _BlockingBodyStream()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Retry-After": "11"},
+            stream=stream,
+            request=request,
+        )
+
+    clock = _Clock()
+    gate = ArxivRequestGate(clock=clock, sleeper=clock.sleep)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(client, request_gate=gate)
+        search = asyncio.create_task(service.search(ArxivSearchQuery("cancel")))
+        await stream.entered.wait()
+        search.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await search
+
+    async def completed() -> None:
+        return None
+
+    await gate.run(completed)
+    assert clock.sleeps == [11.0]
+
+
+async def test_import_metadata_and_research_search_share_one_gate() -> None:
+    active_requests = 0
+    max_active_requests = 0
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+    request_count = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal active_requests, max_active_requests, request_count
+        request_count += 1
+        active_requests += 1
+        max_active_requests = max(max_active_requests, active_requests)
+        try:
+            if request_count == 1:
+                first_entered.set()
+                await release_first.wait()
+            return httpx.Response(200, content=_atom(), request=request)
+        finally:
+            active_requests -= 1
+
+    async def no_wait(_seconds: float) -> None:
+        return None
+
+    gate = ArxivRequestGate(sleeper=no_wait)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        import_client = ArxivClient(
+            client,
+            Settings(_env_file=None),
+            metadata_request_gate=gate,
+        )
+        research_service = ArxivResearchService(client, request_gate=gate)
+        import_task = asyncio.create_task(
+            import_client.resolve_metadata(normalize_arxiv_reference("2012.40076"))
+        )
+        await first_entered.wait()
+        search_task = asyncio.create_task(
+            research_service.search(ArxivSearchQuery("adjunction"))
+        )
+        await asyncio.sleep(0)
+        assert request_count == 1
+        release_first.set()
+        metadata, results = await asyncio.gather(import_task, search_task)
+
+    assert metadata.reference.requested_id == "2012.40076v2"
+    assert results[0].versioned_arxiv_id == "2012.40076v2"
+    assert request_count == 2
+    assert max_active_requests == 1
 
 
 async def test_read_prefers_official_html_and_returns_bounded_section() -> None:
@@ -226,6 +526,180 @@ async def test_read_falls_back_to_ar5iv_but_keeps_arxiv_identity() -> None:
     assert result.renderer is ArxivRenderer.ar5iv
     assert result.versioned_arxiv_id == "math/0312999v2"
     assert result.canonical_abstract_url == "https://arxiv.org/abs/math/0312999v2"
+    assert result.content == "# Introduction\n\nBody"
+
+
+@pytest.mark.parametrize("declared_size", [None, "1000"])
+async def test_read_fallback_does_not_consume_disposable_error_body(
+    declared_size: str | None,
+) -> None:
+    stream = _FailingBodyStream()
+    urls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        if request.url.host == "arxiv.org":
+            headers = (
+                {"Content-Length": declared_size} if declared_size is not None else None
+            )
+            return httpx.Response(
+                404,
+                headers=headers,
+                stream=stream,
+                request=request,
+            )
+        return httpx.Response(200, content=_html(title="Fallback"), request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(
+            client,
+            request_gate=ArxivRequestGate(),
+            html_max_bytes=512,
+        )
+        result = await service.read("2012.40076v2")
+
+    assert urls == [
+        "https://arxiv.org/html/2012.40076v2",
+        "https://ar5iv.labs.arxiv.org/html/2012.40076v2",
+    ]
+    assert result.renderer is ArxivRenderer.ar5iv
+    assert stream.iterated is False
+
+
+async def test_continuation_fetches_only_its_bound_ar5iv_renderer() -> None:
+    urls: list[str] = []
+    official_available = False
+    ar5iv_body = "ar5iv sentence " * 40
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        if request.url.host == "arxiv.org":
+            if official_available:
+                return httpx.Response(
+                    200,
+                    content=_html(content="new official body " * 40),
+                    request=request,
+                )
+            return httpx.Response(404, request=request)
+        return httpx.Response(
+            200,
+            content=_html(title="Fallback", content=ar5iv_body),
+            request=request,
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(client, request_gate=ArxivRequestGate())
+        first = await service.read("2012.40076v2", max_chars=80)
+        assert first.next_cursor is not None
+        official_available = True
+        second = await service.read(
+            "2012.40076v2",
+            cursor=first.next_cursor,
+            max_chars=80,
+        )
+
+    assert urls == [
+        "https://arxiv.org/html/2012.40076v2",
+        "https://ar5iv.labs.arxiv.org/html/2012.40076v2",
+        "https://ar5iv.labs.arxiv.org/html/2012.40076v2",
+    ]
+    assert first.renderer is ArxivRenderer.ar5iv
+    assert second.renderer is ArxivRenderer.ar5iv
+    converted = convert_arxiv_html(
+        _html(title="Fallback", content=ar5iv_body),
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.ar5iv,
+    )
+    assert converted.sections[0].markdown.startswith(first.content + second.content)
+
+
+async def test_unavailable_bound_renderer_does_not_probe_another_renderer() -> None:
+    urls: list[str] = []
+    converted = convert_arxiv_html(
+        _html(content="ar5iv sentence " * 40),
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.ar5iv,
+    )
+    first = read_arxiv_window(converted, max_chars=80)
+    assert first.next_cursor is not None
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        if request.url.host == "arxiv.org":
+            return httpx.Response(
+                200, content=_html(content="official"), request=request
+            )
+        return httpx.Response(404, request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(client, request_gate=ArxivRequestGate())
+        with pytest.raises(ArxivHtmlUnavailableError) as exc_info:
+            await service.read("2012.40076v2", cursor=first.next_cursor)
+
+    assert urls == ["https://ar5iv.labs.arxiv.org/html/2012.40076v2"]
+    assert exc_info.value.attempts == ((ArxivRenderer.ar5iv, "http_404"),)
+
+
+async def test_invalid_or_wrong_paper_cursor_is_rejected_before_io() -> None:
+    urls: list[str] = []
+    other = convert_arxiv_html(
+        _html(content="other sentence " * 40),
+        versioned_arxiv_id="2012.40077v1",
+        renderer=ArxivRenderer.official,
+    )
+    first = read_arxiv_window(other, max_chars=80)
+    assert first.next_cursor is not None
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        return httpx.Response(200, content=_html(), request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(client, request_gate=ArxivRequestGate())
+        with pytest.raises(ArxivResearchContractError, match="invalid arXiv cursor"):
+            await service.read("2012.40076v2", cursor="not-base64")
+        with pytest.raises(ArxivResearchContractError, match="another paper"):
+            await service.read("2012.40076v2", cursor=first.next_cursor)
+
+    assert urls == []
+
+
+async def test_read_rejects_renderer_redirect_without_fallback() -> None:
+    urls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        return httpx.Response(
+            302,
+            headers={"location": "https://attacker.example/paper"},
+            request=request,
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(client, request_gate=ArxivRequestGate())
+        with pytest.raises(ArxivRendererIdentityError):
+            await service.read("2012.40076v2")
+
+    assert urls == ["https://arxiv.org/html/2012.40076v2"]
+
+
+async def test_read_reports_title_only_renderers_as_conversion_unavailable() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=b"<html><head><title>Only a title</title></head><body></body></html>",
+            request=request,
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(client, request_gate=ArxivRequestGate())
+        with pytest.raises(ArxivHtmlUnavailableError) as exc_info:
+            await service.read("2012.40076v2")
+
+    assert exc_info.value.attempts == (
+        (ArxivRenderer.official, "conversion:ArxivHtmlConversionError"),
+        (ArxivRenderer.ar5iv, "conversion:ArxivHtmlConversionError"),
+    )
 
 
 async def test_read_reports_independent_renderer_failures() -> None:

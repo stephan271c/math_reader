@@ -10,9 +10,8 @@ from contextlib import AsyncExitStack
 from typing import cast
 
 from fastapi import FastAPI, Request
-import httpx
 
-from app.arxiv.research import ArxivRequestGate, ArxivResearchService
+from app.arxiv.research import ArxivResearchService
 from app.chat.agent.checkpoint_forking import PdfChatCheckpointForker
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import generate_checkpointer
@@ -29,25 +28,9 @@ async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent:
     try:
         checkpointer = await exit_stack.enter_async_context(generate_checkpointer())
         settings = app.state.settings
-        arxiv_http_client = await exit_stack.enter_async_context(
-            httpx.AsyncClient(
-                headers={"User-Agent": settings.arxiv_user_agent},
-                timeout=httpx.Timeout(
-                    connect=settings.arxiv_connect_timeout_seconds,
-                    read=settings.arxiv_read_timeout_seconds,
-                    write=settings.arxiv_read_timeout_seconds,
-                    pool=settings.arxiv_connect_timeout_seconds,
-                ),
-                limits=httpx.Limits(
-                    max_connections=1,
-                    max_keepalive_connections=1,
-                ),
-                follow_redirects=False,
-            )
-        )
         arxiv_research_service = ArxivResearchService(
-            arxiv_http_client,
-            request_gate=ArxivRequestGate(),
+            app.state.arxiv_http_client,
+            request_gate=app.state.arxiv_request_gate,
             metadata_max_bytes=settings.arxiv_metadata_max_bytes,
         )
         agent = create_pdf_chat_agent(
