@@ -9,32 +9,25 @@ from uuid import UUID
 from pydantic import Field, StrictStr, ValidationError, model_validator
 
 from app.chat.assistant_payloads import (
-    AssistantArxivReadInput,
-    AssistantArxivSearchInput,
     AssistantCitationLineTarget,
     AssistantCitationPdfTarget,
     AssistantLineRegion,
     AssistantMarkdownLocation,
-    AssistantNoToolInput,
     AssistantPayload,
     AssistantProjectDocumentsDisplayData,
     AssistantPdfRegion,
     AssistantRagCitationSource,
     AssistantRagSourcesData,
-    AssistantReferenceFetchInput,
-    AssistantReferenceSearchInput,
     AssistantReferenceToolDisplayData,
     AssistantReadFileDisplayData,
-    AssistantReadFileInput,
     AssistantRetrievalStatementContext,
-    AssistantRetrieveProjectContextInput,
-    AssistantStatementSearchInput,
     AssistantStatementSearchNameResolution,
     AssistantStatementSearchSourceData,
     AssistantStatementMentionAnnotationsData,
     AssistantToolInput,
     AssistantToolInputSummary,
     TOOL_ERROR_TEXT_MAX_CHARS,
+    PDF_CHAT_TOOL_INPUT_TYPES,
     compact_tool_input_summary,
 )
 from app.chat.checkpoints import CanonicalCheckpointRef
@@ -81,16 +74,6 @@ class AssistantReasoningPart(_CanonicalAssistantValue):
     state: Literal["done"]
 
 
-type AssistantToolName = Literal[
-    "list_project_documents",
-    "retrieve_project_context",
-    "read_file",
-    "statement_search",
-    "reference_search",
-    "reference_fetch",
-    "arxiv_search",
-    "arxiv_read",
-]
 type AssistantToolPartType = Literal[
     "tool-list_project_documents",
     "tool-retrieve_project_context",
@@ -303,18 +286,6 @@ def assistant_metadata_from_storage(
         ) from exc
 
 
-_TOOL_INPUT_TYPES: dict[AssistantToolName, type[AssistantPayload]] = {
-    "list_project_documents": AssistantNoToolInput,
-    "retrieve_project_context": AssistantRetrieveProjectContextInput,
-    "read_file": AssistantReadFileInput,
-    "statement_search": AssistantStatementSearchInput,
-    "reference_search": AssistantReferenceSearchInput,
-    "reference_fetch": AssistantReferenceFetchInput,
-    "arxiv_search": AssistantArxivSearchInput,
-    "arxiv_read": AssistantArxivReadInput,
-}
-
-
 def assistant_tool_input_part(
     *,
     tool_name: str,
@@ -324,8 +295,7 @@ def assistant_tool_input_part(
 ) -> AssistantToolInputPart:
     """Embed one already admitted application tool input without reparsing it."""
 
-    expected_input = _TOOL_INPUT_TYPES.get(cast(AssistantToolName, tool_name))
-    if expected_input is None or not isinstance(tool_input, expected_input):
+    if tool_name not in PDF_CHAT_TOOL_INPUT_TYPES:
         raise ValueError(f"Unsupported canonical assistant tool {tool_name!r}.")
     values: dict[str, object] = {
         "type": cast(AssistantToolPartType, f"tool-{tool_name}"),

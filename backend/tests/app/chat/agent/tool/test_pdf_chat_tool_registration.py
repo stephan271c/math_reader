@@ -5,6 +5,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import tool
 
 import app.chat.agent.pdf_chat as pdf_chat_module
+from app.chat.assistant_payloads import PDF_CHAT_TOOL_INPUT_TYPES
 from app.chat.agent.tool.registration import (
     build_pdf_chat_tools,
     canonicalize_pdf_chat_tool_input,
@@ -67,18 +68,15 @@ def test_registered_tool_names_rejects_dict_middleware_tools() -> None:
 
 
 def test_pdf_chat_tools_match_the_canonical_tool_set(session_factory) -> None:
-    tool_names = {item.name for item in _pdf_chat_tools(session_factory)}
+    registered_tools = _pdf_chat_tools(session_factory)
+    tool_names = {item.name for item in registered_tools}
 
-    assert tool_names == {
-        "list_project_documents",
-        "retrieve_project_context",
-        "statement_search",
-        "read_file",
-        "reference_search",
-        "reference_fetch",
-        "arxiv_search",
-        "arxiv_read",
-    }
+    assert tool_names == set(PDF_CHAT_TOOL_INPUT_TYPES)
+    for registered_tool in registered_tools:
+        canonical_input_type = PDF_CHAT_TOOL_INPUT_TYPES[registered_tool.name]
+        args_schema = registered_tool.args_schema
+        assert isinstance(args_schema, type)
+        assert issubclass(args_schema, canonical_input_type)
 
 
 def test_reference_tool_inputs_are_strict_and_bounded() -> None:

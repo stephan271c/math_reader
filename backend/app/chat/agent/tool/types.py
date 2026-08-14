@@ -6,10 +6,11 @@ artifacts. Model-facing line numbers are one-indexed unless named otherwise.
 
 from __future__ import annotations
 
-from typing import Literal, NotRequired, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict
 
 from app.chat.context.model_document_status import ModelDocumentStatus
 from app.documents.regions import CitationPreferredTarget
+from app.references.contracts import ReferenceEvidence
 from app.statement_index.types import (
     StatementSearchSourceArtifact as _StatementSearchSourceArtifact,
 )
@@ -153,32 +154,23 @@ class ReferenceToolArtifact(TypedDict):
 
 
 def reference_artifact_entry(
-    *,
-    source: ReferenceSourceName,
-    article_id: str,
-    upstream_source_key: str,
-    title: str,
-    canonical_url: str,
-    section_label_or_tag: str | None,
-    exact_model_visible_text: str,
-    result_kind: Literal["search", "fetch"],
-    renderer: Literal["official", "ar5iv"] | None = None,
+    evidence: ReferenceEvidence,
 ) -> ReferenceArtifactEntry:
     """Construct the one source-evidence entry shared by local and arXiv tools."""
 
-    values: dict[str, object] = {
-        "source": source,
-        "article_id": article_id,
-        "upstream_source_key": upstream_source_key,
-        "title": title,
-        "canonical_url": canonical_url,
-        "section_label_or_tag": section_label_or_tag,
-        "exact_model_visible_text": exact_model_visible_text,
-        "result_kind": result_kind,
+    values: ReferenceArtifactEntry = {
+        "source": evidence.source,
+        "article_id": evidence.article_id,
+        "upstream_source_key": evidence.upstream_source_key,
+        "title": evidence.title,
+        "canonical_url": evidence.canonical_url,
+        "section_label_or_tag": evidence.section_label_or_tag,
+        "exact_model_visible_text": evidence.exact_model_visible_text,
+        "result_kind": evidence.result_kind,
     }
-    if source == "arxiv":
-        values["renderer"] = renderer
-    return cast(ReferenceArtifactEntry, values)
+    if evidence.source == "arxiv":
+        values["renderer"] = evidence.renderer
+    return values
 
 
 # Keep this union aligned with registered tools that return UI artifacts.

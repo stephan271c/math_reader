@@ -3,6 +3,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceEvidence:
+    """Exact source evidence retained independently of mutable upstream data."""
+
+    source: Literal["nlab", "stacks", "wikipedia", "arxiv"]
+    article_id: str
+    upstream_source_key: str
+    title: str
+    canonical_url: str
+    section_label_or_tag: str | None
+    exact_model_visible_text: str
+    result_kind: Literal["search", "fetch"]
+    renderer: Literal["official", "ar5iv"] | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -127,6 +127,15 @@ class ReferenceRepository:
         )
         return bool(getattr(result, "rowcount", 0))
 
+    async def delete_documents_for_source(self, source: ReferenceSource | str) -> None:
+        """Delete one source's current corpus inside the caller's transaction."""
+
+        await self.session.execute(
+            delete(ReferenceDocument).where(
+                ReferenceDocument.source == ReferenceSource(source).value
+            )
+        )
+
     async def record_completed_sync(
         self,
         source: ReferenceSource | str,

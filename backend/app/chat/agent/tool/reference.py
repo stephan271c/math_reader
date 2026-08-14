@@ -51,19 +51,7 @@ async def reference_search_impl(
         ]
     }
     return model_content, {
-        "entries": [
-            reference_artifact_entry(
-                source=item.source,
-                article_id=item.article_id,
-                upstream_source_key=item.upstream_source_key,
-                title=item.title,
-                canonical_url=item.canonical_url,
-                section_label_or_tag=item.section_label_or_tag,
-                exact_model_visible_text=item.exact_model_visible_text,
-                result_kind=item.result_kind,
-            )
-            for item in response.evidence
-        ]
+        "entries": [reference_artifact_entry(item) for item in response.evidence]
     }
 
 
@@ -101,20 +89,7 @@ async def reference_fetch_impl(
         ],
     }
     item = response.evidence
-    return model_content, {
-        "entries": [
-            reference_artifact_entry(
-                source=item.source,
-                article_id=item.article_id,
-                upstream_source_key=item.upstream_source_key,
-                title=item.title,
-                canonical_url=item.canonical_url,
-                section_label_or_tag=item.section_label_or_tag,
-                exact_model_visible_text=item.exact_model_visible_text,
-                result_kind=item.result_kind,
-            )
-        ]
-    }
+    return model_content, {"entries": [reference_artifact_entry(item)]}
 
 
 __all__ = ["reference_fetch_impl", "reference_search_impl"]

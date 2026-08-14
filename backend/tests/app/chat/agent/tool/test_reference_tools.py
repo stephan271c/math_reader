@@ -4,8 +4,10 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.tool.reference import reference_fetch_impl, reference_search_impl
+from app.chat.agent.tool.types import reference_artifact_entry
 from app.chat.assistant_payloads import AssistantReferenceFetchOutput
 from app.references.chunking import build_reference_chunks
+from app.references.contracts import ReferenceEvidence
 from app.references.models import (
     ReferenceDocument,
     ReferenceSection,
@@ -47,6 +49,49 @@ def _result(*, source: ReferenceSource, public_key: str) -> ReferenceSearchResul
         heading_path=("Private heading",),
         text="Exact source-derived passage.",
     )
+
+
+@pytest.mark.parametrize(
+    ("source", "renderer", "renderer_expected"),
+    [
+        ("nlab", None, False),
+        ("stacks", None, False),
+        ("wikipedia", None, False),
+        ("arxiv", None, True),
+        ("arxiv", "official", True),
+        ("arxiv", "ar5iv", True),
+    ],
+)
+def test_source_evidence_has_one_exact_artifact_projection(
+    source: str,
+    renderer: str | None,
+    renderer_expected: bool,
+) -> None:
+    evidence = ReferenceEvidence(
+        source=source,  # type: ignore[arg-type]
+        article_id=f"{source}:article",
+        upstream_source_key="upstream-key",
+        title="Exact title",
+        canonical_url="https://example.test/exact",
+        section_label_or_tag="section",
+        exact_model_visible_text="Exact source text $x$.",
+        result_kind="fetch",
+        renderer=renderer,  # type: ignore[arg-type]
+    )
+
+    projected = reference_artifact_entry(evidence)
+
+    assert projected == {
+        "source": source,
+        "article_id": f"{source}:article",
+        "upstream_source_key": "upstream-key",
+        "title": "Exact title",
+        "canonical_url": "https://example.test/exact",
+        "section_label_or_tag": "section",
+        "exact_model_visible_text": "Exact source text $x$.",
+        "result_kind": "fetch",
+        **({"renderer": renderer} if renderer_expected else {}),
+    }
 
 
 def test_article_handles_are_source_qualified_canonical_and_not_urls() -> None:

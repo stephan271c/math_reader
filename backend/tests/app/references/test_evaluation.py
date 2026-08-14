@@ -9,11 +9,51 @@ from scripts.evaluate_reference_search import (
     calculate_source_metrics,
     load_judgments,
 )
-from scripts.sync_reference_corpora import build_parser as build_sync_parser
+from app.references.models import ReferenceSource
+from app.references.sync import CorpusSyncProgress, CorpusSyncResult
+from scripts.sync_reference_corpora import (
+    _format_progress,
+    _result_state,
+    build_parser as build_sync_parser,
+)
 
 
 def test_sync_command_accepts_omitted_sources_for_both_corpora_default() -> None:
-    assert build_sync_parser().parse_args([]).sources == []
+    arguments = build_sync_parser().parse_args([])
+    assert arguments.sources == []
+    assert arguments.rebuild is False
+
+
+def test_sync_command_accepts_explicit_rebuild() -> None:
+    arguments = build_sync_parser().parse_args(["--rebuild", "stacks"])
+
+    assert arguments.sources == ["stacks"]
+    assert arguments.rebuild is True
+
+
+def test_sync_command_distinguishes_current_and_forced_rebuild_progress() -> None:
+    assert _format_progress(CorpusSyncProgress(ReferenceSource.NLAB, "current")) is None
+    assert (
+        _format_progress(CorpusSyncProgress(ReferenceSource.NLAB, "rebuilding", 2, 5))
+        == "nlab: rebuilding documents 2/5"
+    )
+    assert (
+        _result_state(CorpusSyncResult(ReferenceSource.NLAB, "a" * 40, "a" * 40, 0, 0))
+        == "current"
+    )
+    assert (
+        _result_state(
+            CorpusSyncResult(
+                ReferenceSource.NLAB,
+                "a" * 40,
+                "a" * 40,
+                5,
+                0,
+                rebuilt=True,
+            )
+        )
+        == "rebuilt"
+    )
 
 
 def test_checked_in_reference_judgments_define_a_supported_cutoff() -> None:

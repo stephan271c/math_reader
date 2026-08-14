@@ -199,6 +199,16 @@ type AssistantToolInput = (
     | AssistantArxivSearchInput
     | AssistantArxivReadInput
 )
+PDF_CHAT_TOOL_INPUT_TYPES: Mapping[str, type[AssistantToolInput]] = {
+    "list_project_documents": AssistantNoToolInput,
+    "retrieve_project_context": AssistantRetrieveProjectContextInput,
+    "read_file": AssistantReadFileInput,
+    "statement_search": AssistantStatementSearchInput,
+    "reference_search": AssistantReferenceSearchInput,
+    "reference_fetch": AssistantReferenceFetchInput,
+    "arxiv_search": AssistantArxivSearchInput,
+    "arxiv_read": AssistantArxivReadInput,
+}
 
 
 class AssistantToolInputSummary(AssistantPayload):

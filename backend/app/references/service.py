@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
+from app.references.contracts import ReferenceEvidence
 from app.references.models import (
     ReferenceDocument,
     ReferenceSection,
@@ -43,18 +44,6 @@ class ReferenceHandleError(ValueError):
 
 class ReferenceNotFoundError(LookupError):
     """Raised when an admitted handle no longer resolves in the local corpus."""
-
-
-@dataclass(frozen=True, slots=True)
-class ReferenceEvidence:
-    source: ReferenceServiceSource
-    article_id: str
-    upstream_source_key: str
-    title: str
-    canonical_url: str
-    section_label_or_tag: str | None
-    exact_model_visible_text: str
-    result_kind: Literal["search", "fetch"]
 
 
 @dataclass(frozen=True, slots=True)

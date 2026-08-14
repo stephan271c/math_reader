@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import date
-from functools import cache
 import json
 from typing import Any
 
@@ -24,6 +23,7 @@ from app.chat.assistant_payloads import (
     AssistantRetrieveProjectContextInput,
     AssistantStatementSearchInput,
     AssistantToolInput,
+    PDF_CHAT_TOOL_INPUT_TYPES,
     PositiveStrictInt,
     REFERENCE_FETCH_DEFAULT_MAX_CHARS,
     REFERENCE_SEARCH_MAX_RESULTS_PER_SOURCE,
@@ -67,52 +67,42 @@ from app.references.wikipedia import LazyWikipediaZimAdapter
 from app.statement_index.types import StatementSearchSourceArtifact
 
 
-ListProjectDocumentsInput = AssistantNoToolInput
-RetrieveProjectContextInput = AssistantRetrieveProjectContextInput
-StatementSearchInput = AssistantStatementSearchInput
-ReadFileInput = AssistantReadFileInput
-ReferenceSearchInput = AssistantReferenceSearchInput
-ReferenceFetchInput = AssistantReferenceFetchInput
-ArxivSearchInput = AssistantArxivSearchInput
-ArxivReadInput = AssistantArxivReadInput
-
-
-class _ListProjectDocumentsRuntimeInput(ListProjectDocumentsInput):
+class _ListProjectDocumentsRuntimeInput(AssistantNoToolInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _RetrieveProjectContextRuntimeInput(RetrieveProjectContextInput):
+class _RetrieveProjectContextRuntimeInput(AssistantRetrieveProjectContextInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _StatementSearchRuntimeInput(StatementSearchInput):
+class _StatementSearchRuntimeInput(AssistantStatementSearchInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _ReadFileRuntimeInput(ReadFileInput):
+class _ReadFileRuntimeInput(AssistantReadFileInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _ReferenceSearchRuntimeInput(ReferenceSearchInput):
+class _ReferenceSearchRuntimeInput(AssistantReferenceSearchInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _ReferenceFetchRuntimeInput(ReferenceFetchInput):
+class _ReferenceFetchRuntimeInput(AssistantReferenceFetchInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _ArxivSearchRuntimeInput(ArxivSearchInput):
+class _ArxivSearchRuntimeInput(AssistantArxivSearchInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _ArxivReadRuntimeInput(ArxivReadInput):
+class _ArxivReadRuntimeInput(AssistantArxivReadInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
@@ -124,7 +114,7 @@ def canonicalize_pdf_chat_tool_input(
 ) -> AssistantToolInput:
     """Admit provider arguments through the model-bound tool contract."""
 
-    input_schema = _pdf_chat_tool_input_schemas().get(tool_name)
+    input_schema = PDF_CHAT_TOOL_INPUT_TYPES.get(tool_name)
     if input_schema is None:
         raise ValueError(f"Unsupported PDF chat tool {tool_name!r}.")
     unexpected_fields = sorted(set(tool_input) - set(input_schema.model_fields))
@@ -134,22 +124,6 @@ def canonicalize_pdf_chat_tool_input(
             f"{tool_name} input has unexpected fields: {formatted_fields}."
         )
     return input_schema.model_validate(tool_input)
-
-
-@cache
-def _pdf_chat_tool_input_schemas() -> dict[str, type[AssistantToolInput]]:
-    """Return the runtime-free schemas shared with registered tool contracts."""
-
-    return {
-        "list_project_documents": ListProjectDocumentsInput,
-        "retrieve_project_context": RetrieveProjectContextInput,
-        "statement_search": StatementSearchInput,
-        "read_file": ReadFileInput,
-        "reference_search": ReferenceSearchInput,
-        "reference_fetch": ReferenceFetchInput,
-        "arxiv_search": ArxivSearchInput,
-        "arxiv_read": ArxivReadInput,
-    }
 
 
 def build_pdf_chat_tools(

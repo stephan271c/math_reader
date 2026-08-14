@@ -20,6 +20,7 @@ from app.chat.agent.tool.types import (
     ReferenceToolArtifact,
     reference_artifact_entry,
 )
+from app.references.contracts import ReferenceEvidence
 from doc_processing.arxiv.research import (
     ArxivAtomParseError,
     ArxivHtmlConversionError,
@@ -156,15 +157,17 @@ async def arxiv_search_impl(
         {
             "entries": [
                 reference_artifact_entry(
-                    source="arxiv",
-                    article_id=result.versioned_arxiv_id,
-                    upstream_source_key=result.versioned_arxiv_id,
-                    title=result.title,
-                    canonical_url=result.canonical_abstract_url,
-                    section_label_or_tag=None,
-                    exact_model_visible_text=result.abstract,
-                    result_kind="search",
-                    renderer=None,
+                    ReferenceEvidence(
+                        source="arxiv",
+                        article_id=result.versioned_arxiv_id,
+                        upstream_source_key=result.versioned_arxiv_id,
+                        title=result.title,
+                        canonical_url=result.canonical_abstract_url,
+                        section_label_or_tag=None,
+                        exact_model_visible_text=result.abstract,
+                        result_kind="search",
+                        renderer=None,
+                    )
                 )
                 for result in results
             ]
@@ -191,15 +194,17 @@ async def arxiv_read_impl(
     return _read_model_content(result), {
         "entries": [
             reference_artifact_entry(
-                source="arxiv",
-                article_id=result.versioned_arxiv_id,
-                upstream_source_key=result.versioned_arxiv_id,
-                title=result.title,
-                canonical_url=result.canonical_abstract_url,
-                section_label_or_tag=result.section_title,
-                exact_model_visible_text=result.content,
-                result_kind="fetch",
-                renderer=result.renderer.value,
+                ReferenceEvidence(
+                    source="arxiv",
+                    article_id=result.versioned_arxiv_id,
+                    upstream_source_key=result.versioned_arxiv_id,
+                    title=result.title,
+                    canonical_url=result.canonical_abstract_url,
+                    section_label_or_tag=result.section_title,
+                    exact_model_visible_text=result.content,
+                    result_kind="fetch",
+                    renderer=result.renderer.value,
+                )
             )
         ]
     }

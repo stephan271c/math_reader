@@ -37,10 +37,11 @@ class CorpusUpdatePlan:
     changed_source_keys: tuple[str, ...]
     deleted_source_keys: tuple[str, ...]
     stacks_tags: dict[str, str] | None = None
+    rebuild: bool = False
 
     @property
     def is_current(self) -> bool:
-        return self.previous_commit == self.current_commit
+        return self.previous_commit == self.current_commit and not self.rebuild
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,10 +51,11 @@ class CorpusSyncResult:
     current_commit: str
     changed_documents: int
     deleted_documents: int
+    rebuilt: bool = False
 
     @property
     def was_current(self) -> bool:
-        return self.previous_commit == self.current_commit
+        return self.previous_commit == self.current_commit and not self.rebuilt
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,12 +95,18 @@ class GitCorpusWorkspace:
         self._run_command = command_runner or _run_git_command
         self._prepared_commit: str | None = None
 
-    def prepare(self, previous_commit: str | None) -> CorpusUpdatePlan:
+    def prepare(
+        self, previous_commit: str | None, *, rebuild: bool = False
+    ) -> CorpusUpdatePlan:
         self._fetch()
         current_commit = self._git("rev-parse", "FETCH_HEAD").strip()
         _require_commit_hash(current_commit)
 
-        if previous_commit is not None and current_commit != previous_commit:
+        if (
+            not rebuild
+            and previous_commit is not None
+            and current_commit != previous_commit
+        ):
             _require_commit_hash(previous_commit)
             if not self._has_commit(previous_commit):
                 self._git("fetch", "--depth=1", "origin", previous_commit)
@@ -108,6 +116,24 @@ class GitCorpusWorkspace:
         # transaction, and pins all later file reads to this local view.
         self._git("checkout", "--detach", "--force", current_commit)
         self._prepared_commit = current_commit
+
+        if rebuild:
+            stacks_tags = None
+            if self.spec.source is ReferenceSource.STACKS:
+                stacks_tags = _parse_stacks_tags(
+                    self.read_blob(current_commit, "tags/tags")
+                )
+            return CorpusUpdatePlan(
+                source=self.spec.source,
+                previous_commit=previous_commit,
+                current_commit=current_commit,
+                changed_source_keys=tuple(
+                    sorted(set(self._initial_paths(current_commit)))
+                ),
+                deleted_source_keys=(),
+                stacks_tags=stacks_tags,
+                rebuild=True,
+            )
 
         if current_commit == previous_commit:
             return CorpusUpdatePlan(
@@ -253,16 +279,18 @@ class ReferenceCorpusSynchronizer:
         self.command_runner = command_runner
         self.progress_reporter = progress_reporter
 
-    async def synchronize(self, source: ReferenceSource | str) -> CorpusSyncResult:
+    async def synchronize(
+        self, source: ReferenceSource | str, *, rebuild: bool = False
+    ) -> CorpusSyncResult:
         source_value = ReferenceSource(source)
         # The checked-out corpus view is intentionally mutable. Keep preparation
         # and every local read under one process-owned source lock so another
         # synchronizer cannot replace that view between reads.
         async with _SOURCE_SYNC_LOCKS[source_value]:
-            return await self._synchronize_locked(source_value)
+            return await self._synchronize_locked(source_value, rebuild=rebuild)
 
     async def _synchronize_locked(
-        self, source_value: ReferenceSource
+        self, source_value: ReferenceSource, *, rebuild: bool = False
     ) -> CorpusSyncResult:
         async with self.session_factory() as read_session:
             previous_commit = await ReferenceRepository(read_session).current_commit(
@@ -270,7 +298,9 @@ class ReferenceCorpusSynchronizer:
             )
         workspace = self._workspace(source_value)
         self._report_progress(source_value, stage="preparing")
-        plan = await asyncio.to_thread(workspace.prepare, previous_commit)
+        plan = await asyncio.to_thread(
+            workspace.prepare, previous_commit, rebuild=rebuild
+        )
         if plan.is_current:
             self._report_progress(source_value, stage="current")
             return _sync_result(plan, changed=0, deleted=0)
@@ -279,10 +309,12 @@ class ReferenceCorpusSynchronizer:
             soft_min_chars=self.settings.reference_chunk_soft_min_chars,
             soft_max_chars=self.settings.reference_chunk_soft_max_chars,
         )
-        total_documents = len(plan.deleted_source_keys) + len(plan.changed_source_keys)
+        total_documents = len(plan.changed_source_keys)
+        if not plan.rebuild:
+            total_documents += len(plan.deleted_source_keys)
         self._report_progress(
             source_value,
-            stage="applying",
+            stage="rebuilding" if plan.rebuild else "applying",
             total_documents=total_documents,
         )
         completed_documents = 0
@@ -290,12 +322,18 @@ class ReferenceCorpusSynchronizer:
             async with write_session.begin():
                 repository = ReferenceRepository(write_session)
                 await repository.lock_and_require_commit(source_value, previous_commit)
-                for source_key in plan.deleted_source_keys:
-                    await repository.delete_document(source_value, source_key)
-                    completed_documents += 1
-                    self._report_apply_progress(
-                        source_value, completed_documents, total_documents
-                    )
+                if plan.rebuild:
+                    await repository.delete_documents_for_source(source_value)
+                else:
+                    for source_key in plan.deleted_source_keys:
+                        await repository.delete_document(source_value, source_key)
+                        completed_documents += 1
+                        self._report_apply_progress(
+                            source_value,
+                            completed_documents,
+                            total_documents,
+                            rebuilding=False,
+                        )
                 for source_key in plan.changed_source_keys:
                     raw_source = await asyncio.to_thread(
                         workspace.read_blob, plan.current_commit, source_key
@@ -323,7 +361,10 @@ class ReferenceCorpusSynchronizer:
                     await repository.replace_document(document, chunks)
                     completed_documents += 1
                     self._report_apply_progress(
-                        source_value, completed_documents, total_documents
+                        source_value,
+                        completed_documents,
+                        total_documents,
+                        rebuilding=plan.rebuild,
                     )
                 # This must stay last: transaction rollback preserves both the
                 # previous corpus and its commit after any earlier failure.
@@ -337,12 +378,17 @@ class ReferenceCorpusSynchronizer:
         )
 
     def _report_apply_progress(
-        self, source: ReferenceSource, completed: int, total: int
+        self,
+        source: ReferenceSource,
+        completed: int,
+        total: int,
+        *,
+        rebuilding: bool,
     ) -> None:
         if completed == total or completed % 100 == 0:
             self._report_progress(
                 source,
-                stage="applying",
+                stage="rebuilding" if rebuilding else "applying",
                 completed_documents=completed,
                 total_documents=total,
             )
@@ -475,4 +521,5 @@ def _sync_result(
         current_commit=plan.current_commit,
         changed_documents=changed,
         deleted_documents=deleted,
+        rebuilt=plan.rebuild,
     )
