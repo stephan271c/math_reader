@@ -6,6 +6,8 @@ import pytest
 
 from app.external_sources.wikipedia_update import (
     WikipediaArchiveUpdateError,
+    discover_latest_wikipedia_metalink,
+    load_wikipedia_archive_manifest,
     parse_wikipedia_metalink,
     update_wikipedia_archive,
 )
@@ -34,6 +36,32 @@ def test_parse_metalink_requires_expected_artifact_and_https() -> None:
     invalid = _metalink(b"zim").replace(b"https://", b"http://")
     with pytest.raises(WikipediaArchiveUpdateError, match="HTTPS"):
         parse_wikipedia_metalink(invalid)
+
+
+def test_discovery_selects_latest_dated_snapshot_and_loads_manifest_once() -> None:
+    listing = b"""
+      <a href="wikipedia_en_mathematics_nopic_2025-12.zim">old</a>
+      <a href="wikipedia_en_mathematics_nopic_2026-06.zim">new</a>
+      <a href="wikipedia_en_all_maxi_2026-07.zim">unadmitted</a>
+    """
+    metadata = _metalink(b"archive")
+    calls: list[str] = []
+
+    def opener(url: str) -> BytesIO:
+        calls.append(url)
+        return BytesIO(metadata if url.endswith(".meta4") else listing)
+
+    metalink_url = discover_latest_wikipedia_metalink(
+        "https://download.example/zim/wikipedia/", opener=opener
+    )
+    manifest = load_wikipedia_archive_manifest(metalink_url, opener=opener)
+
+    assert metalink_url.endswith("/wikipedia_en_mathematics_nopic_2026-06.zim.meta4")
+    assert manifest.sha256 == sha256(b"archive").hexdigest()
+    assert calls == [
+        "https://download.example/zim/wikipedia/",
+        metalink_url,
+    ]
 
 
 def test_update_validates_staging_then_atomically_replaces(tmp_path: Path) -> None:

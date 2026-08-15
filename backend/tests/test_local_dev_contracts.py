@@ -562,6 +562,7 @@ def test_mineru_start_has_public_command_readiness_and_child_order() -> None:
         ("execute", scenario.plan.postgres_ready),
         ("execute", scenario.plan.redis_ready),
         ("execute", scenario.plan.migrate),
+        ("start", "external-source worker"),
         ("start", "Celery worker"),
         ("start", "backend"),
         ("start", "frontend"),
@@ -596,13 +597,14 @@ def test_glm_web_app_becomes_ready_before_worker_admission() -> None:
     scenario.launcher.start()
 
     assert [event[1] for event in scenario.events if event[0] == "start"] == [
+        "external-source worker",
         "backend",
         "frontend",
     ]
     original_poll = scenario.processes.poll
 
     def exit_after_worker_admission(child: ManagedChild) -> int | None:
-        if len(scenario.processes.children) == 3 and child.name == "backend":
+        if len(scenario.processes.children) == 4 and child.name == "backend":
             scenario.processes.returncodes[child.process_group_id] = 0
         return original_poll(child)
 
@@ -610,6 +612,7 @@ def test_glm_web_app_becomes_ready_before_worker_admission() -> None:
 
     assert scenario.launcher.wait() == 1
     assert [event[1] for event in scenario.events if event[0] == "start"] == [
+        "external-source worker",
         "backend",
         "frontend",
         "Celery worker",
@@ -684,6 +687,7 @@ def test_child_exit_during_http_readiness_is_public_launch_failure() -> None:
 
     assert exc_info.value.returncode == 12
     assert {event[1] for event in scenario.events if event[0] == "terminate"} == {
+        "external-source worker",
         "Celery worker",
         "backend",
         "frontend",
@@ -696,7 +700,7 @@ def test_cleanup_terminates_reaps_every_child_then_compose() -> None:
 
     scenario.launcher.cleanup()
 
-    names = {"Celery worker", "backend", "frontend"}
+    names = {"external-source worker", "Celery worker", "backend", "frontend"}
     assert {event[1] for event in scenario.events if event[0] == "terminate"} == names
     assert {event[1] for event in scenario.events if event[0] == "wait"} == names
     assert not [event for event in scenario.events if event[0] == "kill"]
@@ -723,6 +727,7 @@ def test_cleanup_continues_after_one_group_error_and_reports_it() -> None:
         scenario.launcher.cleanup()
 
     assert {event[1] for event in scenario.events if event[0] == "terminate"} == {
+        "external-source worker",
         "Celery worker",
         "backend",
         "frontend",
@@ -755,7 +760,7 @@ def test_signal_during_spawn_is_replayed_after_owned_child_registration() -> Non
     assert scenario.launcher.run() == 143
     assert len(scenario.processes.children) == 1
     assert [event[1] for event in scenario.events if event[0] == "terminate"] == [
-        "Celery worker"
+        "external-source worker"
     ]
 
 

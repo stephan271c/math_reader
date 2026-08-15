@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
-import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -14,10 +11,7 @@ from app.external_sources.models import (
     ExternalSource,
 )
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
-from app.external_sources.repository import (
-    ExternalSourceRepository,
-    ExternalSourceSyncConflictError,
-)
+from app.external_sources.repository import ExternalSourceRepository
 
 
 async def test_replace_document_is_idempotent_and_preserves_complete_projection(
@@ -117,22 +111,3 @@ async def test_exact_tag_resolution_covers_heading_equation_and_item(
         assert resolved["zd01"][1].kind == "section"  # type: ignore[index]
         assert resolved["zd02"][1].kind == "tagged_equation"  # type: ignore[index]
         assert resolved["zd03"][1].kind == "tagged_item"  # type: ignore[index]
-
-
-async def test_commit_state_is_fenced_and_advanced_explicitly(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    async with session_factory() as session, session.begin():
-        repository = ExternalSourceRepository(session)
-        await repository.lock_and_require_commit(ExternalSource.NLAB, None)
-        await repository.record_completed_sync(
-            ExternalSource.NLAB,
-            "a" * 40,
-            synced_at=datetime(2026, 1, 1, tzinfo=UTC),
-        )
-
-    async with session_factory() as session, session.begin():
-        repository = ExternalSourceRepository(session)
-        assert await repository.current_commit(ExternalSource.NLAB) == "a" * 40
-        with pytest.raises(ExternalSourceSyncConflictError):
-            await repository.lock_and_require_commit(ExternalSource.NLAB, None)

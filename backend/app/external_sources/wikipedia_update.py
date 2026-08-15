@@ -12,6 +12,7 @@ import re
 from tempfile import NamedTemporaryFile
 from typing import BinaryIO, Callable, Final
 from urllib.parse import urlparse
+from urllib.parse import urljoin
 from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 
@@ -20,6 +21,9 @@ _ARCHIVE_NAME_RE: Final = re.compile(
     r"^wikipedia_en_mathematics_nopic_\d{4}-\d{2}\.zim$"
 )
 _METALINK_NAMESPACE: Final = "{urn:ietf:params:xml:ns:metalink}"
+_ARCHIVE_INDEX_ENTRY_RE: Final = re.compile(
+    r'href=["\'](?P<name>wikipedia_en_mathematics_nopic_\d{4}-\d{2}\.zim)["\']'
+)
 
 
 class WikipediaArchiveUpdateError(RuntimeError):
@@ -115,6 +119,7 @@ def update_wikipedia_archive(
     max_manifest_bytes: int = 1_000_000,
     max_archive_bytes: int = 2_000_000_000,
     chunk_bytes: int = 1024 * 1024,
+    manifest: WikipediaArchiveManifest | None = None,
 ) -> WikipediaArchiveUpdateResult:
     """Download, verify, validate, then atomically replace ``destination``.
 
@@ -130,14 +135,9 @@ def update_wikipedia_archive(
     destination = destination.resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     stream_opener = opener or _urlopen_stream
-    manifest_bytes = _read_bounded(
-        stream_opener,
+    manifest = manifest or load_wikipedia_archive_manifest(
         metalink_url,
-        max_bytes=max_manifest_bytes,
-        description="Wikipedia Metalink",
-    )
-    manifest = parse_wikipedia_metalink(
-        manifest_bytes,
+        opener=stream_opener,
         max_manifest_bytes=max_manifest_bytes,
         max_archive_bytes=max_archive_bytes,
     )
@@ -204,6 +204,59 @@ def update_wikipedia_archive(
             staging.unlink(missing_ok=True)
 
 
+def discover_latest_wikipedia_metalink(
+    index_url: str,
+    *,
+    opener: StreamOpener | None = None,
+    max_index_bytes: int = 5_000_000,
+) -> str:
+    """Resolve the newest dated mathematics nopic Metalink from Kiwix's index."""
+
+    parsed = urlparse(index_url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise WikipediaArchiveUpdateError("Wikipedia archive index must use HTTPS.")
+    payload = _read_bounded(
+        opener or _urlopen_stream,
+        index_url,
+        max_bytes=max_index_bytes,
+        description="Wikipedia archive index",
+    )
+    try:
+        listing = payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise WikipediaArchiveUpdateError(
+            "Wikipedia archive index is not UTF-8."
+        ) from exc
+    names = sorted(set(_ARCHIVE_INDEX_ENTRY_RE.findall(listing)))
+    if not names:
+        raise WikipediaArchiveUpdateError(
+            "Wikipedia archive index has no admitted mathematics snapshot."
+        )
+    return urljoin(index_url.rstrip("/") + "/", f"{names[-1]}.meta4")
+
+
+def load_wikipedia_archive_manifest(
+    metalink_url: str,
+    *,
+    opener: StreamOpener | None = None,
+    max_manifest_bytes: int = 1_000_000,
+    max_archive_bytes: int = 2_000_000_000,
+) -> WikipediaArchiveManifest:
+    if urlparse(metalink_url).scheme != "https":
+        raise WikipediaArchiveUpdateError("Wikipedia Metalink URL must use HTTPS.")
+    payload = _read_bounded(
+        opener or _urlopen_stream,
+        metalink_url,
+        max_bytes=max_manifest_bytes,
+        description="Wikipedia Metalink",
+    )
+    return parse_wikipedia_metalink(
+        payload,
+        max_manifest_bytes=max_manifest_bytes,
+        max_archive_bytes=max_archive_bytes,
+    )
+
+
 def _read_bounded(
     opener: StreamOpener,
     url: str,
@@ -241,9 +294,9 @@ def _urlopen_stream(url: str) -> BinaryIO:
 
 
 def _validate_with_optional_libzim(path: Path) -> None:
-    from app.external_sources.wikipedia import LibzimWikipediaBackend
+    from app.external_sources.wikipedia_zim import LibzimWikipediaArchive
 
-    LibzimWikipediaBackend(path)
+    LibzimWikipediaArchive(path)
 
 
 def _fsync_directory(path: Path) -> None:

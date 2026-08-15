@@ -2137,3 +2137,45 @@ def test_llm_registry_migrations_create_only_two_part_provider_routes(
             column["name"]
             for column in downgraded.get_columns("extraction_pipeline_configs")
         }
+
+
+def test_external_source_sync_downgrade_discards_unrepresentable_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migration_database(
+        tmp_path, monkeypatch, "external-source-sync-downgrade.sqlite3"
+    ) as (_, config, engine):
+        # SQLite cannot execute 0068's direct ALTER CONSTRAINT; its document
+        # lease is independent of the later external-source tables.
+        command.upgrade(config, "0067_stable_thread_anchor")
+        command.stamp(config, "0068_statement_extraction_lease")
+        command.upgrade(config, "0074_external_source_sync")
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO external_source_sync_states "
+                    "(source, upstream_commit, last_synced_at, status) VALUES "
+                    "('nlab', NULL, NULL, 'failed'), "
+                    "('wikipedia', NULL, NULL, 'idle'), "
+                    "('stacks', :checkpoint, CURRENT_TIMESTAMP, 'idle')"
+                ),
+                {"checkpoint": "a" * 40},
+            )
+
+        command.downgrade(config, "0073_external_source_settings")
+
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT source, upstream_commit FROM "
+                    "external_source_sync_states ORDER BY source"
+                )
+            ).all()
+        assert rows == [("stacks", "a" * 40)]
+        columns = {
+            column["name"]: column
+            for column in inspect(engine).get_columns("external_source_sync_states")
+        }
+        assert columns["upstream_commit"]["nullable"] is False
+        assert columns["last_synced_at"]["nullable"] is False

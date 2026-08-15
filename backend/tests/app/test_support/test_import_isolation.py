@@ -59,3 +59,25 @@ def test_app_main_import_does_not_load_embedding_runtime() -> None:
         assert "sentence_transformers" not in sys.modules
         """
     )
+
+
+def test_app_main_import_does_not_load_wikipedia_zim_worker_modules() -> None:
+    _run_isolated_import(
+        """
+        import sys
+
+        from app.main import app
+
+        assert app.title
+        forbidden = {
+            "app.external_sources.wikipedia_sync",
+            "app.external_sources.wikipedia_update",
+            "app.external_sources.wikipedia_zim",
+            "libzim",
+            "libzim.reader",
+            "libzim.search",
+        }
+        loaded = forbidden.intersection(sys.modules)
+        assert not loaded, f"API import loaded Wikipedia worker modules: {loaded}"
+        """
+    )

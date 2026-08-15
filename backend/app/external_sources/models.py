@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from hashlib import sha256
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import (
@@ -14,6 +15,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Uuid,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -33,6 +35,12 @@ if TYPE_CHECKING:
 EXTERNAL_SOURCE_CHUNK_BM25_INDEX_NAME = (
     "ix_external_source_chunks_search_text_english_bm25"
 )
+EXTERNAL_SOURCE_CHUNK_HNSW_INDEX_NAME = "ix_external_source_chunks_embedding_hnsw"
+
+
+def _legacy_content_hash(context: Any) -> str:
+    raw_source = str(context.get_current_parameters().get("raw_source", ""))
+    return sha256(raw_source.encode("utf-8")).hexdigest()
 
 
 class ExternalSource(StrEnum):
@@ -40,6 +48,7 @@ class ExternalSource(StrEnum):
 
     NLAB = "nlab"
     STACKS = "stacks"
+    WIKIPEDIA = "wikipedia"
 
 
 class ExternalSourcePreferenceSource(StrEnum):
@@ -77,14 +86,37 @@ class ExternalSourceSyncState(TimestampMixin, Base):
     __tablename__ = "external_source_sync_states"
     __table_args__ = (
         CheckConstraint(
-            "source IN ('nlab', 'stacks')", name="ck_external_source_sync_states_source"
+            "source IN ('nlab', 'stacks', 'wikipedia')",
+            name="ck_external_source_sync_states_source",
+        ),
+        CheckConstraint(
+            "(lease_token IS NULL) = (lease_expires_at IS NULL)",
+            name="ck_external_source_sync_states_lease_pair",
         ),
     )
 
     source: Mapped[str] = mapped_column(NulStrippingString(32), primary_key=True)
-    upstream_commit: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
-    last_synced_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
+    upstream_commit: Mapped[str | None] = mapped_column(
+        NulStrippingString(256), nullable=True
+    )
+    last_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    next_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        NulStrippingString(32), default="idle", nullable=False
+    )
+    lease_token: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_error_code: Mapped[str | None] = mapped_column(
+        NulStrippingString(64), nullable=True
     )
 
 
@@ -105,7 +137,8 @@ class ExternalSourceDocument(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "normalized_title",
         ),
         CheckConstraint(
-            "source IN ('nlab', 'stacks')", name="ck_external_source_documents_source"
+            "source IN ('nlab', 'stacks', 'wikipedia')",
+            name="ck_external_source_documents_source",
         ),
     )
 
@@ -117,6 +150,21 @@ class ExternalSourceDocument(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     canonical_url: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     raw_source: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     markdown: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    content_hash: Mapped[str] = mapped_column(
+        NulStrippingString(64), default=_legacy_content_hash, nullable=False
+    )
+    upstream_revision: Mapped[str | None] = mapped_column(
+        NulStrippingString(256), nullable=True
+    )
+    parser_version: Mapped[str] = mapped_column(
+        NulStrippingString(64), default="legacy-v1", nullable=False
+    )
+    chunker_version: Mapped[str] = mapped_column(
+        NulStrippingString(64), default="legacy-v1", nullable=False
+    )
+    embedding_fingerprint: Mapped[str] = mapped_column(
+        NulStrippingString(256), default="pending-backfill", nullable=False
+    )
 
     sections: Mapped[list["ExternalSourceSection"]] = relationship(
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True
@@ -140,7 +188,8 @@ class ExternalSourceSection(UUIDPrimaryKeyMixin, Base):
         ),
         Index("ix_external_source_sections_source_tag", "source", "tag"),
         CheckConstraint(
-            "source IN ('nlab', 'stacks')", name="ck_external_source_sections_source"
+            "source IN ('nlab', 'stacks', 'wikipedia')",
+            name="ck_external_source_sections_source",
         ),
     )
 
@@ -179,13 +228,20 @@ class ExternalSourceSearchChunk(UUIDPrimaryKeyMixin, Base):
         ),
         Index("ix_external_source_chunks_source", "source"),
         CheckConstraint(
-            "source IN ('nlab', 'stacks')", name="ck_external_source_chunks_source"
+            "source IN ('nlab', 'stacks', 'wikipedia')",
+            name="ck_external_source_chunks_source",
         ),
         Index(
             EXTERNAL_SOURCE_CHUNK_BM25_INDEX_NAME,
             "search_text",
             postgresql_using="bm25",
             postgresql_with={"text_config": "'english'"},
+        ).ddl_if(dialect="postgresql"),
+        Index(
+            EXTERNAL_SOURCE_CHUNK_HNSW_INDEX_NAME,
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_ip_ops"},
         ).ddl_if(dialect="postgresql"),
     )
 
@@ -207,8 +263,7 @@ class ExternalSourceSearchChunk(UUIDPrimaryKeyMixin, Base):
     diagnostics: Mapped[list[str]] = mapped_column(
         NulStrippingStringList(), nullable=False
     )
-    # Reserved for a later explicitly scoped semantic-search migration. This
-    # TODO never populates or queries it.
+    # Every background-indexed chunk carries the canonical application vector.
     embedding: Mapped[object | None] = mapped_column(
         embedding_vector_type(), nullable=True
     )

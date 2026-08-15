@@ -14,11 +14,19 @@ from celery import Celery, bootsteps, signals
 # Import mapped models for SQLAlchemy metadata side effects before task modules
 # touch persistence services in worker processes.
 import app.db.models  # noqa: F401
-from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
+from app.core.config import (
+    DOCUMENT_PIPELINE_QUEUE_NAME,
+    EXTERNAL_SOURCE_QUEUE_NAME,
+    get_settings,
+)
 from app.document_pipeline.task_names import (
     DOCUMENT_OCR_TASK_NAME,
     DOCUMENT_RAG_TASK_NAME,
     DOCUMENT_STATEMENTS_TASK_NAME,
+)
+from app.external_sources.task_names import (
+    EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
+    EXTERNAL_SOURCE_SYNC_TASK_NAME,
 )
 from app.ingestion.ocr_providers.mineru_runtime import (
     MineruExecutableResolver,
@@ -39,6 +47,7 @@ _late_ack_visibility_timeout_seconds = (
     max(
         settings.statement_task_time_limit_seconds,
         settings.rag_task_time_limit_seconds,
+        settings.external_source_task_time_limit_seconds,
     )
     + 300
 )
@@ -54,6 +63,14 @@ celery_app.conf.update(
         DOCUMENT_OCR_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
         DOCUMENT_STATEMENTS_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
         DOCUMENT_RAG_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
+        EXTERNAL_SOURCE_DISPATCH_TASK_NAME: {"queue": EXTERNAL_SOURCE_QUEUE_NAME},
+        EXTERNAL_SOURCE_SYNC_TASK_NAME: {"queue": EXTERNAL_SOURCE_QUEUE_NAME},
+    },
+    beat_schedule={
+        "dispatch-due-external-sources": {
+            "task": EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
+            "schedule": 30 * 60,
+        }
     },
     task_serializer="json",
     accept_content=["json"],
@@ -100,3 +117,4 @@ celery_app.steps["worker"].add(_CaptureWorkerBootOcrPreference)
 # Task modules register Celery tasks at import time; keep this after app
 # configuration so registration uses the final routing and serializer settings.
 import app.document_pipeline.tasks  # noqa: E402, F401
+import app.external_sources.tasks  # noqa: E402, F401

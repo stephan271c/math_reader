@@ -1,0 +1,175 @@
+"""Prepare external-source vectors outside transactions and publish atomically."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import Settings
+from app.external_sources.background_sync import (
+    ExternalSourceSyncStateService,
+    require_current_preference,
+)
+from app.external_sources.contracts import (
+    ParsedExternalSourceDocument,
+    ExternalSourceSearchChunk,
+)
+from app.external_sources.models import ExternalSourceDocument
+from app.external_sources.repository import ExternalSourceRepository
+from app.rag.embeddings import EmbeddingRuntime
+
+
+EXTERNAL_SOURCE_PARSER_VERSION = "external-source-parser-v1"
+EXTERNAL_SOURCE_CHUNKER_VERSION = "external-source-chunker-v1"
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedExternalSourceDocument:
+    document: ParsedExternalSourceDocument
+    chunks: tuple[ExternalSourceSearchChunk, ...]
+    embeddings: tuple[tuple[float, ...], ...]
+    content_hash: str
+    upstream_revision: str | None
+    parser_version: str
+    chunker_version: str
+    embedding_fingerprint: str
+
+
+def external_source_embedding_fingerprint(settings: Settings) -> str:
+    payload = {
+        "model": settings.embedding_model_name,
+        "dimensions": settings.pgvector_dimensions,
+        "backend": settings.embedding_backend,
+        "parser": EXTERNAL_SOURCE_PARSER_VERSION,
+        "chunker": EXTERNAL_SOURCE_CHUNKER_VERSION,
+        "chunk_soft_min_chars": settings.external_source_chunk_soft_min_chars,
+        "chunk_soft_max_chars": settings.external_source_chunk_soft_max_chars,
+    }
+    return sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def external_source_content_hash(
+    raw_source: str,
+    *,
+    title: str | None = None,
+    parser_inputs: object | None = None,
+) -> str:
+    """Hash every upstream input capable of changing the stored projection."""
+
+    payload = {
+        "raw_source": raw_source,
+        "title": title,
+        "parser_inputs": parser_inputs,
+    }
+    return sha256(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+async def prepare_external_source_document(
+    document: ParsedExternalSourceDocument,
+    chunks: tuple[ExternalSourceSearchChunk, ...],
+    *,
+    embedding_runtime: EmbeddingRuntime,
+    settings: Settings,
+    upstream_revision: str | None,
+    content_hash: str | None = None,
+    between_batches: Callable[[], Awaitable[None]] | None = None,
+) -> PreparedExternalSourceDocument:
+    vectors: list[list[float]] = []
+    batch_size = settings.embedding_batch_size
+    for offset in range(0, len(chunks), batch_size):
+        if between_batches is not None:
+            await between_batches()
+        batch = chunks[offset : offset + batch_size]
+        vectors.extend(
+            await asyncio.to_thread(
+                embedding_runtime.embed_texts,
+                [chunk.canonical_text for chunk in batch],
+            )
+        )
+    dimensions = settings.pgvector_dimensions
+    if len(vectors) != len(chunks) or any(
+        len(vector) != dimensions for vector in vectors
+    ):
+        raise ValueError(
+            "External-source embeddings have the wrong count or dimensions."
+        )
+    return PreparedExternalSourceDocument(
+        document=document,
+        chunks=chunks,
+        embeddings=tuple(tuple(float(value) for value in vector) for vector in vectors),
+        content_hash=content_hash
+        or external_source_content_hash(
+            document.raw_source,
+            title=document.title,
+        ),
+        upstream_revision=upstream_revision,
+        parser_version=EXTERNAL_SOURCE_PARSER_VERSION,
+        chunker_version=EXTERNAL_SOURCE_CHUNKER_VERSION,
+        embedding_fingerprint=external_source_embedding_fingerprint(settings),
+    )
+
+
+def external_source_document_is_fresh(
+    record: ExternalSourceDocument | None,
+    *,
+    content_hash: str,
+    upstream_revision: str | None,
+    embedding_fingerprint: str,
+) -> bool:
+    return bool(
+        record is not None
+        and record.content_hash == content_hash
+        and record.upstream_revision == upstream_revision
+        and record.parser_version == EXTERNAL_SOURCE_PARSER_VERSION
+        and record.chunker_version == EXTERNAL_SOURCE_CHUNKER_VERSION
+        and record.embedding_fingerprint == embedding_fingerprint
+        and all(chunk.embedding is not None for chunk in record.chunks)
+    )
+
+
+async def publish_prepared_external_source_document(
+    session_factory: async_sessionmaker[AsyncSession],
+    prepared: PreparedExternalSourceDocument,
+    *,
+    source: str,
+    lease_token: UUID,
+    preference_version: int,
+) -> None:
+    """Fence and atomically replace one complete document in a short transaction."""
+
+    async with session_factory() as session:
+        async with session.begin():
+            await require_current_preference(session, source, preference_version)
+            await ExternalSourceSyncStateService(session).require_lease(
+                source, lease_token
+            )
+            await ExternalSourceRepository(session).replace_document(
+                prepared.document,
+                prepared.chunks,
+                embeddings=prepared.embeddings,
+                content_hash=prepared.content_hash,
+                upstream_revision=prepared.upstream_revision,
+                parser_version=prepared.parser_version,
+                chunker_version=prepared.chunker_version,
+                embedding_fingerprint=prepared.embedding_fingerprint,
+            )
+
+
+__all__ = [
+    "EXTERNAL_SOURCE_CHUNKER_VERSION",
+    "EXTERNAL_SOURCE_PARSER_VERSION",
+    "PreparedExternalSourceDocument",
+    "external_source_document_is_fresh",
+    "external_source_content_hash",
+    "external_source_embedding_fingerprint",
+    "prepare_external_source_document",
+    "publish_prepared_external_source_document",
+]

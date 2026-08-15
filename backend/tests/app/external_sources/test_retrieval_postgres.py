@@ -1,22 +1,137 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import text
 
+from app.core.config import Settings
 from app.chat.agent.tool.external_sources import (
     external_source_fetch_impl,
     external_source_search_impl,
 )
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.models import ExternalSource
+from app.external_sources.models import EXTERNAL_SOURCE_CHUNK_HNSW_INDEX_NAME
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
 from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.retrieval import (
     ExternalSourceMatchKind,
     ExternalSourceRetrievalService,
 )
+from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 
 
 pytestmark = pytest.mark.postgres
+
+
+class _FixedEmbeddingRuntime:
+    def __init__(self, vector: list[float]) -> None:
+        self.vector = vector
+
+    def embed_query(self, query: str) -> list[float]:
+        assert query
+        return self.vector
+
+    def embed_texts(self, texts: list[str], **_: object) -> list[list[float]]:
+        return [self.vector for _ in texts]
+
+
+async def test_external_source_hnsw_index_exists(postgres_session_factory) -> None:
+    async with postgres_session_factory() as session:
+        indexes = set(
+            await session.scalars(
+                text(
+                    "SELECT indexname FROM pg_indexes "
+                    "WHERE tablename = 'external_source_search_chunks'"
+                )
+            )
+        )
+    assert EXTERNAL_SOURCE_CHUNK_HNSW_INDEX_NAME in indexes
+
+
+async def test_hybrid_rrf_keeps_both_candidate_channels_source_scoped(
+    postgres_session_factory,
+) -> None:
+    dimensions = 1024
+    query_vector = [1.0] + [0.0] * (dimensions - 1)
+    nlab = parse_nlab_document(
+        "pages/hybrid/content.md",
+        "# Hybrid\n\nThis passage has no lexical overlap with the query.",
+        title="Hybrid nLab",
+    )
+    stacks = parse_stacks_document(
+        "other.tex",
+        r"\section{Other} A second semantically indexed passage.",
+    )
+    async with postgres_session_factory() as session, session.begin():
+        repository = ExternalSourceRepository(session)
+        for document in (nlab, stacks):
+            chunks = build_external_source_chunks(document)
+            await repository.replace_document(
+                document,
+                chunks,
+                embeddings=tuple(tuple(query_vector) for _ in chunks),
+                embedding_fingerprint="postgres-hybrid-test",
+            )
+
+    settings = Settings(_env_file=None, pgvector_dimensions=dimensions)
+    async with postgres_session_factory() as session:
+        results = await ExternalSourceRetrievalService(
+            session,
+            settings=settings,
+            embedding_runtime=_FixedEmbeddingRuntime(query_vector),
+        ).search(
+            "quasar-vector-only-token",
+            sources=(ExternalSource.NLAB,),
+            limit_per_source=5,
+        )
+
+    assert results
+    assert all(result.source is ExternalSource.NLAB for result in results)
+    assert results[0].match_kind is ExternalSourceMatchKind.HYBRID
+
+
+async def test_wikipedia_uses_real_postgres_hybrid_retrieval_and_source_filtering(
+    postgres_session_factory,
+) -> None:
+    dimensions = 1024
+    query_vector = [1.0] + [0.0] * (dimensions - 1)
+    wikipedia = wikipedia_article_to_document(
+        "Zeta_widget_(fixture)",
+        "Zeta widget (fixture)",
+        "<p>A zeta widget has a composable fixture operation and a key.</p>",
+    )
+    nlab = parse_nlab_document(
+        "pages/unrelated/content.md",
+        "# Unrelated\n\nA semantically close but unauthorized passage.",
+        title="Unrelated nLab",
+    )
+    async with postgres_session_factory() as session, session.begin():
+        repository = ExternalSourceRepository(session)
+        for document in (wikipedia, nlab):
+            chunks = build_external_source_chunks(document)
+            await repository.replace_document(
+                document,
+                chunks,
+                embeddings=tuple(tuple(query_vector) for _ in chunks),
+                embedding_fingerprint="postgres-wikipedia-hybrid-test",
+            )
+
+    settings = Settings(_env_file=None, pgvector_dimensions=dimensions)
+    async with postgres_session_factory() as session:
+        results = await ExternalSourceRetrievalService(
+            session,
+            settings=settings,
+            embedding_runtime=_FixedEmbeddingRuntime(query_vector),
+        ).search(
+            "quasar-vector-only-token",
+            sources=(ExternalSource.WIKIPEDIA,),
+            limit_per_source=5,
+        )
+
+    assert results
+    assert all(result.source is ExternalSource.WIKIPEDIA for result in results)
+    assert results[0].source_key == "Zeta_widget_(fixture)"
+    assert results[0].match_kind is ExternalSourceMatchKind.HYBRID
 
 
 async def test_external_source_retrieval_orders_exact_title_before_real_bm25_match(

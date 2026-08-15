@@ -34,6 +34,11 @@ def test_sync_command_accepts_explicit_rebuild() -> None:
     assert arguments.rebuild is True
 
 
+def test_sync_command_rejects_wikipedia_from_git_only_manual_sync() -> None:
+    with pytest.raises(SystemExit):
+        build_sync_parser().parse_args(["wikipedia"])
+
+
 def test_sync_command_distinguishes_current_and_forced_rebuild_progress() -> None:
     assert (
         _format_progress(ExternalSourceSyncProgress(ExternalSource.NLAB, "current"))
@@ -50,6 +55,12 @@ def test_sync_command_distinguishes_current_and_forced_rebuild_progress() -> Non
             ExternalSourceSyncResult(ExternalSource.NLAB, "a" * 40, "a" * 40, 0, 0)
         )
         == "current"
+    )
+    assert (
+        _result_state(
+            ExternalSourceSyncResult(ExternalSource.NLAB, "a" * 40, "a" * 40, 1, 0)
+        )
+        == "updated"
     )
     assert (
         _result_state(

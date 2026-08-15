@@ -187,8 +187,8 @@ compose_all() {
 }
 
 build_backend_image() {
-  printf '%s Building shared backend image.\n' "$PROD_PREFIX"
-  compose_all build backend
+  printf '%s Building API and external-source worker images.\n' "$PROD_PREFIX"
+  compose_all build backend external-source-worker
 }
 
 build_supporting_images() {

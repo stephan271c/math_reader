@@ -6,18 +6,18 @@ rows and retrieval diagnostics never cross its public result boundary.
 
 from __future__ import annotations
 
-import asyncio
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from dataclasses import dataclass
 import json
 from typing import Literal
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, unquote_to_bytes
 import re
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
+from app.core.config import Settings
 from app.external_sources.contracts import ExternalSourceEvidence
 from app.external_sources.models import (
     ExternalSourceDocument,
@@ -29,7 +29,11 @@ from app.external_sources.retrieval import (
     ExternalSourceRetrievalService,
     ExternalSourceSearchResult,
 )
-from app.external_sources.wikipedia import WikipediaExternalSourceAdapter
+from app.external_sources.wikipedia import (
+    WIKIPEDIA_ARTICLE_ID_MAX_ENCODED_CHARS,
+    required_wikipedia_article_path,
+)
+from app.rag.embeddings import EmbeddingRuntime
 
 
 EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS = 10_000
@@ -89,7 +93,8 @@ async def search_external_sources(
     query: str,
     sources: tuple[ExternalSourceServiceSource, ...],
     limit_per_source: int,
-    wikipedia_adapter: WikipediaExternalSourceAdapter | None = None,
+    settings: Settings | None = None,
+    embedding_runtime: EmbeddingRuntime | None = None,
 ) -> ExternalSourceSearchResponse:
     """Search sources in isolated sessions so one source failure stays local."""
 
@@ -97,44 +102,17 @@ async def search_external_sources(
     evidence: list[ExternalSourceEvidence] = []
     for source_name in sources:
         try:
-            if source_name == "wikipedia":
-                if wikipedia_adapter is None:
-                    raise RuntimeError("Local Wikipedia is not configured.")
-                wikipedia_results = await asyncio.to_thread(
-                    wikipedia_adapter.search,
+            async with session_factory() as session:
+                raw_results = await ExternalSourceRetrievalService(
+                    session,
+                    settings=settings,
+                    embedding_runtime=embedding_runtime,
+                ).search(
                     query,
-                    limit=limit_per_source,
+                    sources=(ExternalSource(source_name),),
+                    limit_per_source=limit_per_source,
                 )
-                items = tuple(
-                    ExternalSourceSearchItem(
-                        article_id=result.article_id,
-                        title=result.title,
-                        chunk=result.chunk,
-                    )
-                    for result in wikipedia_results
-                )
-                wikipedia_evidence = tuple(
-                    ExternalSourceEvidence(
-                        source="wikipedia",
-                        article_id=result.article_id,
-                        upstream_source_key=result.article_path,
-                        title=result.title,
-                        canonical_url=result.canonical_url,
-                        section_label_or_tag=None,
-                        exact_model_visible_text=result.chunk,
-                        result_kind="search",
-                    )
-                    for result in wikipedia_results
-                )
-            else:
-                async with session_factory() as session:
-                    raw_results = await ExternalSourceRetrievalService(session).search(
-                        query,
-                        sources=(ExternalSource(source_name),),
-                        limit_per_source=limit_per_source,
-                    )
-                items = tuple(_search_item(result) for result in raw_results)
-                wikipedia_evidence = ()
+            items = tuple(_search_item(result) for result in raw_results)
         except Exception:
             groups.append(
                 ExternalSourceSearchGroup(
@@ -151,10 +129,7 @@ async def search_external_sources(
                 results=items,
             )
         )
-        if source_name == "wikipedia":
-            evidence.extend(wikipedia_evidence)
-        else:
-            evidence.extend(_search_evidence(result) for result in raw_results)
+        evidence.extend(_search_evidence(result) for result in raw_results)
     return ExternalSourceSearchResponse(groups=tuple(groups), evidence=tuple(evidence))
 
 
@@ -166,56 +141,8 @@ async def fetch_external_source(
     cursor: str | None,
     navigation_cursor: str | None,
     max_chars: int,
-    wikipedia_adapter: WikipediaExternalSourceAdapter | None = None,
 ) -> ExternalSourceFetchResponse:
     """Resolve and page an article or structural section from stored authority."""
-
-    if article_id.startswith("wikipedia:"):
-        if navigation_cursor is not None:
-            raise ExternalSourceHandleError(
-                "External-source navigation cursor is unsupported for Wikipedia."
-            )
-        if wikipedia_adapter is None:
-            raise ExternalSourceNotFoundError("Local Wikipedia is not configured.")
-        result = await asyncio.to_thread(
-            wikipedia_adapter.fetch,
-            article_id,
-            section_id=section_id,
-            cursor=cursor,
-            max_chars=max_chars,
-        )
-        section_label = next(
-            (
-                section.title
-                for section in result.sections
-                if section.section_id == section_id
-            ),
-            None,
-        )
-        return ExternalSourceFetchResponse(
-            article_id=result.article_id,
-            title=result.title,
-            content=result.content,
-            next_cursor=result.next_cursor,
-            next_navigation_cursor=None,
-            sections=tuple(
-                ExternalSourceNavigationSection(
-                    section_id=section.section_id,
-                    title=section.title,
-                )
-                for section in result.sections
-            ),
-            evidence=ExternalSourceEvidence(
-                source="wikipedia",
-                article_id=result.article_id,
-                upstream_source_key=result.article_path,
-                title=result.title,
-                canonical_url=result.canonical_url,
-                section_label_or_tag=section_label,
-                exact_model_visible_text=result.content,
-                result_kind="fetch",
-            ),
-        )
 
     source, public_key = decode_article_id(article_id)
     cursor_offset = 0
@@ -370,8 +297,16 @@ async def fetch_external_source(
 
 
 def encode_article_id(source: ExternalSource | str, public_key: str) -> str:
-    source_name = ExternalSource(source).value
-    if not _valid_public_key(ExternalSource(source), public_key):
+    source_value = ExternalSource(source)
+    source_name = source_value.value
+    if source_value is ExternalSource.WIKIPEDIA:
+        try:
+            public_key = required_wikipedia_article_path(public_key)
+        except ValueError as exc:
+            raise ExternalSourceHandleError(
+                "External-source public identity is invalid."
+            ) from exc
+    elif not _valid_public_key(source_value, public_key):
         raise ExternalSourceHandleError("External-source public identity is invalid.")
     return f"{source_name}:{quote(public_key, safe='-._~')}"
 
@@ -386,9 +321,25 @@ def decode_article_id(article_id: str) -> tuple[ExternalSource, str]:
         source = ExternalSource(source_text)
     except ValueError as exc:
         raise ExternalSourceHandleError("External source is unsupported.") from exc
-    public_key = unquote(encoded_key)
-    if not _valid_public_key(source, public_key):
-        raise ExternalSourceHandleError("External-source article identity is invalid.")
+    if source is ExternalSource.WIKIPEDIA:
+        if len(encoded_key) > WIKIPEDIA_ARTICLE_ID_MAX_ENCODED_CHARS:
+            raise ExternalSourceHandleError(
+                "External-source article identity is invalid."
+            )
+        try:
+            public_key = required_wikipedia_article_path(
+                unquote_to_bytes(encoded_key).decode("utf-8")
+            )
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ExternalSourceHandleError(
+                "External-source article identity is invalid."
+            ) from exc
+    else:
+        public_key = unquote(encoded_key)
+        if not _valid_public_key(source, public_key):
+            raise ExternalSourceHandleError(
+                "External-source article identity is invalid."
+            )
     if encode_article_id(source, public_key) != article_id:
         raise ExternalSourceHandleError(
             "External-source article identity is not canonical."
@@ -398,8 +349,13 @@ def decode_article_id(article_id: str) -> tuple[ExternalSource, str]:
 
 def _search_item(result: ExternalSourceSearchResult) -> ExternalSourceSearchItem:
     exact_text = result.text[:EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS]
+    public_key = (
+        result.source_key
+        if result.source is ExternalSource.WIKIPEDIA
+        else result.public_key
+    )
     return ExternalSourceSearchItem(
-        article_id=encode_article_id(result.source, result.public_key),
+        article_id=encode_article_id(result.source, public_key),
         title=result.title,
         chunk=exact_text,
     )
@@ -444,6 +400,28 @@ async def _resolve_document(
         if row is None:
             raise ExternalSourceNotFoundError("External-source article was not found.")
         return row[0], row[1]
+
+    if source is ExternalSource.WIKIPEDIA:
+        document = await session.scalar(
+            select(ExternalSourceDocument)
+            .where(
+                ExternalSourceDocument.source == source.value,
+                ExternalSourceDocument.source_key == public_key,
+            )
+            .options(selectinload(ExternalSourceDocument.sections))
+        )
+        if document is None and public_key.startswith("A/"):
+            document = await session.scalar(
+                select(ExternalSourceDocument)
+                .where(
+                    ExternalSourceDocument.source == source.value,
+                    ExternalSourceDocument.source_key == public_key[2:],
+                )
+                .options(selectinload(ExternalSourceDocument.sections))
+            )
+        if document is None:
+            raise ExternalSourceNotFoundError("External-source article was not found.")
+        return document, None
 
     document = await session.scalar(
         select(ExternalSourceDocument)

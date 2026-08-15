@@ -115,7 +115,7 @@ def test_external_network_docker_environment_is_strictly_allowlisted(
 
 
 @pytest.mark.toolchain
-def test_compose_uses_one_backend_build_loopback_ports_and_matching_cors_port(
+def test_compose_uses_isolated_runtime_builds_loopback_ports_and_matching_cors_port(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("BACKEND_PORT", "8999")
@@ -144,6 +144,23 @@ def test_compose_uses_one_backend_build_loopback_ports_and_matching_cors_port(
         "context": backend_context,
         "dockerfile": "Dockerfile",
     }
+    assert default_services["external-source-worker"]["build"] == {
+        "context": backend_context,
+        "dockerfile": "Dockerfile",
+        "target": "external-source-worker",
+    }
+    assert default_services["external-source-worker"]["image"] == (
+        "math-reader-external-source-worker:local"
+    )
+    source_worker_environment = default_services["external-source-worker"][
+        "environment"
+    ]
+    assert source_worker_environment["EXTERNAL_SOURCE_CORPORA_DIR"] == (
+        "/app/.runtime/external_sources"
+    )
+    assert source_worker_environment["EXTERNAL_SOURCE_WIKIPEDIA_ZIM_PATH"] == (
+        "/app/.runtime/external_sources/wikipedia-mathematics.zim"
+    )
     for service_name in ("migrate", "worker"):
         assert default_services[service_name]["image"] == ("math-reader-backend:local")
         assert "build" not in default_services[service_name]

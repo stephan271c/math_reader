@@ -1,16 +1,27 @@
-"""Exact-first, per-source PostgreSQL BM25 external-source retrieval."""
+"""Exact-first, per-source PostgreSQL hybrid external-source retrieval."""
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from enum import StrEnum
 
-from sqlalchemy import bindparam, func, literal_column, select
+from sqlalchemy import (
+    Integer,
+    bindparam,
+    cast,
+    false,
+    func,
+    literal_column,
+    select,
+    text,
+)
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import UnboundExecutionError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.config import Settings
 from app.external_sources.models import (
     EXTERNAL_SOURCE_CHUNK_BM25_INDEX_NAME,
     ExternalSourceDocument,
@@ -20,10 +31,12 @@ from app.external_sources.models import (
     normalize_external_sources,
 )
 from app.external_sources.repository import normalize_external_source_identity
+from app.rag.embeddings import EmbeddingRuntime
+from app.rag.retrieval import RRF_K, _rrf_candidate_limit
+from app.rag.retrieval_config import normalize_hnsw_iterative_scan
 from doc_processing.retrieval.search_normalization import normalize_bm25_query
 
 MAX_EXTERNAL_SOURCE_RESULTS_PER_SOURCE = 20
-BM25_CANDIDATE_MULTIPLIER = 5
 STACKS_TAG_URL = "https://stacks.math.columbia.edu/tag/"
 
 
@@ -31,6 +44,7 @@ class ExternalSourceMatchKind(StrEnum):
     EXACT_TAG = "exact_tag"
     EXACT_TITLE = "exact_title"
     BM25 = "bm25"
+    HYBRID = "hybrid"
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,12 +71,25 @@ class ExternalSourceRetrievalDatabaseBoundaryError(RuntimeError):
 
 
 class ExternalSourceRetrievalService:
-    """Search each selected corpus independently, exact matches before BM25."""
+    """Search each selected corpus independently, exact matches before RRF."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        settings: Settings | None = None,
+        embedding_runtime: EmbeddingRuntime | None = None,
+    ) -> None:
         if not isinstance(session, AsyncSession):
             raise TypeError("ExternalSourceRetrievalService requires an AsyncSession.")
+        if (settings is None) != (embedding_runtime is None):
+            raise ValueError(
+                "External-source hybrid retrieval requires both settings and an "
+                "embedding runtime."
+            )
         self.session = session
+        self.settings = settings
+        self.embedding_runtime = embedding_runtime
         if not _is_postgresql_session(session):
             raise ExternalSourceRetrievalDatabaseBoundaryError(
                 "External-source retrieval requires PostgreSQL with pg_textsearch."
@@ -89,10 +116,27 @@ class ExternalSourceRetrievalService:
         if not query.strip():
             return []
 
+        query_vec: list[float] | None = None
+        embedding_runtime = getattr(self, "embedding_runtime", None)
+        if embedding_runtime is not None:
+            embedded_query: list[float] = await asyncio.to_thread(
+                embedding_runtime.embed_query, query
+            )
+            settings = getattr(self, "settings", None)
+            assert settings is not None
+            if len(embedded_query) != settings.pgvector_dimensions:
+                raise ValueError(
+                    "External-source query embedding dimension does not match "
+                    f"pgvector_dimensions ({len(embedded_query)} != "
+                    f"{settings.pgvector_dimensions})."
+                )
+            query_vec = embedded_query
+
         results: list[ExternalSourceSearchResult] = []
         for source in normalize_external_sources(sources):
             source_results = await self._search_source(
                 query=query,
+                query_vec=query_vec,
                 source=source,
                 limit=limit_per_source,
             )
@@ -117,7 +161,12 @@ class ExternalSourceRetrievalService:
         return results
 
     async def _search_source(
-        self, *, query: str, source: ExternalSource, limit: int
+        self,
+        *,
+        query: str,
+        query_vec: list[float] | None,
+        source: ExternalSource,
+        limit: int,
     ) -> list[ExternalSourceSearchResult]:
         exact: list[ExternalSourceSearchResult] = []
         if source is ExternalSource.STACKS:
@@ -129,13 +178,24 @@ class ExternalSourceRetrievalService:
         if len(exact) >= limit:
             return exact[:limit]
 
-        bm25 = await self._bm25(
-            query=query,
-            source=source,
-            limit=limit - len(exact),
-            excluded_document_keys={result.source_key for result in exact},
-        )
-        return exact + bm25
+        remaining = limit - len(exact)
+        excluded_document_keys = {result.source_key for result in exact}
+        if query_vec is None:
+            retrieved = await self._bm25(
+                query=query,
+                source=source,
+                limit=remaining,
+                excluded_document_keys=excluded_document_keys,
+            )
+        else:
+            retrieved = await self._hybrid(
+                query=query,
+                query_vec=query_vec,
+                source=source,
+                limit=remaining,
+                excluded_document_keys=excluded_document_keys,
+            )
+        return exact + retrieved
 
     async def _exact_tag(self, query: str) -> ExternalSourceSearchResult | None:
         tag = query.strip().upper()
@@ -244,7 +304,10 @@ class ExternalSourceRetrievalService:
                 score.label("score"),
             )
             .join(ExternalSourceDocument)
-            .where(ExternalSourceSearchChunk.source == source.value)
+            .where(
+                ExternalSourceSearchChunk.source == source.value,
+                ExternalSourceDocument.source == source.value,
+            )
         )
         if excluded_document_keys:
             candidates = candidates.where(
@@ -256,7 +319,7 @@ class ExternalSourceRetrievalService:
                 ExternalSourceDocument.source_key.asc(),
                 ExternalSourceSearchChunk.chunk_key.asc(),
             )
-            .limit(limit * BM25_CANDIDATE_MULTIPLIER)
+            .limit(_rrf_candidate_limit(limit))
             .cte("external_source_bm25_candidates")
             .prefix_with("MATERIALIZED")
         )
@@ -280,12 +343,219 @@ class ExternalSourceRetrievalService:
             for chunk, document in rows
         ]
 
+    async def _hybrid(
+        self,
+        *,
+        query: str,
+        query_vec: list[float],
+        source: ExternalSource,
+        limit: int,
+        excluded_document_keys: set[str],
+    ) -> list[ExternalSourceSearchResult]:
+        """Fuse independently source-filtered BM25 and vector candidate ranks."""
+
+        if limit <= 0:
+            return []
+        assert self.settings is not None
+        await self._configure_hnsw_search()
+
+        candidate_limit = _rrf_candidate_limit(limit)
+        semantic_distance = ExternalSourceSearchChunk.embedding.max_inner_product(
+            query_vec
+        )
+        semantic_candidates = (
+            select(
+                ExternalSourceSearchChunk.id.label("chunk_id"),
+                semantic_distance.label("distance"),
+            )
+            .join(ExternalSourceDocument)
+            .where(
+                ExternalSourceSearchChunk.source == source.value,
+                ExternalSourceDocument.source == source.value,
+                ExternalSourceSearchChunk.embedding.is_not(None),
+            )
+        )
+        if excluded_document_keys:
+            semantic_candidates = semantic_candidates.where(
+                ExternalSourceDocument.source_key.not_in(excluded_document_keys)
+            )
+        semantic_candidates = (
+            semantic_candidates.order_by(
+                semantic_distance.asc(),
+                ExternalSourceSearchChunk.id.asc(),
+            )
+            .limit(candidate_limit)
+            .cte("external_source_semantic_candidates")
+            .prefix_with("MATERIALIZED")
+        )
+        semantic_search = select(
+            semantic_candidates.c.chunk_id,
+            func.row_number()
+            .over(
+                order_by=(
+                    semantic_candidates.c.distance.asc(),
+                    semantic_candidates.c.chunk_id.asc(),
+                )
+            )
+            .label("rank"),
+        ).cte("external_source_semantic_search")
+
+        keyword_search = _build_keyword_search(
+            normalized_query=normalize_bm25_query(query),
+            source=source,
+            candidate_limit=candidate_limit,
+            excluded_document_keys=excluded_document_keys,
+        )
+
+        chunk_id = func.coalesce(
+            semantic_search.c.chunk_id, keyword_search.c.chunk_id
+        ).label("chunk_id")
+        semantic_rank = semantic_search.c.rank.label("semantic_rank")
+        keyword_rank = keyword_search.c.rank.label("keyword_rank")
+        score = (
+            func.coalesce(1.0 / (RRF_K + semantic_search.c.rank), 0.0)
+            + func.coalesce(1.0 / (RRF_K + keyword_search.c.rank), 0.0)
+        ).label("score")
+        fused_search = (
+            select(chunk_id, semantic_rank, keyword_rank, score)
+            .select_from(
+                semantic_search.join(
+                    keyword_search,
+                    semantic_search.c.chunk_id == keyword_search.c.chunk_id,
+                    full=True,
+                )
+            )
+            .cte("external_source_fused_search")
+        )
+
+        rows = (
+            await self.session.execute(
+                select(ExternalSourceSearchChunk, ExternalSourceDocument)
+                .join(
+                    fused_search,
+                    fused_search.c.chunk_id == ExternalSourceSearchChunk.id,
+                )
+                .join(ExternalSourceDocument)
+                .where(
+                    ExternalSourceSearchChunk.source == source.value,
+                    ExternalSourceDocument.source == source.value,
+                )
+                .options(selectinload(ExternalSourceDocument.sections))
+                .order_by(
+                    fused_search.c.score.desc(),
+                    fused_search.c.semantic_rank.asc().nulls_last(),
+                    fused_search.c.keyword_rank.asc().nulls_last(),
+                    ExternalSourceDocument.source_key.asc(),
+                    ExternalSourceSearchChunk.chunk_key.asc(),
+                )
+                .limit(limit)
+            )
+        ).all()
+        return [
+            _project_result(
+                source=source,
+                chunk=chunk,
+                document=document,
+                match_kind=ExternalSourceMatchKind.HYBRID,
+            )
+            for chunk, document in rows
+        ]
+
+    async def _configure_hnsw_search(self) -> None:
+        assert self.settings is not None
+        ef_search = self.settings.rag_hnsw_ef_search
+        if ef_search <= 0:
+            raise ValueError("rag_hnsw_ef_search must be greater than zero.")
+        await self.session.execute(text(f"SET LOCAL hnsw.ef_search = {ef_search}"))
+
+        iterative_scan = normalize_hnsw_iterative_scan(
+            self.settings.rag_hnsw_iterative_scan
+        )
+        if iterative_scan is not None:
+            await self.session.execute(
+                text(f"SET LOCAL hnsw.iterative_scan = {iterative_scan}")
+            )
+
+
+def _build_keyword_search(
+    *,
+    normalized_query: str,
+    source: ExternalSource,
+    candidate_limit: int,
+    excluded_document_keys: set[str],
+):
+    if not normalized_query:
+        return (
+            select(
+                ExternalSourceSearchChunk.id.label("chunk_id"),
+                cast(literal_column("NULL"), Integer).label("rank"),
+            )
+            .where(false())
+            .cte("external_source_keyword_search")
+        )
+
+    bm25_query = func.to_bm25query(
+        bindparam("external_source_query", normalized_query),
+        literal_column(f"'{EXTERNAL_SOURCE_CHUNK_BM25_INDEX_NAME}'"),
+    )
+    score = ExternalSourceSearchChunk.search_text.op("<@>")(bm25_query)
+    candidates = (
+        select(
+            ExternalSourceSearchChunk.id.label("chunk_id"),
+            score.label("score"),
+        )
+        .join(ExternalSourceDocument)
+        .where(
+            ExternalSourceSearchChunk.source == source.value,
+            ExternalSourceDocument.source == source.value,
+        )
+    )
+    if excluded_document_keys:
+        candidates = candidates.where(
+            ExternalSourceDocument.source_key.not_in(excluded_document_keys)
+        )
+    candidates = (
+        candidates.order_by(
+            score.asc(),
+            ExternalSourceDocument.source_key.asc(),
+            ExternalSourceSearchChunk.chunk_key.asc(),
+        )
+        .limit(candidate_limit)
+        .cte("external_source_keyword_candidates")
+        .prefix_with("MATERIALIZED")
+    )
+    return (
+        select(
+            candidates.c.chunk_id,
+            func.row_number()
+            .over(order_by=(candidates.c.score.asc(), candidates.c.chunk_id.asc()))
+            .label("rank"),
+        )
+        .where(candidates.c.score < literal_column("0.0"))
+        .cte("external_source_keyword_search")
+    )
+
 
 def _project_bm25_result(
     *,
     source: ExternalSource,
     chunk: ExternalSourceSearchChunk,
     document: ExternalSourceDocument,
+) -> ExternalSourceSearchResult:
+    return _project_result(
+        source=source,
+        chunk=chunk,
+        document=document,
+        match_kind=ExternalSourceMatchKind.BM25,
+    )
+
+
+def _project_result(
+    *,
+    source: ExternalSource,
+    chunk: ExternalSourceSearchChunk,
+    document: ExternalSourceDocument,
+    match_kind: ExternalSourceMatchKind,
 ) -> ExternalSourceSearchResult:
     """Prefer a represented Stacks tag without changing the discovery chunk."""
 
@@ -298,7 +568,7 @@ def _project_bm25_result(
     return ExternalSourceSearchResult(
         source=source,
         source_rank=0,
-        match_kind=ExternalSourceMatchKind.BM25,
+        match_kind=match_kind,
         source_key=document.source_key,
         public_key=tag or document.public_id,
         section_tag=tag,

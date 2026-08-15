@@ -71,7 +71,6 @@ from app.chat.agent.tool.types import (
 from app.chat.context.types import PdfChatModelCallContext
 from app.core.config import Settings
 from app.rag.embeddings import EmbeddingRuntime
-from app.external_sources.wikipedia import LazyWikipediaZimAdapter
 from app.statement_index.types import StatementSearchSourceArtifact
 
 
@@ -142,10 +141,6 @@ def build_pdf_chat_tools(
     arxiv_research_service: ArxivResearchService | None = None,
 ) -> list[BaseTool]:
     """Build fresh LangChain tools whose docstrings are model instructions."""
-
-    wikipedia_adapter = LazyWikipediaZimAdapter(
-        settings.external_source_wikipedia_zim_path
-    )
 
     @tool(args_schema=_ListProjectDocumentsRuntimeInput)
     async def list_project_documents(
@@ -288,7 +283,8 @@ def build_pdf_chat_tools(
             query=query,
             sources=sources,
             limit_per_source=limit_per_source,
-            wikipedia_adapter=wikipedia_adapter,
+            settings=settings,
+            embedding_runtime=embedding_runtime,
         )
         return json.dumps(model_result), artifact
 
@@ -323,7 +319,6 @@ def build_pdf_chat_tools(
             cursor=cursor,
             navigation_cursor=navigation_cursor,
             max_chars=max_chars,
-            wikipedia_adapter=wikipedia_adapter,
         )
         return json.dumps(model_result), artifact
 

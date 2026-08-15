@@ -346,7 +346,7 @@ async def test_in_flight_arxiv_call_finishes_but_next_call_is_denied(
     [
         ("nlab", encode_article_id("nlab", "A" * 43)),
         ("stacks", encode_article_id("stacks", "B" * 43)),
-        ("wikipedia", "wikipedia:A/Algebra"),
+        ("wikipedia", "wikipedia:A%2FZeta_widget_%28fixture%29"),
     ],
 )
 async def test_execution_guards_reject_explicit_search_and_stale_fetch(

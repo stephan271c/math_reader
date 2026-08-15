@@ -180,6 +180,38 @@ services:
       - --queues=math_reader.ocr
       - --concurrency=1
 
+  # Corpus synchronization and its singleton periodic dispatcher are isolated
+  # from latency-sensitive document processing.
+  external-source-worker:
+    image: math-reader-external-source-worker:local
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: external-source-worker
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      EXTERNAL_SOURCE_CORPORA_DIR: /app/.runtime/external_sources
+      EXTERNAL_SOURCE_WIKIPEDIA_ZIM_PATH: /app/.runtime/external_sources/wikipedia-mathematics.zim
+    volumes:
+      - external_source_corpora:/app/.runtime/external_sources
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    command:
+      - celery
+      - -A
+      - app.celery_app
+      - worker
+      - --beat
+      - --loglevel=info
+      - --queues=math_reader.external_sources
+      - --concurrency=1
+
   # ---------------------------------------------------------------------------
   # GPU-backed GLM-OCR HTTP service for glmocr mode.
   # ---------------------------------------------------------------------------
@@ -238,3 +270,5 @@ volumes:
     name: math-reader-prod-redis
   glmocr_vllm_cache:
     name: math-reader-prod-glmocr-vllm-cache
+  external_source_corpora:
+    name: math-reader-prod-external-source-corpora

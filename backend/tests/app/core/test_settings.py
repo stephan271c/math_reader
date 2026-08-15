@@ -5,7 +5,12 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from app.core.config import PipelineDiagnosticDetail, Settings
+from app.core.config import (
+    EXTERNAL_SOURCE_LEASE_DURATION_SECONDS,
+    EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS,
+    PipelineDiagnosticDetail,
+    Settings,
+)
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
@@ -56,6 +61,34 @@ def test_valid_ocr_task_time_limits_are_preserved() -> None:
 
     assert settings.ocr_task_soft_time_limit_seconds == 10
     assert settings.ocr_task_time_limit_seconds == 11
+
+
+def test_external_source_hard_task_limit_must_fit_inside_lease_with_grace() -> None:
+    maximum_supported_hard_limit = (
+        EXTERNAL_SOURCE_LEASE_DURATION_SECONDS
+        - EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS
+    )
+
+    settings = Settings(
+        _env_file=None,
+        external_source_task_soft_time_limit_seconds=maximum_supported_hard_limit - 1,
+        external_source_task_time_limit_seconds=maximum_supported_hard_limit,
+    )
+    assert (
+        settings.external_source_task_time_limit_seconds
+        + EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS
+        == EXTERNAL_SOURCE_LEASE_DURATION_SECONDS
+    )
+
+    with pytest.raises(
+        ValidationError,
+        match="hard task time limit plus settlement grace must not exceed",
+    ):
+        Settings(
+            _env_file=None,
+            external_source_task_soft_time_limit_seconds=maximum_supported_hard_limit,
+            external_source_task_time_limit_seconds=maximum_supported_hard_limit + 1,
+        )
 
 
 def test_ocr_cold_start_budget_defaults_to_ten_minutes() -> None:

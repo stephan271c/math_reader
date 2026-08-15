@@ -50,6 +50,9 @@ dev = [
     "pytest-xdist>=3.8.0",
     "ruff>=0.15.13",
 ]
+external-source-worker = [
+    "libzim>=3.12.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

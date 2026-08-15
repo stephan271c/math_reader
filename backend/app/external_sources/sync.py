@@ -8,15 +8,33 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 from typing import Protocol
+from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
+from app.external_sources.background_sync import (
+    ExternalSourceLeaseLostError,
+    ExternalSourcePreferenceChanged,
+    ExternalSourceSyncStateService,
+    require_current_preference,
+)
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import ExternalSourceChunkingConfig
-from app.external_sources.models import ExternalSource
+from app.external_sources.indexing import (
+    external_source_content_hash,
+    external_source_document_is_fresh,
+    external_source_embedding_fingerprint,
+    prepare_external_source_document,
+    publish_prepared_external_source_document,
+)
+from app.external_sources.models import ExternalSource, ExternalSourceDocument
 from app.external_sources.parsing import parse_external_source_file
 from app.external_sources.repository import ExternalSourceRepository
+from app.rag.embeddings import EmbeddingRuntime
+from app.settings.external_sources import ExternalSourceSettingsService
 
 
 _SOURCE_SYNC_LOCKS = {source: asyncio.Lock() for source in ExternalSource}
@@ -35,13 +53,8 @@ class ExternalSourceUpdatePlan:
     previous_commit: str | None
     current_commit: str
     changed_source_keys: tuple[str, ...]
-    deleted_source_keys: tuple[str, ...]
     stacks_tags: dict[str, str] | None = None
     rebuild: bool = False
-
-    @property
-    def is_current(self) -> bool:
-        return self.previous_commit == self.current_commit and not self.rebuild
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +68,12 @@ class ExternalSourceSyncResult:
 
     @property
     def was_current(self) -> bool:
-        return self.previous_commit == self.current_commit and not self.rebuilt
+        return (
+            self.previous_commit == self.current_commit
+            and self.changed_documents == 0
+            and self.deleted_documents == 0
+            and not self.rebuilt
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,62 +120,14 @@ class GitExternalSourceWorkspace:
         current_commit = self._git("rev-parse", "FETCH_HEAD").strip()
         _require_commit_hash(current_commit)
 
-        if (
-            not rebuild
-            and previous_commit is not None
-            and current_commit != previous_commit
-        ):
-            _require_commit_hash(previous_commit)
-            if not self._has_commit(previous_commit):
-                self._git("fetch", "--depth=1", "origin", previous_commit)
-
         # Checkout may hydrate an older blobless workspace. It deliberately
         # happens during preparation, before the synchronizer opens its write
         # transaction, and pins all later file reads to this local view.
         self._git("checkout", "--detach", "--force", current_commit)
         self._prepared_commit = current_commit
 
-        if rebuild:
-            stacks_tags = None
-            if self.spec.source is ExternalSource.STACKS:
-                stacks_tags = _parse_stacks_tags(
-                    self.read_blob(current_commit, "tags/tags")
-                )
-            return ExternalSourceUpdatePlan(
-                source=self.spec.source,
-                previous_commit=previous_commit,
-                current_commit=current_commit,
-                changed_source_keys=tuple(
-                    sorted(set(self._initial_paths(current_commit)))
-                ),
-                deleted_source_keys=(),
-                stacks_tags=stacks_tags,
-                rebuild=True,
-            )
-
-        if current_commit == previous_commit:
-            return ExternalSourceUpdatePlan(
-                source=self.spec.source,
-                previous_commit=previous_commit,
-                current_commit=current_commit,
-                changed_source_keys=(),
-                deleted_source_keys=(),
-            )
-
-        if previous_commit is None:
-            changed, deleted = self._initial_paths(current_commit), ()
-            tag_manifest_changed = self.spec.source is ExternalSource.STACKS
-        else:
-            changed, deleted, tag_manifest_changed = self._diff_paths(
-                previous_commit, current_commit
-            )
-
         stacks_tags = None
         if self.spec.source is ExternalSource.STACKS:
-            if tag_manifest_changed:
-                # A changed label-to-tag mapping can change identities in any
-                # source document, so reparse the small Stacks source corpus.
-                changed = self._initial_paths(current_commit)
             stacks_tags = _parse_stacks_tags(
                 self.read_blob(current_commit, "tags/tags")
             )
@@ -165,9 +135,9 @@ class GitExternalSourceWorkspace:
             source=self.spec.source,
             previous_commit=previous_commit,
             current_commit=current_commit,
-            changed_source_keys=tuple(sorted(set(changed))),
-            deleted_source_keys=tuple(sorted(set(deleted))),
+            changed_source_keys=tuple(sorted(set(self._initial_paths(current_commit)))),
             stacks_tags=stacks_tags,
+            rebuild=rebuild,
         )
 
     def read_blob(self, commit: str, source_key: str) -> str:
@@ -219,44 +189,6 @@ class GitExternalSourceWorkspace:
             if (source_key := _source_key_for_path(self.spec.source, path)) is not None
         )
 
-    def _diff_paths(
-        self, previous_commit: str, current_commit: str
-    ) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
-        output = self._git(
-            "diff",
-            "--name-status",
-            "--no-renames",
-            previous_commit,
-            current_commit,
-        )
-        changed: list[str] = []
-        deleted: list[str] = []
-        tag_manifest_changed = False
-        for line in output.splitlines():
-            status, separator, path = line.partition("\t")
-            if not separator:
-                continue
-            if self.spec.source is ExternalSource.STACKS and path == "tags/tags":
-                tag_manifest_changed = True
-                continue
-            source_key = _source_key_for_path(self.spec.source, path)
-            if source_key is None:
-                continue
-            (deleted if status == "D" else changed).append(source_key)
-        changed_set = set(changed)
-        return (
-            tuple(changed_set),
-            tuple(set(deleted) - changed_set),
-            tag_manifest_changed,
-        )
-
-    def _has_commit(self, commit: str) -> bool:
-        try:
-            self._git("cat-file", "-e", f"{commit}^{{commit}}")
-        except subprocess.CalledProcessError:
-            return False
-        return True
-
     def _git(self, *arguments: str) -> str:
         return self._run_command(
             ("git", *arguments), cwd=self.path, timeout=self.timeout_seconds
@@ -264,18 +196,20 @@ class GitExternalSourceWorkspace:
 
 
 class ExternalSourceSynchronizer:
-    """Apply a commit diff atomically and advance sync state as the final write."""
+    """Prepare corpus changes locally and publish document-sized transactions."""
 
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         *,
         settings: Settings,
+        embedding_runtime: EmbeddingRuntime,
         command_runner: CommandRunner | None = None,
         progress_reporter: ProgressReporter | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings
+        self.embedding_runtime = embedding_runtime
         self.command_runner = command_runner
         self.progress_reporter = progress_reporter
 
@@ -283,101 +217,273 @@ class ExternalSourceSynchronizer:
         self, source: ExternalSource | str, *, rebuild: bool = False
     ) -> ExternalSourceSyncResult:
         source_value = ExternalSource(source)
-        # The checked-out corpus view is intentionally mutable. Keep preparation
-        # and every local read under one process-owned source lock so another
-        # synchronizer cannot replace that view between reads.
-        async with _SOURCE_SYNC_LOCKS[source_value]:
-            return await self._synchronize_locked(source_value, rebuild=rebuild)
-
-    async def _synchronize_locked(
-        self, source_value: ExternalSource, *, rebuild: bool = False
-    ) -> ExternalSourceSyncResult:
-        async with self.session_factory() as read_session:
-            previous_commit = await ExternalSourceRepository(
-                read_session
-            ).current_commit(source_value)
-        workspace = self._workspace(source_value)
-        self._report_progress(source_value, stage="preparing")
-        plan = await asyncio.to_thread(
-            workspace.prepare, previous_commit, rebuild=rebuild
+        async with self.session_factory() as session:
+            preferences = {
+                item.source: item
+                for item in await ExternalSourceSettingsService(session).list()
+            }
+            preference = preferences[source_value.value]
+            if not preference.enabled:
+                raise ExternalSourcePreferenceChanged(
+                    f"External-source preference changed for {source_value.value}."
+                )
+            lease_token = await ExternalSourceSyncStateService(session).acquire_lease(
+                source_value.value
+            )
+            if lease_token is None:
+                raise ExternalSourceLeaseLostError(
+                    f"A sync already owns {source_value.value}."
+                )
+            await session.commit()
+        return await self.synchronize_admitted(
+            source_value,
+            lease_token=lease_token,
+            preference_version=preference.preference_version,
+            force_rebuild=rebuild,
         )
-        if plan.is_current:
-            self._report_progress(source_value, stage="current")
-            return _sync_result(plan, changed=0, deleted=0)
+
+    async def synchronize_admitted(
+        self,
+        source: ExternalSource | str,
+        *,
+        lease_token: UUID,
+        preference_version: int,
+        force_rebuild: bool = False,
+    ) -> ExternalSourceSyncResult:
+        """Run one scheduler-admitted sync with durable ownership fences."""
+
+        source_value = ExternalSource(source)
+        async with _SOURCE_SYNC_LOCKS[source_value]:
+            try:
+                return await self._synchronize_admitted_locked(
+                    source_value,
+                    lease_token=lease_token,
+                    preference_version=preference_version,
+                    force_rebuild=force_rebuild,
+                )
+            except ExternalSourcePreferenceChanged:
+                await self._record_stopped(source_value, lease_token)
+                raise
+            except ExternalSourceLeaseLostError:
+                raise
+            except Exception:
+                await self._record_failure(source_value, lease_token)
+                raise
+
+    async def _synchronize_admitted_locked(
+        self,
+        source: ExternalSource,
+        *,
+        lease_token: UUID,
+        preference_version: int,
+        force_rebuild: bool,
+    ) -> ExternalSourceSyncResult:
+        await self._heartbeat_and_require_preference(
+            source, lease_token, preference_version
+        )
+        async with self.session_factory() as read_session:
+            repository = ExternalSourceRepository(read_session)
+            previous_commit = await repository.current_commit(source)
+
+        workspace = self._workspace(source)
+        self._report_progress(source, stage="preparing")
+        # Reconcile the complete target manifest on every admitted run. A net
+        # diff from only the last successful checkpoint is insufficient after a
+        # partial B run when a later C snapshot restores A-era content. Full
+        # enumeration remains cheap relative to parsing/embedding because fresh
+        # rows are rejected by hash and indexing fingerprint before either step.
+        plan = await asyncio.to_thread(
+            workspace.prepare, previous_commit, rebuild=force_rebuild
+        )
 
         chunking_config = ExternalSourceChunkingConfig(
             soft_min_chars=self.settings.external_source_chunk_soft_min_chars,
             soft_max_chars=self.settings.external_source_chunk_soft_max_chars,
         )
-        total_documents = len(plan.changed_source_keys)
-        if not plan.rebuild:
-            total_documents += len(plan.deleted_source_keys)
-        self._report_progress(
-            source_value,
-            stage="rebuilding" if plan.rebuild else "applying",
-            total_documents=total_documents,
-        )
-        completed_documents = 0
-        async with self.session_factory() as write_session:
-            async with write_session.begin():
-                repository = ExternalSourceRepository(write_session)
-                await repository.lock_and_require_commit(source_value, previous_commit)
-                if plan.rebuild:
-                    await repository.delete_documents_for_source(source_value)
-                else:
-                    for source_key in plan.deleted_source_keys:
-                        await repository.delete_document(source_value, source_key)
-                        completed_documents += 1
-                        self._report_apply_progress(
-                            source_value,
-                            completed_documents,
-                            total_documents,
-                            rebuilding=False,
-                        )
-                for source_key in plan.changed_source_keys:
-                    raw_source = await asyncio.to_thread(
-                        workspace.read_blob, plan.current_commit, source_key
+        async with self.session_factory() as read_session:
+            stored_keys = set(
+                await read_session.scalars(
+                    select(ExternalSourceDocument.source_key).where(
+                        ExternalSourceDocument.source == source.value
                     )
-                    title = None
-                    stacks_tags = plan.stacks_tags
-                    if source_value is ExternalSource.NLAB:
-                        title = (
-                            await asyncio.to_thread(
-                                workspace.read_blob,
-                                plan.current_commit,
-                                str(PurePosixPath(source_key).parent / "name"),
-                            )
-                        ).strip()
-                    elif stacks_tags is not None:
-                        stacks_tags = _stacks_tags_for_source(stacks_tags, source_key)
-                    document = parse_external_source_file(
-                        source_value.value,
-                        source_key,
-                        raw_source,
-                        title=title,
-                        stacks_tags=stacks_tags,
-                    )
-                    chunks = build_external_source_chunks(
-                        document, config=chunking_config
-                    )
-                    await repository.replace_document(document, chunks)
-                    completed_documents += 1
-                    self._report_apply_progress(
-                        source_value,
-                        completed_documents,
-                        total_documents,
-                        rebuilding=plan.rebuild,
-                    )
-                # This must stay last: transaction rollback preserves both the
-                # previous corpus and its commit after any earlier failure.
-                await repository.record_completed_sync(
-                    source_value, plan.current_commit
                 )
-        return _sync_result(
-            plan,
-            changed=len(plan.changed_source_keys),
-            deleted=len(plan.deleted_source_keys),
+            )
+        deleted_keys = stored_keys - set(plan.changed_source_keys)
+
+        total = len(deleted_keys) + len(plan.changed_source_keys)
+        completed = 0
+        published = 0
+        for source_key in sorted(deleted_keys):
+            await self._publish_removal(
+                source,
+                source_key,
+                lease_token=lease_token,
+                preference_version=preference_version,
+            )
+            completed += 1
+            self._report_apply_progress(
+                source, completed, total, rebuilding=plan.rebuild
+            )
+
+        for source_key in plan.changed_source_keys:
+            await self._heartbeat_and_require_preference(
+                source, lease_token, preference_version
+            )
+            raw_source, title, stacks_tags = await self._read_document_inputs(
+                workspace, plan, source_key
+            )
+            content_hash = external_source_content_hash(
+                raw_source,
+                title=title,
+                parser_inputs=stacks_tags,
+            )
+            fingerprint = external_source_embedding_fingerprint(self.settings)
+            async with self.session_factory() as read_session:
+                existing = await read_session.scalar(
+                    select(ExternalSourceDocument)
+                    .where(
+                        ExternalSourceDocument.source == source.value,
+                        ExternalSourceDocument.source_key == source_key,
+                    )
+                    .options(selectinload(ExternalSourceDocument.chunks))
+                )
+                fresh = external_source_document_is_fresh(
+                    existing,
+                    content_hash=content_hash,
+                    upstream_revision=None,
+                    embedding_fingerprint=fingerprint,
+                )
+            if force_rebuild or not fresh:
+                document = parse_external_source_file(
+                    plan.source.value,
+                    source_key,
+                    raw_source,
+                    title=title,
+                    stacks_tags=stacks_tags,
+                )
+                chunks = build_external_source_chunks(document, config=chunking_config)
+                prepared = await prepare_external_source_document(
+                    document,
+                    chunks,
+                    embedding_runtime=self.embedding_runtime,
+                    settings=self.settings,
+                    upstream_revision=None,
+                    content_hash=content_hash,
+                    between_batches=lambda: self._heartbeat_and_require_preference(
+                        source, lease_token, preference_version
+                    ),
+                )
+                await publish_prepared_external_source_document(
+                    self.session_factory,
+                    prepared,
+                    source=source.value,
+                    lease_token=lease_token,
+                    preference_version=preference_version,
+                )
+                published += 1
+            completed += 1
+            self._report_apply_progress(
+                source, completed, total, rebuilding=plan.rebuild
+            )
+
+        await self._record_success(
+            source,
+            lease_token,
+            plan.current_commit,
+            preference_version=preference_version,
         )
+        if not published and not deleted_keys and not plan.rebuild:
+            self._report_progress(source, stage="current")
+        return _sync_result(plan, changed=published, deleted=len(deleted_keys))
+
+    async def _read_document_inputs(
+        self,
+        workspace: GitExternalSourceWorkspace,
+        plan: ExternalSourceUpdatePlan,
+        source_key: str,
+    ) -> tuple[str, str | None, dict[str, str] | None]:
+        raw_source = await asyncio.to_thread(
+            workspace.read_blob, plan.current_commit, source_key
+        )
+        title = None
+        stacks_tags = plan.stacks_tags
+        if plan.source is ExternalSource.NLAB:
+            title = (
+                await asyncio.to_thread(
+                    workspace.read_blob,
+                    plan.current_commit,
+                    str(PurePosixPath(source_key).parent / "name"),
+                )
+            ).strip()
+        elif stacks_tags is not None:
+            stacks_tags = _stacks_tags_for_source(stacks_tags, source_key)
+        return raw_source, title, stacks_tags
+
+    async def _publish_removal(
+        self,
+        source: ExternalSource,
+        source_key: str,
+        *,
+        lease_token: UUID,
+        preference_version: int,
+    ) -> None:
+        async with self.session_factory() as session:
+            async with session.begin():
+                await require_current_preference(
+                    session, source.value, preference_version
+                )
+                await ExternalSourceSyncStateService(session).heartbeat(
+                    source.value, lease_token
+                )
+                await ExternalSourceRepository(session).delete_document(
+                    source, source_key
+                )
+
+    async def _heartbeat_and_require_preference(
+        self,
+        source: ExternalSource,
+        lease_token: UUID,
+        preference_version: int,
+    ) -> None:
+        async with self.session_factory() as session:
+            async with session.begin():
+                await require_current_preference(
+                    session, source.value, preference_version
+                )
+                await ExternalSourceSyncStateService(session).heartbeat(
+                    source.value, lease_token
+                )
+
+    async def _record_success(
+        self,
+        source: ExternalSource,
+        lease_token: UUID,
+        checkpoint: str,
+        *,
+        preference_version: int,
+    ) -> None:
+        async with self.session_factory() as session:
+            async with session.begin():
+                await require_current_preference(
+                    session, source.value, preference_version
+                )
+                await ExternalSourceSyncStateService(session).record_success(
+                    source.value, lease_token, checkpoint
+                )
+
+    async def _record_failure(self, source: ExternalSource, lease_token: UUID) -> None:
+        async with self.session_factory() as session:
+            async with session.begin():
+                await ExternalSourceSyncStateService(session).record_failure(
+                    source.value, lease_token, "sync_failed"
+                )
+
+    async def _record_stopped(self, source: ExternalSource, lease_token: UUID) -> None:
+        async with self.session_factory() as session:
+            async with session.begin():
+                await ExternalSourceSyncStateService(session).record_stopped(
+                    source.value, lease_token, "preference_changed"
+                )
 
     def _report_apply_progress(
         self,

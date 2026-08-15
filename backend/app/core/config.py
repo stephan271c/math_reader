@@ -9,6 +9,9 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DOCUMENT_PIPELINE_QUEUE_NAME = "math_reader.ocr"
+EXTERNAL_SOURCE_QUEUE_NAME = "math_reader.external_sources"
+EXTERNAL_SOURCE_LEASE_DURATION_SECONDS = 7 * 60 * 60
+EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS = 15 * 60
 EmbeddingBackend = Literal["torch", "onnx", "openvino"]
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
@@ -80,6 +83,9 @@ class Settings(BaseSettings):
             / "wikipedia-mathematics.zim"
         )
     )
+    external_source_wikipedia_index_url: str = (
+        "https://download.kiwix.org/zim/wikipedia/"
+    )
     # Independent emergency kill switch for trusted-local AUX execution.
     tex_aux_compilation_enabled: bool = True
     tex_aux_timeout_seconds: float = Field(default=45.0, gt=0.0)
@@ -103,6 +109,8 @@ class Settings(BaseSettings):
     )
     external_source_stacks_branch: str = "master"
     external_source_sync_git_timeout_seconds: float = Field(default=300.0, gt=0.0)
+    external_source_task_soft_time_limit_seconds: int = Field(default=21_600, gt=0)
+    external_source_task_time_limit_seconds: int = Field(default=21_900, gt=0)
     external_source_chunk_soft_min_chars: int = Field(default=600, ge=0)
     external_source_chunk_soft_max_chars: int = Field(default=10_000, ge=1)
     redis_url: str = "redis://localhost:6380/0"
@@ -202,6 +210,22 @@ class Settings(BaseSettings):
         ):
             raise ValueError(
                 "External-source chunk soft minimum must not exceed its soft maximum."
+            )
+        if (
+            self.external_source_task_time_limit_seconds
+            <= self.external_source_task_soft_time_limit_seconds
+        ):
+            raise ValueError(
+                "External-source hard task time limit must exceed its soft time limit."
+            )
+        if (
+            self.external_source_task_time_limit_seconds
+            + EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS
+            > EXTERNAL_SOURCE_LEASE_DURATION_SECONDS
+        ):
+            raise ValueError(
+                "External-source hard task time limit plus settlement grace must "
+                "not exceed the external-source lease duration."
             )
         return self
 

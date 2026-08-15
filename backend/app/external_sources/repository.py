@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from base64 import urlsafe_b64encode
 from hashlib import sha256
 from typing import TYPE_CHECKING
@@ -27,10 +26,6 @@ if TYPE_CHECKING:
     )
 
 
-class ExternalSourceSyncConflictError(RuntimeError):
-    """Raised when another synchronizer advances a corpus during preparation."""
-
-
 class ExternalSourceRepository:
     """Read and replace external-source documents in a caller-owned transaction."""
 
@@ -41,34 +36,23 @@ class ExternalSourceRepository:
         state = await self.session.get(ExternalSourceSyncState, str(source))
         return state.upstream_commit if state is not None else None
 
-    async def lock_and_require_commit(
-        self,
-        source: ExternalSource | str,
-        expected_commit: str | None,
-    ) -> None:
-        """Fence a prepared update against a concurrently completed sync."""
-
-        source_value = ExternalSource(source).value
-        state = await self.session.scalar(
-            select(ExternalSourceSyncState)
-            .where(ExternalSourceSyncState.source == source_value)
-            .with_for_update()
-        )
-        actual = state.upstream_commit if state is not None else None
-        if actual != expected_commit:
-            raise ExternalSourceSyncConflictError(
-                f"{source_value} advanced from {expected_commit!r} to {actual!r} "
-                "while the update was being prepared."
-            )
-
     async def replace_document(
         self,
         document: "ParsedExternalSourceDocument",
         chunks: "tuple[ChunkDraft, ...]",
+        *,
+        embeddings: "tuple[tuple[float, ...], ...] | None" = None,
+        content_hash: str | None = None,
+        upstream_revision: str | None = None,
+        parser_version: str = "legacy-v1",
+        chunker_version: str = "legacy-v1",
+        embedding_fingerprint: str = "pending-backfill",
     ) -> ExternalSourceDocument:
         """Replace one document and all authoritative/derived children."""
 
         source = ExternalSource(document.source).value
+        if embeddings is not None and len(embeddings) != len(chunks):
+            raise ValueError("External-source embedding count must match chunks.")
         await self.delete_document(source, document.source_key)
         record = ExternalSourceDocument(
             source=source,
@@ -79,6 +63,12 @@ class ExternalSourceRepository:
             canonical_url=document.canonical_url,
             raw_source=document.raw_source,
             markdown=document.markdown,
+            content_hash=content_hash
+            or sha256(document.raw_source.encode("utf-8")).hexdigest(),
+            upstream_revision=upstream_revision,
+            parser_version=parser_version,
+            chunker_version=chunker_version,
+            embedding_fingerprint=embedding_fingerprint,
         )
         record.sections = [
             ExternalSourceSection(
@@ -108,9 +98,9 @@ class ExternalSourceRepository:
                 search_text=chunk.search_text,
                 is_oversized=chunk.is_oversized,
                 diagnostics=list(chunk.diagnostics),
-                embedding=None,
+                embedding=(list(embeddings[index]) if embeddings is not None else None),
             )
-            for chunk in chunks
+            for index, chunk in enumerate(chunks)
         ]
         self.session.add(record)
         await self.session.flush()
@@ -126,40 +116,6 @@ class ExternalSourceRepository:
             )
         )
         return bool(getattr(result, "rowcount", 0))
-
-    async def delete_documents_for_source(self, source: ExternalSource | str) -> None:
-        """Delete one source's current corpus inside the caller's transaction."""
-
-        await self.session.execute(
-            delete(ExternalSourceDocument).where(
-                ExternalSourceDocument.source == ExternalSource(source).value
-            )
-        )
-
-    async def record_completed_sync(
-        self,
-        source: ExternalSource | str,
-        upstream_commit: str,
-        *,
-        synced_at: datetime | None = None,
-    ) -> None:
-        """Advance state only after every prior mutation has flushed successfully."""
-
-        source_value = ExternalSource(source).value
-        state = await self.session.get(ExternalSourceSyncState, source_value)
-        timestamp = synced_at or datetime.now(UTC)
-        if state is None:
-            self.session.add(
-                ExternalSourceSyncState(
-                    source=source_value,
-                    upstream_commit=upstream_commit,
-                    last_synced_at=timestamp,
-                )
-            )
-        else:
-            state.upstream_commit = upstream_commit
-            state.last_synced_at = timestamp
-        await self.session.flush()
 
     async def get_document(
         self,

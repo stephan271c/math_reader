@@ -21,7 +21,7 @@ WORKDIR /src
 # research-only and development groups stay outside this shared runtime image.
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-install-project --no-dev --no-group research
+    uv sync --frozen --no-install-project --no-default-groups
 
 # Install the project itself. Copy the complete small runtime source trees so
 # imports, prompts, JSON vocabularies, and other package assets cannot drift
@@ -34,10 +34,17 @@ COPY alembic ./alembic
 COPY alembic.ini ./
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-group research
+    uv sync --frozen --no-default-groups
+
+# Add GPL-licensed libzim only to the corpus worker environment. The API image
+# below retains the base environment and never contains or imports this package.
+FROM builder AS external-source-worker-builder
+
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-default-groups --group external-source-worker
 
 # ---------- runtime ----------
-FROM python:3.13-slim-bookworm AS runtime
+FROM python:3.13-slim-bookworm AS runtime-base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -47,7 +54,8 @@ ENV PYTHONUNBUFFERED=1 \
 # Non-root user for the long-running web process.
 RUN groupadd --system --gid 1001 mathreader \
     && useradd --system --uid 1001 --gid mathreader --create-home --home-dir /app mathreader \
-    && install -d -o mathreader -g mathreader -m 0700 /var/lib/math-reader
+    && install -d -o mathreader -g mathreader -m 0700 /var/lib/math-reader \
+    && install -d -o mathreader -g mathreader -m 0700 /app/.runtime/external_sources
 
 WORKDIR /app
 
@@ -64,5 +72,15 @@ USER mathreader
 # The container only listens on the Compose network; the host port is published
 # (or not) by the service definition in compose.prod.yaml.
 EXPOSE 8000
+
+# Dedicated corpus worker: same application code, worker-only dependency set.
+FROM runtime-base AS external-source-worker
+
+COPY --from=external-source-worker-builder --chown=mathreader:mathreader /app/.venv /app/.venv
+
+CMD ["celery", "-A", "app.celery_app", "worker", "--beat", "--loglevel=info", "--queues=math_reader.external_sources", "--concurrency=1"]
+
+# The final/default target is the API image.
+FROM runtime-base AS runtime
 
 CMD ["uvicorn", "app.main:app", "--no-access-log", "--host", "0.0.0.0", "--port", "8000"]

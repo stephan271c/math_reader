@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -26,8 +27,7 @@ def test_source_selection_is_ordered_validated_and_deduplicated() -> None:
         ExternalSource.STACKS,
         ExternalSource.NLAB,
     )
-    with pytest.raises(ValueError):
-        normalize_external_sources(("wikipedia",))
+    assert normalize_external_sources(("wikipedia",)) == (ExternalSource.WIKIPEDIA,)
 
 
 async def test_retrieval_rejects_non_postgresql_database_boundary(
@@ -66,6 +66,47 @@ async def test_retrieval_keeps_source_ranks_independent_and_in_requested_order()
     assert [
         call.kwargs["source"] for call in service._search_source.await_args_list
     ] == [ExternalSource.STACKS, ExternalSource.NLAB]
+
+
+async def test_hybrid_retrieval_embeds_query_once_and_passes_vector_to_each_source() -> (
+    None
+):
+    embedded_queries: list[str] = []
+
+    class FakeEmbeddingRuntime:
+        def embed_query(self, query: str) -> list[float]:
+            embedded_queries.append(query)
+            return [0.25, 0.75]
+
+    service = object.__new__(ExternalSourceRetrievalService)
+    service.session = AsyncMock(spec=AsyncSession)
+    service.settings = SimpleNamespace(pgvector_dimensions=2)
+    service.embedding_runtime = FakeEmbeddingRuntime()
+    service._search_source = AsyncMock(side_effect=[[], []])
+
+    await service.search(
+        "spectral descent",
+        sources=(ExternalSource.STACKS, ExternalSource.NLAB),
+    )
+
+    assert embedded_queries == ["spectral descent"]
+    assert [
+        call.kwargs["query_vec"] for call in service._search_source.await_args_list
+    ] == [[0.25, 0.75], [0.25, 0.75]]
+
+
+async def test_hybrid_retrieval_rejects_wrong_query_embedding_dimension() -> None:
+    class FakeEmbeddingRuntime:
+        def embed_query(self, _query: str) -> list[float]:
+            return [1.0]
+
+    service = object.__new__(ExternalSourceRetrievalService)
+    service.session = AsyncMock(spec=AsyncSession)
+    service.settings = SimpleNamespace(pgvector_dimensions=2)
+    service.embedding_runtime = FakeEmbeddingRuntime()
+
+    with pytest.raises(ValueError, match="embedding dimension"):
+        await service.search("query", sources=(ExternalSource.NLAB,))
 
 
 def test_bm25_projection_prefers_represented_stacks_tag_and_canonical_url() -> None:

@@ -140,6 +140,7 @@ class LaunchPlan:
     migrate: Command
     frontend_build: Command | None
     worker: Command
+    external_source_worker: Command
     backend: Command
     frontend: Command
     cleanup_compose: Command
@@ -534,6 +535,22 @@ def build_launch_plan(
             backend_dir,
             worker_environment,
         ),
+        external_source_worker=Command(
+            (
+                "uv",
+                "run",
+                "celery",
+                "-A",
+                "app.celery_app",
+                "worker",
+                "--beat",
+                "--loglevel=info",
+                "--queues=math_reader.external_sources",
+                "--concurrency=1",
+            ),
+            backend_dir,
+            worker_environment,
+        ),
         backend=Command(
             (
                 "uv",
@@ -641,6 +658,10 @@ class LocalDevLauncher:
         if self.plan.frontend_build is not None:
             self._log("Building the non-reloading frontend...")
             self._execute(self.plan.frontend_build)
+
+        self._start_and_register_child(
+            "external-source worker", self.plan.external_source_worker
+        )
 
         if self.plan.provider == "mineru":
             self._start_and_register_child("Celery worker", self.plan.worker)

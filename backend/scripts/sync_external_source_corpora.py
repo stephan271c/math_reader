@@ -13,6 +13,10 @@ from app.external_sources.sync import (
     ExternalSourceSyncResult,
     ExternalSourceSynchronizer,
 )
+from app.rag.embeddings import EmbeddingModelCache
+
+
+GIT_EXTERNAL_SOURCES = (ExternalSource.NLAB, ExternalSource.STACKS)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -20,7 +24,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "sources",
         nargs="*",
-        choices=[source.value for source in ExternalSource],
+        choices=[source.value for source in GIT_EXTERNAL_SOURCES],
         help="External-source corpora to synchronize (default: both).",
     )
     parser.add_argument(
@@ -45,6 +49,7 @@ async def _run(sources: list[str], *, rebuild: bool = False) -> None:
         synchronizer = ExternalSourceSynchronizer(
             session_factory,
             settings=settings,
+            embedding_runtime=EmbeddingModelCache(settings),
             progress_reporter=report,
         )
         for value in sources:
@@ -79,7 +84,7 @@ def _result_state(result: ExternalSourceSyncResult) -> str:
 
 def main() -> None:
     arguments = build_parser().parse_args()
-    sources = arguments.sources or [source.value for source in ExternalSource]
+    sources = arguments.sources or [source.value for source in GIT_EXTERNAL_SOURCES]
     asyncio.run(_run(sources, rebuild=arguments.rebuild))
 
 

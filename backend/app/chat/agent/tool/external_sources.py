@@ -15,7 +15,8 @@ from app.chat.agent.tool.types import (
     external_source_artifact_entry,
 )
 from app.external_sources.service import fetch_external_source, search_external_sources
-from app.external_sources.wikipedia import WikipediaExternalSourceAdapter
+from app.core.config import Settings
+from app.rag.embeddings import EmbeddingRuntime
 
 
 async def external_source_search_impl(
@@ -24,14 +25,16 @@ async def external_source_search_impl(
     query: str,
     sources: tuple[ExternalSourceSearchSourceName, ...],
     limit_per_source: int,
-    wikipedia_adapter: WikipediaExternalSourceAdapter | None = None,
+    settings: Settings | None = None,
+    embedding_runtime: EmbeddingRuntime | None = None,
 ) -> tuple[ExternalSourceSearchModelContent, ExternalSourceToolArtifact]:
     response = await search_external_sources(
         session_factory=session_factory,
         query=query,
         sources=sources,
         limit_per_source=limit_per_source,
-        wikipedia_adapter=wikipedia_adapter,
+        settings=settings,
+        embedding_runtime=embedding_runtime,
     )
     model_content: ExternalSourceSearchModelContent = {
         "sources": [
@@ -63,7 +66,6 @@ async def external_source_fetch_impl(
     cursor: str | None,
     max_chars: int,
     navigation_cursor: str | None = None,
-    wikipedia_adapter: WikipediaExternalSourceAdapter | None = None,
 ) -> tuple[ExternalSourceFetchModelContent, ExternalSourceToolArtifact]:
     response = await fetch_external_source(
         session_factory=session_factory,
@@ -72,7 +74,6 @@ async def external_source_fetch_impl(
         cursor=cursor,
         navigation_cursor=navigation_cursor,
         max_chars=max_chars,
-        wikipedia_adapter=wikipedia_adapter,
     )
     model_content: ExternalSourceFetchModelContent = {
         "article_id": response.article_id,
