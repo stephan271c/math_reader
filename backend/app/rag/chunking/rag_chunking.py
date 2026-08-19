@@ -1,7 +1,7 @@
 """Build persisted RAG chunk payloads from markdown, statements, and layout.
 
 Chunk dictionaries are the handoff to the app retrieval layer. Independent
-canonical and eligible best-effort location atoms protect only their supported
+canonical and explicitly atomic best-effort locations protect only their supported
 statement/proof spans; gaps between atoms retain ordinary chunk boundaries. Chunks preserve
 zero-based half-open markdown offsets for citations, expose one-based markdown
 line numbers for UI citation metadata, and carry normalized text used by
@@ -18,8 +18,7 @@ from app.statement_index.schemas import RAGStatementSourceRecord, StatementIndex
 from .contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
-    RagLocationAtomDiagnosticsSnapshot,
-    RagLocationAtomSizeDistribution,
+    RagLocationDiagnosticsSnapshot,
     RagSkippedStatementSpanExample,
     RagStatementSpanMatchCounts,
     RagStatementSpanValidationSnapshot,
@@ -54,7 +53,7 @@ from doc_processing.text_spans import (
     line_start_offsets,
 )
 
-CHUNKER_VERSION = "3"
+CHUNKER_VERSION = "4"
 _BOUNDARY_PRIORITY = DEFAULT_BOUNDARY_PRIORITY
 _SKIPPED_EXAMPLE_LIMIT = 10
 _IntervalT = TypeVar("_IntervalT")
@@ -67,8 +66,8 @@ class RAGChunkBuildResult:
     chunker: RagChunkerSnapshot
     chunks: tuple[dict[str, Any], ...]
     statement_span_validation: RagStatementSpanValidationSnapshot
-    location_atoms: RagLocationAtomDiagnosticsSnapshot = field(
-        default_factory=RagLocationAtomDiagnosticsSnapshot.empty
+    location_diagnostics: RagLocationDiagnosticsSnapshot = field(
+        default_factory=RagLocationDiagnosticsSnapshot.empty
     )
 
 
@@ -98,7 +97,9 @@ def _has_ocr_location_atom(
     for evidence in (statement.statement_location, statement.proof_location):
         if evidence is None:
             continue
-        if any(atom.atomic_chunk_protection for atom in evidence.atoms):
+        if any(
+            location.atomic_chunk_protection for location in evidence.text_locations
+        ):
             return True
     return False
 
@@ -207,68 +208,40 @@ def _statement_location_atoms(
     )
 
 
-def _location_atom_diagnostics(
-    atoms: Sequence[ProtectedLocationAtom],
-    *,
-    max_chars: int,
-) -> RagLocationAtomDiagnosticsSnapshot:
-    """Summarize retained atoms without widening spans or recording text."""
+def _location_diagnostics(
+    statement_records: Sequence[StatementIndexRecord | RAGStatementSourceRecord],
+    protected_spans: Sequence[ProtectedLocationAtom],
+) -> RagLocationDiagnosticsSnapshot:
+    """Count only persisted coarse facts and retained protected spans."""
 
-    size_counts = {
-        "up_to_100": 0,
-        "from_101_to_500": 0,
-        "from_501_to_1000": 0,
-        "from_1001_to_4000": 0,
-        "over_4000": 0,
-    }
-    atoms_by_owner: dict[int, list[ProtectedLocationAtom]] = {}
-    for atom in atoms:
-        size = atom.span.end - atom.span.start
-        if size <= 100:
-            bucket = "up_to_100"
-        elif size <= 500:
-            bucket = "from_101_to_500"
-        elif size <= 1_000:
-            bucket = "from_501_to_1000"
-        elif size <= 4_000:
-            bucket = "from_1001_to_4000"
-        else:
-            bucket = "over_4000"
-        size_counts[bucket] += 1
-        atoms_by_owner.setdefault(atom.owner_statement_index, []).append(atom)
-
-    protected_gap_chars_avoided = 0
-    for owner_atoms in atoms_by_owner.values():
-        ordered = sorted(
-            ((atom.span.start, atom.span.end) for atom in owner_atoms),
-        )
-        if len(ordered) < 2:
-            continue
-        union_length = 0
-        union_start, union_end = ordered[0]
-        for start, end in ordered[1:]:
-            if start <= union_end:
-                union_end = max(union_end, end)
-                continue
-            union_length += union_end - union_start
-            union_start, union_end = start, end
-        union_length += union_end - union_start
-        hull_end = max(end for _start, end in ordered)
-        protected_gap_chars_avoided += hull_end - ordered[0][0] - union_length
-
-    return RagLocationAtomDiagnosticsSnapshot(
-        canonical_atom_count=sum(atom.canonical for atom in atoms),
-        best_effort_atom_count=sum(not atom.canonical for atom in atoms),
-        statement_atom_count=sum(atom.source_kind == "statement" for atom in atoms),
-        proof_atom_count=sum(atom.source_kind == "proof" for atom in atoms),
-        multi_atom_row_count=sum(
-            len(owner_atoms) > 1 for owner_atoms in atoms_by_owner.values()
+    text_locations = [
+        location
+        for statement in statement_records
+        for evidence in (statement.statement_location, statement.proof_location)
+        if evidence is not None
+        for location in evidence.text_locations
+    ]
+    return RagLocationDiagnosticsSnapshot(
+        canonical_location_count=sum(
+            location.role == "canonical" for location in text_locations
         ),
-        oversized_contiguous_atom_count=sum(
-            atom.span.end - atom.span.start > max_chars for atom in atoms
+        best_effort_location_count=sum(
+            location.role == "best_effort" for location in text_locations
         ),
-        protected_gap_chars_avoided=protected_gap_chars_avoided,
-        size_distribution=RagLocationAtomSizeDistribution(**size_counts),
+        geometry_slice_count=sum(
+            len(evidence.geometry_slices)
+            for statement in statement_records
+            for evidence in (statement.statement_location, statement.proof_location)
+            if evidence is not None
+        ),
+        protected_span_count=len(protected_spans),
+        unlocated_row_count=sum(
+            not any(
+                evidence is not None and evidence.text_locations
+                for evidence in (statement.statement_location, statement.proof_location)
+            )
+            for statement in statement_records
+        ),
     )
 
 
@@ -332,9 +305,9 @@ def run_rag_chunking(
         document_markdown=text,
     )
     statement_atoms = _statement_location_atoms(statement_metadata)
-    location_atoms = _location_atom_diagnostics(
+    location_diagnostics = _location_diagnostics(
+        statement_records,
         statement_atoms,
-        max_chars=config.max_chars,
     )
     statement_span_validation = _statement_span_validation_manifest(statement_metadata)
     if not text.strip():
@@ -342,7 +315,7 @@ def run_rag_chunking(
             chunker=chunker,
             chunks=tuple(tex_statement_chunks),
             statement_span_validation=statement_span_validation,
-            location_atoms=location_atoms,
+            location_diagnostics=location_diagnostics,
         )
 
     statement_protected_spans = [
@@ -353,8 +326,7 @@ def run_rag_chunking(
             {
                 "statement_index": atom.owner_statement_index,
                 "source_kind": atom.source_kind,
-                "evidence_tier": atom.evidence_tier,
-                "canonical": atom.canonical,
+                "role": atom.role,
             },
         )
         for atom in statement_atoms
@@ -455,7 +427,7 @@ def run_rag_chunking(
         chunker=chunker,
         chunks=tuple(chunks),
         statement_span_validation=statement_span_validation,
-        location_atoms=location_atoms,
+        location_diagnostics=location_diagnostics,
     )
 
 

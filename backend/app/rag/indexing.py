@@ -186,7 +186,7 @@ class RAGIndexingService:
                 ocr_revision=ocr_source.ocr_revision,
                 chunker=chunking_result.chunker,
                 statement_span_validation=(chunking_result.statement_span_validation),
-                location_atoms=chunking_result.location_atoms,
+                location_diagnostics=chunking_result.location_diagnostics,
                 chunks=tuple(
                     RagChunkDraft.from_chunking_payload(chunk)
                     for chunk in chunking_result.chunks

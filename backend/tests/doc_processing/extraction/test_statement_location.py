@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+import doc_processing.extraction.statement_location as statement_location_module
 from doc_processing.extraction.location_evidence import (
     StatementLocationAtom,
     apply_statement_highlight_safety_guard,
@@ -32,7 +33,7 @@ from doc_processing.extraction.statement_offsets import (
 )
 from doc_processing.text_spans import TextSpan
 from doc_processing.matching.evidence import collect_token_evidence
-from doc_processing.statement_location_contracts import (
+from doc_processing.extraction.statement_location_contracts import (
     MAX_LOCATION_EVIDENCE_ATOMS,
     SHORT_MISMATCH_UNBOUNDED_ANOMALY,
     StatementLocationMethod,
@@ -598,7 +599,7 @@ def test_unique_ordered_neighbor_narrows_repeated_exact_row() -> None:
     )
 
 
-def test_outside_part_exact_match_blocks_weaker_local_tiers() -> None:
+def test_outside_part_exact_match_does_not_block_weaker_local_candidate() -> None:
     exact = (
         "Theorem. Every compact metric space admits a finite epsilon net for "
         "each positive epsilon."
@@ -616,8 +617,58 @@ def test_outside_part_exact_match_blocks_weaker_local_tiers() -> None:
         document_markdown=markdown,
     )
 
-    assert located.document_span is None
-    assert located.alternatives[0].start == markdown.index(exact)
+    assert located.document_span == (0, len(near_local))
+    assert located.location_method == "aligned_two_sided"
+    assert all(
+        0 <= alternative.start < alternative.end <= len(near_local)
+        for alternative in located.alternatives
+    )
+
+
+def test_part_scoped_miss_ignores_exact_statement_and_proof_in_other_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local_text = "# Local\nNo matching statement or proof is present here."
+    statement = "Theorem. The remote exact statement must remain invisible."
+    proof = "Proof. The remote exact proof must remain invisible."
+    markdown = f"{local_text}\n\n# Remote\n{statement}\n\n{proof}"
+    part = _part_scope(
+        local_text,
+        document_markdown=markdown,
+        part_name="chunk_001.json",
+        source_chunk_id="chunk_001",
+    )
+    original_prepare = statement_location_module.prepare_statement_search_scope
+    seen_source_scopes: list[StatementSearchSourceScope | None] = []
+
+    def prepare_spy(context, *, document_markdown, source_scope):
+        seen_source_scopes.append(source_scope)
+        return original_prepare(
+            context,
+            document_markdown=document_markdown,
+            source_scope=source_scope,
+        )
+
+    monkeypatch.setattr(
+        statement_location_module,
+        "prepare_statement_search_scope",
+        prepare_spy,
+    )
+
+    [row] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, part, proof)],
+        document_markdown=markdown,
+    )
+
+    assert seen_source_scopes
+    assert all(source_scope is part for source_scope in seen_source_scopes)
+    assert row.location.document_span is None
+    assert row.location.alternatives == ()
+    assert row.statement_atoms == ()
+    assert row.proof_location is not None
+    assert row.proof_location.document_span is None
+    assert row.proof_location.alternatives == ()
+    assert row.proof_atoms == ()
 
 
 def test_exact_hard_anchor_returns_direct_exact_location() -> None:
@@ -644,6 +695,23 @@ def test_competing_case_surfaces_do_not_both_claim_one_occurrence() -> None:
     assert located[0].document_span is None
     assert located[1].document_span == (0, len(markdown))
     assert located[1].location_method == "exact_raw"
+
+
+def test_distinct_normalized_occurrences_remain_ambiguous() -> None:
+    statement = "Alpha Beta"
+    markdown = "alpha beta\n\nAlpha   Beta"
+
+    [located] = _request_locations(
+        [StatementLocationRequest(statement, None)],
+        document_markdown=markdown,
+    )
+
+    assert located.document_span is None
+    assert located.tie_count == 2
+    assert [alternative.method for alternative in located.alternatives] == [
+        "exact_normalized",
+        "exact_normalized",
+    ]
 
 
 def test_joint_location_resolves_exact_and_approximate_rows() -> None:
@@ -877,7 +945,7 @@ def test_unlocated_immediate_statement_does_not_hide_later_reliable_anchor() -> 
     assert locations[0].document_span[1] <= locations[2].document_span[0]
 
 
-def test_known_proof_boundary_prevents_two_sided_candidate_crossing() -> None:
+def test_two_sided_candidate_crossing_proof_is_clipped_with_fresh_evidence() -> None:
     prefix = "Lemma. alpha beta gamma delta epsilon zeta eta theta."
     proof = "Proof. The claimed result follows immediately."
     suffix = "Final omega clause closes the extracted statement."
@@ -889,13 +957,191 @@ def test_known_proof_boundary_prevents_two_sided_candidate_crossing() -> None:
         document_markdown=markdown,
     )
 
-    assert location.document_span is not None
-    assert location.document_span[1] <= markdown.index(proof)
-    assert location.location_method == "weak_interval"
-    assert location.end_evidence == "matched_interval"
+    assert location.document_span == (0, len(prefix))
+    assert location.location_method == "bounded_one_sided"
+    assert location.end_evidence == "proof_boundary"
+    assert location.token_evidence is not None
+    context = PreparedStatementSearchContext()
+    assert location.token_evidence.candidate_token_count == len(
+        context.prepare_query(prefix).token_values
+    )
+    assert location.token_evidence.edits.insertions == 0
+    assert location.token_evidence.edits.deletions == len(
+        context.prepare_query(suffix).token_values
+    )
 
 
-def test_current_location_payload_serializes_only_v4_atoms() -> None:
+def test_exact_candidate_bleeding_into_proof_is_clipped_before_selection() -> None:
+    statement_prefix = (
+        "Theorem. Alpha beta gamma delta epsilon zeta eta theta iota kappa "
+        "lambda mu nu xi omicron pi rho sigma tau."
+    )
+    proof = "Proof. Therefore the desired conclusion follows immediately."
+    markdown = f"{statement_prefix}\n{proof}"
+    context = PreparedStatementSearchContext()
+
+    [row] = locate_statement_rows_joint(
+        [StatementLocationRequest(markdown, None, proof)],
+        document_markdown=markdown,
+        search_context=context,
+    )
+
+    assert row.location.document_span == (0, len(statement_prefix))
+    assert row.location.source_span == (0, len(statement_prefix))
+    assert row.location.location_method == "bounded_one_sided"
+    assert row.location.start_evidence == "raw_exact"
+    assert row.location.end_evidence == "proof_boundary"
+    assert row.location.token_evidence is not None
+    assert row.location.token_evidence.candidate_token_count == len(
+        context.prepare_query(statement_prefix).token_values
+    )
+    assert row.location.token_evidence.edits.deletions == len(
+        context.prepare_query(proof).token_values
+    )
+    assert markdown[slice(*row.location.document_span)] == statement_prefix
+    assert all(atom.span.end <= markdown.index(proof) for atom in row.statement_atoms)
+
+
+def test_statement_candidate_abutting_proof_boundary_is_unchanged() -> None:
+    statement = "Lemma. Alpha beta gamma delta epsilon is established."
+    proof = "Proof. Immediate."
+    markdown = f"{statement}\n{proof}"
+
+    [row] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, None, proof)],
+        document_markdown=markdown,
+    )
+
+    assert row.location.document_span == (0, len(statement))
+    assert row.location.location_method == "exact_raw"
+    assert row.location.end_evidence == "raw_exact"
+
+
+def test_statement_supported_only_inside_its_proof_hazard_is_rejected() -> None:
+    statement = "Alpha beta gamma delta epsilon zeta eta theta."
+    proof = f"Proof. We restate that {statement} Then the argument finishes."
+
+    [row] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, None, proof)],
+        document_markdown=proof,
+    )
+
+    assert row.location.document_span is None
+    assert row.statement_atoms == ()
+    assert row.abstention_reason == "proof_hazard_only"
+
+
+def test_statement_starting_inside_proof_and_ending_after_it_is_rejected() -> None:
+    proof = "Proof. Alpha beta gamma delta epsilon establishes the claim."
+    tail = "Outside tail tokens conclude the paragraph."
+    markdown = f"{proof} {tail}"
+    statement = f"Alpha beta gamma delta epsilon establishes the claim. {tail}"
+
+    [row] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, None, proof)],
+        document_markdown=markdown,
+    )
+
+    assert row.location.document_span is None
+    assert row.statement_atoms == ()
+    assert row.abstention_reason == "proof_hazard_only"
+
+
+def test_candidate_surrounding_repeated_proof_hazards_keeps_earliest_prefix() -> None:
+    prefix = (
+        "Theorem. Alpha beta gamma delta epsilon zeta eta theta iota kappa "
+        "lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega."
+    )
+    proof = "Proof. Immediate."
+    markdown = f"{prefix}\n{proof}\nBridge clause.\n{proof}"
+
+    [row] = locate_statement_rows_joint(
+        [StatementLocationRequest(markdown, None, proof)],
+        document_markdown=markdown,
+    )
+
+    first_proof_start = markdown.index(proof)
+    assert row.location.document_span == (0, first_proof_start - 1)
+    assert row.location.end_evidence == "proof_boundary"
+    assert all(
+        not (atom.span.start < first_proof_start < atom.span.end)
+        for atom in row.statement_atoms
+    )
+
+
+def test_proof_clipping_precedes_monotonic_neighbor_selection() -> None:
+    first = (
+        "Theorem A. Alpha beta gamma delta epsilon zeta eta theta iota kappa "
+        "lambda mu nu xi omicron pi rho sigma tau."
+    )
+    second = "Lemma B. The neighboring result begins at the proof boundary."
+    markdown = f"{first}{second}"
+
+    rows = locate_statement_rows_joint(
+        [
+            StatementLocationRequest(markdown, None, second),
+            StatementLocationRequest(second, None),
+        ],
+        document_markdown=markdown,
+    )
+
+    assert rows[0].location.document_span == (0, len(first))
+    assert rows[0].location.end_evidence == "proof_boundary"
+    assert rows[1].location.document_span == (len(first), len(markdown))
+
+
+def test_boundary_completion_honors_hazard_start_past_neighbor_bound() -> None:
+    first = "Theorem A. alpha beta gamma delta epsilon zeta eta."
+    proof_opening = " Proof. Because "
+    second = "Lemma B. neighboring result begins."
+    proof_tail = " more proof."
+    markdown = f"{first}{proof_opening}{second}{proof_tail}"
+    proof = f"{proof_opening.strip()}{second}{proof_tail}"
+
+    rows = locate_statement_rows_joint(
+        [
+            StatementLocationRequest(first, None, proof),
+            StatementLocationRequest(second, None),
+        ],
+        document_markdown=markdown,
+    )
+
+    proof_start = markdown.index(proof_opening.strip())
+    assert rows[0].location.document_span == (0, len(first))
+    assert rows[0].location.document_span[1] <= proof_start
+
+
+def test_boundary_completion_does_not_expand_left_across_preceding_proof() -> None:
+    proof = "Proof. Immediate."
+    statement = "Lemma. Alpha beta gamma delta epsilon."
+    markdown = f"{proof} {statement}"
+
+    [row] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement, None, proof)],
+        document_markdown=markdown,
+    )
+
+    statement_start = markdown.index(statement)
+    assert row.location.document_span == (statement_start, len(markdown))
+    assert row.location.document_span[0] >= len(proof)
+
+
+def test_clipped_candidate_without_enough_prefix_support_is_rejected() -> None:
+    prefix = "Lemma alpha."
+    proof = "Proof. one two three four five six seven eight nine ten."
+    markdown = f"{prefix} {proof}"
+
+    [row] = locate_statement_rows_joint(
+        [StatementLocationRequest(markdown, None, proof)],
+        document_markdown=markdown,
+    )
+
+    assert row.location.document_span is None
+    assert row.statement_atoms == ()
+    assert row.abstention_reason == "unlocated"
+
+
+def test_current_location_payload_serializes_only_coarse_v5_facts() -> None:
     markdown = "Lemma alpha beta omitted source clause final omega."
     llm_text = "Lemma alpha beta final omega."
     [location] = _locate(markdown, llm_text)
@@ -910,9 +1156,9 @@ def test_current_location_payload_serializes_only_v4_atoms() -> None:
     payload = statement_location_payload(location, validation)
 
     assert payload == {
-        "schema_version": "statement-location-v4",
-        "policy_id": "statement-location-ordered-v1",
-        "atoms": [],
+        "schema_version": "statement-location-v5",
+        "text_locations": [],
+        "geometry_slices": [],
     }
     assert validation.kind == "mismatch"
     assert json.loads(json.dumps(payload, sort_keys=True)) == payload
@@ -953,11 +1199,13 @@ def test_two_supported_statement_islands_are_retained_without_their_gap() -> Non
         row.validation,
         atoms=row.statement_atoms,
     )
-    assert [atom["span"] for atom in payload["atoms"]] == [
+    assert [location["span"] for location in payload["text_locations"]] == [
         {"start_offset": 0, "end_offset": markdown.index(" noise0")},
         {"start_offset": markdown.index("token12"), "end_offset": len(markdown)},
     ]
-    assert all(atom["atomic_chunk_protection"] for atom in payload["atoms"])
+    assert all(
+        location["atomic_chunk_protection"] for location in payload["text_locations"]
+    )
 
 
 def test_two_supported_proof_islands_are_retained_without_their_gap() -> None:
@@ -1364,7 +1612,8 @@ def test_short_mismatch_without_structural_bounds_retains_ineligible_span() -> N
     assert guarded.best_effort_eligible is False
     assert guarded.anomalies == (SHORT_MISMATCH_UNBOUNDED_ANOMALY,)
     payload = statement_location_payload(guarded, validation)
-    assert payload["atoms"] == []
+    assert payload["text_locations"] == []
+    assert payload["geometry_slices"] == []
 
 
 @pytest.mark.parametrize(
@@ -1457,8 +1706,8 @@ def test_statement_highlight_guard_leaves_canonical_and_proof_policies_unchanged
         highlight_scope="proof",
         atoms=(proof_atom,),
     )
-    assert proof_payload["atoms"][0]["atomic_chunk_protection"] is True
-    assert proof_payload["atoms"][0]["anomalies"] == []
+    assert proof_payload["text_locations"][0]["atomic_chunk_protection"] is True
+    assert proof_payload["text_locations"][0]["role"] == "best_effort"
 
 
 def test_atomic_chunk_protection_requires_unique_untruncated_evidence() -> None:

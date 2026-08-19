@@ -1,5 +1,4 @@
-import json
-from pathlib import Path
+from copy import deepcopy
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -17,34 +16,19 @@ from app.statement_index.contracts import (
     StatementIndexStorageInvariantError,
 )
 from app.statement_index.location_evidence import (
+    MAX_GEOMETRY_SLICES,
+    MAX_TEXT_LOCATIONS,
     STATEMENT_LOCATION_SCHEMA_VERSION,
-    LocationEvidenceAtom,
+    GeometrySlice,
     StatementLocationEvidence,
+    TextLocation,
 )
-from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.queries import _hydrate_statement_index_record
-from app.statement_index.sanitization import validate_statement_location_payload
-from doc_processing.extraction.location_evidence import (
-    StatementLocationAtom,
-    statement_location_payload,
+from app.statement_index.sanitization import (
+    AppResolvedStatements,
+    validate_statement_location_payload,
 )
-from doc_processing.extraction.statement_location import LocatedSpan
-from doc_processing.statement_location_contracts import (
-    MAX_LOCATION_EVIDENCE_ATOMS,
-    SHORT_MISMATCH_UNBOUNDED_ANOMALY,
-    STRUCTURAL_PAGE_GAP_ANOMALY,
-)
-from doc_processing.statement_span_validation import classify_statement_span_text
 from doc_processing.text_spans import TextSpan
-
-
-VOCABULARY_FIXTURE = json.loads(
-    (
-        Path(__file__).resolve().parents[2]
-        / "fixtures"
-        / "statement_index_vocabularies.json"
-    ).read_text(encoding="utf-8")
-)
 
 
 def _statement_input(
@@ -72,22 +56,41 @@ def _valid_statement(**overrides: object) -> dict[str, object]:
     return statement
 
 
-def _location_evidence(*, canonical: bool) -> dict[str, object]:
-    atom = LocationEvidenceAtom(
-        source_kind="statement",
-        span=TextSpan(0, 8),
-        method="exact_raw" if canonical else "bounded_one_sided",
-        start_evidence="raw_exact" if canonical else "prefix_anchor",
-        end_evidence="raw_exact" if canonical else "part_boundary",
-        canonical=canonical,
-        atomic_chunk_protection=canonical,
+def _text_location(
+    *,
+    span: tuple[int, int] = (0, 8),
+    source_kind: str = "statement",
+    role: str = "canonical",
+    source_order: int = 0,
+    navigation: bool = True,
+    atomic_chunk_protection: bool = True,
+) -> TextLocation:
+    return TextLocation(
+        source_kind=source_kind,
+        span=TextSpan(*span),
+        role=role,
+        source_order=source_order,
+        navigation=navigation,
+        atomic_chunk_protection=atomic_chunk_protection,
     )
-    return StatementLocationEvidence((atom,)).to_payload()
 
 
-def test_build_statement_row_drafts_keeps_atoms_separate_from_canonical() -> None:
+def _location_evidence(*, canonical: bool) -> dict[str, object]:
+    return StatementLocationEvidence(
+        text_locations=(
+            _text_location(
+                role="canonical" if canonical else "best_effort",
+                atomic_chunk_protection=canonical,
+            ),
+        )
+    ).to_payload()
+
+
+def test_build_statement_row_drafts_keeps_coarse_evidence_separate_from_offsets() -> (
+    None
+):
     canonical = _location_evidence(canonical=True)
-    approximate = _location_evidence(canonical=False)
+    best_effort = _location_evidence(canonical=False)
     drafts = build_statement_row_drafts(
         _statement_input(
             {
@@ -101,7 +104,7 @@ def test_build_statement_row_drafts_keeps_atoms_separate_from_canonical() -> Non
                         index=1,
                         author_label="2",
                         system_number="2",
-                        statement_location=approximate,
+                        statement_location=best_effort,
                     ),
                 ]
             }
@@ -110,361 +113,22 @@ def test_build_statement_row_drafts_keeps_atoms_separate_from_canonical() -> Non
 
     assert drafts[0].markdown_start_offset == 0
     assert drafts[0].statement_location == StatementLocationEvidence(
-        (
-            LocationEvidenceAtom(
-                source_kind="statement",
-                span=TextSpan(0, 8),
-                method="exact_raw",
-                start_evidence="raw_exact",
-                end_evidence="raw_exact",
-                canonical=True,
-                atomic_chunk_protection=True,
-            ),
-        )
+        text_locations=(_text_location(),)
     )
     assert drafts[1].markdown_start_offset is None
     assert drafts[1].statement_location == StatementLocationEvidence(
-        (
-            LocationEvidenceAtom(
-                source_kind="statement",
-                span=TextSpan(0, 8),
-                method="bounded_one_sided",
-                start_evidence="prefix_anchor",
-                end_evidence="part_boundary",
-            ),
+        text_locations=(
+            _text_location(role="best_effort", atomic_chunk_protection=False),
         )
     )
-    assert drafts[1].statement_location.to_payload() == approximate
+    assert drafts[1].statement_location.to_payload() == best_effort
 
 
-def test_statement_location_evidence_rejects_malformed_or_inconsistent_payload() -> (
-    None
-):
-    malformed = _location_evidence(canonical=False)
-    malformed.pop("policy_id")
-    with pytest.raises(StatementIndexContractError, match="field vocabulary"):
-        build_statement_row_drafts(
-            _statement_input(
-                {"statements": [_valid_statement(statement_location=malformed)]}
-            )
-        )
-
-    with pytest.raises(StatementIndexContractError, match="must equal canonical"):
-        build_statement_row_drafts(
-            _statement_input(
-                {
-                    "statements": [
-                        _valid_statement(
-                            markdown_start_offset=0,
-                            markdown_end_offset=8,
-                            statement_location=_location_evidence(canonical=False),
-                        )
-                    ]
-                }
-            )
-        )
-
-    malformed_method = _location_evidence(canonical=False)
-    malformed_method["atoms"][0]["method"] = "magic"
-    with pytest.raises(StatementIndexContractError, match="location method"):
-        build_statement_row_drafts(
-            _statement_input(
-                {"statements": [_valid_statement(statement_location=malformed_method)]}
-            )
-        )
-
-    malformed_boundary = _location_evidence(canonical=False)
-    malformed_boundary["atoms"][0]["boundary_evidence"]["start"] = "magic"
-    with pytest.raises(StatementIndexContractError, match="boundary evidence"):
-        build_statement_row_drafts(
-            _statement_input(
-                {
-                    "statements": [
-                        _valid_statement(statement_location=malformed_boundary)
-                    ]
-                }
-            )
-        )
-
-
-@pytest.mark.parametrize(
-    "method",
-    VOCABULARY_FIXTURE["location_methods"],
-)
-def test_every_located_method_survives_v4_admission_and_hydration(
-    method: str,
-) -> None:
-    evidence = StatementLocationEvidence(
-        (
-            LocationEvidenceAtom(
-                source_kind="statement",
-                span=TextSpan(1, 4),
-                method=method,
-                start_evidence="prefix_anchor",
-                end_evidence="matched_interval",
-            ),
-        )
-    )
-
-    admitted = validate_statement_location_payload(
-        evidence.to_payload(),
-        statement_index=3,
-        field_name="statement_location",
-    )
-
-    assert admitted is not None
-    assert admitted.atoms[0].method == method
-    assert (
-        validate_statement_location_payload(
-            admitted.to_payload(),
-            statement_index=3,
-            field_name="statement_location",
-        )
-        == admitted
-    )
-
-
-@pytest.mark.parametrize("boundary", VOCABULARY_FIXTURE["boundary_evidence"])
-def test_every_boundary_evidence_survives_v4_admission_and_hydration(
-    boundary: str,
-) -> None:
-    evidence = StatementLocationEvidence(
-        (
-            LocationEvidenceAtom(
-                source_kind="statement",
-                span=TextSpan(1, 4),
-                method="weak_interval",
-                start_evidence=boundary,
-                end_evidence=boundary,
-            ),
-        )
-    )
-
-    admitted = validate_statement_location_payload(
-        evidence.to_payload(),
-        statement_index=3,
-        field_name="statement_location",
-    )
-
-    assert admitted is not None
-    assert admitted.atoms[0].start_evidence == boundary
-    assert admitted.atoms[0].end_evidence == boundary
-
-
-def test_current_producer_round_trips_through_admission_and_compact_hydration() -> None:
-    text = "Lemma 1."
-    location = LocatedSpan(
-        source_span=(0, len(text)),
-        document_span=(0, len(text)),
-        location_method="exact_raw",
-        start_evidence="raw_exact",
-        end_evidence="raw_exact",
-    )
-    payload = statement_location_payload(
-        location,
-        classify_statement_span_text(ocr_slice=text, statement_text=text),
-        atoms=(
-            StatementLocationAtom(
-                source_kind="statement",
-                span=TextSpan(0, len(text)),
-                method="exact_raw",
-                start_evidence="raw_exact",
-                end_evidence="raw_exact",
-                canonical=True,
-                fragment_shape=None,
-                source_order=0,
-                tie_count=0,
-            ),
-        ),
-    )
-
-    admitted = validate_statement_location_payload(
-        payload,
-        statement_index=0,
-        field_name="statement_location",
-        canonical_offsets=(0, len(text)),
-    )
-
-    assert admitted is not None
-    assert payload["schema_version"] == STATEMENT_LOCATION_SCHEMA_VERSION
-    assert (
-        StatementLocationEvidence.from_canonical_payload(admitted.to_payload())
-        == admitted
-    )
-
-
-def test_v4_rejects_canonical_atom_with_false_atomic_eligibility() -> None:
-    payload = _location_evidence(canonical=True)
-    payload["atoms"][0]["atomic_chunk_protection"] = False
-
-    with pytest.raises(StatementIndexContractError, match="eligibility disagrees"):
-        validate_statement_location_payload(
-            payload,
-            statement_index=0,
-            field_name="statement_location",
-            canonical_offsets=(0, 8),
-        )
-
-
-@pytest.mark.parametrize(
-    ("span", "method", "anomalies", "expected"),
-    [
-        (None, "unlocated", (), False),
-        (TextSpan(1, 4), "weak_interval", (), True),
-        (TextSpan(1, 4), "weak_interval", (STRUCTURAL_PAGE_GAP_ANOMALY,), False),
-        (
-            TextSpan(1, 4),
-            "weak_interval",
-            (SHORT_MISMATCH_UNBOUNDED_ANOMALY,),
-            False,
-        ),
-        (TextSpan(1, 4), "weak_interval", ("large_page_extent",), True),
-    ],
-)
-def test_rich_locations_and_current_atoms_share_best_effort_eligibility(
-    span: TextSpan | None,
-    method: str,
-    anomalies: tuple[str, ...],
-    expected: bool,
-) -> None:
-    start_evidence = "none" if method == "unlocated" else "prefix_anchor"
-    end_evidence = "none" if method == "unlocated" else "matched_interval"
-    rich = LocatedSpan(
-        source_span=None,
-        document_span=(span.start, span.end) if span is not None else None,
-        location_method=method,
-        start_evidence=start_evidence,
-        end_evidence=end_evidence,
-        anomalies=anomalies,
-    )
-    atom_eligible = (
-        LocationEvidenceAtom(
-            source_kind="statement",
-            span=span,
-            method=method,
-            start_evidence=start_evidence,
-            end_evidence=end_evidence,
-            anomalies=anomalies,
-        ).best_effort_eligible
-        if span is not None
-        else False
-    )
-
-    assert rich.best_effort_eligible is expected
-    assert atom_eligible is expected
-
-
-def test_v4_location_evidence_decodes_deterministically() -> None:
-    evidence = StatementLocationEvidence(
-        (
-            LocationEvidenceAtom(
-                source_kind="statement",
-                span=TextSpan(2, 9),
-                method="weak_interval",
-                start_evidence="prefix_anchor",
-                end_evidence="matched_interval",
-                anomalies=("large_page_extent",),
-            ),
-        )
-    )
-
-    assert (
-        validate_statement_location_payload(
-            None,
-            statement_index=3,
-            field_name="statement_location",
-        )
-        is None
-    )
-    assert (
-        validate_statement_location_payload(
-            evidence.to_payload(),
-            statement_index=3,
-            field_name="statement_location",
-        )
-        == evidence
-    )
-
-    unknown = evidence.to_payload()
-    unknown["schema_version"] = "statement-location-v999"
-    with pytest.raises(StatementIndexContractError, match="unsupported schema"):
-        validate_statement_location_payload(
-            unknown,
-            statement_index=3,
-            field_name="statement_location",
-        )
-
-    partial = evidence.to_payload()
-    partial["atoms"][0].pop("boundary_evidence")
-    with pytest.raises(StatementIndexContractError, match="field vocabulary"):
-        validate_statement_location_payload(
-            partial,
-            statement_index=3,
-            field_name="statement_location",
-        )
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {
-            "schema_version": "statement-location-v2",
-            "policy_id": "statement-location-ordered-v1",
-            "estimated_span": {"start_offset": 2, "end_offset": 9},
-            "method": "weak_interval",
-            "boundary_evidence": {
-                "start": "prefix_anchor",
-                "end": "matched_interval",
-            },
-            "anomalies": [],
-        },
-        {
-            "schema_version": "statement-location-v3",
-            "policy_id": "statement-location-ordered-v1",
-            "estimated_span": {"start_offset": 2, "end_offset": 9},
-            "method": "weak_interval",
-            "boundary_evidence": {
-                "start": "prefix_anchor",
-                "end": "matched_interval",
-            },
-            "anomalies": [],
-            "atomic_chunk_protection": True,
-        },
-        {
-            "schema_version": "statement-location-audit-v4",
-            "policy_id": "statement-location-ordered-v1",
-            "atoms": [],
-        },
-    ],
-)
-def test_old_location_schemas_fail_explicitly(payload: dict[str, object]) -> None:
-    with pytest.raises(StatementIndexContractError, match="unsupported schema"):
-        validate_statement_location_payload(
-            payload,
-            statement_index=3,
-            field_name="statement_location",
-        )
-
-
-def test_v4_location_atoms_are_ordered_deduplicated_and_keep_local_geometry() -> None:
-    weaker_duplicate = LocationEvidenceAtom(
-        source_kind="statement",
-        span=TextSpan(30, 40),
-        method="weak_interval",
-        start_evidence="matched_interval",
-        end_evidence="matched_interval",
-        fragment_shape="suffix",
-        source_order=2,
-    )
-    stronger_duplicate = LocationEvidenceAtom(
-        source_kind="statement",
-        span=TextSpan(30, 40),
-        method="bounded_one_sided",
-        start_evidence="prefix_anchor",
-        end_evidence="matched_interval",
-        fragment_shape="suffix",
-        source_order=1,
-        atomic_chunk_protection=True,
+def test_v5_payload_has_exact_coarse_vocabulary_and_round_trips() -> None:
+    location = _text_location(span=(4, 14))
+    geometry = GeometrySlice(
+        text_location_index=0,
+        span=TextSpan(6, 10),
         pdf_regions=(AppPdfRegion(page_index=2, bbox_2d=(1.0, 2.0, 3.0, 4.0)),),
         line_regions=(
             AppLineRegion(
@@ -474,76 +138,220 @@ def test_v4_location_atoms_are_ordered_deduplicated_and_keep_local_geometry() ->
             ),
         ),
     )
-    first = LocationEvidenceAtom(
-        source_kind="statement",
-        span=TextSpan(5, 12),
-        method="weak_interval",
-        start_evidence="matched_interval",
-        end_evidence="matched_interval",
-        fragment_shape="prefix",
-        atomic_chunk_protection=True,
+    evidence = StatementLocationEvidence((location,), (geometry,))
+
+    admitted = validate_statement_location_payload(
+        evidence.to_payload(),
+        statement_index=3,
+        field_name="statement_location",
+        canonical_offsets=(4, 14),
     )
-    internal = LocationEvidenceAtom(
-        source_kind="statement",
-        span=TextSpan(20, 25),
-        method="weak_interval",
-        start_evidence="ordered_alignment",
-        end_evidence="ordered_alignment",
-        fragment_shape="internal",
-        source_order=4,
-        atomic_chunk_protection=True,
+
+    assert admitted == evidence
+    assert evidence.to_payload() == {
+        "schema_version": "statement-location-v5",
+        "text_locations": [
+            {
+                "source_kind": "statement",
+                "span": {"start_offset": 4, "end_offset": 14},
+                "role": "canonical",
+                "source_order": 0,
+                "navigation": True,
+                "atomic_chunk_protection": True,
+            }
+        ],
+        "geometry_slices": [
+            {
+                "text_location_index": 0,
+                "span": {"start_offset": 6, "end_offset": 10},
+                "pdf_regions": [{"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
+                "line_regions": [
+                    {
+                        "page_index": 2,
+                        "bbox_2d": [1.0, 2.0, 3.0, 4.0],
+                        "global_line_index": 7,
+                    }
+                ],
+            }
+        ],
+    }
+    assert (
+        StatementLocationEvidence.from_canonical_payload(evidence.to_payload())
+        == evidence
+    )
+
+
+def test_v5_admission_rejects_rich_unknown_and_partial_payloads() -> None:
+    evidence = _location_evidence(canonical=False)
+    assert (
+        validate_statement_location_payload(
+            None,
+            statement_index=3,
+            field_name="statement_location",
+        )
+        is None
+    )
+
+    unknown = deepcopy(evidence)
+    unknown["schema_version"] = "statement-location-v999"
+    with pytest.raises(StatementIndexContractError, match="unsupported schema"):
+        validate_statement_location_payload(
+            unknown, statement_index=3, field_name="statement_location"
+        )
+
+    rich = deepcopy(evidence)
+    rich["policy_id"] = "statement-location-ordered-v1"
+    with pytest.raises(StatementIndexContractError, match="field vocabulary"):
+        validate_statement_location_payload(
+            rich, statement_index=3, field_name="statement_location"
+        )
+
+    partial = deepcopy(evidence)
+    partial["text_locations"][0]["method"] = "exact_raw"
+    with pytest.raises(StatementIndexContractError, match="field vocabulary"):
+        validate_statement_location_payload(
+            partial, statement_index=3, field_name="statement_location"
+        )
+
+    old = {
+        "schema_version": "statement-location-v4",
+        "policy_id": "statement-location-ordered-v1",
+        "atoms": [],
+    }
+    with pytest.raises(StatementIndexContractError, match="unsupported schema"):
+        validate_statement_location_payload(
+            old, statement_index=3, field_name="statement_location"
+        )
+
+
+def test_v5_admission_validates_roles_sources_and_capabilities() -> None:
+    payload = _location_evidence(canonical=False)
+    payload["text_locations"][0]["source_kind"] = "proof"
+    with pytest.raises(StatementIndexContractError, match="source kind disagrees"):
+        validate_statement_location_payload(
+            payload, statement_index=1, field_name="statement_location"
+        )
+
+    for field, value, match in (
+        ("role", "diagnostic", "role is invalid"),
+        ("source_order", True, "source order is invalid"),
+        ("navigation", 1, "capabilities must be boolean"),
+    ):
+        malformed = _location_evidence(canonical=False)
+        malformed["text_locations"][0][field] = value
+        with pytest.raises(StatementIndexContractError, match=match):
+            validate_statement_location_payload(
+                malformed, statement_index=1, field_name="statement_location"
+            )
+
+    disabled = _location_evidence(canonical=False)
+    disabled["text_locations"][0]["navigation"] = False
+    with pytest.raises(StatementIndexContractError, match="contradictory capabilities"):
+        validate_statement_location_payload(
+            disabled, statement_index=1, field_name="statement_location"
+        )
+
+    unsafe_atomic = _location_evidence(canonical=True)
+    unsafe_atomic["text_locations"][0]["navigation"] = False
+    with pytest.raises(StatementIndexContractError, match="contradictory capabilities"):
+        validate_statement_location_payload(
+            unsafe_atomic,
+            statement_index=1,
+            field_name="statement_location",
+            canonical_offsets=(0, 8),
+        )
+
+
+def test_v5_locations_are_ordered_deduplicated_and_geometry_indexes_remapped() -> None:
+    later = _text_location(
+        span=(30, 40),
+        role="best_effort",
+        source_order=2,
+        atomic_chunk_protection=False,
+    )
+    earlier = _text_location(span=(5, 12), role="best_effort", source_order=0)
+    later_geometry = GeometrySlice(
+        text_location_index=0,
+        span=TextSpan(32, 36),
+        pdf_regions=(AppPdfRegion(page_index=2, bbox_2d=(1.0, 2.0, 3.0, 4.0)),),
+    )
+    earlier_geometry = GeometrySlice(
+        text_location_index=1,
+        span=TextSpan(6, 10),
+        line_regions=(AppLineRegion(page_index=0, bbox_2d=None, global_line_index=4),),
     )
 
     evidence = StatementLocationEvidence(
-        atoms=(weaker_duplicate, internal, stronger_duplicate, first)
+        (later, earlier, earlier),
+        (later_geometry, earlier_geometry, earlier_geometry),
     )
 
-    assert evidence.atoms == (first, internal, stronger_duplicate)
+    assert evidence.text_locations == (earlier, later)
+    assert evidence.geometry_slices == (
+        GeometrySlice(
+            text_location_index=0,
+            span=TextSpan(6, 10),
+            line_regions=(
+                AppLineRegion(page_index=0, bbox_2d=None, global_line_index=4),
+            ),
+        ),
+        GeometrySlice(
+            text_location_index=1,
+            span=TextSpan(32, 36),
+            pdf_regions=(AppPdfRegion(page_index=2, bbox_2d=(1.0, 2.0, 3.0, 4.0)),),
+        ),
+    )
     assert (
         validate_statement_location_payload(
-            evidence.to_payload(),
+            StatementLocationEvidence(
+                (later, earlier), (later_geometry, earlier_geometry)
+            ).to_payload(),
             statement_index=4,
             field_name="statement_location",
         )
         == evidence
     )
-    assert evidence.atoms[2].pdf_regions[0].page_index == 2
-    assert evidence.atoms[2].line_regions[0].global_line_index == 7
-    producer_order_payload = evidence.to_payload()
-    producer_order_payload["atoms"] = [
-        weaker_duplicate.to_payload(),
-        internal.to_payload(),
-        stronger_duplicate.to_payload(),
-        first.to_payload(),
-    ]
-    assert (
-        validate_statement_location_payload(
-            producer_order_payload,
-            statement_index=4,
-            field_name="statement_location",
+
+
+def test_v5_rejects_contradictory_duplicates_dominance_and_uncontained_geometry() -> (
+    None
+):
+    first = _text_location(role="best_effort")
+    contradictory = _text_location(role="best_effort", atomic_chunk_protection=False)
+    with pytest.raises(ValueError, match="contradictory facts"):
+        StatementLocationEvidence((first, contradictory))
+
+    canonical = _text_location(span=(0, 20))
+    fragment = _text_location(
+        span=(4, 8), role="best_effort", atomic_chunk_protection=False
+    )
+    with pytest.raises(ValueError, match="dominate"):
+        StatementLocationEvidence((canonical, fragment))
+
+    with pytest.raises(ValueError, match="contained"):
+        StatementLocationEvidence(
+            (canonical,),
+            (
+                GeometrySlice(
+                    text_location_index=0,
+                    span=TextSpan(19, 21),
+                    pdf_regions=(
+                        AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0)),
+                    ),
+                ),
+            ),
         )
-        == evidence
-    )
 
 
-def test_v4_canonical_atom_must_exactly_match_authoritative_offsets() -> None:
-    canonical = LocationEvidenceAtom(
-        source_kind="statement",
-        span=TextSpan(4, 14),
-        method="exact_raw",
-        start_evidence="raw_exact",
-        end_evidence="raw_exact",
-        canonical=True,
-        atomic_chunk_protection=True,
-    )
-    payload = StatementLocationEvidence(atoms=(canonical,)).to_payload()
+def test_v5_canonical_location_must_equal_authoritative_offsets() -> None:
+    payload = StatementLocationEvidence((_text_location(span=(4, 14)),)).to_payload()
 
     assert validate_statement_location_payload(
         payload,
         statement_index=5,
         field_name="statement_location",
         canonical_offsets=(4, 14),
-    ) == StatementLocationEvidence(atoms=(canonical,))
+    ) == StatementLocationEvidence((_text_location(span=(4, 14)),))
     with pytest.raises(StatementIndexContractError, match="must equal canonical"):
         validate_statement_location_payload(
             payload,
@@ -553,104 +361,82 @@ def test_v4_canonical_atom_must_exactly_match_authoritative_offsets() -> None:
         )
     with pytest.raises(StatementIndexContractError, match="requires canonical"):
         validate_statement_location_payload(
-            payload,
-            statement_index=5,
-            field_name="statement_location",
+            payload, statement_index=5, field_name="statement_location"
         )
 
     fragment_only = StatementLocationEvidence(
-        atoms=(
-            LocationEvidenceAtom(
-                source_kind="statement",
-                span=TextSpan(4, 9),
-                method="weak_interval",
-                start_evidence="matched_interval",
-                end_evidence="matched_interval",
-                fragment_shape="prefix",
-            ),
-        )
-    )
+        (_text_location(span=(4, 9), role="best_effort"),)
+    ).to_payload()
     with pytest.raises(StatementIndexContractError, match="must equal canonical"):
         validate_statement_location_payload(
-            fragment_only.to_payload(),
+            fragment_only,
             statement_index=5,
             field_name="statement_location",
             canonical_offsets=(4, 14),
         )
 
 
-def test_v4_rejects_unsafe_atomic_and_over_limit_atom_collections() -> None:
-    with pytest.raises(ValueError, match="atomic chunk protection disagrees"):
-        LocationEvidenceAtom(
-            source_kind="statement",
-            span=TextSpan(0, 4),
-            method="weak_interval",
-            start_evidence="matched_interval",
-            end_evidence="matched_interval",
-            tie_count=2,
-            atomic_chunk_protection=True,
-        )
-    eligible_but_disabled = LocationEvidenceAtom(
-        source_kind="statement",
-        span=TextSpan(0, 4),
-        method="exact_raw",
-        start_evidence="raw_exact",
-        end_evidence="raw_exact",
-        canonical=True,
-        atomic_chunk_protection=False,
-    ).to_payload()
-    with pytest.raises(StatementIndexContractError, match="eligibility disagrees"):
-        validate_statement_location_payload(
-            {
-                "schema_version": STATEMENT_LOCATION_SCHEMA_VERSION,
-                "policy_id": "statement-location-ordered-v1",
-                "atoms": [eligible_but_disabled],
-            },
-            statement_index=6,
-            field_name="statement_location",
-            canonical_offsets=(0, 4),
-        )
+def test_v5_collections_and_regions_are_strictly_bounded() -> None:
     with pytest.raises(ValueError, match="at most"):
         StatementLocationEvidence(
-            atoms=tuple(
-                LocationEvidenceAtom(
-                    source_kind="statement",
-                    span=TextSpan(index * 2, index * 2 + 1),
-                    method="weak_interval",
-                    start_evidence="matched_interval",
-                    end_evidence="matched_interval",
+            tuple(
+                _text_location(
+                    span=(index * 2, index * 2 + 1),
+                    role="best_effort",
                     source_order=index,
                 )
-                for index in range(MAX_LOCATION_EVIDENCE_ATOMS + 1)
+                for index in range(MAX_TEXT_LOCATIONS + 1)
             )
         )
 
+    payload = _location_evidence(canonical=False)
+    payload["geometry_slices"] = [
+        {
+            "text_location_index": 0,
+            "span": {"start_offset": 0, "end_offset": 8},
+            "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+            "line_regions": [],
+        }
+        for _ in range(MAX_GEOMETRY_SLICES + 1)
+    ]
+    with pytest.raises(StatementIndexContractError, match="bounded list"):
+        validate_statement_location_payload(
+            payload, statement_index=6, field_name="statement_location"
+        )
 
-def test_unsafe_statement_highlight_anomaly_survives_v4_payload() -> None:
-    atom = LocationEvidenceAtom(
-        source_kind="statement",
-        span=TextSpan(0, 8),
-        method="weak_interval",
-        start_evidence="ordered_alignment",
-        end_evidence="matched_interval",
-        anomalies=(SHORT_MISMATCH_UNBOUNDED_ANOMALY,),
-    )
-    evidence = StatementLocationEvidence((atom,))
-
-    decoded = validate_statement_location_payload(
-        evidence.to_payload(),
-        statement_index=3,
+    producer_region_fields = _location_evidence(canonical=False)
+    producer_region_fields["geometry_slices"] = [
+        {
+            "text_location_index": 0,
+            "span": {"start_offset": 0, "end_offset": 8},
+            "pdf_regions": [
+                {"page_index": 0, "bbox_2d": [1, 2, 3, 4], "method": "raw"}
+            ],
+            "line_regions": [],
+        }
+    ]
+    admitted = validate_statement_location_payload(
+        producer_region_fields,
+        statement_index=6,
         field_name="statement_location",
     )
-
-    assert decoded == evidence
-    assert decoded.atoms[0].span == TextSpan(0, 8)
-    assert decoded.atoms[0].best_effort_eligible is False
-    assert decoded.atoms[0].anomalies == (SHORT_MISMATCH_UNBOUNDED_ANOMALY,)
+    assert admitted is not None
+    assert "method" not in admitted.to_payload()["geometry_slices"][0]["pdf_regions"][0]
 
 
-def test_repository_rejects_old_compact_schema() -> None:
-    row = SimpleNamespace(
+def test_v5_outcome_is_derived_and_not_serialized() -> None:
+    canonical = StatementLocationEvidence((_text_location(),))
+    best_effort = StatementLocationEvidence((_text_location(role="best_effort"),))
+    unlocated = StatementLocationEvidence()
+
+    assert canonical.outcome == "canonical"
+    assert best_effort.outcome == "best_effort"
+    assert unlocated.outcome == "unlocated"
+    assert "outcome" not in canonical.to_payload()
+
+
+def _stored_statement_row(*, location_json: object) -> SimpleNamespace:
+    return SimpleNamespace(
         id=uuid4(),
         document_id=uuid4(),
         statement_index=0,
@@ -677,14 +463,7 @@ def test_repository_rejects_old_compact_schema() -> None:
         proof_page_indices_json=[],
         proof_pdf_regions_json=[],
         proof_line_regions_json=[],
-        statement_location_json={
-            "schema_version": "statement-location-v2",
-            "policy_id": "statement-location-ordered-v1",
-            "estimated_span": {"start_offset": 0, "end_offset": 8},
-            "method": "exact_raw",
-            "boundary_evidence": {"start": "raw_exact", "end": "raw_exact"},
-            "anomalies": [],
-        },
+        statement_location_json=location_json,
         proof_location_json=None,
         body_repair_json=None,
         author_label=None,
@@ -692,6 +471,16 @@ def test_repository_rejects_old_compact_schema() -> None:
         equations=[],
         references=[],
         used_by=[],
+    )
+
+
+def test_repository_rejects_old_compact_schema() -> None:
+    row = _stored_statement_row(
+        location_json={
+            "schema_version": "statement-location-v4",
+            "policy_id": "statement-location-ordered-v1",
+            "atoms": [],
+        }
     )
 
     with pytest.raises(StatementIndexStorageInvariantError) as exc_info:
@@ -703,68 +492,16 @@ def test_repository_rejects_old_compact_schema() -> None:
     )
 
 
-def test_repository_hydrates_canonical_compact_v4_idempotently() -> None:
-    canonical = LocationEvidenceAtom(
-        source_kind="statement",
-        span=TextSpan(0, 8),
-        method="exact_raw",
-        start_evidence="raw_exact",
-        end_evidence="raw_exact",
-        canonical=True,
-        atomic_chunk_protection=True,
-    )
-    row = SimpleNamespace(
-        id=uuid4(),
-        document_id=uuid4(),
-        statement_index=0,
-        statement_type="Lemma",
-        system_number="1",
-        statement_text="Lemma 1.",
-        statement_text_origin="llm",
-        markdown_start_offset=0,
-        markdown_end_offset=8,
-        markdown_start_line=1,
-        markdown_end_line=1,
-        page_start_index=None,
-        page_end_index=None,
-        page_indices_json=[],
-        pdf_regions_json=[],
-        line_regions_json=[],
-        proof_text=None,
-        proof_markdown_start_offset=None,
-        proof_markdown_end_offset=None,
-        proof_markdown_start_line=None,
-        proof_markdown_end_line=None,
-        proof_page_start_index=None,
-        proof_page_end_index=None,
-        proof_page_indices_json=[],
-        proof_pdf_regions_json=[],
-        proof_line_regions_json=[],
-        statement_location_json=StatementLocationEvidence(
-            atoms=(canonical,)
-        ).to_payload(),
-        proof_location_json=None,
-        body_repair_json=None,
-        author_label=None,
-        labels=[],
-        equations=[],
-        references=[],
-        used_by=[],
+def test_repository_mechanically_hydrates_canonical_v5_idempotently() -> None:
+    evidence = StatementLocationEvidence((_text_location(),))
+    record = _hydrate_statement_index_record(
+        _stored_statement_row(location_json=evidence.to_payload())
     )
 
-    record = _hydrate_statement_index_record(row)
-
+    assert record.statement_location == evidence
     assert record.statement_location is not None
-    assert record.statement_location.atoms == (canonical,)
-    assert (
-        validate_statement_location_payload(
-            record.statement_location.to_payload(),
-            statement_index=record.statement_index,
-            field_name="statement_location",
-            canonical_offsets=(0, 8),
-        )
-        == record.statement_location
-    )
+    assert record.statement_location.to_payload() == evidence.to_payload()
+    assert STATEMENT_LOCATION_SCHEMA_VERSION == "statement-location-v5"
 
 
 def test_build_statement_row_draft_accepts_proof_before_statement() -> None:

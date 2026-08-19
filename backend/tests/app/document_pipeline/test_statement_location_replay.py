@@ -228,7 +228,7 @@ async def _admit_and_claim_rag(
 
 def _canonical_span(location: Any) -> tuple[int, int]:
     assert location is not None
-    canonical = [atom for atom in location.atoms if atom.canonical]
+    canonical = [item for item in location.text_locations if item.role == "canonical"]
     assert len(canonical) == 1
     return canonical[0].span.start, canonical[0].span.end
 
@@ -330,10 +330,7 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
         assert statement_source_span_offsets(record.source_span) == statement_span
         assert _canonical_span(record.statement_location) == statement_span
         assert record.statement_location is not None
-        assert any(
-            atom.pdf_regions or atom.line_regions
-            for atom in record.statement_location.atoms
-        )
+        assert record.statement_location.geometry_slices
 
         proof_text = expected["proof"]
         if proof_text is None:
@@ -348,10 +345,7 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
             assert statement_source_span_offsets(record.proof_source_span) == proof_span
             assert _canonical_span(record.proof_location) == proof_span
             assert record.proof_location is not None
-            assert any(
-                atom.pdf_regions or atom.line_regions
-                for atom in record.proof_location.atoms
-            )
+            assert record.proof_location.geometry_slices
 
     assert len(rag_sources) == statement_count
     for record, rag_source in zip(records, rag_sources, strict=True):
@@ -381,10 +375,9 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
         fence=fence,
     )
     assert embedded_texts == [chunk.text for chunk in result.chunks]
-    assert result.location_atoms.canonical_atom_count == 4
-    assert result.location_atoms.best_effort_atom_count == 0
-    assert result.location_atoms.statement_atom_count == 3
-    assert result.location_atoms.proof_atom_count == 1
+    assert result.location_diagnostics.canonical_location_count == 4
+    assert result.location_diagnostics.best_effort_location_count == 0
+    assert result.location_diagnostics.unlocated_row_count == 0
     assert result.statement_span_validation.accepted_count == 3
     assert result.statement_span_validation.skipped_count == 0
 
@@ -413,6 +406,6 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
     assert persisted_chunks
     assert all(chunk.embedding is not None for chunk in persisted_chunks)
     assert artifact.rag_manifest_json is not None
-    assert artifact.rag_manifest_json["location_atoms"] == (
-        result.location_atoms.to_manifest_metadata()
+    assert artifact.rag_manifest_json["location_diagnostics"] == (
+        result.location_diagnostics.to_manifest_metadata()
     )

@@ -243,7 +243,7 @@ def validate_statement_location_payload(
     field_name: str,
     canonical_offsets: tuple[int, int] | None = None,
 ) -> StatementLocationEvidence | None:
-    """Admit only the current compact v4 location-evidence payload."""
+    """Admit only the current coarse v5 location-evidence payload."""
     if value is None:
         return None
     if not isinstance(value, dict):

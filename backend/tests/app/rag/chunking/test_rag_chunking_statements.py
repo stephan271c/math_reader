@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import unittest
+from typing import Literal
 
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.location_evidence import (
-    LocationEvidenceAtom,
+    GeometrySlice,
     StatementLocationEvidence,
+    TextLocation,
 )
 from app.statement_index.schemas import StatementIndexRecord
 from app.rag.chunking.contracts import RAGChunkingConfig
@@ -26,6 +28,57 @@ from tests.app.rag.chunking.rag_chunking_scenarios import (
     make_statement_record,
     ocr_1000_bbox_from_pdf_bbox,
 )
+
+
+def _text_location(
+    *,
+    source_kind: Literal["statement", "proof"],
+    span: TextSpan,
+    role: Literal["canonical", "best_effort"] = "best_effort",
+    source_order: int = 0,
+    navigation: bool = True,
+    atomic_chunk_protection: bool = True,
+) -> TextLocation:
+    return TextLocation(
+        source_kind=source_kind,
+        span=span,
+        role=role,
+        source_order=source_order,
+        navigation=navigation,
+        atomic_chunk_protection=atomic_chunk_protection,
+    )
+
+
+def _location_evidence(
+    *locations: TextLocation,
+    pdf_regions_by_location: tuple[tuple[AppPdfRegion, ...], ...] = (),
+    line_regions_by_location: tuple[tuple[AppLineRegion, ...], ...] = (),
+) -> StatementLocationEvidence:
+    geometry_slices: list[GeometrySlice] = []
+    for index, location in enumerate(locations):
+        pdf_regions = (
+            pdf_regions_by_location[index]
+            if index < len(pdf_regions_by_location)
+            else ()
+        )
+        line_regions = (
+            line_regions_by_location[index]
+            if index < len(line_regions_by_location)
+            else ()
+        )
+        if pdf_regions or line_regions:
+            geometry_slices.append(
+                GeometrySlice(
+                    text_location_index=index,
+                    span=location.span,
+                    pdf_regions=pdf_regions,
+                    line_regions=line_regions,
+                )
+            )
+    return StatementLocationEvidence(
+        text_locations=locations,
+        geometry_slices=tuple(geometry_slices),
+    )
 
 
 def assert_span_is_atomic(chunks: list[dict], start: int, end: int) -> None:
@@ -88,7 +141,7 @@ class TestRagStatementChunking(unittest.TestCase):
             config=RAGChunkingConfig(max_chars=200, min_chunk_chars=0),
         )
 
-        self.assertEqual(result.chunker.version, "3")
+        self.assertEqual(result.chunker.version, "4")
         self.assertEqual(len(result.chunks), 2)
         tex_chunk = result.chunks[-1]
         self.assertEqual(tex_chunk["chunk_id"], "statement_tex_000042")
@@ -483,45 +536,43 @@ class TestRagStatementChunking(unittest.TestCase):
         record = make_rag_statement_source_record(
             statement_index=52,
             statement_text="A longer extracted theorem with omitted material.",
-            statement_location=StatementLocationEvidence(
-                atoms=(
-                    LocationEvidenceAtom(
-                        source_kind="statement",
-                        span=TextSpan(0, len(statement_fragment)),
-                        method="weak_interval",
-                        start_evidence="matched_interval",
-                        end_evidence="matched_interval",
-                        atomic_chunk_protection=True,
-                        pdf_regions=(AppPdfRegion(page_index=0, bbox_2d=(1, 2, 3, 4)),),
-                        line_regions=(
-                            AppLineRegion(
-                                page_index=0,
-                                bbox_2d=(1, 2, 3, 4),
-                                global_line_index=0,
-                            ),
+            statement_location=_location_evidence(
+                _text_location(
+                    source_kind="statement",
+                    span=TextSpan(0, len(statement_fragment)),
+                    atomic_chunk_protection=True,
+                ),
+                pdf_regions_by_location=(
+                    (AppPdfRegion(page_index=0, bbox_2d=(1, 2, 3, 4)),),
+                ),
+                line_regions_by_location=(
+                    (
+                        AppLineRegion(
+                            page_index=0,
+                            bbox_2d=(1, 2, 3, 4),
+                            global_line_index=0,
                         ),
                     ),
                 ),
             ),
-            proof_location=StatementLocationEvidence(
-                atoms=(
-                    LocationEvidenceAtom(
-                        source_kind="proof",
-                        span=TextSpan(
-                            proof_start,
-                            proof_start + len(proof_fragment),
-                        ),
-                        method="weak_interval",
-                        start_evidence="matched_interval",
-                        end_evidence="matched_interval",
-                        atomic_chunk_protection=True,
-                        pdf_regions=(AppPdfRegion(page_index=1, bbox_2d=(5, 6, 7, 8)),),
-                        line_regions=(
-                            AppLineRegion(
-                                page_index=1,
-                                bbox_2d=(5, 6, 7, 8),
-                                global_line_index=1,
-                            ),
+            proof_location=_location_evidence(
+                _text_location(
+                    source_kind="proof",
+                    span=TextSpan(
+                        proof_start,
+                        proof_start + len(proof_fragment),
+                    ),
+                    atomic_chunk_protection=True,
+                ),
+                pdf_regions_by_location=(
+                    (AppPdfRegion(page_index=1, bbox_2d=(5, 6, 7, 8)),),
+                ),
+                line_regions_by_location=(
+                    (
+                        AppLineRegion(
+                            page_index=1,
+                            bbox_2d=(5, 6, 7, 8),
+                            global_line_index=1,
                         ),
                     ),
                 ),
@@ -574,31 +625,23 @@ class TestRagStatementChunking(unittest.TestCase):
         record = make_rag_statement_source_record(
             statement_index=80,
             statement_text="A provider theorem whose OCR has separated support.",
-            statement_location=StatementLocationEvidence(
-                atoms=(
-                    LocationEvidenceAtom(
-                        source_kind="statement",
-                        span=TextSpan(0, len(first)),
-                        method="aligned_two_sided",
-                        start_evidence="ordered_alignment",
-                        end_evidence="ordered_alignment",
-                        fragment_shape="prefix",
-                        source_order=0,
-                        atomic_chunk_protection=True,
-                        pdf_regions=(AppPdfRegion(page_index=0, bbox_2d=(1, 2, 3, 4)),),
-                    ),
-                    LocationEvidenceAtom(
-                        source_kind="statement",
-                        span=TextSpan(second_start, second_start + len(second)),
-                        method="aligned_two_sided",
-                        start_evidence="ordered_alignment",
-                        end_evidence="ordered_alignment",
-                        fragment_shape="suffix",
-                        source_order=1,
-                        atomic_chunk_protection=True,
-                        pdf_regions=(AppPdfRegion(page_index=1, bbox_2d=(5, 6, 7, 8)),),
-                    ),
-                )
+            statement_location=_location_evidence(
+                _text_location(
+                    source_kind="statement",
+                    span=TextSpan(0, len(first)),
+                    source_order=0,
+                    atomic_chunk_protection=True,
+                ),
+                _text_location(
+                    source_kind="statement",
+                    span=TextSpan(second_start, second_start + len(second)),
+                    source_order=1,
+                    atomic_chunk_protection=True,
+                ),
+                pdf_regions_by_location=(
+                    (AppPdfRegion(page_index=0, bbox_2d=(1, 2, 3, 4)),),
+                    (AppPdfRegion(page_index=1, bbox_2d=(5, 6, 7, 8)),),
+                ),
             ),
         )
 
@@ -619,14 +662,11 @@ class TestRagStatementChunking(unittest.TestCase):
             {(0,), (1,)},
         )
         self.assertTrue(any(chunk["statement_indices"] == [] for chunk in chunks))
-        diagnostics = result.location_atoms.to_manifest_metadata()
-        self.assertEqual(diagnostics["statement_atom_count"], 2)
-        self.assertEqual(diagnostics["best_effort_atom_count"], 2)
-        self.assertEqual(diagnostics["multi_atom_row_count"], 1)
-        self.assertEqual(
-            diagnostics["protected_gap_chars_avoided"],
-            second_start - len(first),
-        )
+        diagnostics = result.location_diagnostics.to_manifest_metadata()
+        self.assertEqual(diagnostics["best_effort_location_count"], 2)
+        self.assertEqual(diagnostics["geometry_slice_count"], 2)
+        self.assertEqual(diagnostics["protected_span_count"], 2)
+        self.assertEqual(diagnostics["unlocated_row_count"], 0)
 
     def test_delayed_theorem_proof_does_not_own_intervening_lemmas(self) -> None:
         theorem = "Theorem 4.5. Main theorem body."
@@ -645,18 +685,13 @@ class TestRagStatementChunking(unittest.TestCase):
             statement_text=theorem,
             markdown_start_offset=0,
             markdown_end_offset=len(theorem),
-            proof_location=StatementLocationEvidence(
-                atoms=(
-                    LocationEvidenceAtom(
-                        source_kind="proof",
-                        span=TextSpan(proof_start, proof_start + len(proof)),
-                        method="bounded_one_sided",
-                        start_evidence="proof_boundary",
-                        end_evidence="part_boundary",
-                        source_order=0,
-                        atomic_chunk_protection=True,
-                    ),
-                )
+            proof_location=_location_evidence(
+                _text_location(
+                    source_kind="proof",
+                    span=TextSpan(proof_start, proof_start + len(proof)),
+                    source_order=0,
+                    atomic_chunk_protection=True,
+                ),
             ),
         )
         lemma_records = [
@@ -686,9 +721,12 @@ class TestRagStatementChunking(unittest.TestCase):
         for lemma in lemmas:
             lemma_chunk = next(chunk for chunk in chunks if lemma in chunk["text"])
             self.assertNotIn(45, lemma_chunk["statement_indices"])
-        self.assertEqual(result.location_atoms.canonical_atom_count, 5)
-        self.assertEqual(result.location_atoms.proof_atom_count, 1)
-        self.assertGreater(result.location_atoms.protected_gap_chars_avoided, 0)
+        self.assertEqual(
+            result.location_diagnostics.best_effort_location_count,
+            1,
+        )
+        self.assertEqual(result.location_diagnostics.protected_span_count, 6)
+        self.assertEqual(result.location_diagnostics.unlocated_row_count, 4)
 
     def test_cross_part_overlapping_atoms_keep_both_persisted_owners(self) -> None:
         fragment = "shared offsets from two independent extraction parts"
@@ -699,18 +737,12 @@ class TestRagStatementChunking(unittest.TestCase):
             make_rag_statement_source_record(
                 statement_index=statement_index,
                 statement_text=f"Provider statement {statement_index}.",
-                proof_location=StatementLocationEvidence(
-                    atoms=(
-                        LocationEvidenceAtom(
-                            source_kind="proof",
-                            span=span,
-                            method="weak_interval",
-                            start_evidence="ordered_alignment",
-                            end_evidence="ordered_alignment",
-                            fragment_shape="internal",
-                            atomic_chunk_protection=True,
-                        ),
-                    )
+                proof_location=_location_evidence(
+                    _text_location(
+                        source_kind="proof",
+                        span=span,
+                        atomic_chunk_protection=True,
+                    ),
                 ),
             )
             for statement_index in (90, 91)
@@ -727,7 +759,8 @@ class TestRagStatementChunking(unittest.TestCase):
             chunk for chunk in result.chunks if fragment in chunk["text"]
         )
         self.assertEqual(owner_chunk["statement_indices"], [90, 91])
-        self.assertEqual(result.location_atoms.proof_atom_count, 2)
+        self.assertEqual(result.location_diagnostics.best_effort_location_count, 2)
+        self.assertEqual(result.location_diagnostics.protected_span_count, 2)
 
     def test_tex_search_chunk_and_ocr_atoms_are_independent_capabilities(self) -> None:
         fragment = "OCR fragment supporting TeX theorem"
@@ -737,18 +770,12 @@ class TestRagStatementChunking(unittest.TestCase):
             statement_index=81,
             statement_text="**Theorem 81.** Provider TeX statement.",
             statement_text_origin="tex",
-            statement_location=StatementLocationEvidence(
-                atoms=(
-                    LocationEvidenceAtom(
-                        source_kind="statement",
-                        span=TextSpan(start, start + len(fragment)),
-                        method="aligned_two_sided",
-                        start_evidence="ordered_alignment",
-                        end_evidence="ordered_alignment",
-                        fragment_shape="internal",
-                        atomic_chunk_protection=True,
-                    ),
-                )
+            statement_location=_location_evidence(
+                _text_location(
+                    source_kind="statement",
+                    span=TextSpan(start, start + len(fragment)),
+                    atomic_chunk_protection=True,
+                ),
             ),
         )
 
@@ -768,7 +795,8 @@ class TestRagStatementChunking(unittest.TestCase):
                 for chunk in result.chunks
             )
         )
-        self.assertEqual(result.location_atoms.statement_atom_count, 1)
+        self.assertEqual(result.location_diagnostics.best_effort_location_count, 1)
+        self.assertEqual(result.location_diagnostics.protected_span_count, 1)
 
     def test_tex_search_chunk_does_not_hide_a_canonical_ocr_proof(self) -> None:
         proof = "Proof. Canonical OCR proof remains independently protected."
@@ -794,7 +822,9 @@ class TestRagStatementChunking(unittest.TestCase):
         )
         proof_chunk = next(chunk for chunk in result.chunks if proof in chunk["text"])
         self.assertEqual(proof_chunk["statement_indices"], [82])
-        self.assertEqual(result.location_atoms.proof_atom_count, 1)
+        self.assertEqual(result.location_diagnostics.canonical_location_count, 0)
+        self.assertEqual(result.location_diagnostics.protected_span_count, 1)
+        self.assertEqual(result.location_diagnostics.unlocated_row_count, 1)
 
     def test_unlocated_owner_associates_its_independent_proof_marker(self) -> None:
         proof_marker = "supported proof marker for the absent theorem body"
@@ -803,25 +833,24 @@ class TestRagStatementChunking(unittest.TestCase):
         record = make_rag_statement_source_record(
             statement_index=67,
             statement_text="Theorem 67. Provider text absent from OCR.",
-            proof_location=StatementLocationEvidence(
-                atoms=(
-                    LocationEvidenceAtom(
-                        source_kind="proof",
-                        span=TextSpan(
-                            proof_start,
-                            proof_start + len(proof_marker),
-                        ),
-                        method="weak_interval",
-                        start_evidence="matched_interval",
-                        end_evidence="matched_interval",
-                        atomic_chunk_protection=True,
-                        pdf_regions=(AppPdfRegion(page_index=3, bbox_2d=(5, 6, 7, 8)),),
-                        line_regions=(
-                            AppLineRegion(
-                                page_index=3,
-                                bbox_2d=(5, 6, 7, 8),
-                                global_line_index=3,
-                            ),
+            proof_location=_location_evidence(
+                _text_location(
+                    source_kind="proof",
+                    span=TextSpan(
+                        proof_start,
+                        proof_start + len(proof_marker),
+                    ),
+                    atomic_chunk_protection=True,
+                ),
+                pdf_regions_by_location=(
+                    (AppPdfRegion(page_index=3, bbox_2d=(5, 6, 7, 8)),),
+                ),
+                line_regions_by_location=(
+                    (
+                        AppLineRegion(
+                            page_index=3,
+                            bbox_2d=(5, 6, 7, 8),
+                            global_line_index=3,
                         ),
                     ),
                 ),
@@ -856,17 +885,11 @@ class TestRagStatementChunking(unittest.TestCase):
         record = make_rag_statement_source_record(
             statement_index=53,
             statement_text="Different extracted text.",
-            statement_location=StatementLocationEvidence(
-                atoms=(
-                    LocationEvidenceAtom(
-                        source_kind="statement",
-                        span=TextSpan(2, 28),
-                        method="weak_interval",
-                        start_evidence="matched_interval",
-                        end_evidence="matched_interval",
-                        tie_count=2,
-                        atomic_chunk_protection=False,
-                    ),
+            statement_location=_location_evidence(
+                _text_location(
+                    source_kind="statement",
+                    span=TextSpan(2, 28),
+                    atomic_chunk_protection=False,
                 ),
             ),
         )
@@ -881,23 +904,17 @@ class TestRagStatementChunking(unittest.TestCase):
 
         self.assertTrue(all(chunk["statement_indices"] == [] for chunk in chunks))
 
-    def test_geometry_free_v4_fragment_does_not_inherit_row_geometry(self) -> None:
+    def test_geometry_free_coarse_location_does_not_inherit_row_geometry(self) -> None:
         markdown = "Supported fragment beside unrelated row geometry."
         fragment = TextSpan(0, len("Supported fragment"))
         record = make_rag_statement_source_record(
             statement_index=54,
             statement_text="A longer provider statement.",
-            statement_location=StatementLocationEvidence(
-                atoms=(
-                    LocationEvidenceAtom(
-                        source_kind="statement",
-                        span=fragment,
-                        method="weak_interval",
-                        start_evidence="matched_interval",
-                        end_evidence="matched_interval",
-                        fragment_shape="prefix",
-                        atomic_chunk_protection=True,
-                    ),
+            statement_location=_location_evidence(
+                _text_location(
+                    source_kind="statement",
+                    span=fragment,
+                    atomic_chunk_protection=True,
                 ),
             ),
             pdf_regions=[AppPdfRegion(page_index=7, bbox_2d=(1, 2, 3, 4))],
@@ -920,16 +937,17 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertEqual(metadata.protected_atoms[0].pdf_regions, ())
         self.assertEqual(metadata.protected_atoms[0].line_regions, ())
 
-    def test_geometry_free_canonical_atom_keeps_row_projection_separate(self) -> None:
-        markdown = "Canonical statement with row-owned geometry."
+    def test_canonical_span_absorbs_its_partial_geometry_slice(self) -> None:
+        markdown = "Canonical statement with partial geometry."
         span = TextSpan(0, len(markdown))
-        evidence_atom = LocationEvidenceAtom(
+        geometry_span = TextSpan(
+            markdown.index("statement"),
+            markdown.index("statement") + len("statement"),
+        )
+        evidence_location = _text_location(
             source_kind="statement",
             span=span,
-            method="exact_raw",
-            start_evidence="raw_exact",
-            end_evidence="raw_exact",
-            canonical=True,
+            role="canonical",
             atomic_chunk_protection=True,
         )
         record = make_rag_statement_source_record(
@@ -937,15 +955,23 @@ class TestRagStatementChunking(unittest.TestCase):
             statement_text=markdown,
             markdown_start_offset=span.start,
             markdown_end_offset=span.end,
-            statement_location=StatementLocationEvidence(atoms=(evidence_atom,)),
-            pdf_regions=[AppPdfRegion(page_index=7, bbox_2d=(1, 2, 3, 4))],
-            line_regions=[
-                AppLineRegion(
-                    page_index=7,
-                    bbox_2d=(1, 2, 3, 4),
-                    global_line_index=7,
-                )
-            ],
+            statement_location=StatementLocationEvidence(
+                text_locations=(evidence_location,),
+                geometry_slices=(
+                    GeometrySlice(
+                        text_location_index=0,
+                        span=geometry_span,
+                        pdf_regions=(AppPdfRegion(page_index=7, bbox_2d=(1, 2, 3, 4)),),
+                        line_regions=(
+                            AppLineRegion(
+                                page_index=7,
+                                bbox_2d=(1, 2, 3, 4),
+                                global_line_index=7,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
         )
 
         metadata = ParsedStatementMetadata.from_record(
@@ -953,13 +979,11 @@ class TestRagStatementChunking(unittest.TestCase):
             document_markdown=markdown,
         )
 
-        self.assertEqual(evidence_atom.pdf_regions, ())
-        self.assertEqual(evidence_atom.line_regions, ())
         self.assertEqual(len(metadata.protected_atoms), 1)
         projected = metadata.protected_atoms[0]
         self.assertEqual(projected.span, span)
         self.assertTrue(projected.canonical)
-        self.assertFalse(projected.persisted_evidence)
+        self.assertEqual(projected.role, "canonical")
         self.assertEqual(projected.pdf_regions[0]["page_index"], 7)
         self.assertEqual(projected.line_regions[0]["page_index"], 7)
 
@@ -972,18 +996,12 @@ class TestRagStatementChunking(unittest.TestCase):
             statement_text="Lemma 7. Original canonical statement text.",
             markdown_start_offset=0,
             markdown_end_offset=len(markdown),
-            statement_location=StatementLocationEvidence(
-                atoms=(
-                    LocationEvidenceAtom(
-                        source_kind="statement",
-                        span=TextSpan(0, len(markdown)),
-                        method="exact_raw",
-                        start_evidence="raw_exact",
-                        end_evidence="raw_exact",
-                        canonical=True,
-                        atomic_chunk_protection=True,
-                    ),
-                )
+            statement_location=_location_evidence(
+                _text_location(
+                    source_kind="statement",
+                    span=TextSpan(0, len(markdown)),
+                    atomic_chunk_protection=True,
+                ),
             ),
         )
 
@@ -1002,18 +1020,12 @@ class TestRagStatementChunking(unittest.TestCase):
         record = make_rag_statement_source_record(
             statement_index=8,
             statement_text="A longer extracted theorem with omitted material.",
-            statement_location=StatementLocationEvidence(
-                atoms=(
-                    LocationEvidenceAtom(
-                        source_kind="statement",
-                        span=fragment,
-                        method="weak_interval",
-                        start_evidence="matched_interval",
-                        end_evidence="matched_interval",
-                        fragment_shape="prefix",
-                        atomic_chunk_protection=True,
-                    ),
-                )
+            statement_location=_location_evidence(
+                _text_location(
+                    source_kind="statement",
+                    span=fragment,
+                    atomic_chunk_protection=True,
+                ),
             ),
         )
 
@@ -1039,28 +1051,18 @@ class TestRagStatementChunking(unittest.TestCase):
             statement_text="Different extracted canonical statement.",
             markdown_start_offset=rejected.start,
             markdown_end_offset=rejected.end,
-            statement_location=StatementLocationEvidence(
-                atoms=(
-                    LocationEvidenceAtom(
-                        source_kind="statement",
-                        span=rejected,
-                        method="exact_raw",
-                        start_evidence="raw_exact",
-                        end_evidence="raw_exact",
-                        canonical=True,
-                        atomic_chunk_protection=True,
-                    ),
-                    LocationEvidenceAtom(
-                        source_kind="statement",
-                        span=fragment,
-                        method="weak_interval",
-                        start_evidence="matched_interval",
-                        end_evidence="matched_interval",
-                        fragment_shape="suffix",
-                        source_order=1,
-                        atomic_chunk_protection=True,
-                    ),
-                )
+            statement_location=_location_evidence(
+                _text_location(
+                    source_kind="statement",
+                    span=rejected,
+                    atomic_chunk_protection=True,
+                ),
+                _text_location(
+                    source_kind="statement",
+                    span=fragment,
+                    source_order=1,
+                    atomic_chunk_protection=True,
+                ),
             ),
         )
 
@@ -1453,7 +1455,7 @@ class TestRagStatementChunking(unittest.TestCase):
             [(4, "partial"), (5, "mismatch"), (6, "invalid_offsets")],
         )
         self.assertEqual(result.chunks[0]["statement_indices"], [1, 2, 3])
-        self.assertEqual(result.chunker.version, "3")
+        self.assertEqual(result.chunker.version, "4")
         self.assertEqual(result.chunker.config, config)
         self.assertEqual(
             result.chunker.config.to_manifest_config(),

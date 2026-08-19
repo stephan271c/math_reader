@@ -265,11 +265,14 @@ def _prepare_rows(
     policy: ReconciliationPolicy,
     locate_missing_llm: bool,
     location_index: OcrLocationIndex,
+    suppressed_llm_indices: frozenset[int],
 ) -> tuple[list[_LlmRow], list[_AdmittedTexRow]]:
     llm_rows: list[_LlmRow] = []
     for index, statement in enumerate(statements):
         if not statement.statement.strip():
             raise ValueError(f"invalid LLM statement text at position {index}")
+        if index in suppressed_llm_indices:
+            continue
         location = llm_locations.get(index)
         if location is None and locate_missing_llm:
             location = _located_fragment(
@@ -843,6 +846,7 @@ def _reconcile_statements(
     collect_matcher_diagnostics: bool,
     locate_missing_llm: bool,
     page_markdown_spans: Sequence[OcrPageMarkdownSpan],
+    suppressed_llm_indices: frozenset[int] = frozenset(),
 ) -> ReconciliationResult:
     selected_policy = policy or ReconciliationPolicy()
     admission_decisions, admitted_tex = _admit_tex(tex_result)
@@ -855,6 +859,7 @@ def _reconcile_statements(
         policy=selected_policy,
         locate_missing_llm=locate_missing_llm,
         location_index=location_index,
+        suppressed_llm_indices=suppressed_llm_indices,
     )
     pairing = pair_statements(
         tex_rows,
@@ -1035,7 +1040,11 @@ def _reconcile_admitted_statements(
     collect_matcher_diagnostics: bool = False,
     page_markdown_spans: Sequence[OcrPageMarkdownSpan] = (),
 ) -> ReconciliationResult:
-    del llm_location_results
+    suppressed_llm_indices = frozenset(
+        index
+        for index, result in (llm_location_results or {}).items()
+        if result.suppresses_llm_only_row
+    )
     return _reconcile_statements(
         statements,
         markdown_text=markdown_text,
@@ -1045,6 +1054,7 @@ def _reconcile_admitted_statements(
         collect_matcher_diagnostics=collect_matcher_diagnostics,
         locate_missing_llm=False,
         page_markdown_spans=page_markdown_spans,
+        suppressed_llm_indices=suppressed_llm_indices,
     )
 
 

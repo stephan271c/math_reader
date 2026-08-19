@@ -1,15 +1,15 @@
 """Validate statement-index records for RAG chunk planning and geometry.
 
 Statement records are app-owned inputs. This module preserves canonical Markdown
-offsets exactly and projects separately eligible location evidence into independent
-statement/proof atoms with PDF and line fallback geometry.
+offsets exactly and projects atomic coarse locations into independent
+statement/proof spans with separately admitted PDF and line geometry.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Literal, TypeVar, cast
 
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.location_evidence import StatementLocationEvidence
@@ -19,7 +19,6 @@ from app.statement_index.schemas import (
     statement_source_span_offsets,
 )
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
-from doc_processing.statement_location_contracts import StatementLocationMethod
 from doc_processing.statement_span_validation import (
     StatementSpanValidation,
     classify_statement_span_offsets,
@@ -29,6 +28,7 @@ from doc_processing.text_spans import TextSpan
 
 LocationAtomSourceKind = Literal["statement", "proof"]
 CanonicalStatementOffsetDisposition = Literal["absent", "accepted", "rejected"]
+_RegionT = TypeVar("_RegionT", PdfRegion, LineRegion)
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,12 +38,16 @@ class ProtectedLocationAtom:
     span: TextSpan
     owner_statement_index: int
     source_kind: LocationAtomSourceKind
-    evidence_tier: StatementLocationMethod
-    canonical: bool
+    role: Literal["canonical", "best_effort"]
     source_order: int = 0
-    persisted_evidence: bool = False
     pdf_regions: tuple[PdfRegion, ...] = ()
     line_regions: tuple[LineRegion, ...] = ()
+
+    @property
+    def canonical(self) -> bool:
+        """Return whether this span has canonical slicing authority."""
+
+        return self.role == "canonical"
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,26 +255,48 @@ def _rag_line_regions_from_app_regions(
     return tuple(output)
 
 
-_METHOD_STRENGTH: dict[StatementLocationMethod, int] = {
-    "exact_raw": 0,
-    "exact_normalized": 1,
-    "aligned_two_sided": 2,
-    "bounded_one_sided": 3,
-    "weak_interval": 4,
-    "unlocated": 5,
-}
-
-
 def _atom_sort_key(atom: ProtectedLocationAtom) -> tuple[int, ...]:
     return (
         0 if atom.source_kind == "statement" else 1,
         atom.span.start,
         atom.span.end,
         0 if atom.canonical else 1,
-        0 if atom.persisted_evidence else 1,
-        _METHOD_STRENGTH[atom.evidence_tier],
         atom.source_order,
     )
+
+
+def _geometry_for_text_location(
+    evidence: StatementLocationEvidence,
+    *,
+    text_location_index: int,
+) -> tuple[tuple[PdfRegion, ...], tuple[LineRegion, ...]]:
+    """Project only geometry explicitly owned by one coarse text location."""
+
+    pdf_regions: list[PdfRegion] = []
+    line_regions: list[LineRegion] = []
+    for geometry_slice in evidence.geometry_slices:
+        if geometry_slice.text_location_index != text_location_index:
+            continue
+        for region in _rag_pdf_regions_from_app_regions(geometry_slice.pdf_regions):
+            if region not in pdf_regions:
+                pdf_regions.append(region)
+        for region in _rag_line_regions_from_app_regions(geometry_slice.line_regions):
+            if region not in line_regions:
+                line_regions.append(region)
+    return tuple(pdf_regions), tuple(line_regions)
+
+
+def _merge_regions(
+    *groups: tuple[_RegionT, ...],
+) -> tuple[_RegionT, ...]:
+    """Deduplicate region payloads in their stable production order."""
+
+    output: list[_RegionT] = []
+    for group in groups:
+        for region in group:
+            if region not in output:
+                output.append(region)
+    return tuple(output)
 
 
 def _protected_location_atoms(
@@ -288,7 +314,7 @@ def _protected_location_atoms(
     statement_line_regions: tuple[LineRegion, ...],
     proof_line_regions: tuple[LineRegion, ...],
 ) -> tuple[ProtectedLocationAtom, ...]:
-    """Project canonical columns and every eligible current evidence atom."""
+    """Project canonical columns and atomic coarse text locations."""
 
     atoms: list[ProtectedLocationAtom] = []
     # Canonical columns remain the slicing authority and supply their explicit
@@ -311,28 +337,56 @@ def _protected_location_atoms(
     ):
         typed_source_kind = cast(LocationAtomSourceKind, source_kind)
         if canonical_span is not None:
+            slice_pdf_regions: tuple[PdfRegion, ...] = ()
+            slice_line_regions: tuple[LineRegion, ...] = ()
+            if evidence is not None:
+                for location_index, location in enumerate(evidence.text_locations):
+                    if (
+                        location.source_kind != typed_source_kind
+                        or location.span.start < canonical_span.start
+                        or location.span.end > canonical_span.end
+                    ):
+                        continue
+                    location_pdf, location_lines = _geometry_for_text_location(
+                        evidence,
+                        text_location_index=location_index,
+                    )
+                    slice_pdf_regions = cast(
+                        tuple[PdfRegion, ...],
+                        _merge_regions(slice_pdf_regions, location_pdf),
+                    )
+                    slice_line_regions = cast(
+                        tuple[LineRegion, ...],
+                        _merge_regions(slice_line_regions, location_lines),
+                    )
             atoms.append(
                 ProtectedLocationAtom(
                     span=canonical_span,
                     owner_statement_index=statement_index,
                     source_kind=typed_source_kind,
-                    evidence_tier="exact_raw",
-                    canonical=True,
-                    pdf_regions=pdf_regions,
-                    line_regions=line_regions,
+                    role="canonical",
+                    pdf_regions=cast(
+                        tuple[PdfRegion, ...],
+                        _merge_regions(pdf_regions, slice_pdf_regions),
+                    ),
+                    line_regions=cast(
+                        tuple[LineRegion, ...],
+                        _merge_regions(line_regions, slice_line_regions),
+                    ),
                 )
             )
-        for evidence_atom in evidence.atoms if evidence is not None else ():
-            span = evidence_atom.span
-            if not evidence_atom.atomic_chunk_protection or span.end > text_length:
+        for location_index, location in enumerate(
+            evidence.text_locations if evidence is not None else ()
+        ):
+            span = location.span
+            if not location.atomic_chunk_protection or span.end > text_length:
                 continue
-            atom_source_kind = cast(LocationAtomSourceKind, evidence_atom.source_kind)
-            atom_canonical = evidence_atom.canonical
+            atom_source_kind = cast(LocationAtomSourceKind, location.source_kind)
             if (
                 typed_source_kind == "statement"
                 and statement_offset_disposition == "rejected"
                 and (
-                    atom_canonical
+                    location.role == "canonical"
                     or (
                         rejected_statement_span is not None
                         and span == rejected_statement_span
@@ -344,40 +398,57 @@ def _protected_location_atoms(
                 # independently supported fragments with distinct spans remain
                 # locally useful.
                 continue
-            atom_pdf_regions = _rag_pdf_regions_from_app_regions(
-                evidence_atom.pdf_regions
-            )
-            atom_line_regions = _rag_line_regions_from_app_regions(
-                evidence_atom.line_regions
+            if (
+                canonical_span is not None
+                and canonical_span.start <= span.start
+                and span.end <= canonical_span.end
+            ):
+                # Accepted canonical columns protect the entire part. Any partial
+                # geometry was already retained on that canonical projection.
+                continue
+            atom_pdf_regions, atom_line_regions = _geometry_for_text_location(
+                cast(StatementLocationEvidence, evidence),
+                text_location_index=location_index,
             )
             atoms.append(
                 ProtectedLocationAtom(
                     span=span,
                     owner_statement_index=statement_index,
                     source_kind=atom_source_kind,
-                    evidence_tier=evidence_atom.method,
-                    canonical=atom_canonical,
-                    source_order=evidence_atom.source_order,
-                    persisted_evidence=True,
+                    role=location.role,
+                    source_order=location.source_order,
                     pdf_regions=atom_pdf_regions,
                     line_regions=atom_line_regions,
                 )
             )
 
-    # Prefer the strongest persisted atom for an exact duplicate, unless only the
-    # separate canonical-column projection carries geometry. Persisted evidence
-    # atoms never inherit that row geometry.
+    # Equal protected locations are one operational fact. Merge any distinct
+    # slices in stable input order without reconstructing a discarded method rank.
     ordered = sorted(atoms, key=_atom_sort_key)
     unique: dict[tuple[LocationAtomSourceKind, int, int], ProtectedLocationAtom] = {}
     for atom in ordered:
         key = (atom.source_kind, atom.span.start, atom.span.end)
-        retained = unique.setdefault(key, atom)
-        if (
-            not retained.pdf_regions
-            and not retained.line_regions
-            and (atom.pdf_regions or atom.line_regions)
-        ):
+        retained = unique.get(key)
+        if retained is None:
             unique[key] = atom
+            continue
+        unique[key] = ProtectedLocationAtom(
+            span=retained.span,
+            owner_statement_index=retained.owner_statement_index,
+            source_kind=retained.source_kind,
+            role=(
+                "canonical" if retained.canonical or atom.canonical else "best_effort"
+            ),
+            source_order=min(retained.source_order, atom.source_order),
+            pdf_regions=cast(
+                tuple[PdfRegion, ...],
+                _merge_regions(retained.pdf_regions, atom.pdf_regions),
+            ),
+            line_regions=cast(
+                tuple[LineRegion, ...],
+                _merge_regions(retained.line_regions, atom.line_regions),
+            ),
+        )
     return tuple(sorted(unique.values(), key=_atom_sort_key))
 
 

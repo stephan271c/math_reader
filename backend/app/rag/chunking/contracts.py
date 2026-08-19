@@ -126,47 +126,23 @@ class RagStatementSpanValidationSnapshot(BaseModel):
         }
 
 
-class RagLocationAtomSizeDistribution(BaseModel):
-    """Bounded histogram of protected atom lengths in Markdown characters."""
+class RagLocationDiagnosticsSnapshot(BaseModel):
+    """Run-level counts for coarse persisted and protected locations."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    up_to_100: int = Field(default=0, ge=0)
-    from_101_to_500: int = Field(default=0, ge=0)
-    from_501_to_1000: int = Field(default=0, ge=0)
-    from_1001_to_4000: int = Field(default=0, ge=0)
-    over_4000: int = Field(default=0, ge=0)
-
-    @field_validator("*", mode="before")
-    @classmethod
-    def _validate_strict_count(cls, value: object) -> object:
-        return _strict_nonnegative_int(value)
-
-
-class RagLocationAtomDiagnosticsSnapshot(BaseModel):
-    """Run-level counts for independently protected location atoms."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    canonical_atom_count: int = Field(default=0, ge=0)
-    best_effort_atom_count: int = Field(default=0, ge=0)
-    statement_atom_count: int = Field(default=0, ge=0)
-    proof_atom_count: int = Field(default=0, ge=0)
-    multi_atom_row_count: int = Field(default=0, ge=0)
-    oversized_contiguous_atom_count: int = Field(default=0, ge=0)
-    protected_gap_chars_avoided: int = Field(default=0, ge=0)
-    size_distribution: RagLocationAtomSizeDistribution = Field(
-        default_factory=RagLocationAtomSizeDistribution
-    )
+    canonical_location_count: int = Field(default=0, ge=0)
+    best_effort_location_count: int = Field(default=0, ge=0)
+    geometry_slice_count: int = Field(default=0, ge=0)
+    protected_span_count: int = Field(default=0, ge=0)
+    unlocated_row_count: int = Field(default=0, ge=0)
 
     @field_validator(
-        "canonical_atom_count",
-        "best_effort_atom_count",
-        "statement_atom_count",
-        "proof_atom_count",
-        "multi_atom_row_count",
-        "oversized_contiguous_atom_count",
-        "protected_gap_chars_avoided",
+        "canonical_location_count",
+        "best_effort_location_count",
+        "geometry_slice_count",
+        "protected_span_count",
+        "unlocated_row_count",
         mode="before",
     )
     @classmethod
@@ -174,13 +150,13 @@ class RagLocationAtomDiagnosticsSnapshot(BaseModel):
         return _strict_nonnegative_int(value)
 
     @classmethod
-    def empty(cls) -> RagLocationAtomDiagnosticsSnapshot:
+    def empty(cls) -> RagLocationDiagnosticsSnapshot:
         """Return the canonical empty snapshot used by compatibility callers."""
 
         return cls()
 
     def to_manifest_metadata(self) -> dict[str, Any]:
-        """Project atom diagnostics into the persisted manifest shape."""
+        """Project coarse diagnostics into the persisted manifest shape."""
 
         return self.model_dump(mode="json")
 

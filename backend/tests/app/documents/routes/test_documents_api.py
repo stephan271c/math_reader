@@ -3,22 +3,61 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import event
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
-from app.documents.regions import AppLineRegion
+from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
 from app.rag.models import DocumentChunk
 from app.statement_index.location_evidence import (
-    LocationEvidenceAtom,
+    GeometrySlice,
     StatementLocationEvidence,
+    TextLocation,
 )
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from doc_processing.text_spans import TextSpan
+
+
+def _location_with_geometry(
+    *,
+    source_kind: Literal["statement", "proof"],
+    span: TextSpan,
+    geometry_span: TextSpan | None = None,
+    role: Literal["canonical", "best_effort"] = "best_effort",
+    navigation: bool = True,
+    atomic_chunk_protection: bool = True,
+    line_regions: tuple[AppLineRegion, ...] = (),
+    pdf_regions: tuple[AppPdfRegion, ...] = (),
+) -> StatementLocationEvidence:
+    location = TextLocation(
+        source_kind=source_kind,
+        span=span,
+        role=role,
+        source_order=0,
+        navigation=navigation,
+        atomic_chunk_protection=atomic_chunk_protection,
+    )
+    geometry_slices = (
+        (
+            GeometrySlice(
+                text_location_index=0,
+                span=geometry_span or span,
+                pdf_regions=pdf_regions,
+                line_regions=line_regions,
+            ),
+        )
+        if pdf_regions or line_regions
+        else ()
+    )
+    return StatementLocationEvidence(
+        text_locations=(location,),
+        geometry_slices=geometry_slices,
+    )
 
 
 async def test_project_document_listing_selects_only_summary_scalars(
@@ -62,6 +101,17 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
     client,
     session_factory,
 ) -> None:
+    statement_text = "Theorem 4.5. A useful result."
+    statement_location = _location_with_geometry(
+        source_kind="statement",
+        span=TextSpan(0, len(statement_text)),
+        geometry_span=TextSpan(8, len(statement_text)),
+        role="canonical",
+        line_regions=(
+            AppLineRegion(page_index=2, bbox_2d=None, global_line_index=11),
+            AppLineRegion(page_index=2, bbox_2d=(2, 3, 4, 5)),
+        ),
+    )
     async with session_factory() as session:
         document = Document(
             title="Statement Detail",
@@ -78,12 +128,12 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
             statement_type="Theorem",
             author_label="4.5",
             system_number="T4.5",
-            statement_text="Theorem 4.5. A useful result.",
+            statement_text=statement_text,
             statement_text_origin="llm",
             body_repair_json=None,
             proof_text="Proof of Theorem 4.5.",
             markdown_start_offset=0,
-            markdown_end_offset=len("Theorem 4.5. A useful result."),
+            markdown_end_offset=len(statement_text),
             markdown_start_line=12,
             markdown_end_line=14,
             page_start_index=2,
@@ -110,6 +160,7 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
                     "source": "alignment",
                 },
             ],
+            statement_location_json=statement_location.to_payload(),
             proof_markdown_start_line=15,
             proof_markdown_end_line=18,
             proof_page_start_index=3,
@@ -189,6 +240,16 @@ async def test_get_document_statement_citation_target_bounds_line_geometry(
     client,
     session_factory,
 ) -> None:
+    statement_text = "Theorem 1."
+    statement_location = _location_with_geometry(
+        source_kind="statement",
+        span=TextSpan(0, len(statement_text)),
+        role="canonical",
+        line_regions=tuple(
+            AppLineRegion(page_index=index, bbox_2d=(index, 0, index + 1, 1))
+            for index in range(64)
+        ),
+    )
     async with session_factory() as session:
         document = Document(
             title="Bounded Statement",
@@ -206,9 +267,9 @@ async def test_get_document_statement_citation_target_bounds_line_geometry(
                 statement_type="Theorem",
                 author_label="1",
                 system_number="T1",
-                statement_text="Theorem 1.",
+                statement_text=statement_text,
                 markdown_start_offset=0,
-                markdown_end_offset=len("Theorem 1."),
+                markdown_end_offset=len(statement_text),
                 markdown_start_line=1,
                 markdown_end_line=1,
                 line_regions_json=[
@@ -218,6 +279,7 @@ async def test_get_document_statement_citation_target_bounds_line_geometry(
                     }
                     for index in range(65)
                 ],
+                statement_location_json=statement_location.to_payload(),
             )
         )
         await session.commit()
@@ -237,6 +299,14 @@ async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry
     client,
     session_factory,
 ) -> None:
+    statement_text = "Lemma 2."
+    statement_location = _location_with_geometry(
+        source_kind="statement",
+        span=TextSpan(0, len(statement_text)),
+        role="canonical",
+        line_regions=(AppLineRegion(page_index=1, bbox_2d=None, global_line_index=12),),
+        pdf_regions=(AppPdfRegion(page_index=1, bbox_2d=(10, 20, 30, 40)),),
+    )
     async with session_factory() as session:
         document = Document(
             title="PDF Statement",
@@ -254,9 +324,9 @@ async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry
                 statement_type="Lemma",
                 author_label="2",
                 system_number="L2",
-                statement_text="Lemma 2.",
+                statement_text=statement_text,
                 markdown_start_offset=0,
-                markdown_end_offset=len("Lemma 2."),
+                markdown_end_offset=len(statement_text),
                 markdown_start_line=1,
                 markdown_end_line=1,
                 page_start_index=1,
@@ -275,6 +345,7 @@ async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry
                         "global_line_index": 12,
                     }
                 ],
+                statement_location_json=statement_location.to_payload(),
             )
         )
         await session.commit()
@@ -301,6 +372,20 @@ async def test_get_document_statement_citation_target_keeps_page_only_fallback_f
     client,
     session_factory,
 ) -> None:
+    statement_text = "Lemma 3."
+    statement_location = _location_with_geometry(
+        source_kind="statement",
+        span=TextSpan(0, len(statement_text)),
+        role="canonical",
+        line_regions=(
+            AppLineRegion(
+                page_index=4,
+                bbox_2d=None,
+                block_index=2,
+                line_index=1,
+            ),
+        ),
+    )
     async with session_factory() as session:
         document = Document(
             title="Page-only Statement",
@@ -318,9 +403,9 @@ async def test_get_document_statement_citation_target_keeps_page_only_fallback_f
                 statement_type="Lemma",
                 author_label="3",
                 system_number="L3",
-                statement_text="Lemma 3.",
+                statement_text=statement_text,
                 markdown_start_offset=0,
-                markdown_end_offset=len("Lemma 3."),
+                markdown_end_offset=len(statement_text),
                 markdown_start_line=1,
                 markdown_end_line=1,
                 page_start_index=4,
@@ -334,6 +419,7 @@ async def test_get_document_statement_citation_target_keeps_page_only_fallback_f
                         "line_index": 1,
                     }
                 ],
+                statement_location_json=statement_location.to_payload(),
             )
         )
         await session.commit()
@@ -400,23 +486,15 @@ async def test_get_document_statement_citation_target_uses_owned_proof_atom(
     client,
     session_factory,
 ) -> None:
-    proof_location = StatementLocationEvidence(
-        atoms=(
-            LocationEvidenceAtom(
-                source_kind="proof",
-                span=TextSpan(20, 40),
-                method="weak_interval",
-                start_evidence="matched_interval",
-                end_evidence="matched_interval",
-                atomic_chunk_protection=True,
-                line_regions=(
-                    AppLineRegion(
-                        page_index=5,
-                        bbox_2d=(11.0, 21.0, 31.0, 41.0),
-                    ),
-                ),
+    proof_location = _location_with_geometry(
+        source_kind="proof",
+        span=TextSpan(20, 40),
+        line_regions=(
+            AppLineRegion(
+                page_index=5,
+                bbox_2d=(11.0, 21.0, 31.0, 41.0),
             ),
-        )
+        ),
     )
     async with session_factory() as session:
         document = Document(
@@ -470,51 +548,47 @@ async def test_get_document_statement_citation_target_uses_first_eligible_atom_w
     client,
     session_factory,
 ) -> None:
+    statement_locations = (
+        TextLocation(
+            source_kind="statement",
+            span=TextSpan(10, 20),
+            role="best_effort",
+            source_order=0,
+            navigation=True,
+            atomic_chunk_protection=True,
+        ),
+        TextLocation(
+            source_kind="statement",
+            span=TextSpan(60, 70),
+            role="best_effort",
+            source_order=1,
+            navigation=True,
+            atomic_chunk_protection=True,
+        ),
+    )
     statement_location = StatementLocationEvidence(
-        atoms=(
-            LocationEvidenceAtom(
-                source_kind="statement",
-                span=TextSpan(10, 20),
-                method="weak_interval",
-                start_evidence="matched_interval",
-                end_evidence="matched_interval",
-                fragment_shape="prefix",
-                source_order=0,
-                atomic_chunk_protection=True,
+        text_locations=statement_locations,
+        geometry_slices=(
+            GeometrySlice(
+                text_location_index=0,
+                span=statement_locations[0].span,
                 line_regions=(
                     AppLineRegion(page_index=2, bbox_2d=(10.0, 20.0, 30.0, 40.0)),
                 ),
             ),
-            LocationEvidenceAtom(
-                source_kind="statement",
-                span=TextSpan(60, 70),
-                method="weak_interval",
-                start_evidence="matched_interval",
-                end_evidence="matched_interval",
-                fragment_shape="suffix",
-                source_order=1,
-                atomic_chunk_protection=True,
+            GeometrySlice(
+                text_location_index=1,
+                span=statement_locations[1].span,
                 line_regions=(
                     AppLineRegion(page_index=6, bbox_2d=(11.0, 21.0, 31.0, 41.0)),
                 ),
             ),
-        )
+        ),
     )
-    proof_location = StatementLocationEvidence(
-        atoms=(
-            LocationEvidenceAtom(
-                source_kind="proof",
-                span=TextSpan(90, 100),
-                method="weak_interval",
-                start_evidence="matched_interval",
-                end_evidence="matched_interval",
-                fragment_shape="internal",
-                atomic_chunk_protection=True,
-                line_regions=(
-                    AppLineRegion(page_index=8, bbox_2d=(12.0, 22.0, 32.0, 42.0)),
-                ),
-            ),
-        )
+    proof_location = _location_with_geometry(
+        source_kind="proof",
+        span=TextSpan(90, 100),
+        line_regions=(AppLineRegion(page_index=8, bbox_2d=(12.0, 22.0, 32.0, 42.0)),),
     )
     async with session_factory() as session:
         document = Document(
@@ -566,22 +640,13 @@ async def test_get_document_statement_citation_target_uses_first_eligible_atom_w
     }
 
 
-async def test_geometry_free_v4_fragment_does_not_inherit_row_geometry(
+async def test_geometry_free_coarse_location_does_not_inherit_row_geometry(
     client,
     session_factory,
 ) -> None:
-    statement_location = StatementLocationEvidence(
-        atoms=(
-            LocationEvidenceAtom(
-                source_kind="statement",
-                span=TextSpan(10, 20),
-                method="weak_interval",
-                start_evidence="matched_interval",
-                end_evidence="matched_interval",
-                fragment_shape="prefix",
-                atomic_chunk_protection=True,
-            ),
-        )
+    statement_location = _location_with_geometry(
+        source_kind="statement",
+        span=TextSpan(10, 20),
     )
     async with session_factory() as session:
         document = Document(

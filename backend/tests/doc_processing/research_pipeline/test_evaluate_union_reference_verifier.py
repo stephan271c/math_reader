@@ -320,11 +320,9 @@ def test_evaluate_reports_aggregates_valid_reports_and_skips_malformed_report(
         tmp_path,
         paper_id="2012.40041",
     )
-    _data_root, _processed_root, second_report = (
-        _write_minimal_union_verifier_fixture(
-            tmp_path,
-            paper_id="2012.40042",
-        )
+    _data_root, _processed_root, second_report = _write_minimal_union_verifier_fixture(
+        tmp_path,
+        paper_id="2012.40042",
     )
     malformed_paper = "2012.40043"
     malformed_gold_dir = data_root / "1-100" / malformed_paper

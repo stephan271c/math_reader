@@ -52,7 +52,7 @@ from doc_processing.reconciliation.reconciler import _reconcile_admitted_stateme
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
 )
-from doc_processing.statement_location_contracts import (
+from .statement_location_contracts import (
     BoundaryEvidence,
     MAX_LOCATION_ATOM_REGIONS,
     STATEMENT_LOCATION_METHODS,
@@ -82,6 +82,7 @@ from .location_evidence import (
 )
 from .statement_location import (
     CanonicalStatementLocation,
+    ExtractionSpanMismatchError,
     StatementLocationRequest,
     StatementRowLocationResult,
     _proof_location_from_decision,
@@ -401,7 +402,6 @@ def _supersede_carried_proof_selection(
         proof_text=carried.proof_text or "",
         owner_span=carried.location.document_span,
         candidate_result=carried.proof_candidate_result,
-        outside_part_occurrence_count=carried.proof_global_occurrence_count,
         fixed_decision=abstention,
     )
     return replace(
@@ -568,7 +568,6 @@ def _empty_proof_span_counts() -> StatementSpanCounts:
         "following": 0,
         "preceding": 0,
         "rejected_ambiguous_preceding": 0,
-        "cross_part_mismatch": 0,
         "unlocated": 0,
     }
 
@@ -649,11 +648,21 @@ def _pre_reconciliation_locations(
     """Admit chunk-confined LLM locations before the union changes identities."""
 
     statement_list = list(statements)
+    missing_scope_indices = [
+        statement.index
+        for statement in statement_list
+        if statement.index not in statement_source_scopes
+    ]
+    if missing_scope_indices:
+        raise ExtractionSpanMismatchError(
+            "LLM extraction rows are missing their originating chunk scope: "
+            f"statement_indices={missing_scope_indices}"
+        )
     row_results = locate_statement_rows_joint(
         [
             StatementLocationRequest(
                 statement_text=statement.statement,
-                source_scope=statement_source_scopes.get(statement.index),
+                source_scope=statement_source_scopes[statement.index],
                 proof_text=statement.proof,
             )
             for statement in statement_list
@@ -1305,8 +1314,6 @@ def _attach_statement_regions(
                 proof_anomalies = set(recovery_proof_span.anomalies)
                 if "proof_preceding_ambiguous" in proof_anomalies:
                     proof_span_counts["rejected_ambiguous_preceding"] += 1
-                elif "proof_cross_part_mismatch" in proof_anomalies:
-                    proof_span_counts["cross_part_mismatch"] += 1
                 else:
                     proof_span_counts["unlocated"] += 1
 

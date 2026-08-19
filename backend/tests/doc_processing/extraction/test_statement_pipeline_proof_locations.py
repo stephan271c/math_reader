@@ -133,7 +133,85 @@ async def test_statement_pipeline_rejects_proof_text_from_another_chunk() -> Non
     [unresolved] = statement["references"]
     assert unresolved["analysis_status"] == "failure"
     assert unresolved["resolved_index"] is None
-    assert payload["enrichment"]["proof_span_counts"]["cross_part_mismatch"] == 1
+    assert "cross_part_mismatch" not in payload["enrichment"]["proof_span_counts"]
+    assert payload["enrichment"]["proof_span_counts"]["unlocated"] == 1
+
+
+async def test_statement_pipeline_suppresses_llm_row_supported_only_inside_proof() -> (
+    None
+):
+    statement_text = "Alpha beta gamma delta epsilon zeta eta theta."
+    proof_text = f"Proof. We restate that {statement_text} Then the argument finishes."
+    result = await run_post_extraction_pipeline_async(
+        document_id="doc",
+        markdown_text=proof_text,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=proof_text,
+            ocr_blocks=[[_ocr_block(1, proof_text)]],
+        ),
+        config=StatementPipelineConfig(extraction_chunk_limit=1000),
+        extraction=build_test_extraction_stage_result(
+            proof_text,
+            [
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[
+                        _statement_payload(
+                            statement=statement_text,
+                            proof=proof_text,
+                        )
+                    ],
+                )
+            ],
+            chunk_limit=1000,
+        ),
+    )
+
+    payload = result.to_payload()
+    assert payload["resolved_statements"]["statements"] == []
+    assert payload["enrichment"]["statements_total"] == 0
+
+
+async def test_proof_hazard_suppression_preserves_admitted_tex_statement() -> None:
+    statement_text = "Alpha beta gamma delta epsilon zeta eta theta."
+    proof_text = f"Proof. We restate that {statement_text} Then the argument finishes."
+    result = await run_post_extraction_pipeline_async(
+        document_id="doc",
+        markdown_text=proof_text,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=proof_text,
+            ocr_blocks=[[_ocr_block(1, proof_text)]],
+        ),
+        config=StatementPipelineConfig(extraction_chunk_limit=1000),
+        extraction=build_test_extraction_stage_result(
+            proof_text,
+            [
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[
+                        _statement_payload(
+                            statement=statement_text,
+                            proof=proof_text,
+                            statement_type="Theorem",
+                        )
+                    ],
+                )
+            ],
+            chunk_limit=1000,
+        ),
+        tex_result=tex_result(
+            (tex_statement(0, statement_text, statement_type="theorem"),)
+        ),
+    )
+
+    [statement] = result.to_payload()["resolved_statements"]["statements"]
+    statement_start = proof_text.index(statement_text)
+    assert statement["statement"] == statement_text
+    assert statement["markdown_start_offset"] == statement_start
+    assert statement["markdown_end_offset"] == statement_start + len(statement_text)
+    assert statement["proof"] is None
 
 
 async def test_statement_pipeline_attaches_adjacent_proof_before_corollary() -> None:
@@ -193,7 +271,7 @@ async def test_statement_pipeline_attaches_adjacent_proof_before_corollary() -> 
     assert statement["proof_markdown_end_offset"] < statement["markdown_start_offset"]
     assert statement["proof_pdf_regions"]
     assert payload["enrichment"]["proof_span_counts"]["preceding"] == 1
-    assert statement["proof_location"]["atoms"][0]["anomalies"] == []
+    assert statement["proof_location"]["text_locations"][0]["role"] == "canonical"
 
 
 def test_preceding_proof_matches_thousands_of_characters_before_owner() -> None:
@@ -425,7 +503,7 @@ async def test_unlocated_owner_publishes_unique_proof_marker_and_geometry() -> N
     assert statement["proof_markdown_end_offset"] == proof_start + len(proof_text)
     assert statement["proof_pdf_regions"]
     assert statement["proof_line_regions"]
-    assert statement["proof_location"]["atoms"][0]["method"] == "exact_raw"
+    assert statement["proof_location"]["text_locations"][0]["role"] == "canonical"
     assert statement["references"][0]["resolved_index"] == 0
     assert target["used_by"][0]["statement_index"] == 1
 
@@ -538,11 +616,11 @@ async def test_proof_fragment_retains_geometry_with_null_canonical_offsets() -> 
     fragment_start = markdown.index(fragment)
     assert statement["proof_markdown_start_offset"] is None
     assert statement["proof_markdown_end_offset"] is None
-    [proof_atom] = statement["proof_location"]["atoms"]
-    assert proof_atom["span"]["start_offset"] == fragment_start
-    assert proof_atom["span"]["end_offset"] == fragment_start + len(fragment)
-    assert proof_atom["method"] == "weak_interval"
-    assert proof_atom["atomic_chunk_protection"] is True
+    [proof_location] = statement["proof_location"]["text_locations"]
+    assert proof_location["span"]["start_offset"] == fragment_start
+    assert proof_location["span"]["end_offset"] == fragment_start + len(fragment)
+    assert proof_location["role"] == "best_effort"
+    assert proof_location["atomic_chunk_protection"] is True
     assert statement["proof_pdf_regions"]
 
 
@@ -676,7 +754,7 @@ def test_geometry_stage_abstains_for_overlapping_trusted_proof_reservations(
         assert statement["proof_markdown_end_offset"] is None
         assert statement["proof_pdf_regions"] == []
         assert statement["proof_line_regions"] == []
-        assert statement["proof_location"]["atoms"] == []
+        assert statement["proof_location"]["text_locations"] == []
 
 
 def test_geometry_stage_trusted_proof_supersedes_overlapping_carried_selection() -> (
@@ -757,12 +835,12 @@ def test_geometry_stage_trusted_proof_supersedes_overlapping_carried_selection()
         trusted_decision.markdown_end_offset,
     )
     assert trusted["proof_pdf_regions"]
-    assert trusted["proof_location"]["atoms"]
+    assert trusted["proof_location"]["text_locations"]
     assert carried["proof_markdown_start_offset"] is None
     assert carried["proof_markdown_end_offset"] is None
     assert carried["proof_pdf_regions"] == []
     assert carried["proof_line_regions"] == []
-    assert carried["proof_location"]["atoms"] == []
+    assert carried["proof_location"]["text_locations"] == []
     assert geometry.proof_span_counts["following"] == 1
     assert geometry.proof_span_counts["unlocated"] == 1
 
@@ -1060,9 +1138,11 @@ async def test_statement_pipeline_resolves_proof_line_regions_separately() -> No
     assert [
         region["global_line_index"] for region in statement["proof_line_regions"]
     ] == [1]
-    [statement_atom] = statement["statement_location"]["atoms"]
-    [proof_atom] = statement["proof_location"]["atoms"]
+    [statement_geometry] = statement["statement_location"]["geometry_slices"]
+    [proof_geometry] = statement["proof_location"]["geometry_slices"]
     assert [
-        region["global_line_index"] for region in statement_atom["line_regions"]
+        region["global_line_index"] for region in statement_geometry["line_regions"]
     ] == [0]
-    assert [region["global_line_index"] for region in proof_atom["line_regions"]] == [1]
+    assert [
+        region["global_line_index"] for region in proof_geometry["line_regions"]
+    ] == [1]

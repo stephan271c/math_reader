@@ -53,7 +53,6 @@ class ProofOwnerRequest:
     proof_text: str
     owner_span: tuple[int, int] | None
     candidate_result: StatementRecoveryCandidateResult
-    outside_part_occurrence_count: int = 0
     fixed_decision: ProofOwnerDecision | None = None
 
     def __post_init__(self) -> None:
@@ -61,8 +60,6 @@ class ProofOwnerRequest:
             self.owner_span[0] < 0 or self.owner_span[0] >= self.owner_span[1]
         ):
             raise ValueError("proof owner span must be ordered and non-negative")
-        if self.outside_part_occurrence_count < 0:
-            raise ValueError("outside-part occurrence count must be non-negative")
         if (
             self.fixed_decision is not None
             and self.fixed_decision.owner_index != self.owner_index
@@ -181,9 +178,6 @@ def _initial_proposals(
         if request.candidate_result.candidates:
             reason = "proof_outside_owner_window"
             tie_count = len(request.candidate_result.candidates)
-        elif request.outside_part_occurrence_count:
-            reason = "proof_cross_part_mismatch"
-            tie_count = request.outside_part_occurrence_count
         elif request.owner_span is None:
             reason = "proof_owner_unlocated"
             tie_count = 0

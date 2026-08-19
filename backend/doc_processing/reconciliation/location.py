@@ -23,7 +23,9 @@ from doc_processing.matching.content import (
 )
 from doc_processing.matching.tokens import TokenizedText
 from doc_processing.text_spans import trim_text_span
-from doc_processing.statement_location_contracts import StatementLocationMethod
+from doc_processing.extraction.statement_location_contracts import (
+    StatementLocationMethod,
+)
 
 from .contracts import ReconciliationPolicy
 from .source_order import PairedLlmLocationHint, SourceOrderSearchBound

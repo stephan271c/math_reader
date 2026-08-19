@@ -525,6 +525,38 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                                 }
                             ],
                             "line_regions": [{"page_index": 2, "global_line_index": 9}],
+                            "statement_location": {
+                                "schema_version": "statement-location-v5",
+                                "text_locations": [
+                                    {
+                                        "source_kind": "statement",
+                                        "span": {
+                                            "start_offset": 5,
+                                            "end_offset": 35,
+                                        },
+                                        "role": "canonical",
+                                        "source_order": 0,
+                                        "navigation": True,
+                                        "atomic_chunk_protection": True,
+                                    }
+                                ],
+                                "geometry_slices": [
+                                    {
+                                        "text_location_index": 0,
+                                        "span": {
+                                            "start_offset": 5,
+                                            "end_offset": 35,
+                                        },
+                                        "pdf_regions": [
+                                            {
+                                                "page_index": 2,
+                                                "bbox_2d": [1, 2, 3, 4],
+                                            }
+                                        ],
+                                        "line_regions": [],
+                                    }
+                                ],
+                            },
                             "proof_markdown_start_offset": 36,
                             "proof_markdown_end_offset": 72,
                             "proof_markdown_start_line": 5,
@@ -625,6 +657,19 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
 
     assert current_results is not None
     result, artifact = current_results
+    assert set(result) == {
+        "document_id",
+        "document_title",
+        "name",
+        "statement",
+        "proof",
+        "markdown_location",
+        "proof_markdown_location",
+        "equations",
+        "references",
+        "used_by",
+        "name_resolution",
+    }
     assert (result["document_title"], result["name"]) == ("current", "Theorem 4.5")
     assert result["name"] == "Theorem 4.5"
     assert result["statement"] == "Theorem 4.5. Main current result."

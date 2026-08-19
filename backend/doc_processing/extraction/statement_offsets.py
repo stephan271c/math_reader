@@ -11,7 +11,7 @@ from typing import Literal
 from doc_processing.matching.evidence import TokenEvidence, collect_token_evidence
 from doc_processing.matching.numba_dp import align_token_sequences_numba
 from doc_processing.matching.tokens import find_token_sequence_matches
-from doc_processing.statement_location_contracts import (
+from .statement_location_contracts import (
     BoundaryEvidence,
     StatementLocationMethod,
 )

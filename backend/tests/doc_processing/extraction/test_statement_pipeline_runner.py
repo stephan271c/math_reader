@@ -26,6 +26,9 @@ from doc_processing.extraction.parts import (
     ExtractionPartPayloadError,
     FlattenedStatement,
 )
+from doc_processing.extraction.prepared_statement_search import (
+    extraction_part_source_scope,
+)
 from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
 from doc_processing.extraction.statement_pipeline import (
     StatementPipelineResult,
@@ -167,10 +170,19 @@ def test_pre_reconciliation_retains_bounded_noncanonical_location() -> None:
         }
     )
 
+    document_markdown = statement_text[:60]
+    source_scope = extraction_part_source_scope(
+        part_name="part.json",
+        source_chunk_id="part",
+        raw_text=document_markdown,
+        document_start=0,
+        document_end=len(document_markdown),
+        document_markdown=document_markdown,
+    )
     locations = _pre_reconciliation_locations(
         [statement],
-        statement_source_scopes={},
-        document_markdown=statement_text[:60],
+        statement_source_scopes={0: source_scope},
+        document_markdown=document_markdown,
     )
 
     result = locations[0]
@@ -191,9 +203,17 @@ def test_pre_reconciliation_does_not_promote_ambiguous_exact_alternative() -> No
         }
     )
 
+    source_scope = extraction_part_source_scope(
+        part_name="part.json",
+        source_chunk_id="part",
+        raw_text=document_markdown,
+        document_start=0,
+        document_end=len(document_markdown),
+        document_markdown=document_markdown,
+    )
     locations = _pre_reconciliation_locations(
         [statement],
-        statement_source_scopes={},
+        statement_source_scopes={0: source_scope},
         document_markdown=document_markdown,
     )
 
@@ -202,6 +222,28 @@ def test_pre_reconciliation_does_not_promote_ambiguous_exact_alternative() -> No
     assert result.canonical_location is None
     assert result.location.tie_count == 2
     assert len(result.location.alternatives) == 2
+
+
+def test_pre_reconciliation_requires_originating_chunk_scope() -> None:
+    statement_text = "Lemma. Every compact metric space is complete."
+    statement = FlattenedStatement.from_payload(
+        {
+            **_statement_payload(statement=statement_text),
+            "index": 7,
+            "part_file": "part.json",
+            "part_statement_index": 0,
+        }
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"missing their originating chunk scope: statement_indices=\[7\]",
+    ):
+        _pre_reconciliation_locations(
+            [statement],
+            statement_source_scopes={},
+            document_markdown=statement_text,
+        )
 
 
 def test_indexed_next_statement_boundary_skips_unlocated_later_statement() -> None:

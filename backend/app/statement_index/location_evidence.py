@@ -1,15 +1,14 @@
-"""Typed, compact statement-location evidence owned by the application.
+"""Coarse statement-location evidence owned by the application.
 
-The v4 payload retains a bounded collection of independently safe location
-atoms. Canonical offsets remain separate row columns; atom canonical flags only
-describe evidence and are validated against those columns at admission. SQL
-reads mechanically reconstruct the application-owned compact representation.
+The v5 contract deliberately contains no extraction method, boundary evidence,
+anomaly, or policy vocabulary. Text locations describe Markdown capabilities;
+geometry slices separately bound PDF/line geometry to exact contained subspans.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, Self, TypedDict, cast
 
 from app.documents.regions import (
@@ -25,30 +24,17 @@ from app.documents.regions import (
     pdf_regions_to_payload,
 )
 from app.statement_index.contracts import StatementIndexContractError
-from doc_processing.statement_location_contracts import (
-    BOUNDARY_EVIDENCE_VALUES,
-    MAX_LOCATION_ATOM_REGIONS,
-    MAX_LOCATION_EVIDENCE_ATOMS,
-    STATEMENT_LOCATION_METHODS,
-    STATEMENT_LOCATION_POLICY_ID,
-    STATEMENT_LOCATION_SCHEMA_VERSION,
-    BoundaryEvidence,
-    LocationAtomSourceKind,
-    StatementLocationMethod,
-    StatementLocationPolicyId,
-    is_atomic_chunk_protection_eligible,
-    is_best_effort_highlight_eligible,
-    location_atom_dedup_key,
-    location_atom_document_order_key,
-    location_atom_strength_key,
-)
 from doc_processing.text_spans import TextSpan
 
 
-MAX_LOCATION_ATOM_ANOMALIES = 16
+STATEMENT_LOCATION_SCHEMA_VERSION = "statement-location-v5"
+MAX_TEXT_LOCATIONS = 16
+MAX_GEOMETRY_SLICES = 16
+MAX_GEOMETRY_SLICE_REGIONS = 64
 
-LocationEvidenceSourceKind = LocationAtomSourceKind
-LocationEvidenceFragmentShape = Literal["prefix", "suffix", "internal"]
+LocationEvidenceSourceKind = Literal["statement", "proof"]
+TextLocationRole = Literal["canonical", "best_effort"]
+StatementLocationOutcome = Literal["canonical", "best_effort", "unlocated"]
 
 
 class StatementLocationSpanPayload(TypedDict):
@@ -56,33 +42,28 @@ class StatementLocationSpanPayload(TypedDict):
     end_offset: int
 
 
-class StatementLocationBoundaryPayload(TypedDict):
-    start: BoundaryEvidence
-    end: BoundaryEvidence
-
-
-class LocationEvidenceAtomPayload(TypedDict):
+class TextLocationPayload(TypedDict):
     source_kind: LocationEvidenceSourceKind
     span: StatementLocationSpanPayload
-    method: StatementLocationMethod
-    boundary_evidence: StatementLocationBoundaryPayload
-    canonical: bool
-    fragment_shape: LocationEvidenceFragmentShape | None
+    role: TextLocationRole
     source_order: int
-    anomalies: list[str]
-    tie_count: int
-    candidate_truncated: bool
+    navigation: bool
     atomic_chunk_protection: bool
+
+
+class GeometrySlicePayload(TypedDict):
+    text_location_index: int
+    span: StatementLocationSpanPayload
     pdf_regions: list[AppPdfRegionPayload]
     line_regions: list[AppLineRegionPayload]
 
 
 class StatementLocationEvidencePayload(TypedDict):
-    """Versioned JSON representation written to SQL and projected into the API."""
+    """Exact v5 JSON representation admitted and written by the application."""
 
-    schema_version: Literal["statement-location-v4"]
-    policy_id: StatementLocationPolicyId
-    atoms: list[LocationEvidenceAtomPayload]
+    schema_version: Literal["statement-location-v5"]
+    text_locations: list[TextLocationPayload]
+    geometry_slices: list[GeometrySlicePayload]
 
 
 def _strict_non_negative_int(value: object) -> int | None:
@@ -92,10 +73,7 @@ def _strict_non_negative_int(value: object) -> int | None:
 
 
 def _contract_error(
-    message: str,
-    *,
-    statement_index: int,
-    field_name: str,
+    message: str, *, statement_index: int, field_name: str
 ) -> StatementIndexContractError:
     return StatementIndexContractError(
         f"Statement payload {field_name} {message} for "
@@ -103,163 +81,94 @@ def _contract_error(
     )
 
 
+def _span_from_payload(
+    value: object, *, statement_index: int, field_name: str
+) -> TextSpan:
+    if not isinstance(value, Mapping) or set(value) != {
+        "start_offset",
+        "end_offset",
+    }:
+        raise _contract_error(
+            "span is invalid",
+            statement_index=statement_index,
+            field_name=field_name,
+        )
+    start = _strict_non_negative_int(value.get("start_offset"))
+    end = _strict_non_negative_int(value.get("end_offset"))
+    if start is None or end is None or start >= end:
+        raise _contract_error(
+            "span is invalid",
+            statement_index=statement_index,
+            field_name=field_name,
+        )
+    return TextSpan(start, end)
+
+
 @dataclass(frozen=True, slots=True)
-class LocationEvidenceAtom:
-    """One tight, independently consumable statement or proof location."""
+class TextLocation:
+    """One independently usable canonical or best-effort Markdown span."""
 
     source_kind: LocationEvidenceSourceKind
     span: TextSpan
-    method: StatementLocationMethod
-    start_evidence: BoundaryEvidence
-    end_evidence: BoundaryEvidence
-    canonical: bool = False
-    fragment_shape: LocationEvidenceFragmentShape | None = None
-    source_order: int = 0
-    atomic_chunk_protection: bool = False
-    tie_count: int = 1
-    candidate_truncated: bool = False
-    anomalies: tuple[str, ...] = ()
-    pdf_regions: tuple[AppPdfRegion, ...] = ()
-    line_regions: tuple[AppLineRegion, ...] = ()
+    role: TextLocationRole
+    source_order: int
+    navigation: bool
+    atomic_chunk_protection: bool
 
     def __post_init__(self) -> None:
         if self.source_kind not in {"statement", "proof"}:
-            raise ValueError("unknown location atom source kind")
+            raise ValueError("text location has an unknown source kind")
         if (
             not isinstance(self.span, TextSpan)
             or self.span.start < 0
             or self.span.start >= self.span.end
         ):
-            raise ValueError("location atom span must be an ordered half-open TextSpan")
-        if self.method not in STATEMENT_LOCATION_METHODS or self.method == "unlocated":
-            raise ValueError("location atoms require a located method")
-        if (
-            self.start_evidence not in BOUNDARY_EVIDENCE_VALUES
-            or self.end_evidence not in BOUNDARY_EVIDENCE_VALUES
-        ):
-            raise ValueError("unknown location atom boundary evidence")
-        if not isinstance(self.canonical, bool):
-            raise ValueError("location atom canonical flag must be boolean")
-        if self.fragment_shape not in {None, "prefix", "suffix", "internal"}:
-            raise ValueError("unknown location atom fragment shape")
+            raise ValueError("text location requires an ordered half-open TextSpan")
+        if self.role not in {"canonical", "best_effort"}:
+            raise ValueError("text location has an unknown role")
         if _strict_non_negative_int(self.source_order) is None:
-            raise ValueError("location atom source order must be non-negative")
-        if _strict_non_negative_int(self.tie_count) is None:
-            raise ValueError("location atom tie count must be non-negative")
-        if not isinstance(self.candidate_truncated, bool):
-            raise ValueError("location atom truncation flag must be boolean")
+            raise ValueError("text location source order must be non-negative")
+        if not isinstance(self.navigation, bool):
+            raise ValueError("text location navigation capability must be boolean")
         if not isinstance(self.atomic_chunk_protection, bool):
-            raise ValueError("location atom atomic eligibility must be boolean")
-        if (
-            len(self.anomalies) > MAX_LOCATION_ATOM_ANOMALIES
-            or any(
-                not isinstance(anomaly, str) or not anomaly
-                for anomaly in self.anomalies
-            )
-            or len(set(self.anomalies)) != len(self.anomalies)
-        ):
-            raise ValueError(
-                "location atom anomalies must be bounded unique non-empty strings"
-            )
-        if (
-            len(self.pdf_regions) > MAX_LOCATION_ATOM_REGIONS
-            or len(self.line_regions) > MAX_LOCATION_ATOM_REGIONS
-        ):
-            raise ValueError("location atom geometry exceeds the bounded region limit")
-        if any(
-            not isinstance(region, AppPdfRegion) for region in self.pdf_regions
-        ) or any(not isinstance(region, AppLineRegion) for region in self.line_regions):
-            raise ValueError("location atom geometry must use app region types")
-        if self.canonical and self.fragment_shape is not None:
-            raise ValueError("canonical location atoms cannot be fragments")
-        if self.canonical and self.method not in {
-            "exact_raw",
-            "exact_normalized",
-            "aligned_two_sided",
-        }:
-            raise ValueError("canonical location atoms require a canonical method")
-        if self.atomic_chunk_protection and not is_atomic_chunk_protection_eligible(
-            span_present=True,
-            method=self.method,
-            anomalies=self.anomalies,
-            tie_count=self.tie_count,
-            candidate_truncated=self.candidate_truncated,
-        ):
-            raise ValueError("atomic chunk protection disagrees with safety evidence")
+            raise ValueError("text location atomic capability must be boolean")
+        if self.role == "best_effort" and not self.navigation:
+            raise ValueError("best-effort text locations must support navigation")
+        if self.atomic_chunk_protection and not self.navigation:
+            raise ValueError("atomic chunk protection requires navigation safety")
 
-    @property
-    def best_effort_eligible(self) -> bool:
-        return is_best_effort_highlight_eligible(
-            span_present=True,
-            method=self.method,
-            anomalies=self.anomalies,
-        )
-
-    def to_payload(self) -> LocationEvidenceAtomPayload:
+    def to_payload(self) -> TextLocationPayload:
         return {
             "source_kind": self.source_kind,
             "span": {
                 "start_offset": self.span.start,
                 "end_offset": self.span.end,
             },
-            "method": self.method,
-            "boundary_evidence": {
-                "start": self.start_evidence,
-                "end": self.end_evidence,
-            },
-            "canonical": self.canonical,
-            "fragment_shape": self.fragment_shape,
+            "role": self.role,
             "source_order": self.source_order,
-            "anomalies": list(self.anomalies),
-            "tie_count": self.tie_count,
-            "candidate_truncated": self.candidate_truncated,
+            "navigation": self.navigation,
             "atomic_chunk_protection": self.atomic_chunk_protection,
-            "pdf_regions": pdf_regions_to_payload(self.pdf_regions),
-            "line_regions": line_regions_to_payload(self.line_regions),
         }
 
     @classmethod
-    def from_canonical_payload(cls, value: LocationEvidenceAtomPayload) -> Self:
-        """Mechanically hydrate one application-written compact atom."""
+    def from_canonical_payload(cls, value: TextLocationPayload) -> Self:
+        """Mechanically hydrate one application-written v5 text location."""
 
         span = value["span"]
-        boundaries = value["boundary_evidence"]
-        atom = object.__new__(cls)
-        object.__setattr__(atom, "source_kind", value["source_kind"])
+        location = object.__new__(cls)
+        object.__setattr__(location, "source_kind", value["source_kind"])
         object.__setattr__(
-            atom,
-            "span",
-            TextSpan(span["start_offset"], span["end_offset"]),
+            location, "span", TextSpan(span["start_offset"], span["end_offset"])
         )
-        object.__setattr__(atom, "method", value["method"])
-        object.__setattr__(atom, "start_evidence", boundaries["start"])
-        object.__setattr__(atom, "end_evidence", boundaries["end"])
-        object.__setattr__(atom, "canonical", value["canonical"])
-        object.__setattr__(atom, "fragment_shape", value["fragment_shape"])
-        object.__setattr__(atom, "source_order", value["source_order"])
+        object.__setattr__(location, "role", value["role"])
+        object.__setattr__(location, "source_order", value["source_order"])
+        object.__setattr__(location, "navigation", value["navigation"])
         object.__setattr__(
-            atom,
+            location,
             "atomic_chunk_protection",
             value["atomic_chunk_protection"],
         )
-        object.__setattr__(atom, "tie_count", value["tie_count"])
-        object.__setattr__(
-            atom,
-            "candidate_truncated",
-            value["candidate_truncated"],
-        )
-        object.__setattr__(atom, "anomalies", tuple(value["anomalies"]))
-        object.__setattr__(
-            atom,
-            "pdf_regions",
-            tuple(hydrate_pdf_regions_from_canonical_payload(value["pdf_regions"])),
-        )
-        object.__setattr__(
-            atom,
-            "line_regions",
-            tuple(hydrate_line_regions_from_canonical_payload(value["line_regions"])),
-        )
-        return atom
+        return location
 
     @classmethod
     def from_payload(
@@ -268,260 +177,347 @@ class LocationEvidenceAtom:
         *,
         statement_index: int,
         field_name: str,
-        atom_index: int,
+        location_index: int,
     ) -> Self:
-        atom_field_name = f"{field_name}.atoms[{atom_index}]"
-        expected_fields = {
+        path = f"{field_name}.text_locations[{location_index}]"
+        expected = {
             "source_kind",
             "span",
-            "method",
-            "boundary_evidence",
-            "canonical",
-            "fragment_shape",
+            "role",
             "source_order",
-            "anomalies",
-            "tie_count",
-            "candidate_truncated",
+            "navigation",
             "atomic_chunk_protection",
-            "pdf_regions",
-            "line_regions",
         }
-        if not isinstance(value, Mapping) or set(value) != expected_fields:
+        if not isinstance(value, Mapping) or set(value) != expected:
             raise _contract_error(
-                "has an invalid location atom field vocabulary",
+                "has an invalid text-location field vocabulary",
                 statement_index=statement_index,
-                field_name=atom_field_name,
+                field_name=path,
             )
         source_kind = value.get("source_kind")
-        method = value.get("method")
-        boundaries = value.get("boundary_evidence")
-        fragment_shape = value.get("fragment_shape")
+        role = value.get("role")
+        source_order = _strict_non_negative_int(value.get("source_order"))
+        navigation = value.get("navigation")
+        atomic = value.get("atomic_chunk_protection")
         if source_kind not in {"statement", "proof"}:
             raise _contract_error(
                 "source kind is invalid",
                 statement_index=statement_index,
-                field_name=atom_field_name,
+                field_name=path,
             )
-        if method not in STATEMENT_LOCATION_METHODS or method == "unlocated":
+        if role not in {"canonical", "best_effort"}:
             raise _contract_error(
-                "location method is invalid",
-                statement_index=statement_index,
-                field_name=atom_field_name,
+                "role is invalid", statement_index=statement_index, field_name=path
             )
-        if not isinstance(boundaries, Mapping) or set(boundaries) != {"start", "end"}:
+        if source_order is None:
             raise _contract_error(
-                "boundary evidence is invalid",
+                "source order is invalid",
                 statement_index=statement_index,
-                field_name=atom_field_name,
+                field_name=path,
             )
-        start_evidence = boundaries.get("start")
-        end_evidence = boundaries.get("end")
+        if not isinstance(navigation, bool) or not isinstance(atomic, bool):
+            raise _contract_error(
+                "capabilities must be boolean",
+                statement_index=statement_index,
+                field_name=path,
+            )
+        try:
+            return cls(
+                source_kind=cast(LocationEvidenceSourceKind, source_kind),
+                span=_span_from_payload(
+                    value.get("span"),
+                    statement_index=statement_index,
+                    field_name=path,
+                ),
+                role=cast(TextLocationRole, role),
+                source_order=source_order,
+                navigation=navigation,
+                atomic_chunk_protection=atomic,
+            )
+        except ValueError as exc:
+            raise _contract_error(
+                "has contradictory capabilities",
+                statement_index=statement_index,
+                field_name=path,
+            ) from exc
+
+
+@dataclass(frozen=True, slots=True)
+class GeometrySlice:
+    """Geometry explicitly bounded to a subspan of one text location."""
+
+    text_location_index: int
+    span: TextSpan
+    pdf_regions: tuple[AppPdfRegion, ...] = ()
+    line_regions: tuple[AppLineRegion, ...] = ()
+
+    def __post_init__(self) -> None:
+        if _strict_non_negative_int(self.text_location_index) is None:
+            raise ValueError("geometry slice location index must be non-negative")
         if (
-            start_evidence not in BOUNDARY_EVIDENCE_VALUES
-            or end_evidence not in BOUNDARY_EVIDENCE_VALUES
+            not isinstance(self.span, TextSpan)
+            or self.span.start < 0
+            or self.span.start >= self.span.end
         ):
-            raise _contract_error(
-                "boundary evidence is invalid",
-                statement_index=statement_index,
-                field_name=atom_field_name,
-            )
-        span = value.get("span")
-        if not isinstance(span, Mapping) or set(span) != {"start_offset", "end_offset"}:
-            raise _contract_error(
-                "span is invalid",
-                statement_index=statement_index,
-                field_name=atom_field_name,
-            )
-        start = _strict_non_negative_int(span.get("start_offset"))
-        end = _strict_non_negative_int(span.get("end_offset"))
-        if start is None or end is None or start >= end:
-            raise _contract_error(
-                "span is invalid",
-                statement_index=statement_index,
-                field_name=atom_field_name,
-            )
-        canonical = value.get("canonical")
-        source_order = _strict_non_negative_int(value.get("source_order"))
-        tie_count = _strict_non_negative_int(value.get("tie_count"))
-        candidate_truncated = value.get("candidate_truncated")
-        atomic = value.get("atomic_chunk_protection")
-        anomalies = value.get("anomalies")
-        if not isinstance(canonical, bool):
-            raise _contract_error(
-                "canonical flag must be boolean",
-                statement_index=statement_index,
-                field_name=atom_field_name,
-            )
-        if fragment_shape not in {None, "prefix", "suffix", "internal"}:
-            raise _contract_error(
-                "fragment shape is invalid",
-                statement_index=statement_index,
-                field_name=atom_field_name,
-            )
-        if source_order is None or tie_count is None:
-            raise _contract_error(
-                "ordering or contention facts are invalid",
-                statement_index=statement_index,
-                field_name=atom_field_name,
-            )
-        if not isinstance(candidate_truncated, bool) or not isinstance(atomic, bool):
-            raise _contract_error(
-                "eligibility facts must be boolean",
-                statement_index=statement_index,
-                field_name=atom_field_name,
-            )
+            raise ValueError("geometry slice requires an ordered half-open TextSpan")
+        if not self.pdf_regions and not self.line_regions:
+            raise ValueError("geometry slice requires PDF or line regions")
         if (
-            not isinstance(anomalies, list)
-            or len(anomalies) > MAX_LOCATION_ATOM_ANOMALIES
-            or any(not isinstance(item, str) or not item for item in anomalies)
-            or len(set(anomalies)) != len(anomalies)
+            len(self.pdf_regions) > MAX_GEOMETRY_SLICE_REGIONS
+            or len(self.line_regions) > MAX_GEOMETRY_SLICE_REGIONS
         ):
-            raise _contract_error(
-                "anomalies must be bounded unique non-empty strings",
-                statement_index=statement_index,
-                field_name=atom_field_name,
-            )
-        expected_atomic = is_atomic_chunk_protection_eligible(
-            span_present=True,
-            method=cast(StatementLocationMethod, method),
-            anomalies=anomalies,
-            tie_count=tie_count,
-            candidate_truncated=candidate_truncated,
+            raise ValueError("geometry slice exceeds the bounded region limit")
+        if any(
+            not isinstance(region, AppPdfRegion) for region in self.pdf_regions
+        ) or any(not isinstance(region, AppLineRegion) for region in self.line_regions):
+            raise ValueError("geometry slice must use application region types")
+
+    def to_payload(self) -> GeometrySlicePayload:
+        return {
+            "text_location_index": self.text_location_index,
+            "span": {
+                "start_offset": self.span.start,
+                "end_offset": self.span.end,
+            },
+            "pdf_regions": pdf_regions_to_payload(self.pdf_regions),
+            "line_regions": line_regions_to_payload(self.line_regions),
+        }
+
+    @classmethod
+    def from_canonical_payload(cls, value: GeometrySlicePayload) -> Self:
+        """Mechanically hydrate one application-written v5 geometry slice."""
+
+        span = value["span"]
+        geometry = object.__new__(cls)
+        object.__setattr__(
+            geometry, "text_location_index", value["text_location_index"]
         )
-        if canonical and atomic != expected_atomic:
+        object.__setattr__(
+            geometry, "span", TextSpan(span["start_offset"], span["end_offset"])
+        )
+        object.__setattr__(
+            geometry,
+            "pdf_regions",
+            tuple(hydrate_pdf_regions_from_canonical_payload(value["pdf_regions"])),
+        )
+        object.__setattr__(
+            geometry,
+            "line_regions",
+            tuple(hydrate_line_regions_from_canonical_payload(value["line_regions"])),
+        )
+        return geometry
+
+    @classmethod
+    def from_payload(
+        cls,
+        value: object,
+        *,
+        statement_index: int,
+        field_name: str,
+        geometry_index: int,
+    ) -> Self:
+        path = f"{field_name}.geometry_slices[{geometry_index}]"
+        expected = {
+            "text_location_index",
+            "span",
+            "pdf_regions",
+            "line_regions",
+        }
+        if not isinstance(value, Mapping) or set(value) != expected:
             raise _contract_error(
-                "atomic eligibility disagrees with its evidence",
+                "has an invalid geometry-slice field vocabulary",
                 statement_index=statement_index,
-                field_name=atom_field_name,
+                field_name=path,
+            )
+        location_index = _strict_non_negative_int(value.get("text_location_index"))
+        if location_index is None:
+            raise _contract_error(
+                "text-location index is invalid",
+                statement_index=statement_index,
+                field_name=path,
             )
         pdf_value = value.get("pdf_regions")
         line_value = value.get("line_regions")
         if (
             not isinstance(pdf_value, list)
-            or len(pdf_value) > MAX_LOCATION_ATOM_REGIONS
+            or len(pdf_value) > MAX_GEOMETRY_SLICE_REGIONS
             or not isinstance(line_value, list)
-            or len(line_value) > MAX_LOCATION_ATOM_REGIONS
+            or len(line_value) > MAX_GEOMETRY_SLICE_REGIONS
         ):
             raise _contract_error(
                 "geometry exceeds the bounded region limit",
                 statement_index=statement_index,
-                field_name=atom_field_name,
+                field_name=path,
             )
         try:
-            pdf_regions = tuple(
-                normalize_pdf_regions_for_app(
-                    pdf_value, field_name=f"{atom_field_name}.pdf_regions"
-                )
-            )
-            line_regions = tuple(
-                normalize_line_regions_for_app(
-                    line_value, field_name=f"{atom_field_name}.line_regions"
-                )
-            )
             return cls(
-                source_kind=cast(LocationEvidenceSourceKind, source_kind),
-                span=TextSpan(start, end),
-                method=cast(StatementLocationMethod, method),
-                start_evidence=cast(BoundaryEvidence, start_evidence),
-                end_evidence=cast(BoundaryEvidence, end_evidence),
-                canonical=canonical,
-                fragment_shape=cast(
-                    LocationEvidenceFragmentShape | None, fragment_shape
+                text_location_index=location_index,
+                span=_span_from_payload(
+                    value.get("span"),
+                    statement_index=statement_index,
+                    field_name=path,
                 ),
-                source_order=source_order,
-                anomalies=tuple(cast(list[str], anomalies)),
-                tie_count=tie_count,
-                candidate_truncated=candidate_truncated,
-                atomic_chunk_protection=atomic,
-                pdf_regions=pdf_regions,
-                line_regions=line_regions,
+                pdf_regions=tuple(
+                    normalize_pdf_regions_for_app(
+                        pdf_value, field_name=f"{path}.pdf_regions"
+                    )
+                ),
+                line_regions=tuple(
+                    normalize_line_regions_for_app(
+                        line_value, field_name=f"{path}.line_regions"
+                    )
+                ),
             )
         except ValueError as exc:
             raise _contract_error(
-                "has contradictory evidence",
+                "has invalid bounded geometry",
                 statement_index=statement_index,
-                field_name=atom_field_name,
+                field_name=path,
             ) from exc
 
 
-def _atom_strength_key(atom: LocationEvidenceAtom) -> tuple[int, ...]:
+def _text_location_order(location: TextLocation) -> tuple[object, ...]:
     return (
-        *location_atom_strength_key(canonical=atom.canonical, method=atom.method),
-        0 if atom.atomic_chunk_protection else 1,
-        atom.tie_count,
-        1 if atom.candidate_truncated else 0,
-        len(atom.anomalies),
-        atom.source_order,
+        location.source_order,
+        location.span.start,
+        location.span.end,
+        0 if location.role == "canonical" else 1,
+        0 if location.navigation else 1,
+        0 if location.atomic_chunk_protection else 1,
     )
 
 
-def _normalize_atoms(
-    atoms: Iterable[LocationEvidenceAtom],
-) -> tuple[LocationEvidenceAtom, ...]:
-    values = tuple(atoms)
-    if len(values) > MAX_LOCATION_EVIDENCE_ATOMS:
+def _geometry_order(geometry: GeometrySlice) -> tuple[object, ...]:
+    return (
+        geometry.text_location_index,
+        geometry.span.start,
+        geometry.span.end,
+        tuple((region.page_index, region.bbox_2d) for region in geometry.pdf_regions),
+        tuple(
+            (
+                region.page_index,
+                region.global_line_index
+                if region.global_line_index is not None
+                else -1,
+                region.block_index if region.block_index is not None else -1,
+                region.line_index if region.line_index is not None else -1,
+                region.bbox_2d if region.bbox_2d is not None else (),
+            )
+            for region in geometry.line_regions
+        ),
+    )
+
+
+def _normalize_evidence(
+    text_locations: Iterable[TextLocation],
+    geometry_slices: Iterable[GeometrySlice],
+) -> tuple[tuple[TextLocation, ...], tuple[GeometrySlice, ...]]:
+    original_locations = tuple(text_locations)
+    original_geometry = tuple(geometry_slices)
+    if len(original_locations) > MAX_TEXT_LOCATIONS:
         raise ValueError(
-            f"location evidence may contain at most {MAX_LOCATION_EVIDENCE_ATOMS} atoms"
+            f"location evidence may contain at most {MAX_TEXT_LOCATIONS} text locations"
         )
-    if any(not isinstance(atom, LocationEvidenceAtom) for atom in values):
-        raise ValueError("location evidence atoms must use LocationEvidenceAtom")
-    strongest: dict[
-        tuple[LocationEvidenceSourceKind, int, int], LocationEvidenceAtom
-    ] = {}
-    for atom in values:
-        key = location_atom_dedup_key(
-            source_kind=atom.source_kind,
-            start=atom.span.start,
-            end=atom.span.end,
+    if len(original_geometry) > MAX_GEOMETRY_SLICES:
+        raise ValueError(
+            f"location evidence may contain at most {MAX_GEOMETRY_SLICES} geometry slices"
         )
-        previous = strongest.get(key)
-        if previous is None or _atom_strength_key(atom) < _atom_strength_key(previous):
-            strongest[key] = atom
-    return tuple(
-        sorted(
-            strongest.values(),
-            key=lambda atom: (
-                *location_atom_document_order_key(
-                    source_kind=atom.source_kind,
-                    start=atom.span.start,
-                    end=atom.span.end,
-                ),
-                *_atom_strength_key(atom),
-            ),
-        )
-    )
+    if any(not isinstance(item, TextLocation) for item in original_locations):
+        raise ValueError("text locations must use TextLocation")
+    if any(not isinstance(item, GeometrySlice) for item in original_geometry):
+        raise ValueError("geometry slices must use GeometrySlice")
+
+    by_span: dict[tuple[LocationEvidenceSourceKind, int, int], TextLocation] = {}
+    for location in original_locations:
+        key = (location.source_kind, location.span.start, location.span.end)
+        previous = by_span.get(key)
+        if previous is not None and previous != location:
+            raise ValueError("duplicate text-location spans have contradictory facts")
+        by_span[key] = location
+    normalized_locations = tuple(sorted(by_span.values(), key=_text_location_order))
+    canonical = [
+        location for location in normalized_locations if location.role == "canonical"
+    ]
+    if canonical and (len(canonical) != 1 or len(normalized_locations) != 1):
+        raise ValueError("a canonical text location must dominate all alternatives")
+    if len({location.source_kind for location in normalized_locations}) > 1:
+        raise ValueError("one location evidence value must use one source kind")
+
+    normalized_index = {
+        location: index for index, location in enumerate(normalized_locations)
+    }
+    remapped_geometry: list[GeometrySlice] = []
+    for geometry in original_geometry:
+        if geometry.text_location_index >= len(original_locations):
+            raise ValueError("geometry slice references a missing text location")
+        owner = original_locations[geometry.text_location_index]
+        new_index = normalized_index[owner]
+        remapped = replace(geometry, text_location_index=new_index)
+        normalized_owner = normalized_locations[new_index]
+        if not (
+            normalized_owner.span.start <= remapped.span.start
+            and remapped.span.end <= normalized_owner.span.end
+        ):
+            raise ValueError("geometry slice must be contained by its text location")
+        remapped_geometry.append(remapped)
+    normalized_geometry = tuple(sorted(set(remapped_geometry), key=_geometry_order))
+    return normalized_locations, normalized_geometry
 
 
 @dataclass(frozen=True, slots=True, init=False)
 class StatementLocationEvidence:
-    """Bounded ordered collection of independently retained location atoms."""
+    """Bounded coarse text locations and their explicitly scoped geometry."""
 
-    atoms: tuple[LocationEvidenceAtom, ...]
+    text_locations: tuple[TextLocation, ...]
+    geometry_slices: tuple[GeometrySlice, ...]
 
     def __init__(
         self,
-        atoms: Iterable[LocationEvidenceAtom],
+        text_locations: Iterable[TextLocation] = (),
+        geometry_slices: Iterable[GeometrySlice] = (),
     ) -> None:
-        object.__setattr__(self, "atoms", _normalize_atoms(atoms))
+        locations, geometry = _normalize_evidence(text_locations, geometry_slices)
+        object.__setattr__(self, "text_locations", locations)
+        object.__setattr__(self, "geometry_slices", geometry)
+
+    @property
+    def outcome(self) -> StatementLocationOutcome:
+        if any(location.role == "canonical" for location in self.text_locations):
+            return "canonical"
+        if self.text_locations:
+            return "best_effort"
+        return "unlocated"
 
     def to_payload(self) -> StatementLocationEvidencePayload:
         return {
             "schema_version": STATEMENT_LOCATION_SCHEMA_VERSION,
-            "policy_id": STATEMENT_LOCATION_POLICY_ID,
-            "atoms": [atom.to_payload() for atom in self.atoms],
+            "text_locations": [
+                location.to_payload() for location in self.text_locations
+            ],
+            "geometry_slices": [
+                geometry.to_payload() for geometry in self.geometry_slices
+            ],
         }
 
     @classmethod
     def from_canonical_payload(cls, value: StatementLocationEvidencePayload) -> Self:
-        """Mechanically hydrate application-written v4 SQL without re-admission."""
+        """Mechanically hydrate application-written v5 SQL without re-admission."""
 
         evidence = object.__new__(cls)
         object.__setattr__(
             evidence,
-            "atoms",
+            "text_locations",
             tuple(
-                LocationEvidenceAtom.from_canonical_payload(atom)
-                for atom in value["atoms"]
+                TextLocation.from_canonical_payload(location)
+                for location in value["text_locations"]
+            ),
+        )
+        object.__setattr__(
+            evidence,
+            "geometry_slices",
+            tuple(
+                GeometrySlice.from_canonical_payload(geometry)
+                for geometry in value["geometry_slices"]
             ),
         )
         return evidence
@@ -533,21 +529,27 @@ class StatementLocationEvidence:
         statement_index: int,
         field_name: str,
     ) -> None:
-        canonical_atoms = [atom for atom in self.atoms if atom.canonical]
+        canonical = [
+            location for location in self.text_locations if location.role == "canonical"
+        ]
         if canonical_offsets is None:
-            if canonical_atoms:
+            if canonical:
                 raise _contract_error(
-                    "canonical atom requires canonical offsets",
+                    "canonical location requires canonical offsets",
                     statement_index=statement_index,
                     field_name=field_name,
                 )
             return
-        if len(canonical_atoms) != 1 or any(
-            (atom.span.start, atom.span.end) != canonical_offsets
-            for atom in canonical_atoms
+        if (
+            len(canonical) != 1
+            or (
+                canonical[0].span.start,
+                canonical[0].span.end,
+            )
+            != canonical_offsets
         ):
             raise _contract_error(
-                "canonical atom must equal canonical offsets",
+                "canonical location must equal canonical offsets",
                 statement_index=statement_index,
                 field_name=field_name,
             )
@@ -569,48 +571,61 @@ class StatementLocationEvidence:
                 statement_index=statement_index,
                 field_name=field_name,
             )
-        if set(value) != {"schema_version", "policy_id", "atoms"}:
+        if set(value) != {"schema_version", "text_locations", "geometry_slices"}:
             raise _contract_error(
-                "has an invalid compact field vocabulary",
+                "has an invalid coarse field vocabulary",
                 statement_index=statement_index,
                 field_name=field_name,
             )
-        if value.get("policy_id") != STATEMENT_LOCATION_POLICY_ID:
-            raise _contract_error(
-                "has an unsupported policy id",
-                statement_index=statement_index,
-                field_name=field_name,
-            )
-        atoms_value = value.get("atoms")
+        locations_value = value.get("text_locations")
+        geometry_value = value.get("geometry_slices")
         if (
-            not isinstance(atoms_value, list)
-            or len(atoms_value) > MAX_LOCATION_EVIDENCE_ATOMS
+            not isinstance(locations_value, list)
+            or len(locations_value) > MAX_TEXT_LOCATIONS
         ):
             raise _contract_error(
-                "atoms must be a bounded list",
+                "text_locations must be a bounded list",
                 statement_index=statement_index,
                 field_name=field_name,
             )
-        atoms = tuple(
-            LocationEvidenceAtom.from_payload(
-                atom,
-                statement_index=statement_index,
-                field_name=field_name,
-                atom_index=index,
-            )
-            for index, atom in enumerate(atoms_value)
-        )
-        if any(atom.source_kind != expected_source_kind for atom in atoms):
+        if (
+            not isinstance(geometry_value, list)
+            or len(geometry_value) > MAX_GEOMETRY_SLICES
+        ):
             raise _contract_error(
-                "atom source kind disagrees with its column",
+                "geometry_slices must be a bounded list",
                 statement_index=statement_index,
                 field_name=field_name,
             )
+        locations = tuple(
+            TextLocation.from_payload(
+                item,
+                statement_index=statement_index,
+                field_name=field_name,
+                location_index=index,
+            )
+            for index, item in enumerate(locations_value)
+        )
+        if any(location.source_kind != expected_source_kind for location in locations):
+            raise _contract_error(
+                "text-location source kind disagrees with its column",
+                statement_index=statement_index,
+                field_name=field_name,
+            )
+        geometry = tuple(
+            GeometrySlice.from_payload(
+                item,
+                statement_index=statement_index,
+                field_name=field_name,
+                geometry_index=index,
+            )
+            for index, item in enumerate(geometry_value)
+        )
         try:
-            evidence = cls(atoms)
+            evidence = cls(locations, geometry)
         except ValueError as exc:
             raise _contract_error(
-                "has invalid atom ordering evidence",
+                "has contradictory or uncontained coarse evidence",
                 statement_index=statement_index,
                 field_name=field_name,
             ) from exc
@@ -624,13 +639,18 @@ class StatementLocationEvidence:
 
 
 __all__ = [
-    "STATEMENT_LOCATION_POLICY_ID",
+    "MAX_GEOMETRY_SLICES",
+    "MAX_GEOMETRY_SLICE_REGIONS",
+    "MAX_TEXT_LOCATIONS",
     "STATEMENT_LOCATION_SCHEMA_VERSION",
-    "LocationEvidenceAtom",
-    "LocationEvidenceAtomPayload",
-    "LocationEvidenceFragmentShape",
+    "GeometrySlice",
+    "GeometrySlicePayload",
     "LocationEvidenceSourceKind",
     "StatementLocationEvidence",
     "StatementLocationEvidencePayload",
+    "StatementLocationOutcome",
     "StatementLocationSpanPayload",
+    "TextLocation",
+    "TextLocationPayload",
+    "TextLocationRole",
 ]

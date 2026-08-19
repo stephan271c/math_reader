@@ -76,7 +76,7 @@ def _hydrate_statement_location(
     statement_index: int,
     field_name: str,
 ) -> StatementLocationEvidence | None:
-    """Mechanically reconstruct admitted application-written v4 location JSON."""
+    """Mechanically reconstruct admitted application-written v5 location JSON."""
 
     if value is None:
         return None

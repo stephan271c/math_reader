@@ -212,16 +212,16 @@
       "tie_count": 2
     },
     {
-      "abstention_reason": "unlocated",
+      "abstention_reason": "noncanonical_location",
       "alternatives": [
         [
-          546,
-          612,
-          "exact_raw"
+          471,
+          497,
+          "weak_interval"
         ]
       ],
       "final_index": 4,
-      "method": "unlocated",
+      "method": "weak_interval",
       "proof_occurrences": [],
       "tie_count": 1
     },
@@ -638,7 +638,27 @@
         "sha256": "3722fb1e02debf3a7f1307ef098b148d5dd7a7bb59f5e5d73d5023f3fb168733"
       },
       "statement_lines": [],
-      "statement_location": [],
+      "statement_location": [
+        {
+          "anomalies": [],
+          "atomic_chunk_protection": true,
+          "boundary_evidence": {
+            "end": "matched_interval",
+            "start": "ordered_alignment"
+          },
+          "candidate_truncated": false,
+          "canonical": false,
+          "fragment_shape": null,
+          "method": "weak_interval",
+          "source_kind": "statement",
+          "source_order": 0,
+          "span": {
+            "end_offset": 531,
+            "start_offset": 471
+          },
+          "tie_count": 1
+        }
+      ],
       "statement_offsets": [
         null,
         null
@@ -800,7 +820,6 @@
   ],
   "summary": {
     "proof_span_counts": {
-      "cross_part_mismatch": 0,
       "following": 1,
       "preceding": 1,
       "rejected_ambiguous_preceding": 0,

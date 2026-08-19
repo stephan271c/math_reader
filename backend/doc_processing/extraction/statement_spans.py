@@ -17,7 +17,7 @@ from difflib import SequenceMatcher
 from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
 from doc_processing.matching.normalization import StatementOffsetTokens
 from doc_processing.matching.tokens import find_token_sequence_matches
-from doc_processing.statement_location_contracts import (
+from .statement_location_contracts import (
     BoundaryEvidence,
     StatementLocationMethod,
 )
@@ -42,10 +42,7 @@ from .proof_assignment import (
     ProofOwnerRequest,
     assign_part_local_proofs,
 )
-from .statement_offsets import (
-    enumerate_proof_recovery_candidates,
-    enumerate_statement_recovery_candidates,
-)
+from .statement_offsets import enumerate_proof_recovery_candidates
 
 _PARTIAL_STATEMENT_TOKEN_COVERAGE = 0.70
 _SUFFIX_ANCHOR_TOKEN_COUNTS = (16, 12, 8)
@@ -716,31 +713,12 @@ def locate_standalone_proof_span(
         query,
         search_context=context,
     )
-    global_occurrence_count = len(candidate_result.candidates)
-    if source_scope is not None and not candidate_result.candidates:
-        document_scope = prepare_statement_search_scope(
-            context,
-            document_markdown=document_markdown,
-            source_scope=None,
-        )
-        global_occurrence_count = len(
-            {
-                candidate.document_span
-                for candidate in enumerate_statement_recovery_candidates(
-                    document_scope,
-                    query,
-                    tiers=frozenset({"light_exact", "token_exact"}),
-                    search_context=context,
-                ).candidates
-            }
-        )
     request = ProofOwnerRequest(
         owner_index=0,
         prepared_scope=scope,
         proof_text=proof_text,
         owner_span=statement_span.document_span,
         candidate_result=candidate_result,
-        outside_part_occurrence_count=global_occurrence_count,
     )
     [decision] = assign_part_local_proofs((request,))
     return _proof_location_from_decision(decision, request)

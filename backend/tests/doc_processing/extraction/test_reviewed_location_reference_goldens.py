@@ -41,9 +41,7 @@ def _scope(markdown: str):
     )
 
 
-def test_reviewed_synthetic_golden_has_exact_statement_proof_and_edge_facts() -> (
-    None
-):
+def test_reviewed_synthetic_golden_has_exact_statement_proof_and_edge_facts() -> None:
     golden = _golden()
     markdown = golden["markdown"]
     statements = golden["statements"]

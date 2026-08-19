@@ -1,152 +1,166 @@
-"""Shared vocabulary and pure policy facts for statement locations."""
+"""Coarse production transport contract for statement locations.
+
+Matching methods and diagnostic evidence intentionally do not cross this
+boundary. Text location and PDF geometry are separate operational facts.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Collection
-from typing import Final, Literal, get_args
+from dataclasses import dataclass
+from typing import Final, Literal
+
+from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
+from doc_processing.text_spans import TextSpan
 
 
-StatementLocationPolicyId = Literal["statement-location-ordered-v1"]
-STATEMENT_LOCATION_POLICY_ID: Final = get_args(StatementLocationPolicyId)[0]
-StatementLocationSchemaVersion = Literal["statement-location-v4"]
-STATEMENT_LOCATION_SCHEMA_VERSION: Final = get_args(StatementLocationSchemaVersion)[0]
-MAX_LOCATION_EVIDENCE_ATOMS: Final = 16
-MAX_LOCATION_ATOM_REGIONS: Final = 64
+MAX_PRODUCTION_TEXT_LOCATIONS: Final = 16
+MAX_PRODUCTION_GEOMETRY_SLICES: Final = 16
+MAX_PRODUCTION_SLICE_REGIONS: Final = 64
 
-SHORT_MISMATCH_UNBOUNDED_ANOMALY: Final = "short_mismatch_without_structural_bounds"
-STRUCTURAL_PAGE_GAP_ANOMALY: Final = "structural_page_gap"
-
-StatementLocationMethod = Literal[
-    "exact_raw",
-    "exact_normalized",
-    "aligned_two_sided",
-    "bounded_one_sided",
-    "weak_interval",
-    "unlocated",
-]
-LocationAtomSourceKind = Literal["statement", "proof"]
-BoundaryEvidence = Literal[
-    "raw_exact",
-    "case_insensitive_exact",
-    "whitespace_exact",
-    "normalized_token",
-    "ordered_alignment",
-    "prefix_anchor",
-    "suffix_anchor",
-    "proof_boundary",
-    "next_statement",
-    "previous_statement",
-    "paragraph_boundary",
-    "part_boundary",
-    "matched_interval",
-    "none",
-]
-
-STATEMENT_LOCATION_METHODS: Final = frozenset(get_args(StatementLocationMethod))
-BOUNDARY_EVIDENCE_VALUES: Final = frozenset(get_args(BoundaryEvidence))
-BEST_EFFORT_HIGHLIGHT_BLOCKING_ANOMALIES: Final = frozenset(
-    {STRUCTURAL_PAGE_GAP_ANOMALY, SHORT_MISMATCH_UNBOUNDED_ANOMALY}
-)
-_LOCATION_ATOM_SOURCE_KIND_ORDER: Final[dict[LocationAtomSourceKind, int]] = {
-    "statement": 0,
-    "proof": 1,
-}
-_LOCATION_METHOD_STRENGTH: Final[dict[StatementLocationMethod, int]] = {
-    "exact_raw": 0,
-    "exact_normalized": 1,
-    "aligned_two_sided": 2,
-    "bounded_one_sided": 3,
-    "weak_interval": 4,
-    "unlocated": 5,
-}
+LocationSourceKind = Literal["statement", "proof"]
+ProductionLocationRole = Literal["canonical", "best_effort"]
+ProductionLocationOutcome = Literal["canonical", "best_effort", "unlocated"]
 
 
-def location_atom_strength_key(
-    *,
-    canonical: bool,
-    method: StatementLocationMethod,
-) -> tuple[int, int]:
-    """Return the shared strongest-first key for one location atom."""
-
-    return 0 if canonical else 1, _LOCATION_METHOD_STRENGTH[method]
+def _is_non_negative_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def location_atom_dedup_key(
-    *,
-    source_kind: LocationAtomSourceKind,
-    start: int,
-    end: int,
-) -> tuple[LocationAtomSourceKind, int, int]:
-    """Identify duplicate atoms without consulting consumer-owned geometry."""
+@dataclass(frozen=True, slots=True)
+class ProductionTextLocation:
+    """One independently usable coarse Markdown location."""
 
-    return source_kind, start, end
+    source_kind: LocationSourceKind
+    source_order: int
+    span: TextSpan
+    role: ProductionLocationRole
+    navigation: bool
+    atomic_chunk_protection: bool
 
-
-def location_atom_document_order_key(
-    *,
-    source_kind: LocationAtomSourceKind,
-    start: int,
-    end: int,
-) -> tuple[int, int, int]:
-    """Return the shared statement-first, document-order atom key."""
-
-    return _LOCATION_ATOM_SOURCE_KIND_ORDER[source_kind], start, end
-
-
-def is_best_effort_highlight_eligible(
-    *,
-    span_present: bool,
-    method: StatementLocationMethod,
-    anomalies: Collection[str],
-) -> bool:
-    """Return whether uncertain location evidence is safe to highlight."""
-
-    return (
-        span_present
-        and method != "unlocated"
-        and BEST_EFFORT_HIGHLIGHT_BLOCKING_ANOMALIES.isdisjoint(anomalies)
-    )
+    def __post_init__(self) -> None:
+        if self.source_kind not in {"statement", "proof"}:
+            raise ValueError("production text location has an unknown source kind")
+        if not _is_non_negative_int(self.source_order):
+            raise ValueError(
+                "production text location source order must be non-negative"
+            )
+        if (
+            not isinstance(self.span, TextSpan)
+            or self.span.start < 0
+            or self.span.start >= self.span.end
+        ):
+            raise ValueError("production text location requires a half-open TextSpan")
+        if self.role not in {"canonical", "best_effort"}:
+            raise ValueError("production text location has an unknown role")
+        if not isinstance(self.navigation, bool):
+            raise ValueError("production navigation capability must be boolean")
+        if not isinstance(self.atomic_chunk_protection, bool):
+            raise ValueError("production atomic-chunk capability must be boolean")
 
 
-def is_atomic_chunk_protection_eligible(
-    *,
-    span_present: bool,
-    method: StatementLocationMethod,
-    anomalies: Collection[str],
-    tie_count: int,
-    candidate_truncated: bool,
-) -> bool:
-    """Return whether final location evidence may protect one RAG atom."""
+@dataclass(frozen=True, slots=True)
+class ProductionGeometrySlice:
+    """PDF geometry explicitly bounded to a contained Markdown subspan."""
 
-    return (
-        is_best_effort_highlight_eligible(
-            span_present=span_present,
-            method=method,
-            anomalies=anomalies,
-        )
-        and tie_count <= 1
-        and not candidate_truncated
-    )
+    text_location_index: int
+    span: TextSpan
+    pdf_regions: tuple[PdfRegion, ...] = ()
+    line_regions: tuple[LineRegion, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not _is_non_negative_int(self.text_location_index):
+            raise ValueError("geometry slice text-location index must be non-negative")
+        if (
+            not isinstance(self.span, TextSpan)
+            or self.span.start < 0
+            or self.span.start >= self.span.end
+        ):
+            raise ValueError("geometry slice requires a half-open TextSpan")
+        if not self.pdf_regions and not self.line_regions:
+            raise ValueError("geometry slice requires PDF or line regions")
+        if (
+            len(self.pdf_regions) > MAX_PRODUCTION_SLICE_REGIONS
+            or len(self.line_regions) > MAX_PRODUCTION_SLICE_REGIONS
+        ):
+            raise ValueError("geometry slice exceeds the bounded region limit")
+
+
+@dataclass(frozen=True, slots=True)
+class ProductionStatementLocation:
+    """Lossy production facts derived from rich statement-location evidence."""
+
+    text_locations: tuple[ProductionTextLocation, ...] = ()
+    geometry_slices: tuple[ProductionGeometrySlice, ...] = ()
+
+    def __post_init__(self) -> None:
+        if len(self.text_locations) > MAX_PRODUCTION_TEXT_LOCATIONS:
+            raise ValueError("production location exceeds the text-location limit")
+        if len(self.geometry_slices) > MAX_PRODUCTION_GEOMETRY_SLICES:
+            raise ValueError("production location exceeds the geometry-slice limit")
+        if any(
+            not isinstance(location, ProductionTextLocation)
+            for location in self.text_locations
+        ):
+            raise ValueError("production locations must use ProductionTextLocation")
+        if any(
+            not isinstance(geometry, ProductionGeometrySlice)
+            for geometry in self.geometry_slices
+        ):
+            raise ValueError("production geometry must use ProductionGeometrySlice")
+
+        canonical = [
+            location for location in self.text_locations if location.role == "canonical"
+        ]
+        if canonical and (len(canonical) != 1 or len(self.text_locations) != 1):
+            raise ValueError(
+                "a canonical production location must dominate best-effort locations"
+            )
+        if len({location.source_kind for location in self.text_locations}) > 1:
+            raise ValueError("one production location collection has one source kind")
+        if len(
+            {
+                (
+                    location.source_kind,
+                    location.span.start,
+                    location.span.end,
+                    location.role,
+                )
+                for location in self.text_locations
+            }
+        ) != len(self.text_locations):
+            raise ValueError("production text locations must be unique")
+
+        for geometry in self.geometry_slices:
+            if geometry.text_location_index >= len(self.text_locations):
+                raise ValueError("geometry slice references a missing text location")
+            owner = self.text_locations[geometry.text_location_index]
+            if not (
+                owner.span.start <= geometry.span.start
+                and geometry.span.end <= owner.span.end
+            ):
+                raise ValueError(
+                    "geometry slice must be contained by its text location"
+                )
+
+    @property
+    def outcome(self) -> ProductionLocationOutcome:
+        """Derive the result without adding it to the transport payload."""
+
+        if any(location.role == "canonical" for location in self.text_locations):
+            return "canonical"
+        if self.text_locations:
+            return "best_effort"
+        return "unlocated"
 
 
 __all__ = [
-    "BEST_EFFORT_HIGHLIGHT_BLOCKING_ANOMALIES",
-    "BOUNDARY_EVIDENCE_VALUES",
-    "MAX_LOCATION_ATOM_REGIONS",
-    "MAX_LOCATION_EVIDENCE_ATOMS",
-    "LocationAtomSourceKind",
-    "SHORT_MISMATCH_UNBOUNDED_ANOMALY",
-    "STATEMENT_LOCATION_METHODS",
-    "STATEMENT_LOCATION_POLICY_ID",
-    "STATEMENT_LOCATION_SCHEMA_VERSION",
-    "STRUCTURAL_PAGE_GAP_ANOMALY",
-    "BoundaryEvidence",
-    "StatementLocationMethod",
-    "StatementLocationPolicyId",
-    "StatementLocationSchemaVersion",
-    "is_atomic_chunk_protection_eligible",
-    "is_best_effort_highlight_eligible",
-    "location_atom_dedup_key",
-    "location_atom_document_order_key",
-    "location_atom_strength_key",
+    "MAX_PRODUCTION_GEOMETRY_SLICES",
+    "MAX_PRODUCTION_SLICE_REGIONS",
+    "MAX_PRODUCTION_TEXT_LOCATIONS",
+    "LocationSourceKind",
+    "ProductionGeometrySlice",
+    "ProductionLocationOutcome",
+    "ProductionLocationRole",
+    "ProductionStatementLocation",
+    "ProductionTextLocation",
 ]

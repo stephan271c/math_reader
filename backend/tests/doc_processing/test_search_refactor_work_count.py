@@ -600,7 +600,12 @@ async def test_representative_production_pipeline_matches_reviewed_golden_twice(
     assert first_proof_atom["source_kind"] == "proof"
     assert first_proof_atom["canonical"] is True
     assert statements[3]["statement_location"] == []
-    assert statements[4]["statement_location"] == []
+    [part_local_fallback] = statements[4]["statement_location"]
+    assert part_local_fallback["method"] == "weak_interval"
+    assert part_local_fallback["span"] == {
+        "start_offset": 471,
+        "end_offset": 531,
+    }
     assert first_snapshot["rag"][0]["source_offsets"]["end"] == 130
     assert first_snapshot["rag"][1]["source_offsets"]["start"] == 132
     row_evidence = first_snapshot["row_location_evidence"]

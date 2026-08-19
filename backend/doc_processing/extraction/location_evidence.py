@@ -11,6 +11,14 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.matching.tokens import find_token_sequence_matches
 from doc_processing.statement_location_contracts import (
+    ProductionGeometrySlice,
+    ProductionStatementLocation,
+    ProductionTextLocation,
+)
+from doc_processing.statement_span_validation import StatementSpanValidation
+from doc_processing.text_spans import TextSpan
+
+from .statement_location_contracts import (
     BOUNDARY_EVIDENCE_VALUES,
     MAX_LOCATION_EVIDENCE_ATOMS,
     SHORT_MISMATCH_UNBOUNDED_ANOMALY,
@@ -25,8 +33,6 @@ from doc_processing.statement_location_contracts import (
     location_atom_document_order_key,
     location_atom_strength_key,
 )
-from doc_processing.statement_span_validation import StatementSpanValidation
-from doc_processing.text_spans import TextSpan
 
 from .prepared_statement_search import (
     PreparedStatementSearchContext,
@@ -55,10 +61,31 @@ _STRUCTURAL_BOUNDARY_EVIDENCE = frozenset(
 )
 
 
+class StatementLocationSpanPayload(TypedDict):
+    start_offset: int
+    end_offset: int
+
+
+class ProductionTextLocationPayload(TypedDict):
+    source_kind: LocationAtomSourceKind
+    source_order: int
+    span: StatementLocationSpanPayload
+    role: Literal["canonical", "best_effort"]
+    navigation: bool
+    atomic_chunk_protection: bool
+
+
+class ProductionGeometrySlicePayload(TypedDict):
+    text_location_index: int
+    span: StatementLocationSpanPayload
+    pdf_regions: list[PdfRegion]
+    line_regions: list[LineRegion]
+
+
 class StatementLocationPayload(TypedDict):
-    atoms: list[dict[str, object]]
-    policy_id: str
-    schema_version: Literal["statement-location-v4"]
+    schema_version: Literal["statement-location-v5"]
+    text_locations: list[ProductionTextLocationPayload]
+    geometry_slices: list[ProductionGeometrySlicePayload]
 
 
 @dataclass(frozen=True, slots=True)
@@ -593,13 +620,148 @@ def apply_statement_highlight_safety_guard(
     return replace(location, anomalies=tuple(sorted(anomalies)))
 
 
-def statement_location_payload(
+def _atom_is_independently_safe(atom: StatementLocationAtom) -> bool:
+    """Require every safety fact before granting a production capability."""
+
+    return is_atomic_chunk_protection_eligible(
+        span_present=True,
+        method=atom.method,
+        anomalies=atom.anomalies,
+        tie_count=atom.tie_count,
+        candidate_truncated=atom.candidate_truncated,
+    )
+
+
+def project_statement_location_for_production(
+    atoms: Sequence[StatementLocationAtom],
+    *,
+    source_kind: LocationAtomSourceKind,
+    canonical_offsets: tuple[int, int] | None,
+) -> ProductionStatementLocation:
+    """Validate rich evidence and discard research-only distinctions once."""
+
+    normalized_atoms = normalize_statement_location_atoms(atoms)
+    if any(atom.source_kind != source_kind for atom in normalized_atoms):
+        raise ValueError("location atoms must match the production source kind")
+
+    canonical_atoms = [atom for atom in normalized_atoms if atom.canonical]
+    if canonical_offsets is None:
+        if canonical_atoms:
+            raise ValueError("canonical evidence requires canonical offsets")
+    else:
+        canonical_span = TextSpan(*canonical_offsets)
+        if len(canonical_atoms) != 1 or canonical_atoms[0].span != canonical_span:
+            raise ValueError("canonical evidence must agree exactly with its offsets")
+        if canonical_atoms[0].method not in {
+            "exact_raw",
+            "exact_normalized",
+            "aligned_two_sided",
+        }:
+            raise ValueError("canonical evidence requires a canonical rich method")
+
+    if canonical_atoms:
+        canonical_atom = canonical_atoms[0]
+        canonical_safe = _atom_is_independently_safe(canonical_atom)
+        text_locations = (
+            ProductionTextLocation(
+                source_kind=source_kind,
+                source_order=canonical_atom.source_order,
+                span=canonical_atom.span,
+                role="canonical",
+                navigation=canonical_safe,
+                atomic_chunk_protection=canonical_safe,
+            ),
+        )
+        geometry_slices = tuple(
+            ProductionGeometrySlice(
+                text_location_index=0,
+                span=atom.span,
+                pdf_regions=atom.pdf_regions,
+                line_regions=atom.line_regions,
+            )
+            for atom in normalized_atoms
+            if _atom_is_independently_safe(atom)
+            and canonical_atom.span.start <= atom.span.start
+            and atom.span.end <= canonical_atom.span.end
+            and (atom.pdf_regions or atom.line_regions)
+        )
+        return ProductionStatementLocation(
+            text_locations=text_locations,
+            geometry_slices=geometry_slices,
+        )
+
+    safe_atoms = sorted(
+        (atom for atom in normalized_atoms if _atom_is_independently_safe(atom)),
+        key=lambda atom: (atom.source_order, atom.span.start, atom.span.end),
+    )
+    text_locations = tuple(
+        ProductionTextLocation(
+            source_kind=source_kind,
+            source_order=atom.source_order,
+            span=atom.span,
+            role="best_effort",
+            navigation=True,
+            atomic_chunk_protection=True,
+        )
+        for atom in safe_atoms
+    )
+    geometry_slices = tuple(
+        ProductionGeometrySlice(
+            text_location_index=index,
+            span=atom.span,
+            pdf_regions=atom.pdf_regions,
+            line_regions=atom.line_regions,
+        )
+        for index, atom in enumerate(safe_atoms)
+        if atom.pdf_regions or atom.line_regions
+    )
+    return ProductionStatementLocation(
+        text_locations=text_locations,
+        geometry_slices=geometry_slices,
+    )
+
+
+def _span_payload(span: TextSpan) -> StatementLocationSpanPayload:
+    return {"start_offset": span.start, "end_offset": span.end}
+
+
+def _production_location_payload(
+    location: ProductionStatementLocation,
+) -> StatementLocationPayload:
+    return {
+        "schema_version": "statement-location-v5",
+        "text_locations": [
+            {
+                "source_kind": text_location.source_kind,
+                "source_order": text_location.source_order,
+                "span": _span_payload(text_location.span),
+                "role": text_location.role,
+                "navigation": text_location.navigation,
+                "atomic_chunk_protection": (text_location.atomic_chunk_protection),
+            }
+            for text_location in location.text_locations
+        ],
+        "geometry_slices": [
+            {
+                "text_location_index": geometry.text_location_index,
+                "span": _span_payload(geometry.span),
+                "pdf_regions": list(geometry.pdf_regions),
+                "line_regions": list(geometry.line_regions),
+            }
+            for geometry in location.geometry_slices
+        ],
+    }
+
+
+def rich_statement_location_payload(
     location: LocatedSpan,
     validation: StatementSpanValidation,
     *,
     highlight_scope: Literal["statement", "proof"] = "statement",
     atoms: Sequence[StatementLocationAtom] = (),
-) -> StatementLocationPayload:
+) -> dict[str, object]:
+    """Serialize rich v4 evidence for extraction diagnostics, never publication."""
+
     if highlight_scope == "statement":
         location = apply_statement_highlight_safety_guard(location, validation)
     expected_source_kind: LocationAtomSourceKind = highlight_scope
@@ -622,6 +784,63 @@ def statement_location_payload(
     }
 
 
+def statement_location_payload(
+    location: LocatedSpan,
+    validation: StatementSpanValidation,
+    *,
+    highlight_scope: Literal["statement", "proof"] = "statement",
+    atoms: Sequence[StatementLocationAtom] = (),
+) -> StatementLocationPayload:
+    if highlight_scope == "statement":
+        location = apply_statement_highlight_safety_guard(location, validation)
+    expected_source_kind: LocationAtomSourceKind = highlight_scope
+    finalized_atoms = tuple(
+        replace(
+            atom,
+            anomalies=tuple(sorted(set(atom.anomalies) | set(location.anomalies))),
+            tie_count=max(atom.tie_count, location.tie_count),
+            candidate_truncated=(
+                atom.candidate_truncated or location.candidate_truncated
+            ),
+        )
+        if location.document_span is not None
+        and atom.span == TextSpan(*location.document_span)
+        else atom
+        for atom in atoms
+    )
+    normalized_atoms = normalize_statement_location_atoms(finalized_atoms)
+    if any(atom.source_kind != expected_source_kind for atom in normalized_atoms):
+        raise ValueError("location atoms must match their evidence source kind")
+    canonical = statement_location_is_canonical(location, validation)
+    canonical_atoms = [atom for atom in normalized_atoms if atom.canonical]
+    if canonical and not canonical_atoms:
+        assert location.document_span is not None
+        normalized_atoms = normalize_statement_location_atoms(
+            (
+                *normalized_atoms,
+                StatementLocationAtom(
+                    source_kind=expected_source_kind,
+                    span=TextSpan(*location.document_span),
+                    method=location.location_method,
+                    start_evidence=location.start_evidence,
+                    end_evidence=location.end_evidence,
+                    canonical=True,
+                    fragment_shape=None,
+                    source_order=0,
+                    anomalies=location.anomalies,
+                    tie_count=location.tie_count,
+                    candidate_truncated=location.candidate_truncated,
+                ),
+            )
+        )
+    projected = project_statement_location_for_production(
+        normalized_atoms,
+        source_kind=expected_source_kind,
+        canonical_offsets=location.document_span if canonical else None,
+    )
+    return _production_location_payload(projected)
+
+
 __all__ = [
     "SHORT_MISMATCH_SOURCE_TOKEN_LIMIT",
     "LocationAtomFragmentShape",
@@ -633,6 +852,8 @@ __all__ = [
     "atoms_for_selected_candidate",
     "normalize_statement_location_atoms",
     "project_part_local_proof_atoms",
+    "project_statement_location_for_production",
+    "rich_statement_location_payload",
     "resolve_part_local_atom_conflicts",
     "statement_location_is_canonical",
     "statement_location_payload",

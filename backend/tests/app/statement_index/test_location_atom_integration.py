@@ -21,7 +21,7 @@ from doc_processing.extraction.statement_location import (
 )
 from app.rag.chunking.contracts import RAGChunkingConfig
 from app.rag.chunking.rag_chunking import run_rag_chunking
-from doc_processing.statement_location_contracts import MAX_LOCATION_EVIDENCE_ATOMS
+from doc_processing.statement_location_contracts import MAX_PRODUCTION_TEXT_LOCATIONS
 from doc_processing.statement_span_validation import classify_statement_span_offsets
 from doc_processing.text_spans import TextSpan
 from tests.app.statement_index.statement_index_test_support import (
@@ -108,7 +108,9 @@ async def test_cross_part_locator_atoms_survive_repository_hydration_and_rag(
     async with session_factory() as session:
         queries = StatementIndexQueries(session)
         hydrated = await queries.list_rag_sources_by_document(document_id=document_id)
-    assert [record.statement_location.atoms[0].span for record in hydrated] == [
+    assert [
+        record.statement_location.text_locations[0].span for record in hydrated
+    ] == [
         TextSpan(0, len(markdown)),
         TextSpan(0, len(markdown)),
     ]
@@ -122,7 +124,7 @@ async def test_cross_part_locator_atoms_survive_repository_hydration_and_rag(
 
     owner_chunk = next(chunk for chunk in result.chunks if markdown in chunk["text"])
     assert owner_chunk["statement_indices"] == [0, 1]
-    assert result.location_atoms.canonical_atom_count == 2
+    assert result.location_diagnostics.canonical_location_count == 2
 
 
 async def test_atom_overflow_keeps_neighbor_reference_and_rag_result(
@@ -159,10 +161,10 @@ async def test_atom_overflow_keeps_neighbor_reference_and_rag_result(
         unlocated_validation,
         atoms=atoms,
     )
-    assert len(overflow_payload["atoms"]) == MAX_LOCATION_EVIDENCE_ATOMS
-    assert [atom["source_order"] for atom in overflow_payload["atoms"]] == list(
-        range(MAX_LOCATION_EVIDENCE_ATOMS)
-    )
+    assert len(overflow_payload["text_locations"]) == MAX_PRODUCTION_TEXT_LOCATIONS
+    assert [
+        location["source_order"] for location in overflow_payload["text_locations"]
+    ] == list(range(MAX_PRODUCTION_TEXT_LOCATIONS))
     neighbor_start = markdown.index(neighbor)
     admitted = app_resolved(
         {
@@ -208,7 +210,10 @@ async def test_atom_overflow_keeps_neighbor_reference_and_rag_result(
             document_id=document_id
         )
     records = stored
-    assert len(records[0].statement_location.atoms) == MAX_LOCATION_EVIDENCE_ATOMS
+    assert (
+        len(records[0].statement_location.text_locations)
+        == MAX_PRODUCTION_TEXT_LOCATIONS
+    )
     assert records[1].references == [0]
     assert records[0].used_by == [1]
 
@@ -218,8 +223,13 @@ async def test_atom_overflow_keeps_neighbor_reference_and_rag_result(
         fence=fence,
     )
 
-    assert result.location_atoms.best_effort_atom_count == MAX_LOCATION_EVIDENCE_ATOMS
-    assert result.location_atoms.canonical_atom_count == 1
+    assert (
+        result.location_diagnostics.best_effort_location_count
+        == MAX_PRODUCTION_TEXT_LOCATIONS
+    )
+    assert result.location_diagnostics.canonical_location_count == 0
+    assert result.location_diagnostics.protected_span_count == 17
+    assert result.location_diagnostics.unlocated_row_count == 1
     assert any(0 in chunk.statement_indices for chunk in result.chunks)
     assert any(1 in chunk.statement_indices for chunk in result.chunks)
     async with session_factory() as session:
