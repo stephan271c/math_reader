@@ -12,6 +12,15 @@ from app.external_sources.contracts import (
     ParsedExternalSourceDocument,
     ExternalSourceSection,
 )
+from doc_processing.latex_utils.statements.types import ENV_TO_TYPE
+from doc_processing.tex_source.latex_utils.syntax.environments import (
+    LatexEnvironmentSpan,
+    scan_latex_document,
+)
+from doc_processing.tex_source.latex_utils.syntax.labels import (
+    leading_latex_label,
+    scan_latex_labels,
+)
 
 
 _NLAB_HEADING_RE = re.compile(
@@ -26,38 +35,43 @@ _STACKS_HEADING_COMMANDS = {
     "paragraph": 5,
     "subparagraph": 6,
 }
-_STATEMENT_ENVIRONMENTS = frozenset(
-    {
-        "algorithm",
-        "axiom",
-        "claim",
-        "conjecture",
-        "construction",
-        "definition",
-        "discussion",
-        "example",
-        "exercise",
-        "fact",
-        "lemma",
-        "proposition",
-        "remark",
-        "remarks",
-        "situation",
-        "theorem",
-        "warning",
-    }
+_EXTERNAL_ENVIRONMENT_TYPES = {
+    **ENV_TO_TYPE,
+    "discussion": "discussion",
+    "fact": "fact",
+    "remarks": "remark",
+    "rmk": "remark",
+    "prpn": "proposition",
+    "situation": "situation",
+    "statement": "statement",
+    "terminology": "definition",
+    "assum": "assumption",
+    "warning": "warning",
+}
+_PROOF_ENVIRONMENTS = frozenset(
+    {"proof", "proofsketch", "proof_sketch", "proofvariant", "proofidea"}
 )
 _TAGGED_EQUATION_ENVIRONMENTS = frozenset({"equation", "eqnarray"})
 _LIST_ENVIRONMENTS = frozenset({"description", "enumerate", "itemize"})
-_ENV_TOKEN_RE = re.compile(r"\\(?P<action>begin|end)\s*\{(?P<name>[A-Za-z*@]+)\}")
+_SCANNED_ENVIRONMENTS = frozenset(
+    {
+        *_EXTERNAL_ENVIRONMENT_TYPES,
+        *_PROOF_ENVIRONMENTS,
+        *_TAGGED_EQUATION_ENVIRONMENTS,
+        *_LIST_ENVIRONMENTS,
+    }
+)
 _DIRECT_TAG_RE = re.compile(r"\\tag\s*\{([0-9A-Za-z]{4})\}")
 _TITLE_RE = re.compile(r"\\title\s*\{")
-_ITEM_TOKEN_RE = re.compile(
-    r"\\(?:(?P<action>begin|end)\s*\{(?P<name>[A-Za-z*@]+)\}"
-    r"|(?P<item>item)\b|label\s*\{(?P<label>[^{}]+)\})"
+_ITEM_RE = re.compile(r"\\item\b")
+_LABEL_REFERENCE_RE = re.compile(
+    r"\\(?:auto|c|C|eq|page|v)?ref\*?\s*\{(?P<label>[^{}]+)\}"
 )
-_LEADING_LABEL_RE = re.compile(
-    r"(?:\s|%[^\n]*(?:\n|$))*\\label\s*\{(?P<label>[^{}]+)\}"
+_NLAB_HEADING_KIND_RE = re.compile(
+    r"^(?P<kind>proof(?:\s+(?:sketch|idea|variant))?|"
+    r"axiom|claim|conjecture|construction|corollary|definition|equation|"
+    r"example|fact|lemma|proposition|remark|statement|theorem|warning)\b",
+    re.IGNORECASE,
 )
 
 
@@ -68,15 +82,6 @@ class _Heading:
     level: int
     title: str
     tag: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _Environment:
-    start: int
-    marker_end: int
-    end: int
-    name: str
-    optional_title: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,7 +132,25 @@ def parse_nlab_document(
 
     document_title = (title or _title_from_source_key(source_key)).strip()
     headings = _nlab_headings(raw_source)
-    sections = _heading_sections(raw_source, headings, lead_title="Lead")
+    heading_sections = list(_heading_sections(raw_source, headings, lead_title="Lead"))
+    environments = _shared_environments(raw_source, markdown_fences=True)
+    structural_sections = list(
+        _external_environment_sections(
+            raw_source,
+            heading_sections,
+            environments,
+            tags={},
+            source="nlab",
+        )
+    )
+    heading_sections = _classify_nlab_heading_sections(
+        heading_sections,
+        structural_sections,
+    )
+    sections = _link_statement_proofs(
+        raw_source,
+        [*heading_sections, *structural_sections],
+    )
     return ParsedExternalSourceDocument(
         source="nlab",
         source_key=source_key,
@@ -163,20 +186,22 @@ def parse_stacks_document(
         heading_sections[0],
         admitted_tags,
     )
-    environments = _stacks_environments(raw_source)
-    structural_sections = _stacks_environment_sections(
+    environments = _shared_environments(raw_source)
+    structural_sections = _external_environment_sections(
         raw_source,
         heading_sections,
         environments,
         admitted_tags,
+        source="stacks",
     )
     item_sections = _stacks_item_sections(
         raw_source,
         heading_sections,
-        _stacks_tagged_items(raw_source),
+        _stacks_tagged_items(raw_source, environments),
         admitted_tags,
     )
-    sections = tuple(
+    sections = _link_statement_proofs(
+        raw_source,
         sorted(
             [*heading_sections, *structural_sections, *item_sections],
             key=lambda section: (
@@ -184,7 +209,7 @@ def parse_stacks_document(
                 section.end_offset,
                 section.ordinal,
             ),
-        )
+        ),
     )
     # Re-number after interleaving headings and tagged blocks. Stable keys do
     # not depend on this presentation order.
@@ -302,6 +327,7 @@ def _heading_sections(
                 end_offset=end,
                 content=text[heading.start : end],
                 tag=heading.tag,
+                label=_leading_label(text, heading.marker_end),
             )
         )
         stack.append(
@@ -314,93 +340,107 @@ def _heading_sections(
     return tuple(sections)
 
 
-def _stacks_environments(text: str) -> tuple[_Environment, ...]:
-    stack: list[tuple[str, int, int, str | None]] = []
-    found: list[_Environment] = []
-    for token in _ENV_TOKEN_RE.finditer(text):
-        if _is_commented(text, token.start()):
-            continue
-        action = token.group("action")
-        name = token.group("name").rstrip("*").lower()
-        if action == "begin":
-            optional_title = None
-            position = _skip_space(text, token.end())
-            if position < len(text) and text[position] == "[":
-                optional_title, position = _read_balanced(text, position, "[", "]")
-            stack.append((name, token.start(), position, optional_title))
-            continue
-        for index in range(len(stack) - 1, -1, -1):
-            if stack[index][0] != name:
-                continue
-            _, start, marker_end, optional_title = stack.pop(index)
-            if (
-                name in _STATEMENT_ENVIRONMENTS
-                or name in _TAGGED_EQUATION_ENVIRONMENTS
-                or name == "proof"
-            ):
-                found.append(
-                    _Environment(
-                        start=start,
-                        marker_end=marker_end,
-                        end=token.end(),
-                        name=name,
-                        optional_title=optional_title,
-                    )
-                )
-            break
-    return tuple(sorted(found, key=lambda environment: environment.start))
+def _shared_environments(
+    text: str,
+    *,
+    markdown_fences: bool = False,
+) -> tuple[LatexEnvironmentSpan, ...]:
+    """Return admitted balanced environments from the shared TeX scanner."""
+
+    environments = scan_latex_document(
+        text,
+        environment_names=_SCANNED_ENVIRONMENTS,
+    ).environments
+    if not markdown_fences:
+        return environments
+    fences = _markdown_fence_spans(text)
+    return tuple(
+        environment
+        for environment in environments
+        if not any(start <= environment.start < end for start, end in fences)
+    )
 
 
-def _stacks_environment_sections(
+def _markdown_fence_spans(text: str) -> tuple[tuple[int, int], ...]:
+    spans: list[tuple[int, int]] = []
+    active_start: int | None = None
+    active_marker: str | None = None
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        match = _FENCE_RE.match(line)
+        if match is not None:
+            marker = match.group("fence")
+            if active_start is None:
+                active_start = offset
+                active_marker = marker[0]
+            elif marker[0] == active_marker:
+                spans.append((active_start, offset + len(line)))
+                active_start = None
+                active_marker = None
+        offset += len(line)
+    if active_start is not None:
+        spans.append((active_start, len(text)))
+    return tuple(spans)
+
+
+def _external_environment_sections(
     text: str,
     headings: list[ExternalSourceSection],
-    environments: tuple[_Environment, ...],
+    environments: tuple[LatexEnvironmentSpan, ...],
     tags: Mapping[str, str],
+    *,
+    source: str,
 ) -> tuple[ExternalSourceSection, ...]:
     sections: list[ExternalSourceSection] = []
     used_keys: dict[str, int] = {section.key: 1 for section in headings}
-    latest_statement_by_parent: dict[str, str] = {}
-    proof_owner: dict[str, str] = {}
     for environment in environments:
+        name = environment.base_name.casefold()
+        if name in _LIST_ENVIRONMENTS:
+            continue
         parent = _containing_heading(headings, environment.start)
         parent_key = parent.key if parent is not None else "lead"
         heading_path = parent.heading_path if parent is not None else ()
         body = text[environment.start : environment.end]
-        if environment.name == "proof":
-            owner_key = latest_statement_by_parent.get(parent_key)
-            base_key = f"{owner_key}:proof" if owner_key else f"{parent_key}:proof"
+        optional_title = (
+            environment.optional_args[0] if environment.optional_args else None
+        )
+        if name in _PROOF_ENVIRONMENTS:
+            base_key = f"{parent_key}:proof"
             key = _unique_key(base_key, used_keys)
-            if owner_key:
-                proof_owner[key] = owner_key
             sections.append(
                 ExternalSourceSection(
                     key=key,
                     kind="proof",
-                    title=environment.optional_title or "Proof",
+                    title=optional_title or _proof_title(name),
                     heading_path=heading_path,
                     parent_key=parent_key,
                     ordinal=len(sections),
                     start_offset=environment.start,
                     end_offset=environment.end,
                     content=body,
-                    linked_section_keys=(owner_key,) if owner_key else (),
+                    label=_leading_label(text, environment.body_start),
                 )
             )
             continue
-        label = _leading_label(text, environment.marker_end)
+        label = _leading_label(text, environment.body_start)
         tag = _resolve_tag(
             label,
-            body if environment.name in _TAGGED_EQUATION_ENVIRONMENTS else "",
+            body if name in _TAGGED_EQUATION_ENVIRONMENTS else "",
             tags,
         )
-        if environment.name in _TAGGED_EQUATION_ENVIRONMENTS:
-            if tag is None:
+        if name in _TAGGED_EQUATION_ENVIRONMENTS:
+            if source == "stacks" and tag is None:
                 continue
-            key = f"tag:{tag}"
+            identity = (
+                f"tag:{tag}"
+                if tag
+                else f"{parent_key}:equation:{_slug(label or str(environment.start))}"
+            )
+            key = identity if tag else _unique_key(identity, used_keys)
             sections.append(
                 ExternalSourceSection(
                     key=key,
-                    kind="tagged_equation",
+                    kind="tagged_equation" if tag else "equation",
                     title="Equation",
                     heading_path=heading_path,
                     parent_key=parent_key,
@@ -409,19 +449,23 @@ def _stacks_environment_sections(
                     end_offset=environment.end,
                     content=body,
                     tag=tag,
+                    label=label,
                 )
             )
             continue
+        canonical_name = _EXTERNAL_ENVIRONMENT_TYPES[name]
         identity = (
             f"tag:{tag}"
             if tag
-            else f"{parent_key}:{environment.name}:{_slug(label or environment.optional_title or str(environment.start))}"
+            else (
+                f"{parent_key}:{canonical_name}:"
+                f"{_slug(label or optional_title or str(environment.start))}"
+            )
         )
         key = identity if tag else _unique_key(identity, used_keys)
-        latest_statement_by_parent[parent_key] = key
-        display_title = environment.name.replace("_", " ").title()
-        if environment.optional_title:
-            display_title = f"{display_title} ({environment.optional_title.strip()})"
+        display_title = canonical_name.replace("_", " ").title()
+        if optional_title:
+            display_title = f"{display_title} ({optional_title.strip()})"
         sections.append(
             ExternalSourceSection(
                 key=key,
@@ -434,21 +478,209 @@ def _stacks_environment_sections(
                 end_offset=environment.end,
                 content=body,
                 tag=tag,
+                label=label,
             )
         )
+    return tuple(sections)
 
-    # Link each statement back to its proofs after identities are known.
+
+def _proof_title(environment_name: str) -> str:
+    return {
+        "proofsketch": "Proof sketch",
+        "proof_sketch": "Proof sketch",
+        "proofidea": "Proof idea",
+        "proofvariant": "Proof variant",
+    }.get(environment_name, "Proof")
+
+
+def _classify_nlab_heading_sections(
+    headings: list[ExternalSourceSection],
+    environments: list[ExternalSourceSection],
+) -> list[ExternalSourceSection]:
+    """Promote semantic Markdown headings unless an environment owns the atom."""
+
+    classified: list[ExternalSourceSection] = []
+    for heading in headings:
+        match = _NLAB_HEADING_KIND_RE.match(heading.title.strip())
+        if match is None:
+            classified.append(heading)
+            continue
+        raw_kind = match.group("kind").casefold()
+        kind = (
+            "proof"
+            if raw_kind.startswith("proof")
+            else "equation"
+            if raw_kind == "equation"
+            else "statement"
+        )
+        if any(
+            environment.kind == kind
+            and heading.start_offset < environment.start_offset
+            and environment.end_offset <= heading.end_offset
+            for environment in environments
+        ):
+            classified.append(heading)
+            continue
+        classified.append(replace(heading, kind=kind))
+    return classified
+
+
+def _link_statement_proofs(
+    text: str,
+    sections: list[ExternalSourceSection],
+) -> tuple[ExternalSourceSection, ...]:
+    """Link explicit or structurally adjacent proofs without distant guessing."""
+
+    ordered = sorted(
+        sections,
+        key=lambda section: (
+            section.start_offset,
+            section.end_offset,
+            section.ordinal,
+        ),
+    )
+    statements = [
+        section
+        for section in ordered
+        if section.kind in {"statement", "tagged_statement"}
+    ]
+    statement_by_label: dict[str, list[ExternalSourceSection]] = {}
+    sections_by_key = {section.key: section for section in ordered}
+    for statement in statements:
+        if statement.label:
+            statement_by_label.setdefault(statement.label, []).append(statement)
+
+    proof_owner: dict[str, str] = {}
+    for proof in (section for section in ordered if section.kind == "proof"):
+        owner = _explicit_proof_owner(
+            proof,
+            statement_by_label=statement_by_label,
+            sections_by_key=sections_by_key,
+        )
+        if owner is None:
+            candidates = [
+                statement
+                for statement in statements
+                if statement.start_offset < proof.start_offset
+                and (
+                    proof.parent_key == statement.key
+                    or _proof_link_parent(proof, sections_by_key)
+                    == _proof_link_parent(statement, sections_by_key)
+                )
+            ]
+            if candidates:
+                candidate = max(
+                    candidates,
+                    key=lambda section: (section.start_offset, section.end_offset),
+                )
+                if not _has_intervening_heading_barrier(
+                    candidate,
+                    proof,
+                    ordered,
+                ):
+                    owner = candidate
+        if owner is not None:
+            proof_owner[proof.key] = owner.key
+
+    key_replacements: dict[str, str] = {}
+    used_keys = {section.key: 1 for section in ordered if section.kind != "proof"}
+    for proof in (section for section in ordered if section.kind == "proof"):
+        owner_key = proof_owner.get(proof.key)
+        if owner_key is None:
+            used_keys[proof.key] = 1
+            continue
+        key_replacements[proof.key] = _unique_key(f"{owner_key}:proof", used_keys)
+    proof_owner = {
+        key_replacements.get(proof_key, proof_key): owner_key
+        for proof_key, owner_key in proof_owner.items()
+    }
+    ordered = [
+        replace(
+            section,
+            key=key_replacements.get(section.key, section.key),
+            parent_key=(
+                key_replacements.get(section.parent_key, section.parent_key)
+                if section.parent_key is not None
+                else None
+            ),
+        )
+        for section in ordered
+    ]
+
     proofs_by_owner: dict[str, list[str]] = {}
     for proof_key, owner_key in proof_owner.items():
         proofs_by_owner.setdefault(owner_key, []).append(proof_key)
-    return tuple(
+    linked = [
         replace(
+            section,
+            linked_section_keys=(proof_owner[section.key],),
+        )
+        if section.key in proof_owner
+        else replace(
             section,
             linked_section_keys=tuple(proofs_by_owner.get(section.key, ())),
         )
         if section.kind in {"statement", "tagged_statement"}
         else section
+        for section in ordered
+    ]
+    return tuple(
+        replace(section, ordinal=index) for index, section in enumerate(linked)
+    )
+
+
+def _explicit_proof_owner(
+    proof: ExternalSourceSection,
+    *,
+    statement_by_label: Mapping[str, list[ExternalSourceSection]],
+    sections_by_key: Mapping[str, ExternalSourceSection],
+) -> ExternalSourceSection | None:
+    referenced = tuple(
+        dict.fromkeys(
+            match.group("label").strip()
+            for match in _LABEL_REFERENCE_RE.finditer(proof.title)
+        )
+    )
+    candidates = {
+        statement.key: statement
+        for label in referenced
+        for statement in statement_by_label.get(label, ())
+        if statement.start_offset < proof.start_offset
+        and (
+            proof.parent_key == statement.key
+            or _proof_link_parent(proof, sections_by_key)
+            == _proof_link_parent(statement, sections_by_key)
+        )
+    }
+    return next(iter(candidates.values())) if len(candidates) == 1 else None
+
+
+def _proof_link_parent(
+    section: ExternalSourceSection,
+    sections_by_key: Mapping[str, ExternalSourceSection],
+) -> str | None:
+    parent = sections_by_key.get(section.parent_key or "")
+    if (
+        parent is not None
+        and parent.kind == "section"
+        and _NLAB_HEADING_KIND_RE.match(parent.title.strip()) is not None
+    ):
+        return parent.parent_key
+    return section.parent_key
+
+
+def _has_intervening_heading_barrier(
+    statement: ExternalSourceSection,
+    proof: ExternalSourceSection,
+    sections: list[ExternalSourceSection],
+) -> bool:
+    return any(
+        section.kind != "proof"
+        and section.start_offset >= statement.end_offset
+        and section.start_offset < proof.start_offset
+        and _NLAB_HEADING_RE.match(section.content) is not None
         for section in sections
+        if section.key not in {statement.key, proof.key}
     )
 
 
@@ -464,62 +696,64 @@ def _tag_stacks_lead(
         return lead
     label = _leading_label(lead.content, phantom.end())
     tag = _resolve_tag(label, "", tags)
-    return replace(lead, key=f"tag:{tag}", tag=tag) if tag else lead
+    return replace(lead, key=f"tag:{tag}", tag=tag, label=label) if tag else lead
 
 
 def _leading_label(text: str, position: int) -> str | None:
-    match = _LEADING_LABEL_RE.match(text, position)
-    return match.group("label").strip() if match else None
+    return leading_latex_label(text, position)
 
 
-def _stacks_tagged_items(text: str) -> tuple[_TaggedItem, ...]:
-    """Locate labelled list items without attempting to interpret general TeX."""
+def _stacks_tagged_items(
+    text: str,
+    environments: tuple[LatexEnvironmentSpan, ...],
+) -> tuple[_TaggedItem, ...]:
+    """Locate labelled items inside shared-scanner list boundaries."""
 
-    lists: list[dict[str, object]] = []
+    lists = tuple(
+        environment
+        for environment in environments
+        if environment.base_name.casefold() in _LIST_ENVIRONMENTS
+    )
     found: list[_TaggedItem] = []
-
-    def close_current(owner: dict[str, object], end: int) -> None:
-        start = owner.get("item_start")
-        label = owner.get("item_label")
-        if isinstance(start, int) and isinstance(label, str):
-            found.append(_TaggedItem(start=start, end=end, label=label))
-        owner["item_start"] = None
-        owner["item_label"] = None
-
-    for token in _ITEM_TOKEN_RE.finditer(text):
-        if _is_commented(text, token.start()):
-            continue
-        action = token.group("action")
-        name = (token.group("name") or "").rstrip("*").lower()
-        if action == "begin" and name in _LIST_ENVIRONMENTS:
-            lists.append({"name": name, "item_start": None, "item_label": None})
-            continue
-        if action == "end" and name in _LIST_ENVIRONMENTS:
-            for index in range(len(lists) - 1, -1, -1):
-                if lists[index]["name"] != name:
-                    continue
-                owner = lists[index]
-                close_current(owner, token.start())
-                del lists[index:]
-                break
-            continue
-        if token.group("item") is not None:
-            if lists:
-                owner = lists[-1]
-                close_current(owner, token.start())
-                owner["item_start"] = token.start()
-            continue
-        label = token.group("label")
-        if (
-            label is not None
-            and label.strip().startswith("item-")
-            and lists
-            and lists[-1].get("item_start") is not None
-        ):
-            # Labels belong to the innermost active item. Retaining the first
-            # label avoids adopting a nested or later unrelated identity.
-            if lists[-1].get("item_label") is None:
-                lists[-1]["item_label"] = label.strip()
+    for owner in lists:
+        nested = tuple(
+            candidate
+            for candidate in lists
+            if owner.start < candidate.start and candidate.end < owner.end
+        )
+        item_starts = [
+            match.start()
+            for match in _ITEM_RE.finditer(text, owner.body_start, owner.body_end)
+            if not _is_commented(text, match.start())
+            and not any(
+                environment.start <= match.start() < environment.end
+                for environment in nested
+            )
+        ]
+        for index, item_start in enumerate(item_starts):
+            item_end = (
+                item_starts[index + 1]
+                if index + 1 < len(item_starts)
+                else owner.body_end
+            )
+            label = next(
+                (
+                    candidate.value
+                    for candidate in scan_latex_labels(
+                        text,
+                        start=item_start,
+                        end=item_end,
+                    )
+                    if candidate.value.startswith("item-")
+                    and not any(
+                        environment.start <= candidate.start < environment.end
+                        for environment in nested
+                    )
+                ),
+                None,
+            )
+            if label is not None:
+                found.append(_TaggedItem(start=item_start, end=item_end, label=label))
     return tuple(sorted(found, key=lambda item: (item.start, item.end)))
 
 
@@ -549,6 +783,7 @@ def _stacks_item_sections(
                 end_offset=item.end,
                 content=text[item.start : item.end],
                 tag=tag,
+                label=item.label,
             )
         )
     return tuple(sections)

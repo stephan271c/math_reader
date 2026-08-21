@@ -211,6 +211,7 @@ class ExternalSourceSection(UUIDPrimaryKeyMixin, Base):
     end_offset: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     tag: Mapped[str | None] = mapped_column(NulStrippingString(32), nullable=True)
+    label: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
     linked_section_keys: Mapped[list[str]] = mapped_column(
         NulStrippingStringList(), nullable=False
     )

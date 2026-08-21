@@ -32,7 +32,7 @@ def test_nlab_parser_preserves_projection_and_builds_lead_heading_tree() -> None
     assert [section.kind for section in document.sections] == [
         "lead",
         "section",
-        "section",
+        "statement",
         "section",
         "section",
     ]
@@ -60,6 +60,94 @@ def test_nlab_parser_ignores_markdown_headings_inside_fences() -> None:
     assert "# not a heading" in document.sections[0].content
 
 
+def test_nlab_parser_owns_balanced_environments_labels_and_multiple_proofs() -> None:
+    source = r"""# Results
+\begin{prpn*}[Comparison [with brackets]]
+\label{prpn-comparison}
+Before.
+\begin{equation}x = \begin{matrix}1&0\\0&1\end{matrix}\end{equation}
+After.
+\end{prpn*}
+\begin{proof}First proof.\end{proof}
+\begin{proofsketch}[Alternate route]Second proof.\end{proofsketch}
+"""
+
+    document = parse_nlab_document("balanced.md", source)
+
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+    proofs = [section for section in document.sections if section.kind == "proof"]
+    equation = next(
+        section for section in document.sections if section.kind == "equation"
+    )
+    assert statement.title == "Proposition (Comparison [with brackets])"
+    assert statement.label == "prpn-comparison"
+    assert statement.content == source[statement.start_offset : statement.end_offset]
+    assert equation.content == source[equation.start_offset : equation.end_offset]
+    assert [proof.title for proof in proofs] == ["Proof", "Alternate route"]
+    assert statement.linked_section_keys == tuple(proof.key for proof in proofs)
+    assert all(proof.linked_section_keys == (statement.key,) for proof in proofs)
+
+
+def test_nlab_parser_ignores_comments_fences_and_malformed_environments() -> None:
+    source = r"""% \begin{lemma}Commented.\end{lemma}
+```tex
+\begin{theorem}Fenced.\end{theorem}
+```
+\begin{remark}Unmatched.
+\begin{proof}Orphan but balanced.\end{proof}
+"""
+
+    document = parse_nlab_document("conservative.md", source)
+
+    assert not any(section.kind == "statement" for section in document.sections)
+    proof = next(section for section in document.sections if section.kind == "proof")
+    assert proof.linked_section_keys == ()
+
+
+def test_nlab_heading_linking_stops_at_an_unrelated_heading() -> None:
+    source = """## Results
+###### Proposition
+Claim.
+###### Discussion
+Interlude.
+###### Proof
+Too distant.
+"""
+
+    document = parse_nlab_document("barrier.md", source)
+
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+    proof = next(section for section in document.sections if section.kind == "proof")
+    assert statement.linked_section_keys == ()
+    assert proof.linked_section_keys == ()
+
+
+def test_nlab_parser_reconciles_environment_statement_with_heading_proof() -> None:
+    source = r"""## Results
+###### Proposition
+\begin{proposition}Environment-owned statement.\end{proposition}
+###### Proof
+Heading proof.
+"""
+
+    document = parse_nlab_document("mixed.md", source)
+
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+    proof = next(section for section in document.sections if section.kind == "proof")
+    wrapper = next(
+        section for section in document.sections if section.title == "Proposition"
+    )
+    assert wrapper.kind == "section"
+    assert statement.linked_section_keys == (proof.key,)
+    assert proof.linked_section_keys == (statement.key,)
+
+
 def test_stacks_parser_preserves_tex_and_links_tagged_statement_and_proof() -> None:
     source = r"""\title{Fixture descent}
 \section{Synthetic presentation}
@@ -76,7 +164,7 @@ More text.
 """
 
     document = parse_stacks_document(
-        "descent.tex",
+        "fixture-descent.tex",
         source,
         tags={"lemma-synthetic-presentation": "Z0HT"},
     )
@@ -95,6 +183,7 @@ More text.
         section for section in document.sections if section.title == "Afterward"
     )
     assert statement.key == "tag:Z0HT"
+    assert statement.label == "lemma-synthetic-presentation"
     assert statement.kind == "tagged_statement"
     assert statement.parent_key == heading.key
     assert statement.content == source[statement.start_offset : statement.end_offset]

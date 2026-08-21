@@ -13,11 +13,19 @@ from app.external_sources.contracts import (
     ExternalSourceSection,
 )
 from doc_processing.retrieval.search_normalization import normalize_search_text
+from doc_processing.tex_source.latex_utils.syntax.environments import (
+    scan_latex_environment_spans,
+    unmatched_latex_environment_starts,
+)
 
 
 _INDEPENDENT_TITLE_RE = re.compile(
     r"^(?:axiom|claim|conjecture|construction|definition|equation|example|"
     r"exercise|fact|lemma|proposition|remark|theorem|warning)\b",
+    re.IGNORECASE,
+)
+_SEMANTIC_SECTION_TITLE_RE = re.compile(
+    r"^(?:construction|definition|example|remark|warning)\b",
     re.IGNORECASE,
 )
 _BLANK_BOUNDARY_RE = re.compile(r"\n[ \t]*\n+")
@@ -27,7 +35,6 @@ _FENCED_BLOCK_RE = re.compile(
 )
 _DISPLAY_DOLLAR_RE = re.compile(r"(?s)\$\$.*?\$\$")
 _DISPLAY_BRACKET_RE = re.compile(r"(?s)\\\[.*?\\\]")
-_TEX_ENV_START_RE = re.compile(r"\\begin\s*\{(?P<name>[A-Za-z*@]+)\}")
 _STORAGE_KEY_MAX_CHARS = 1024
 
 
@@ -42,6 +49,7 @@ class _Unit:
     end_offset: int
     text: str
     independent: bool = False
+    statement_proof_atom: bool = False
     diagnostics: tuple[str, ...] = ()
 
 
@@ -95,7 +103,7 @@ def build_external_source_chunks(
 
 
 def _document_units(document: ParsedExternalSourceDocument) -> tuple[_Unit, ...]:
-    if document.source != "stacks":
+    if document.source not in {"nlab", "stacks"}:
         return tuple(
             unit
             for section in document.sections
@@ -119,6 +127,26 @@ def _document_units(document: ParsedExternalSourceDocument) -> tuple[_Unit, ...]
             and atom.end_offset <= heading.end_offset
         )
         units.extend(_partition_section(heading, children, document.markdown))
+    contained_keys = {
+        atom.key
+        for heading in headings
+        for atom in atoms
+        if heading.start_offset <= atom.start_offset
+        and atom.end_offset <= heading.end_offset
+    }
+    standalone = [atom for atom in atoms if atom.key not in contained_keys]
+    consumed: set[str] = set()
+    for atom in standalone:
+        if atom.key in consumed:
+            continue
+        if grouped := _statement_atom_unit(atom, tuple(standalone), document.markdown):
+            units.append(grouped)
+            consumed.update(grouped.represented_section_keys)
+            continue
+        unit = _section_unit(atom)
+        if unit is not None:
+            units.append(unit)
+            consumed.add(atom.key)
     return tuple(sorted(units, key=lambda unit: (unit.start_offset, unit.end_offset)))
 
 
@@ -156,6 +184,10 @@ def _partition_section(
     units: list[_Unit] = []
     cursor = owner.start_offset
     for child in direct:
+        if child.end_offset <= cursor:
+            # A preceding linked statement-proof group already consumed this
+            # structural child as part of its exact source span.
+            continue
         if child.start_offset > cursor:
             gap = _span_unit(
                 owner,
@@ -166,6 +198,10 @@ def _partition_section(
             )
             if gap is not None:
                 units.append(gap)
+        if grouped := _statement_atom_unit(child, descendants, projection):
+            units.append(grouped)
+            cursor = max(cursor, grouped.end_offset)
+            continue
         nested = tuple(
             candidate
             for candidate in descendants
@@ -186,6 +222,52 @@ def _partition_section(
         if gap is not None:
             units.append(gap)
     return tuple(units)
+
+
+def _statement_atom_unit(
+    section: ExternalSourceSection,
+    descendants: tuple[ExternalSourceSection, ...],
+    projection: str,
+) -> _Unit | None:
+    """Keep one parser-owned statement and all explicitly linked proofs atomic."""
+
+    if section.kind not in {"statement", "tagged_statement"}:
+        return None
+    linked_keys = set(section.linked_section_keys)
+    proofs = tuple(
+        candidate
+        for candidate in descendants
+        if candidate.kind == "proof" and candidate.key in linked_keys
+    )
+    end_offset = max(
+        (proof.end_offset for proof in proofs),
+        default=section.end_offset,
+    )
+    represented = tuple(
+        candidate.key
+        for candidate in sorted(
+            descendants,
+            key=lambda candidate: (
+                candidate.start_offset,
+                candidate.end_offset,
+                candidate.ordinal,
+            ),
+        )
+        if section.start_offset <= candidate.start_offset
+        and candidate.end_offset <= end_offset
+    )
+    return _Unit(
+        represented_section_keys=tuple(dict.fromkeys(represented)),
+        kind=section.kind,
+        title=section.title,
+        heading_path=section.heading_path,
+        parent_key=section.parent_key,
+        start_offset=section.start_offset,
+        end_offset=end_offset,
+        text=projection[section.start_offset : end_offset],
+        independent=True,
+        statement_proof_atom=True,
+    )
 
 
 def _section_unit(section: ExternalSourceSection) -> _Unit | None:
@@ -244,7 +326,16 @@ def _split_unit(unit: _Unit, soft_max_chars: int) -> tuple[_Unit, ...]:
         return (
             replace(
                 unit,
-                diagnostics=(*unit.diagnostics, "oversized_atomic_section"),
+                diagnostics=(
+                    *unit.diagnostics,
+                    (
+                        "oversized_semantic_section"
+                        if _SEMANTIC_SECTION_TITLE_RE.match(unit.title)
+                        else "oversized_statement_proof_atom"
+                    )
+                    if unit.statement_proof_atom
+                    else "oversized_semantic_section",
+                ),
             ),
         )
 
@@ -253,7 +344,10 @@ def _split_unit(unit: _Unit, soft_max_chars: int) -> tuple[_Unit, ...]:
         return (
             replace(
                 unit,
-                diagnostics=(*unit.diagnostics, "oversized_no_safe_boundary"),
+                diagnostics=(
+                    *unit.diagnostics,
+                    _oversized_unstructured_diagnostic(unit.text),
+                ),
             ),
         )
 
@@ -290,7 +384,10 @@ def _split_unit(unit: _Unit, soft_max_chars: int) -> tuple[_Unit, ...]:
             end_offset=unit.start_offset + end,
             text=unit.text[start:end],
             diagnostics=(
-                (*unit.diagnostics, "oversized_safe_block")
+                (
+                    *unit.diagnostics,
+                    _oversized_unstructured_diagnostic(unit.text[start:end]),
+                )
                 if end - start > soft_max_chars
                 else unit.diagnostics
             ),
@@ -321,12 +418,27 @@ def _protected_spans(text: str) -> tuple[tuple[int, int], ...]:
         for pattern in (_FENCED_BLOCK_RE, _DISPLAY_DOLLAR_RE, _DISPLAY_BRACKET_RE)
         for match in pattern.finditer(text)
     ]
-    for match in _TEX_ENV_START_RE.finditer(text):
-        name = match.group("name")
-        end_match = re.search(rf"\\end\s*\{{{re.escape(name)}\}}", text[match.end() :])
-        if end_match:
-            spans.append((match.start(), match.end() + end_match.end()))
+    spans.extend(
+        (environment.start, environment.end)
+        for environment in scan_latex_environment_spans(text)
+    )
+    spans.extend(
+        (start, len(text)) for start in unmatched_latex_environment_starts(text)
+    )
     return tuple(sorted(spans))
+
+
+def _oversized_unstructured_diagnostic(text: str) -> str:
+    if unmatched_latex_environment_starts(text):
+        return "oversized_unmatched_environment"
+    if scan_latex_environment_spans(text):
+        return "oversized_conservatively_protected_environment"
+    if any(
+        pattern.search(text) is not None
+        for pattern in (_FENCED_BLOCK_RE, _DISPLAY_DOLLAR_RE, _DISPLAY_BRACKET_RE)
+    ):
+        return "oversized_conservatively_protected_environment"
+    return "oversized_prose_no_admitted_boundary"
 
 
 def _inside_spans(position: int, spans: tuple[tuple[int, int], ...]) -> bool:

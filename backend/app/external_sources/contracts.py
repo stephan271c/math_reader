@@ -35,6 +35,7 @@ class ExternalSourceSection:
     end_offset: int
     content: str
     tag: str | None = None
+    label: str | None = None
     linked_section_keys: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:

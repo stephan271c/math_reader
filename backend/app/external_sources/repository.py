@@ -83,6 +83,7 @@ class ExternalSourceRepository:
                 end_offset=section.end_offset,
                 content=section.content,
                 tag=section.tag.upper() if section.tag else None,
+                label=section.label,
                 linked_section_keys=list(section.linked_section_keys),
             )
             for section in document.sections

@@ -125,11 +125,14 @@ def test_chunker_splits_at_safe_paragraphs_without_splitting_display_math() -> N
     assert len(display_chunks) == 1
     assert display in display_chunks[0].canonical_text
     assert display_chunks[0].is_oversized
-    assert "oversized_safe_block" in display_chunks[0].diagnostics
+    assert (
+        "oversized_conservatively_protected_environment"
+        in display_chunks[0].diagnostics
+    )
     assert "".join(chunk.canonical_text for chunk in chunks) == source
 
 
-def test_chunker_keeps_oversized_tagged_statement_and_proof_separate() -> None:
+def test_chunker_keeps_linked_statement_and_proof_in_one_atomic_chunk() -> None:
     statement_body = "A mathematical statement with $x \\to y$. " * 8
     proof_body = "A proof using $\\alpha \\leq \\beta$. " * 8
     source = (
@@ -144,17 +147,18 @@ def test_chunker_keeps_oversized_tagged_statement_and_proof_separate() -> None:
         config=ExternalSourceChunkingConfig(soft_min_chars=100, soft_max_chars=120),
     )
 
+    assert len(chunks) == 2
     statement = next(chunk for chunk in chunks if chunk.kind == "tagged_statement")
-    proof = next(chunk for chunk in chunks if chunk.kind == "proof")
-    assert statement.represented_section_keys == ("tag:ZABC",)
-    assert proof.represented_section_keys == ("tag:ZABC:proof",)
-    assert statement.is_oversized and proof.is_oversized
-    assert statement.diagnostics == ("oversized_atomic_section",)
-    assert proof.diagnostics == ("oversized_atomic_section",)
-    assert "\\begin{proof}" not in statement.canonical_text
-    assert "\\begin{lemma}" not in proof.canonical_text
+    assert statement.represented_section_keys == (
+        "tag:ZABC",
+        "tag:ZABC:proof",
+    )
+    assert statement.is_oversized
+    assert statement.diagnostics == ("oversized_statement_proof_atom",)
+    assert "\\begin{lemma}" in statement.canonical_text
+    assert "\\begin{proof}" in statement.canonical_text
     assert "math_to" in statement.search_text
-    assert "le" in proof.search_text
+    assert "le" in statement.search_text
 
 
 def test_chunker_partitions_stacks_heading_text_without_duplicate_tag_content() -> None:
@@ -209,11 +213,11 @@ After.
     assert "".join(chunk.canonical_text for chunk in chunks) == source
     represented = {key for chunk in chunks for key in chunk.represented_section_keys}
     assert {"tag:ZC01", "tag:ZC02", "tag:ZC03", "tag:ZC04"} <= represented
-    assert all(
-        len({key for key in chunk.represented_section_keys if key.startswith("tag:")})
-        <= 1
-        for chunk in chunks
+    statement = next(chunk for chunk in chunks if chunk.kind == "tagged_statement")
+    assert {"tag:ZC02", "tag:ZC03", "tag:ZC04"} <= set(
+        statement.represented_section_keys
     )
+    assert source[source.index("\\begin{lemma}") :] == statement.canonical_text
 
 
 def test_chunker_reports_unsplittable_oversized_paragraph_without_hard_split() -> None:
@@ -228,4 +232,4 @@ def test_chunker_reports_unsplittable_oversized_paragraph_without_hard_split() -
     assert len(chunks) == 1
     assert chunks[0].canonical_text == source
     assert chunks[0].is_oversized
-    assert chunks[0].diagnostics == ("oversized_no_safe_boundary",)
+    assert chunks[0].diagnostics == ("oversized_prose_no_admitted_boundary",)

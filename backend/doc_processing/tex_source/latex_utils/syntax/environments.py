@@ -21,7 +21,6 @@ from .groups import (
     is_escaped,
     read_command_name,
     skip_tex_whitespace_and_comments,
-    skip_whitespace,
 )
 from .math_spans import (
     EQUATION_ENV_NAMES,
@@ -139,7 +138,7 @@ def first_unmasked_proof_marker(
 def _read_optional_args(text: str, pos: int) -> tuple[int, tuple[str, ...]]:
     args: list[str] = []
     while True:
-        arg_start = skip_whitespace(text, pos)
+        arg_start = skip_tex_whitespace_and_comments(text, pos)
         span = balanced_group_span(text, arg_start, "[", "]")
         if span is None:
             return pos, tuple(args)
@@ -369,10 +368,43 @@ def scan_latex_document(
     )
 
 
+def scan_latex_environment_spans(
+    tex_content: str,
+) -> tuple[LatexEnvironmentSpan, ...]:
+    """Scan every literal balanced environment admitted by the shared lexer."""
+
+    names = {
+        token.name
+        for token in _iter_environment_tokens(tex_content)
+        if token.kind == "begin"
+    }
+    if not names:
+        return ()
+    return scan_latex_document(tex_content, names).environments
+
+
+def unmatched_latex_environment_starts(tex_content: str) -> tuple[int, ...]:
+    """Return unpaired literal begin positions outside comments/protected syntax."""
+
+    scan = scan_latex_document(tex_content, ())
+    matched = {span.start for span in scan_latex_environment_spans(tex_content)}
+    return tuple(
+        token.start
+        for token in _iter_environment_tokens(tex_content)
+        if token.kind == "begin"
+        and token.start not in matched
+        and not scan.is_commented(token.start)
+        and not is_position_in_spans(scan.blocked_spans, token.start)
+        and not is_escaped(tex_content, token.start)
+    )
+
+
 __all__ = [
     "EQUATION_ENV_NAMES",
     "LatexDocumentScan",
     "LatexEnvironmentSpan",
     "first_unmasked_proof_marker",
+    "scan_latex_environment_spans",
     "scan_latex_document",
+    "unmatched_latex_environment_starts",
 ]
