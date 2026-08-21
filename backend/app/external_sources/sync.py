@@ -31,8 +31,13 @@ from app.external_sources.indexing import (
     publish_prepared_external_source_document,
 )
 from app.external_sources.models import ExternalSource, ExternalSourceDocument
-from app.external_sources.parsing import parse_external_source_file
+from app.external_sources.parsing import parse_external_source_file, parse_nlab_document
 from app.external_sources.repository import ExternalSourceRepository
+from app.external_sources.references import (
+    ExternalSourceReferenceCatalog,
+    extract_nlab_link_occurrences,
+    resolve_document_links,
+)
 from app.rag.embeddings import EmbeddingRuntime
 from app.settings.external_sources import ExternalSourceSettingsService
 
@@ -300,6 +305,11 @@ class ExternalSourceSynchronizer:
             soft_min_chars=self.settings.external_source_chunk_soft_min_chars,
             soft_max_chars=self.settings.external_source_chunk_soft_max_chars,
         )
+        reference_catalog = await asyncio.to_thread(
+            self._build_reference_catalog,
+            workspace,
+            plan,
+        )
         async with self.session_factory() as read_session:
             stored_keys = set(
                 await read_session.scalars(
@@ -335,7 +345,10 @@ class ExternalSourceSynchronizer:
             content_hash = external_source_content_hash(
                 raw_source,
                 title=title,
-                parser_inputs=stacks_tags,
+                parser_inputs={
+                    "stacks_tags": stacks_tags,
+                    "reference_catalog": reference_catalog.fingerprint(),
+                },
             )
             fingerprint = external_source_embedding_fingerprint(self.settings)
             async with self.session_factory() as read_session:
@@ -361,6 +374,7 @@ class ExternalSourceSynchronizer:
                     title=title,
                     stacks_tags=stacks_tags,
                 )
+                document = resolve_document_links(document, reference_catalog)
                 chunks = build_external_source_chunks(document, config=chunking_config)
                 prepared = await prepare_external_source_document(
                     document,
@@ -418,6 +432,93 @@ class ExternalSourceSynchronizer:
         elif stacks_tags is not None:
             stacks_tags = _stacks_tags_for_source(stacks_tags, source_key)
         return raw_source, title, stacks_tags
+
+    def _build_reference_catalog(
+        self,
+        workspace: GitExternalSourceWorkspace,
+        plan: ExternalSourceUpdatePlan,
+    ) -> ExternalSourceReferenceCatalog:
+        catalog = ExternalSourceReferenceCatalog()
+        if plan.source is ExternalSource.NLAB:
+            for source_key in plan.changed_source_keys:
+                title = workspace.read_blob(
+                    plan.current_commit,
+                    str(PurePosixPath(source_key).parent / "name"),
+                ).strip()
+                catalog.add(
+                    source="nlab",
+                    lookup=title,
+                    title=title,
+                    source_key=source_key,
+                )
+                raw_source = workspace.read_blob(plan.current_commit, source_key)
+                parsed = parse_nlab_document(
+                    source_key,
+                    raw_source,
+                    title=title,
+                )
+                for section in parsed.sections:
+                    if section.title:
+                        catalog.add(
+                            source="nlab",
+                            lookup=f"{title}#{section.title}",
+                            title=title,
+                            source_key=source_key,
+                            section_key=section.key,
+                        )
+                for occurrence in extract_nlab_link_occurrences(raw_source):
+                    if occurrence.relation == "redirect_alias":
+                        catalog.add(
+                            source="nlab",
+                            lookup=occurrence.raw_target,
+                            title=title,
+                            source_key=source_key,
+                        )
+            return catalog
+
+        source_keys_by_stem = {
+            PurePosixPath(source_key).stem: source_key
+            for source_key in plan.changed_source_keys
+        }
+        for full_label, tag in (plan.stacks_tags or {}).items():
+            owner = next(
+                (
+                    source_key
+                    for stem, source_key in sorted(
+                        source_keys_by_stem.items(),
+                        key=lambda item: len(item[0]),
+                        reverse=True,
+                    )
+                    if full_label.startswith(f"{stem}-")
+                ),
+                None,
+            )
+            if owner is None:
+                continue
+            catalog.add(
+                source="stacks",
+                lookup=full_label,
+                title=owner,
+                source_key=owner,
+                section_key=f"tag:{tag}",
+            )
+            local_label = full_label.removeprefix(f"{PurePosixPath(owner).stem}-")
+            catalog.add(
+                source="stacks",
+                lookup=local_label,
+                title=owner,
+                source_key=owner,
+                section_key=f"tag:{tag}",
+                scope_source_key=owner,
+            )
+            catalog.add(
+                source="stacks",
+                lookup=tag,
+                title=owner,
+                source_key=owner,
+                section_key=f"tag:{tag}",
+            )
+        return catalog
 
     async def _publish_removal(
         self,

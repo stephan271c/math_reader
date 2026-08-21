@@ -220,6 +220,218 @@ After.
     assert source[source.index("\\begin{lemma}") :] == statement.canonical_text
 
 
+def test_chunker_keeps_nested_statement_structure_with_linked_proof_atomic() -> None:
+    source = r"""\section{Nested}
+\label{section-nested}
+\begin{lemma}
+\label{lemma-nested}
+Before.
+\begin{equation}\label{equation-nested}x=y\end{equation}
+After.
+\end{lemma}
+\begin{proof}Linked proof.\end{proof}
+"""
+    document = parse_stacks_document(
+        "nested-proof.tex",
+        source,
+        tags={
+            "section-nested": "ZC01",
+            "lemma-nested": "ZC02",
+            "equation-nested": "ZC03",
+        },
+    )
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+    )
+
+    assert "".join(chunk.canonical_text for chunk in chunks) == source.rstrip()
+    statement = next(chunk for chunk in chunks if chunk.kind == "tagged_statement")
+    assert {
+        "tag:ZC02",
+        "tag:ZC03",
+        "tag:ZC02:proof",
+    } <= set(statement.represented_section_keys)
+    assert "\\begin{lemma}" in statement.canonical_text
+    assert "\\begin{equation}" in statement.canonical_text
+    assert "Linked proof" in statement.canonical_text
+
+
+def test_chunker_keeps_nlab_statement_and_consecutive_proofs_atomic() -> None:
+    source = """## Results
+###### Proposition (comparison)
+A and B agree.
+###### Proof
+First proof.
+###### Proof sketch
+Second proof.
+###### Remark
+Afterward.
+"""
+    document = parse_nlab_document("proofs.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=80),
+    )
+
+    statement = next(chunk for chunk in chunks if chunk.kind == "statement")
+    assert statement.represented_section_keys == tuple(
+        section.key for section in document.sections[2:5]
+    )
+    assert "Proposition (comparison)" in statement.canonical_text
+    assert "First proof" in statement.canonical_text
+    assert "Second proof" in statement.canonical_text
+    assert "Afterward" not in statement.canonical_text
+    assert statement.is_oversized
+    assert statement.diagnostics == ("oversized_statement_proof_atom",)
+
+
+def test_chunker_keeps_nlab_environment_statement_and_proofs_atomic() -> None:
+    source = r"""# Result
+\begin{proposition}[Comparison]
+\label{comparison}
+Statement with \begin{equation}x=y\end{equation}.
+\end{proposition}
+\begin{proof}First proof.\end{proof}
+\begin{proofvariant}Second proof.\end{proofvariant}
+After.
+"""
+    document = parse_nlab_document("environment.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=100),
+    )
+
+    statement = next(chunk for chunk in chunks if chunk.kind == "statement")
+    assert "\\begin{proposition}" in statement.canonical_text
+    assert "\\begin{equation}" in statement.canonical_text
+    assert "First proof" in statement.canonical_text
+    assert "Second proof" in statement.canonical_text
+    assert "After." not in statement.canonical_text
+    assert statement.diagnostics == ("oversized_statement_proof_atom",)
+    represented = set(statement.represented_section_keys)
+    assert {
+        section.key
+        for section in document.sections
+        if section.kind in {"statement", "equation", "proof"}
+    } <= represented
+
+
+def test_chunker_keeps_nested_nlab_statement_without_a_proof_atomic() -> None:
+    source = r"""# Result
+\begin{proposition}Before.\begin{equation}x=y\end{equation}After.\end{proposition}
+"""
+    document = parse_nlab_document("nested-without-proof.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+    )
+
+    statement = next(chunk for chunk in chunks if chunk.kind == "statement")
+    equation = next(
+        section for section in document.sections if section.kind == "equation"
+    )
+    assert (
+        statement.canonical_text
+        == source[source.index(r"\begin{proposition}") :].rstrip()
+    )
+    assert equation.key in statement.represented_section_keys
+    assert sum(r"\begin{equation}" in chunk.canonical_text for chunk in chunks) == 1
+
+
+def test_chunker_reports_semantic_and_unmatched_oversize_precisely() -> None:
+    example = parse_nlab_document(
+        "example.md",
+        "###### Example\n" + ("Useful example. " * 30),
+    )
+    example_chunks = build_external_source_chunks(
+        example,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=80),
+    )
+    assert example_chunks[0].diagnostics == ("oversized_semantic_section",)
+
+    unmatched = parse_nlab_document(
+        "unmatched.md",
+        "Prose.\n\n\\begin{mystery}\n" + ("protected " * 30),
+    )
+    unmatched_chunks = build_external_source_chunks(
+        unmatched,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=80),
+    )
+    assert any(
+        chunk.diagnostics == ("oversized_unmatched_environment",)
+        for chunk in unmatched_chunks
+    )
+
+
+def test_chunker_paginates_large_markdown_table_with_headers_and_row_ranges() -> None:
+    rows = "".join(f"|row-{index}|{'x' * 24}|\n" for index in range(1, 9))
+    source = f"# Data\nBefore.\n\n|Name|Value|\n|---|---|\n{rows}\nAfter.\n"
+    document = parse_nlab_document("table.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=130),
+    )
+
+    table_chunks = [chunk for chunk in chunks if chunk.kind == "table"]
+    assert len(table_chunks) > 1
+    assert all(len(chunk.canonical_text) <= 130 for chunk in table_chunks)
+    assert all(
+        "|Name|Value|\n|---|---|\n" in chunk.model_text for chunk in table_chunks
+    )
+    assert table_chunks[0].model_text.startswith("Table rows 1-")
+    assert "of 8.\n" in table_chunks[-1].model_text
+    assert all(chunk.diagnostics == ("table_paginated",) for chunk in table_chunks)
+    for index in range(1, 9):
+        assert (
+            sum(f"|row-{index}|" in chunk.canonical_text for chunk in table_chunks) == 1
+        )
+
+
+def test_chunker_keeps_one_oversized_table_row_intact() -> None:
+    source = "|Name|Value|\n|---|---|\n|only|" + ("x" * 200) + "|\n"
+    document = parse_nlab_document("wide-row.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=80),
+    )
+
+    assert len(chunks) == 1
+    assert chunks[0].kind == "table"
+    assert chunks[0].is_oversized
+    assert chunks[0].diagnostics == ("table_paginated", "oversized_table_row")
+    assert "Table rows 1-1 of 1." in chunks[0].model_text
+    assert "|Name|Value|" in chunks[0].model_text
+    assert chunks[0].canonical_text == source[source.index("|only|") :]
+
+
+def test_chunker_omits_svg_markup_without_changing_authoritative_source() -> None:
+    svg = '<svg width="100"><path d="M 0 0 L 1 1"/></svg>'
+    source = f"Before.\n\n{svg}\n\nAfter.\n"
+    document = parse_nlab_document("diagram.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=100),
+    )
+
+    assert document.raw_source == source
+    assert document.markdown == source
+    assert len(chunks) == 1
+    assert chunks[0].canonical_text == source
+    assert "<svg" not in chunks[0].model_text
+    assert "<path" not in chunks[0].model_text
+    assert "Before." in chunks[0].canonical_text
+    assert "After." in chunks[0].canonical_text
+    assert chunks[0].diagnostics == ("svg_omitted",)
+
+
 def test_chunker_reports_unsplittable_oversized_paragraph_without_hard_split() -> None:
     source = "# Atomic paragraph\n" + "continuously " * 40
     document = parse_nlab_document("atomic.md", source)

@@ -146,13 +146,34 @@ class AssistantExternalSourceSearchInput(AssistantPayload):
 
 
 class AssistantExternalSourceFetchInput(AssistantPayload):
-    article_id: Annotated[StrictStr, Field(min_length=1, max_length=2048)]
+    article_id: Annotated[StrictStr, Field(min_length=1, max_length=2048)] | None = None
+    source: ExternalSourceSearchSourceName | None = None
+    title: Annotated[StrictStr, Field(min_length=1, max_length=2048)] | None = None
+    section_key: Annotated[StrictStr, Field(min_length=1, max_length=2048)] | None = (
+        None
+    )
     section_id: Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None = None
     cursor: Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None = None
     navigation_cursor: (
         Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None
     ) = None
     max_chars: ExternalSourceFetchMaxChars = EXTERNAL_SOURCE_FETCH_DEFAULT_MAX_CHARS
+
+    @model_validator(mode="after")
+    def require_one_fetch_identity(self) -> AssistantExternalSourceFetchInput:
+        has_handle = self.article_id is not None
+        has_reference = self.source is not None or self.title is not None
+        if has_handle == has_reference:
+            raise ValueError(
+                "external source fetch requires either article_id or source and title"
+            )
+        if has_reference and (self.source is None or self.title is None):
+            raise ValueError("external source reference requires source and title")
+        if has_reference and self.section_id is not None:
+            raise ValueError("section_id cannot be mixed with a stable section_key")
+        if has_handle and self.section_key is not None:
+            raise ValueError("section_key cannot be mixed with an opaque article_id")
+        return self
 
 
 class AssistantArxivSearchInput(AssistantPayload):
@@ -244,7 +265,11 @@ def compact_tool_input_summary(
         )
         text = f"Query: {tool_input.query} ({source_text})"
     elif isinstance(tool_input, AssistantExternalSourceFetchInput):
-        text = f"Article: {tool_input.article_id}"
+        text = (
+            f"Article: {tool_input.article_id}"
+            if tool_input.article_id is not None
+            else f"Article: {tool_input.source}:{tool_input.title}"
+        )
     elif isinstance(tool_input, AssistantArxivSearchInput):
         text = f"Query: {tool_input.query}"
     else:

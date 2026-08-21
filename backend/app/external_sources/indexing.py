@@ -23,10 +23,12 @@ from app.external_sources.contracts import (
 from app.external_sources.models import ExternalSourceDocument
 from app.external_sources.repository import ExternalSourceRepository
 from app.rag.embeddings import EmbeddingRuntime
+from doc_processing.retrieval.search_normalization import SEARCH_NORMALIZATION_PROFILE
 
 
 EXTERNAL_SOURCE_PARSER_VERSION = "external-source-parser-v1"
 EXTERNAL_SOURCE_CHUNKER_VERSION = "external-source-chunker-v1"
+EXTERNAL_SOURCE_MODEL_RENDERER_VERSION = "external-source-model-renderer-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +50,8 @@ def external_source_embedding_fingerprint(settings: Settings) -> str:
         "backend": settings.embedding_backend,
         "parser": EXTERNAL_SOURCE_PARSER_VERSION,
         "chunker": EXTERNAL_SOURCE_CHUNKER_VERSION,
+        "model_renderer": EXTERNAL_SOURCE_MODEL_RENDERER_VERSION,
+        "search_normalization": SEARCH_NORMALIZATION_PROFILE,
         "chunk_soft_min_chars": settings.external_source_chunk_soft_min_chars,
         "chunk_soft_max_chars": settings.external_source_chunk_soft_max_chars,
     }
@@ -91,7 +95,7 @@ async def prepare_external_source_document(
         vectors.extend(
             await asyncio.to_thread(
                 embedding_runtime.embed_texts,
-                [chunk.canonical_text for chunk in batch],
+                [chunk.model_text for chunk in batch],
             )
         )
     dimensions = settings.pgvector_dimensions
@@ -131,6 +135,7 @@ def external_source_document_is_fresh(
         and record.parser_version == EXTERNAL_SOURCE_PARSER_VERSION
         and record.chunker_version == EXTERNAL_SOURCE_CHUNKER_VERSION
         and record.embedding_fingerprint == embedding_fingerprint
+        and bool(record.chunks)
         and all(chunk.embedding is not None for chunk in record.chunks)
     )
 
@@ -166,6 +171,7 @@ async def publish_prepared_external_source_document(
 __all__ = [
     "EXTERNAL_SOURCE_CHUNKER_VERSION",
     "EXTERNAL_SOURCE_PARSER_VERSION",
+    "EXTERNAL_SOURCE_MODEL_RENDERER_VERSION",
     "PreparedExternalSourceDocument",
     "external_source_document_is_fresh",
     "external_source_content_hash",

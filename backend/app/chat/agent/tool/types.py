@@ -109,6 +109,13 @@ class ExternalSourceSearchModelResult(TypedDict):
     article_id: str
     title: str
     chunk: str
+    references: list["ExternalSourceReferenceModel"]
+
+
+class ExternalSourceReferenceModel(TypedDict):
+    source: ExternalSourceSearchSourceName
+    title: str
+    section_key: NotRequired[str]
 
 
 class ExternalSourceSearchModelSource(TypedDict):
@@ -192,6 +199,7 @@ __all__ = [
     "ExternalSourceSearchModelContent",
     "ExternalSourceSearchModelResult",
     "ExternalSourceSearchModelSource",
+    "ExternalSourceReferenceModel",
     "ExternalSourceName",
     "ExternalSourceToolArtifact",
     "external_source_artifact_entry",

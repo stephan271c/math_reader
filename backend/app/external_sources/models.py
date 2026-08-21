@@ -25,6 +25,7 @@ from app.db.types import (
     NulStrippingString,
     NulStrippingStringList,
     NulStrippingText,
+    NulStrippingJSON,
     embedding_vector_type,
 )
 
@@ -172,6 +173,9 @@ class ExternalSourceDocument(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     chunks: Mapped[list["ExternalSourceSearchChunk"]] = relationship(
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True
     )
+    link_occurrences: Mapped[list["ExternalSourceLinkOccurrence"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", passive_deletes=True
+    )
 
 
 class ExternalSourceSection(UUIDPrimaryKeyMixin, Base):
@@ -259,17 +263,77 @@ class ExternalSourceSearchChunk(UUIDPrimaryKeyMixin, Base):
         NulStrippingStringList(), nullable=False
     )
     canonical_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    model_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     search_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    start_offset: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_offset: Mapped[int] = mapped_column(Integer, nullable=False)
+    references_json: Mapped[list[dict[str, str]]] = mapped_column(
+        NulStrippingJSON(), nullable=False
+    )
     is_oversized: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     diagnostics: Mapped[list[str]] = mapped_column(
         NulStrippingStringList(), nullable=False
     )
-    # Every background-indexed chunk carries the canonical application vector.
+    # Every background-indexed chunk carries the vector of its persisted model text.
     embedding: Mapped[object | None] = mapped_column(
         embedding_vector_type(), nullable=True
     )
 
     document: Mapped[ExternalSourceDocument] = relationship(back_populates="chunks")
+
+
+class ExternalSourceLinkOccurrence(UUIDPrimaryKeyMixin, Base):
+    """Persisted forward edge and its exact parser-owned source occurrence."""
+
+    __tablename__ = "external_source_link_occurrences"
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id", "ordinal", name="uq_external_source_link_occurrence_order"
+        ),
+        CheckConstraint(
+            "start_offset >= 0 AND end_offset > start_offset",
+            name="ck_external_source_link_occurrence_offsets",
+        ),
+        Index(
+            "ix_external_source_link_occurrences_target",
+            "target_source",
+            "target_source_key",
+            "target_section_key",
+        ),
+    )
+
+    document_id: Mapped[UUID] = mapped_column(
+        ForeignKey("external_source_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    source: Mapped[str] = mapped_column(NulStrippingString(32), nullable=False)
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    start_offset: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_offset: Mapped[int] = mapped_column(Integer, nullable=False)
+    syntax: Mapped[str] = mapped_column(NulStrippingString(32), nullable=False)
+    relation: Mapped[str] = mapped_column(NulStrippingString(32), nullable=False)
+    raw_target: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    display_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    fragment: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
+    resolution_status: Mapped[str] = mapped_column(
+        NulStrippingString(32), nullable=False
+    )
+    target_source: Mapped[str | None] = mapped_column(
+        NulStrippingString(32), nullable=True
+    )
+    target_title: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
+    target_source_key: Mapped[str | None] = mapped_column(
+        NulStrippingString(1024), nullable=True
+    )
+    target_section_key: Mapped[str | None] = mapped_column(
+        NulStrippingString(1024), nullable=True
+    )
+    source_chunk_keys: Mapped[list[str]] = mapped_column(
+        NulStrippingStringList(), nullable=False
+    )
+
+    document: Mapped[ExternalSourceDocument] = relationship(
+        back_populates="link_occurrences"
+    )
 
 
 def normalize_external_sources(

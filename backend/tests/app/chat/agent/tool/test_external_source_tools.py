@@ -235,6 +235,7 @@ async def test_external_source_search_serializes_no_internal_retrieval_metadata(
                         "article_id": "stacks:Z0HT",
                         "title": "Exact title",
                         "chunk": "Exact source-derived passage.",
+                        "references": [],
                     }
                 ],
             },
@@ -457,7 +458,11 @@ Complete statement conclusion.
 
     result = searched["sources"][0]["results"][0]
     assert result["article_id"] == "stacks:ZE02"
-    assert lemma_chunk.represented_section_keys == ["tag:ZE02"]
+    assert lemma_chunk.represented_section_keys == [
+        "tag:ZE02",
+        "tag:ZE03",
+        "tag:ZE02:proof",
+    ]
     assert result["chunk"] == lemma_chunk.canonical_text
     assert search_artifact["entries"][0]["section_label_or_tag"] == "ZE02"
     assert search_artifact["entries"][0]["canonical_url"].endswith("/tag/ZE02")
@@ -712,6 +717,7 @@ async def test_wikipedia_search_and_fetch_use_stored_projection_without_zim_adap
                         "article_id": article_id,
                         "title": "Zeta widget (fixture)",
                         "chunk": "A group has an associative operation and identity.",
+                        "references": [],
                     }
                 ],
             }

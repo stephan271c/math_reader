@@ -18,7 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
-from app.external_sources.contracts import ExternalSourceEvidence
+from app.external_sources.contracts import (
+    ExternalSourceEvidence,
+    ExternalSourceReference,
+)
 from app.external_sources.models import (
     ExternalSourceDocument,
     ExternalSourceSection,
@@ -55,6 +58,7 @@ class ExternalSourceSearchItem:
     article_id: str
     title: str
     chunk: str
+    references: tuple[ExternalSourceReference, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,14 +140,26 @@ async def search_external_sources(
 async def fetch_external_source(
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    article_id: str,
-    section_id: str | None,
-    cursor: str | None,
-    navigation_cursor: str | None,
-    max_chars: int,
+    article_id: str | None = None,
+    section_id: str | None = None,
+    cursor: str | None = None,
+    navigation_cursor: str | None = None,
+    max_chars: int = EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS,
+    reference: ExternalSourceReference | None = None,
 ) -> ExternalSourceFetchResponse:
     """Resolve and page an article or structural section from stored authority."""
 
+    if reference is not None:
+        if article_id is not None or section_id is not None:
+            raise ExternalSourceHandleError(
+                "A minimal external-source reference cannot be mixed with opaque handles."
+            )
+        article_id, section_id = await _reference_handles(
+            session_factory,
+            reference,
+        )
+    if article_id is None:
+        raise ExternalSourceHandleError("External-source article identity is required.")
     source, public_key = decode_article_id(article_id)
     cursor_offset = 0
     if cursor is not None:
@@ -348,7 +364,6 @@ def decode_article_id(article_id: str) -> tuple[ExternalSource, str]:
 
 
 def _search_item(result: ExternalSourceSearchResult) -> ExternalSourceSearchItem:
-    exact_text = result.text[:EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS]
     public_key = (
         result.source_key
         if result.source is ExternalSource.WIKIPEDIA
@@ -357,7 +372,8 @@ def _search_item(result: ExternalSourceSearchResult) -> ExternalSourceSearchItem
     return ExternalSourceSearchItem(
         article_id=encode_article_id(result.source, public_key),
         title=result.title,
-        chunk=exact_text,
+        chunk=result.text[:EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS],
+        references=result.references,
     )
 
 
@@ -370,8 +386,55 @@ def _search_evidence(result: ExternalSourceSearchResult) -> ExternalSourceEviden
         title=result.title,
         canonical_url=result.canonical_url,
         section_label_or_tag=result.section_tag,
-        exact_model_visible_text=item.chunk,
+        exact_model_visible_text=result.text[:EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS],
         result_kind="search",
+    )
+
+
+async def _reference_handles(
+    session_factory: async_sessionmaker[AsyncSession],
+    reference: ExternalSourceReference,
+) -> tuple[str, str | None]:
+    source = ExternalSource(reference.source)
+    async with session_factory() as session:
+        documents = list(
+            await session.scalars(
+                select(ExternalSourceDocument)
+                .where(
+                    ExternalSourceDocument.source == source.value,
+                    (
+                        (ExternalSourceDocument.title == reference.title)
+                        | (ExternalSourceDocument.source_key == reference.title)
+                    ),
+                )
+                .options(selectinload(ExternalSourceDocument.sections))
+                .order_by(ExternalSourceDocument.source_key)
+                .limit(2)
+            )
+        )
+    if len(documents) != 1:
+        raise ExternalSourceNotFoundError(
+            "External-source reference did not resolve uniquely in local storage."
+        )
+    document = documents[0]
+    public_key = (
+        document.source_key
+        if source is ExternalSource.WIKIPEDIA
+        else document.public_id
+    )
+    article_id = encode_article_id(source, public_key)
+    if reference.section_key is None:
+        return article_id, None
+    if not any(
+        section.section_key == reference.section_key for section in document.sections
+    ):
+        raise ExternalSourceNotFoundError("External-source section was not found.")
+    return article_id, _encode_token(
+        {
+            "kind": "section",
+            "article_id": article_id,
+            "section_key": reference.section_key,
+        }
     )
 
 

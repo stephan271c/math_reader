@@ -59,6 +59,7 @@ from app.chat.agent.tool.external_sources import (
     external_source_fetch_impl,
     external_source_search_impl,
 )
+from app.external_sources.contracts import ExternalSourceReference
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.tool.statement_search import statement_search_impl
 from app.chat.agent.tool.runtime import PdfChatToolRuntime
@@ -293,8 +294,11 @@ def build_pdf_chat_tools(
         response_format="content_and_artifact",
     )
     async def external_source_fetch(
-        article_id: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
+        article_id: StrictStr | None = None,
+        source: ExternalSourceSearchSourceName | None = None,
+        title: StrictStr | None = None,
+        section_key: StrictStr | None = None,
         section_id: StrictStr | None = None,
         cursor: StrictStr | None = None,
         navigation_cursor: StrictStr | None = None,
@@ -302,12 +306,24 @@ def build_pdf_chat_tools(
     ) -> tuple[str, ExternalSourceToolArtifact]:
         """Read a bounded stored external-source article or structural section.
 
-        Pass only an article_id from external_source_search. Use a returned section_id
-        to navigate, next_cursor to continue the same exact content window, or
-        next_navigation_cursor to continue the separate section listing.
+        Pass either an article_id or a returned source/title/section_key reference.
+        Use next_cursor to continue the same exact content window, or
+        next_navigation_cursor to continue the section listing.
         This tool never fetches an arbitrary URL or a project PDF.
         """
-        await require_external_source_fetch_authorized(session_factory, article_id)
+        if article_id is not None:
+            await require_external_source_fetch_authorized(session_factory, article_id)
+        elif source is not None:
+            await authorize_local_search_sources(session_factory, (source,))
+        reference = (
+            ExternalSourceReference(
+                source=source,
+                title=title,
+                section_key=section_key,
+            )
+            if source is not None and title is not None
+            else None
+        )
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
@@ -319,6 +335,7 @@ def build_pdf_chat_tools(
             cursor=cursor,
             navigation_cursor=navigation_cursor,
             max_chars=max_chars,
+            reference=reference,
         )
         return json.dumps(model_result), artifact
 

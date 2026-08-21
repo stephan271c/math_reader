@@ -12,6 +12,10 @@ from app.external_sources.contracts import (
     ParsedExternalSourceDocument,
     ExternalSourceSection,
 )
+from app.external_sources.references import (
+    extract_nlab_link_occurrences,
+    extract_stacks_link_occurrences,
+)
 from doc_processing.latex_utils.statements.types import ENV_TO_TYPE
 from doc_processing.tex_source.latex_utils.syntax.environments import (
     LatexEnvironmentSpan,
@@ -162,6 +166,7 @@ def parse_nlab_document(
         # visible rather than guessing at a lossy conversion.
         markdown=raw_source,
         sections=sections,
+        link_occurrences=extract_nlab_link_occurrences(raw_source),
     )
 
 
@@ -226,6 +231,7 @@ def parse_stacks_document(
         # importantly, is not passed through a formula-destroying renderer.
         markdown=raw_source,
         sections=sections,
+        link_occurrences=extract_stacks_link_occurrences(raw_source),
     )
 
 

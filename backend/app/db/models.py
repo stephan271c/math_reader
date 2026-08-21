@@ -28,6 +28,7 @@ from app.external_sources.models import (
     ExternalSourceSetting,
     ExternalSourceSyncState,
     ExternalSourceDocument,
+    ExternalSourceLinkOccurrence,
     ExternalSourceSearchChunk,
     ExternalSourceSection,
 )
@@ -58,6 +59,7 @@ __all__ = [
     "ExternalSourceSyncState",
     "ExternalSourceSetting",
     "ExternalSourceDocument",
+    "ExternalSourceLinkOccurrence",
     "ExternalSourceSearchChunk",
     "ExternalSourceSection",
 ]

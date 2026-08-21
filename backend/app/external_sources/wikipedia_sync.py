@@ -28,6 +28,11 @@ from app.external_sources.contracts import (
     ParsedExternalSourceDocument,
 )
 from app.external_sources.html_markdown import html_to_markdown
+from app.external_sources.references import (
+    ExternalSourceReferenceCatalog,
+    extract_wikipedia_link_occurrences,
+    resolve_document_links,
+)
 from app.external_sources.indexing import (
     external_source_content_hash,
     external_source_document_is_fresh,
@@ -137,6 +142,20 @@ class WikipediaExternalSourceSynchronizer:
             soft_max_chars=self.settings.external_source_chunk_soft_max_chars,
         )
         descriptors = await _run_archive_call(snapshot.reader.article_descriptors)
+        reference_catalog = ExternalSourceReferenceCatalog()
+        for descriptor in descriptors:
+            reference_catalog.add(
+                source="wikipedia",
+                lookup=descriptor.path,
+                title=descriptor.title,
+                source_key=descriptor.path,
+            )
+            reference_catalog.add(
+                source="wikipedia",
+                lookup=descriptor.title,
+                title=descriptor.title,
+                source_key=descriptor.path,
+            )
         admitted_keys: set[str] = set()
         for descriptor in descriptors:
             await self._heartbeat_and_require_preference(
@@ -151,6 +170,9 @@ class WikipediaExternalSourceSynchronizer:
             content_hash = external_source_content_hash(
                 article.html,
                 title=article.title,
+                parser_inputs={
+                    "reference_catalog": reference_catalog.fingerprint(),
+                },
             )
             async with self.session_factory() as session:
                 existing = await session.scalar(
@@ -174,6 +196,7 @@ class WikipediaExternalSourceSynchronizer:
                         article.title,
                         article.html,
                     )
+                    document = resolve_document_links(document, reference_catalog)
                 except WikipediaNonArticleEntry:
                     continue
                 chunks = build_external_source_chunks(document, config=chunking_config)
@@ -344,6 +367,7 @@ def wikipedia_article_to_document(
         raw_source=html,
         markdown=converted.markdown,
         sections=tuple(sections),
+        link_occurrences=extract_wikipedia_link_occurrences(converted.markdown),
     )
 
 

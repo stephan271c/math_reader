@@ -30,6 +30,7 @@ from app.external_sources.models import (
     ExternalSource,
     normalize_external_sources,
 )
+from app.external_sources.contracts import ExternalSourceReference
 from app.external_sources.repository import normalize_external_source_identity
 from app.rag.embeddings import EmbeddingRuntime
 from app.rag.retrieval import RRF_K, _rrf_candidate_limit
@@ -64,6 +65,15 @@ class ExternalSourceSearchResult:
     kind: str
     heading_path: tuple[str, ...]
     text: str
+    canonical_text: str | None = None
+    model_text: str | None = None
+    references: tuple[ExternalSourceReference, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.model_text is None:
+            object.__setattr__(self, "model_text", self.text)
+        if self.canonical_text is None:
+            object.__setattr__(self, "canonical_text", self.text)
 
 
 class ExternalSourceRetrievalDatabaseBoundaryError(RuntimeError):
@@ -155,6 +165,9 @@ class ExternalSourceRetrievalService:
                     kind=result.kind,
                     heading_path=result.heading_path,
                     text=result.text,
+                    canonical_text=result.canonical_text,
+                    model_text=result.model_text,
+                    references=result.references,
                 )
                 for rank, result in enumerate(source_results, start=1)
             )
@@ -209,6 +222,7 @@ class ExternalSourceRetrievalService:
                     ExternalSourceSection.source == ExternalSource.STACKS.value,
                     ExternalSourceSection.tag == tag,
                 )
+                .options(selectinload(ExternalSourceDocument.chunks))
                 .order_by(
                     ExternalSourceDocument.source_key, ExternalSourceSection.ordinal
                 )
@@ -218,6 +232,16 @@ class ExternalSourceRetrievalService:
         if row is None:
             return None
         section, document = row
+        chunk = next(
+            (
+                candidate
+                for candidate in sorted(
+                    document.chunks, key=lambda item: item.chunk_key
+                )
+                if section.section_key in candidate.represented_section_keys
+            ),
+            None,
+        )
         return ExternalSourceSearchResult(
             source=ExternalSource.STACKS,
             source_rank=0,
@@ -227,11 +251,20 @@ class ExternalSourceRetrievalService:
             section_tag=tag,
             title=document.title,
             canonical_url=_stacks_tag_url(tag),
-            chunk_key=None,
-            section_keys=(section.section_key,),
-            kind=section.kind,
-            heading_path=tuple(section.heading_path),
-            text=section.content,
+            chunk_key=chunk.chunk_key if chunk else None,
+            section_keys=(
+                tuple(chunk.represented_section_keys)
+                if chunk
+                else (section.section_key,)
+            ),
+            kind=chunk.kind if chunk else section.kind,
+            heading_path=(
+                tuple(chunk.heading_path) if chunk else tuple(section.heading_path)
+            ),
+            text=(chunk.model_text if chunk else section.content),
+            canonical_text=(chunk.canonical_text if chunk else section.content),
+            model_text=(chunk.model_text if chunk else section.content),
+            references=_chunk_references(chunk) if chunk else (),
         )
 
     async def _exact_titles(
@@ -277,7 +310,20 @@ class ExternalSourceRetrievalService:
                     ),
                     kind=chunk.kind if chunk else "document",
                     heading_path=tuple(chunk.heading_path) if chunk else (),
-                    text=chunk.canonical_text if chunk else document.markdown,
+                    text=(
+                        (chunk.model_text or chunk.canonical_text)
+                        if chunk
+                        else document.markdown
+                    ),
+                    canonical_text=(
+                        chunk.canonical_text if chunk else document.markdown
+                    ),
+                    model_text=(
+                        (chunk.model_text or chunk.canonical_text)
+                        if chunk
+                        else document.markdown
+                    ),
+                    references=_chunk_references(chunk) if chunk else (),
                 )
             )
         return results
@@ -578,8 +624,30 @@ def _project_result(
         section_keys=tuple(chunk.represented_section_keys),
         kind=chunk.kind,
         heading_path=tuple(chunk.heading_path),
-        text=chunk.canonical_text,
+        text=chunk.model_text or chunk.canonical_text,
+        canonical_text=chunk.canonical_text,
+        model_text=chunk.model_text or chunk.canonical_text,
+        references=_chunk_references(chunk),
     )
+
+
+def _chunk_references(
+    chunk: ExternalSourceSearchChunk,
+) -> tuple[ExternalSourceReference, ...]:
+    references: list[ExternalSourceReference] = []
+    for value in chunk.references_json or ():
+        source = value.get("source")
+        title = value.get("title")
+        if source not in {"nlab", "stacks", "wikipedia"} or not title:
+            continue
+        references.append(
+            ExternalSourceReference(
+                source=source,  # type: ignore[arg-type]
+                title=title,
+                section_key=value.get("section_key"),
+            )
+        )
+    return tuple(references)
 
 
 def _represented_tagged_section(

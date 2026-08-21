@@ -7,6 +7,54 @@ from typing import Literal
 
 
 @dataclass(frozen=True, slots=True)
+class ExternalSourceReference:
+    """Minimal stable target accepted directly by the local fetch boundary."""
+
+    source: Literal["nlab", "stacks", "wikipedia"]
+    title: str
+    section_key: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.title.strip():
+            raise ValueError("external-source reference title must not be blank")
+        if self.section_key is not None and not self.section_key.strip():
+            raise ValueError("external-source reference section_key must not be blank")
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalSourceLinkOccurrence:
+    """One parser-owned link occurrence with exact projection offsets."""
+
+    ordinal: int
+    start_offset: int
+    end_offset: int
+    syntax: str
+    relation: Literal["reference", "include", "redirect_alias", "external"]
+    raw_target: str
+    display_text: str
+    fragment: str | None = None
+    resolution_status: Literal["unresolved", "resolved", "ambiguous", "external"] = (
+        "unresolved"
+    )
+    target_source_key: str | None = None
+    target: ExternalSourceReference | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            self.ordinal < 0
+            or self.start_offset < 0
+            or self.end_offset <= self.start_offset
+        ):
+            raise ValueError("external-source link occurrence has an invalid span")
+        if not self.raw_target.strip():
+            raise ValueError("external-source link target must not be blank")
+        if self.resolution_status == "resolved" and self.target is None:
+            raise ValueError("resolved external-source links require a target")
+        if self.target is not None and self.resolution_status != "resolved":
+            raise ValueError("only resolved external-source links may expose a target")
+
+
+@dataclass(frozen=True, slots=True)
 class ExternalSourceEvidence:
     """Exact source evidence retained independently of mutable upstream data."""
 
@@ -58,6 +106,7 @@ class ParsedExternalSourceDocument:
     raw_source: str
     markdown: str
     sections: tuple[ExternalSourceSection, ...]
+    link_occurrences: tuple[ExternalSourceLinkOccurrence, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.source or not self.source_key:
@@ -75,6 +124,13 @@ class ParsedExternalSourceDocument:
                 raise ValueError(
                     f"section {section.key!r} content does not match its offsets"
                 )
+        previous_end = -1
+        for occurrence in self.link_occurrences:
+            if occurrence.end_offset > len(self.markdown):
+                raise ValueError("external-source link occurrence exceeds projection")
+            if occurrence.start_offset < previous_end:
+                raise ValueError("external-source link occurrences must not overlap")
+            previous_end = occurrence.end_offset
 
     @property
     def readable_markdown(self) -> str:
@@ -110,7 +166,11 @@ class ExternalSourceSearchChunk:
     kind: str
     heading_path: tuple[str, ...]
     canonical_text: str
+    model_text: str
     search_text: str
+    start_offset: int
+    end_offset: int
+    references: tuple[ExternalSourceReference, ...] = ()
     is_oversized: bool = False
     diagnostics: tuple[str, ...] = ()
 
@@ -119,8 +179,12 @@ class ExternalSourceSearchChunk:
             raise ValueError("search chunks require a key and represented sections")
         if not self.canonical_text.strip():
             raise ValueError("search chunk canonical_text must not be blank")
+        if not self.model_text.strip():
+            raise ValueError("search chunk model_text must not be blank")
         if not self.search_text.strip():
             raise ValueError("search chunk search_text must not be blank")
+        if self.start_offset < 0 or self.end_offset <= self.start_offset:
+            raise ValueError("search chunk offsets must form a positive span")
 
     @property
     def stable_chunk_key(self) -> str:

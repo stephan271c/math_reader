@@ -12,6 +12,11 @@ from app.external_sources.contracts import (
     ExternalSourceSearchChunk,
     ExternalSourceSection,
 )
+from app.external_sources.references import (
+    ExternalSourceReferenceCatalog,
+    render_model_text,
+    resolve_document_links,
+)
 from doc_processing.retrieval.search_normalization import normalize_search_text
 from doc_processing.tex_source.latex_utils.syntax.environments import (
     scan_latex_environment_spans,
@@ -35,6 +40,11 @@ _FENCED_BLOCK_RE = re.compile(
 )
 _DISPLAY_DOLLAR_RE = re.compile(r"(?s)\$\$.*?\$\$")
 _DISPLAY_BRACKET_RE = re.compile(r"(?s)\\\[.*?\\\]")
+_SVG_BLOCK_RE = re.compile(r"(?is)<svg\b[^>]*>.*?</svg\s*>")
+_SVG_SELF_CLOSING_RE = re.compile(r"(?is)<svg\b[^>]*/\s*>")
+_MARKDOWN_TABLE_DELIMITER_RE = re.compile(
+    r"^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*$"
+)
 _STORAGE_KEY_MAX_CHARS = 1024
 
 
@@ -53,23 +63,76 @@ class _Unit:
     diagnostics: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class _MarkdownTable:
+    start: int
+    end: int
+    header: str
+    rows: tuple[tuple[int, int, str], ...]
+
+
 def build_external_source_chunks(
     document: ParsedExternalSourceDocument,
     *,
     config: ExternalSourceChunkingConfig = ExternalSourceChunkingConfig(),
+    reference_catalog: ExternalSourceReferenceCatalog | None = None,
 ) -> tuple[ExternalSourceSearchChunk, ...]:
     """Build bounded passages while leaving authoritative article text intact."""
 
-    units = _document_units(document)
+    if reference_catalog is not None:
+        document = resolve_document_links(document, reference_catalog)
+    units = tuple(
+        searchable
+        for unit in _document_units(document)
+        if (searchable := _without_svg(unit)) is not None
+    )
+    table_units = tuple(
+        page
+        for unit in units
+        for page in _paginate_oversized_markdown_tables(unit, config.soft_max_chars)
+    )
     split_units = tuple(
-        split for unit in units for split in _split_unit(unit, config.soft_max_chars)
+        split
+        for unit in table_units
+        for split in _split_unit(unit, config.soft_max_chars)
     )
     combined_units = _combine_short_units(split_units, config)
     chunks: list[ExternalSourceSearchChunk] = []
     key_counts: dict[str, int] = {}
     for unit in combined_units:
+        canonical_text = document.markdown[unit.start_offset : unit.end_offset]
+        occurrences = tuple(
+            occurrence
+            for occurrence in document.link_occurrences
+            if unit.start_offset <= occurrence.start_offset
+            and occurrence.end_offset <= unit.end_offset
+        )
+        model_text = render_model_text(
+            canonical_text,
+            occurrences,
+            source_start_offset=unit.start_offset,
+        )
+        if "table_paginated" in unit.diagnostics:
+            synthetic_prefix_length = len(unit.text) - len(canonical_text)
+            model_text = unit.text[:synthetic_prefix_length] + model_text
+        model_text = _SVG_BLOCK_RE.sub("\n\n", model_text)
+        model_text = _SVG_SELF_CLOSING_RE.sub("\n\n", model_text)
+        references = tuple(
+            dict.fromkeys(
+                occurrence.target
+                for occurrence in occurrences
+                if occurrence.target is not None
+            )
+        )
         context = "\n".join(
-            part for part in (document.title, *unit.heading_path, unit.text) if part
+            part
+            for part in (
+                document.title,
+                *unit.heading_path,
+                model_text,
+                *(reference.title for reference in references),
+            )
+            if part
         )
         search_text = normalize_search_text(context)
         if not search_text:
@@ -93,8 +156,12 @@ def build_external_source_chunks(
                 represented_section_keys=unit.represented_section_keys,
                 kind=unit.kind,
                 heading_path=unit.heading_path,
-                canonical_text=unit.text,
+                canonical_text=canonical_text,
+                model_text=model_text,
                 search_text=search_text,
+                start_offset=unit.start_offset,
+                end_offset=unit.end_offset,
+                references=references,
                 is_oversized=oversized,
                 diagnostics=unit.diagnostics,
             )
@@ -319,8 +386,151 @@ def _span_unit(
     )
 
 
+def _without_svg(unit: _Unit) -> _Unit | None:
+    """Exclude SVG drawing markup from derived search and embedding passages."""
+
+    text = _SVG_BLOCK_RE.sub("\n\n", unit.text)
+    text = _SVG_SELF_CLOSING_RE.sub("\n\n", text)
+    if text == unit.text:
+        return unit
+    if not text.strip():
+        return None
+    return replace(
+        unit,
+        diagnostics=(*unit.diagnostics, "svg_omitted"),
+    )
+
+
+def _paginate_oversized_markdown_tables(
+    unit: _Unit, soft_max_chars: int
+) -> tuple[_Unit, ...]:
+    """Page large Markdown tables by whole rows with repeated column headers."""
+
+    if unit.independent:
+        return (unit,)
+    tables = tuple(
+        table
+        for table in _markdown_tables(unit.text)
+        if table.end - table.start > soft_max_chars
+    )
+    if not tables:
+        return (unit,)
+
+    paginated: list[_Unit] = []
+    cursor = 0
+    for table in tables:
+        if cursor < table.start and unit.text[cursor : table.start].strip():
+            paginated.append(_slice_unit(unit, cursor, table.start))
+        paginated.extend(_paginate_markdown_table(unit, table, soft_max_chars))
+        cursor = table.end
+    if cursor < len(unit.text) and unit.text[cursor:].strip():
+        paginated.append(_slice_unit(unit, cursor, len(unit.text)))
+    return tuple(paginated)
+
+
+def _markdown_tables(text: str) -> tuple[_MarkdownTable, ...]:
+    lines = text.splitlines(keepends=True)
+    starts: list[int] = []
+    offset = 0
+    for line in lines:
+        starts.append(offset)
+        offset += len(line)
+
+    tables: list[_MarkdownTable] = []
+    index = 0
+    while index + 2 < len(lines):
+        header = lines[index]
+        delimiter = lines[index + 1]
+        delimiter_text = delimiter.rstrip("\r\n")
+        minimum_pipes = delimiter_text.count("|")
+        if (
+            "|" not in header
+            or minimum_pipes == 0
+            or not _MARKDOWN_TABLE_DELIMITER_RE.fullmatch(delimiter_text)
+        ):
+            index += 1
+            continue
+
+        row_index = index + 2
+        rows: list[tuple[int, int, str]] = []
+        while row_index < len(lines):
+            row = lines[row_index]
+            if row.count("|") < minimum_pipes:
+                break
+            row_start = starts[row_index]
+            rows.append((row_start, row_start + len(row), row))
+            row_index += 1
+        if not rows:
+            index += 1
+            continue
+
+        table_start = starts[index]
+        tables.append(
+            _MarkdownTable(
+                start=table_start,
+                end=rows[-1][1],
+                header=text[table_start : rows[0][0]],
+                rows=tuple(rows),
+            )
+        )
+        index = row_index
+    return tuple(tables)
+
+
+def _paginate_markdown_table(
+    unit: _Unit, table: _MarkdownTable, soft_max_chars: int
+) -> tuple[_Unit, ...]:
+    total_rows = len(table.rows)
+    pages: list[_Unit] = []
+    first = 0
+    while first < total_rows:
+        last = first
+        page_text = _render_table_page(table, first, last + 1)
+        while last + 1 < total_rows:
+            candidate = _render_table_page(table, first, last + 2)
+            if len(candidate) > soft_max_chars:
+                break
+            page_text = candidate
+            last += 1
+
+        row_start = table.rows[first][0]
+        row_end = table.rows[last][1]
+        diagnostics = (*unit.diagnostics, "table_paginated")
+        if len(page_text) > soft_max_chars:
+            diagnostics = (*diagnostics, "oversized_table_row")
+        pages.append(
+            replace(
+                unit,
+                kind="table",
+                start_offset=unit.start_offset + row_start,
+                end_offset=unit.start_offset + row_end,
+                text=page_text,
+                independent=True,
+                diagnostics=diagnostics,
+            )
+        )
+        first = last + 1
+    return tuple(pages)
+
+
+def _render_table_page(table: _MarkdownTable, first: int, end: int) -> str:
+    marker = f"Table rows {first + 1}-{end} of {len(table.rows)}.\n"
+    return marker + table.header + "".join(row[2] for row in table.rows[first:end])
+
+
+def _slice_unit(unit: _Unit, start: int, end: int) -> _Unit:
+    return replace(
+        unit,
+        start_offset=unit.start_offset + start,
+        end_offset=unit.start_offset + end,
+        text=unit.text[start:end],
+    )
+
+
 def _split_unit(unit: _Unit, soft_max_chars: int) -> tuple[_Unit, ...]:
     if len(unit.text) <= soft_max_chars:
+        return (unit,)
+    if "oversized_table_row" in unit.diagnostics:
         return (unit,)
     if unit.independent:
         return (
