@@ -21,6 +21,10 @@ from app.external_sources.background_sync import (
     ExternalSourceSyncStateService,
     require_current_preference,
 )
+from app.external_sources.catalog import (
+    add_stacks_tag_identity,
+    stored_reference_catalog,
+)
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import ExternalSourceChunkingConfig
 from app.external_sources.indexing import (
@@ -36,6 +40,7 @@ from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.references import (
     ExternalSourceReferenceCatalog,
     extract_nlab_link_occurrences,
+    resolved_projection_fingerprint,
     resolve_document_links,
 )
 from app.rag.embeddings import EmbeddingRuntime
@@ -300,17 +305,21 @@ class ExternalSourceSynchronizer:
         plan = await asyncio.to_thread(
             workspace.prepare, previous_commit, rebuild=force_rebuild
         )
+        owned_stacks_tags = _owned_stacks_tags(
+            plan.stacks_tags or {},
+            plan.changed_source_keys,
+        )
 
         chunking_config = ExternalSourceChunkingConfig(
             soft_min_chars=self.settings.external_source_chunk_soft_min_chars,
             soft_max_chars=self.settings.external_source_chunk_soft_max_chars,
         )
-        reference_catalog = await asyncio.to_thread(
-            self._build_reference_catalog,
-            workspace,
-            plan,
-        )
+        embedding_fingerprint = external_source_embedding_fingerprint(self.settings)
         async with self.session_factory() as read_session:
+            reference_catalog = await stored_reference_catalog(
+                read_session,
+                exclude_source=source,
+            )
             stored_keys = set(
                 await read_session.scalars(
                     select(ExternalSourceDocument.source_key).where(
@@ -318,6 +327,13 @@ class ExternalSourceSynchronizer:
                     )
                 )
             )
+        reference_catalog = await asyncio.to_thread(
+            self._add_incoming_reference_identities,
+            reference_catalog,
+            workspace,
+            plan,
+            owned_stacks_tags,
+        )
         deleted_keys = stored_keys - set(plan.changed_source_keys)
 
         total = len(deleted_keys) + len(plan.changed_source_keys)
@@ -340,17 +356,27 @@ class ExternalSourceSynchronizer:
                 source, lease_token, preference_version
             )
             raw_source, title, stacks_tags = await self._read_document_inputs(
-                workspace, plan, source_key
+                workspace,
+                plan,
+                source_key,
+                owned_stacks_tags,
             )
+            document = parse_external_source_file(
+                plan.source.value,
+                source_key,
+                raw_source,
+                title=title,
+                stacks_tags=stacks_tags,
+            )
+            document = resolve_document_links(document, reference_catalog)
             content_hash = external_source_content_hash(
                 raw_source,
                 title=title,
                 parser_inputs={
                     "stacks_tags": stacks_tags,
-                    "reference_catalog": reference_catalog.fingerprint(),
+                    "resolved_projection": resolved_projection_fingerprint(document),
                 },
             )
-            fingerprint = external_source_embedding_fingerprint(self.settings)
             async with self.session_factory() as read_session:
                 existing = await read_session.scalar(
                     select(ExternalSourceDocument)
@@ -364,17 +390,9 @@ class ExternalSourceSynchronizer:
                     existing,
                     content_hash=content_hash,
                     upstream_revision=None,
-                    embedding_fingerprint=fingerprint,
+                    embedding_fingerprint=embedding_fingerprint,
                 )
             if force_rebuild or not fresh:
-                document = parse_external_source_file(
-                    plan.source.value,
-                    source_key,
-                    raw_source,
-                    title=title,
-                    stacks_tags=stacks_tags,
-                )
-                document = resolve_document_links(document, reference_catalog)
                 chunks = build_external_source_chunks(document, config=chunking_config)
                 prepared = await prepare_external_source_document(
                     document,
@@ -383,6 +401,7 @@ class ExternalSourceSynchronizer:
                     settings=self.settings,
                     upstream_revision=None,
                     content_hash=content_hash,
+                    embedding_fingerprint=embedding_fingerprint,
                     between_batches=lambda: self._heartbeat_and_require_preference(
                         source, lease_token, preference_version
                     ),
@@ -415,12 +434,13 @@ class ExternalSourceSynchronizer:
         workspace: GitExternalSourceWorkspace,
         plan: ExternalSourceUpdatePlan,
         source_key: str,
+        owned_stacks_tags: tuple[tuple[str, str, str], ...],
     ) -> tuple[str, str | None, dict[str, str] | None]:
         raw_source = await asyncio.to_thread(
             workspace.read_blob, plan.current_commit, source_key
         )
         title = None
-        stacks_tags = plan.stacks_tags
+        stacks_tags = None
         if plan.source is ExternalSource.NLAB:
             title = (
                 await asyncio.to_thread(
@@ -429,16 +449,17 @@ class ExternalSourceSynchronizer:
                     str(PurePosixPath(source_key).parent / "name"),
                 )
             ).strip()
-        elif stacks_tags is not None:
-            stacks_tags = _stacks_tags_for_source(stacks_tags, source_key)
+        elif plan.source is ExternalSource.STACKS:
+            stacks_tags = _stacks_tags_for_source(owned_stacks_tags, source_key)
         return raw_source, title, stacks_tags
 
-    def _build_reference_catalog(
+    def _add_incoming_reference_identities(
         self,
+        catalog: ExternalSourceReferenceCatalog,
         workspace: GitExternalSourceWorkspace,
         plan: ExternalSourceUpdatePlan,
+        owned_stacks_tags: tuple[tuple[str, str, str], ...],
     ) -> ExternalSourceReferenceCatalog:
-        catalog = ExternalSourceReferenceCatalog()
         if plan.source is ExternalSource.NLAB:
             for source_key in plan.changed_source_keys:
                 title = workspace.read_blob(
@@ -476,47 +497,12 @@ class ExternalSourceSynchronizer:
                         )
             return catalog
 
-        source_keys_by_stem = {
-            PurePosixPath(source_key).stem: source_key
-            for source_key in plan.changed_source_keys
-        }
-        for full_label, tag in (plan.stacks_tags or {}).items():
-            owner = next(
-                (
-                    source_key
-                    for stem, source_key in sorted(
-                        source_keys_by_stem.items(),
-                        key=lambda item: len(item[0]),
-                        reverse=True,
-                    )
-                    if full_label.startswith(f"{stem}-")
-                ),
-                None,
-            )
-            if owner is None:
-                continue
-            catalog.add(
-                source="stacks",
-                lookup=full_label,
-                title=owner,
+        for owner, full_label, tag in owned_stacks_tags:
+            add_stacks_tag_identity(
+                catalog,
                 source_key=owner,
-                section_key=f"tag:{tag}",
-            )
-            local_label = full_label.removeprefix(f"{PurePosixPath(owner).stem}-")
-            catalog.add(
-                source="stacks",
-                lookup=local_label,
-                title=owner,
-                source_key=owner,
-                section_key=f"tag:{tag}",
-                scope_source_key=owner,
-            )
-            catalog.add(
-                source="stacks",
-                lookup=tag,
-                title=owner,
-                source_key=owner,
-                section_key=f"tag:{tag}",
+                tag=tag,
+                full_label=full_label,
             )
         return catalog
 
@@ -677,18 +663,52 @@ def _parse_stacks_tags(raw_manifest: str) -> dict[str, str]:
     return tags
 
 
-def _stacks_tags_for_source(tags: dict[str, str], source_key: str) -> dict[str, str]:
+def _owned_stacks_tags(
+    tags: dict[str, str],
+    source_keys: tuple[str, ...],
+) -> tuple[tuple[str, str, str], ...]:
+    """Assign every manifest label to its one longest matching source stem."""
+
+    source_candidates = tuple(
+        sorted(
+            (
+                (PurePosixPath(source_key).stem, source_key)
+                for source_key in source_keys
+            ),
+            key=lambda item: len(item[0]),
+            reverse=True,
+        )
+    )
+    return tuple(
+        (owner, full_label, tag)
+        for full_label, tag in tags.items()
+        if (
+            owner := next(
+                (
+                    source_key
+                    for stem, source_key in source_candidates
+                    if full_label.startswith(f"{stem}-")
+                ),
+                None,
+            )
+        )
+        is not None
+    )
+
+
+def _stacks_tags_for_source(
+    owned_tags: tuple[tuple[str, str, str], ...],
+    source_key: str,
+) -> dict[str, str]:
     """Adapt upstream full labels to labels local to one chapter source file."""
 
     chapter_prefix = f"{PurePosixPath(source_key).stem}-"
-    adapted = dict(tags)
-    adapted.update(
-        {
-            full_label.removeprefix(chapter_prefix): tag
-            for full_label, tag in tags.items()
-            if full_label.startswith(chapter_prefix)
-        }
-    )
+    adapted: dict[str, str] = {}
+    for owner, full_label, tag in owned_tags:
+        if owner != source_key:
+            continue
+        adapted[full_label] = tag
+        adapted[full_label.removeprefix(chapter_prefix)] = tag
     return adapted
 
 

@@ -83,6 +83,7 @@ export interface ExternalSourceArtifactEntryData {
   canonical_url: string;
   section_label_or_tag: string | null;
   exact_model_visible_text: string;
+  canonical_text: string;
   result_kind: "search" | "fetch";
   renderer?: "official" | "ar5iv" | null;
 }

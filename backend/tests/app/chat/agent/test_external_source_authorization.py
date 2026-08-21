@@ -20,7 +20,6 @@ from app.chat.agent.external_source_authorization import (
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.core.config import get_settings
 from app.external_sources.models import ExternalSourcePreferenceSource
-from app.external_sources.service import encode_article_id
 from app.settings.external_sources import ExternalSourceSettingsService
 from tests.app.chat_agent_helpers import (
     EchoChatModel,
@@ -341,19 +340,11 @@ async def test_in_flight_arxiv_call_finishes_but_next_call_is_denied(
     assert service.calls == 1
 
 
-@pytest.mark.parametrize(
-    ("source", "article_id"),
-    [
-        ("nlab", encode_article_id("nlab", "A" * 43)),
-        ("stacks", encode_article_id("stacks", "B" * 43)),
-        ("wikipedia", "wikipedia:A%2FZeta_widget_%28fixture%29"),
-    ],
-)
+@pytest.mark.parametrize("source", ["nlab", "stacks", "wikipedia"])
 async def test_execution_guards_reject_explicit_search_and_stale_fetch(
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
     source: str,
-    article_id: str,
 ) -> None:
     async def forbidden_impl(**kwargs):
         del kwargs
@@ -380,7 +371,7 @@ async def test_execution_guards_reject_explicit_search_and_stale_fetch(
         _tool_call("external_source_search", query="descent", sources=[source])
     )
     fetch_result = await fetch.ainvoke(
-        _tool_call("external_source_fetch", article_id=article_id)
+        _tool_call("external_source_fetch", source=source, article="article-key")
     )
 
     for result in (search_result, fetch_result):

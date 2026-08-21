@@ -108,6 +108,33 @@ def test_external_source_tool_inputs_are_strict_and_bounded() -> None:
         )
 
 
+def test_external_source_fetch_matches_document_read_style_contract(
+    session_factory,
+) -> None:
+    fetch_tool = next(
+        item
+        for item in _pdf_chat_tools(session_factory)
+        if item.name == "external_source_fetch"
+    )
+
+    assert set(fetch_tool.args) == {"source", "article", "offset", "limit"}
+    admitted = canonicalize_pdf_chat_tool_input(
+        tool_name="external_source_fetch",
+        tool_input={
+            "source": "nlab",
+            "article": "Sheaf",
+            "offset": 120,
+        },
+    )
+    assert admitted.offset == 120
+    assert admitted.limit == 200
+    with pytest.raises(ValueError):
+        canonicalize_pdf_chat_tool_input(
+            tool_name="external_source_fetch",
+            tool_input={"article_id": "nlab:legacy-handle"},
+        )
+
+
 def test_arxiv_tool_inputs_require_versioned_ids_and_bounded_windows() -> None:
     admitted = canonicalize_pdf_chat_tool_input(
         tool_name="arxiv_search",
@@ -144,7 +171,11 @@ def test_arxiv_tool_inputs_require_versioned_ids_and_bounded_windows() -> None:
     with pytest.raises(ValueError):
         canonicalize_pdf_chat_tool_input(
             tool_name="external_source_fetch",
-            tool_input={"article_id": "stacks:Z0HT", "max_chars": 12_001},
+            tool_input={
+                "source": "stacks",
+                "article": "descent.tex",
+                "limit": 2_001,
+            },
         )
 
 

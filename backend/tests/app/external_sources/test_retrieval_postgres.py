@@ -194,8 +194,11 @@ The quasaric frobnicator argument proves the assertion uniquely.
     proof = next(
         section for section in parsed.sections if section.key == "tag:ZE02:proof"
     )
-    proof_chunk = next(
-        chunk for chunk in chunks if chunk.represented_section_keys == (proof.key,)
+    statement_proof_chunk = next(
+        chunk
+        for chunk in chunks
+        if statement.key in chunk.represented_section_keys
+        and proof.key in chunk.represented_section_keys
     )
     assert statement.linked_section_keys == (proof.key,)
     assert proof.linked_section_keys == (statement.key,)
@@ -216,26 +219,25 @@ The quasaric frobnicator argument proves the assertion uniquely.
     group = searched["sources"][0]
     assert group["status"] == "success"
     result = group["results"][0]
-    assert result["article_id"] == "stacks:ZE02"
-    assert result["chunk"] == proof_chunk.canonical_text
+    assert result["reference"]["source"] == "stacks"
+    assert result["reference"]["article"] == "descent.tex"
+    assert result["chunk"] == statement_proof_chunk.model_text
+    assert statement.content in result["chunk"]
+    assert proof.content in result["chunk"]
     search_evidence = search_artifact["entries"][0]
     assert search_evidence["section_label_or_tag"] == "ZE02"
     assert search_evidence["exact_model_visible_text"] == result["chunk"]
+    assert search_evidence["canonical_text"] == statement_proof_chunk.canonical_text
     assert search_evidence["canonical_url"] == (
         "https://stacks.math.columbia.edu/tag/ZE02"
     )
 
     fetched, fetch_artifact = await external_source_fetch_impl(
         session_factory=postgres_session_factory,
-        article_id=result["article_id"],
-        section_id=None,
-        cursor=None,
-        navigation_cursor=None,
-        max_chars=1_000,
+        **result["reference"],
+        limit=50,
     )
 
-    assert fetched["content"] == f"{statement.content}\n\n{proof.content}"
-    assert fetch_artifact["entries"][0]["section_label_or_tag"] == "ZE02"
-    assert fetch_artifact["entries"][0]["canonical_url"] == (
-        "https://stacks.math.columbia.edu/tag/ZE02"
-    )
+    assert statement.content in fetched["text"]
+    assert proof.content in fetched["text"]
+    assert fetch_artifact["entries"][0]["section_label_or_tag"] is None

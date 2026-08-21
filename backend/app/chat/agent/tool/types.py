@@ -106,7 +106,7 @@ class RetrievalSourceArtifact(TypedDict):
 class ExternalSourceSearchModelResult(TypedDict):
     """One exact discovery passage visible to the model."""
 
-    article_id: str
+    reference: "ExternalSourceReferenceModel"
     title: str
     chunk: str
     references: list["ExternalSourceReferenceModel"]
@@ -114,8 +114,8 @@ class ExternalSourceSearchModelResult(TypedDict):
 
 class ExternalSourceReferenceModel(TypedDict):
     source: ExternalSourceSearchSourceName
-    title: str
-    section_key: NotRequired[str]
+    article: str
+    offset: int
 
 
 class ExternalSourceSearchModelSource(TypedDict):
@@ -130,18 +130,21 @@ class ExternalSourceSearchModelContent(TypedDict):
     sources: list[ExternalSourceSearchModelSource]
 
 
-class ExternalSourceFetchModelSection(TypedDict):
-    section_id: str
-    title: str
-
-
 class ExternalSourceFetchModelContent(TypedDict):
-    article_id: str
+    source: ExternalSourceSearchSourceName
+    article: str
     title: str
-    content: str
-    next_cursor: str | None
-    next_navigation_cursor: str | None
-    sections: NotRequired[list[ExternalSourceFetchModelSection]]
+    content_type: Literal["external_source_markdown"]
+    line_numbering: Literal["1-indexed"]
+    offset: int
+    limit: int
+    total_lines: int
+    start_line: int
+    end_line: int
+    has_more: bool
+    next_offset: int | None
+    truncated_by: Literal["line_limit", "total_chars"] | None
+    text: str
 
 
 class ExternalSourceArtifactEntry(TypedDict):
@@ -152,6 +155,7 @@ class ExternalSourceArtifactEntry(TypedDict):
     canonical_url: str
     section_label_or_tag: str | None
     exact_model_visible_text: str
+    canonical_text: str
     result_kind: Literal["search", "fetch"]
     renderer: NotRequired[Literal["official", "ar5iv"] | None]
 
@@ -173,6 +177,7 @@ def external_source_artifact_entry(
         "canonical_url": evidence.canonical_url,
         "section_label_or_tag": evidence.section_label_or_tag,
         "exact_model_visible_text": evidence.exact_model_visible_text,
+        "canonical_text": evidence.canonical_text,
         "result_kind": evidence.result_kind,
     }
     if evidence.source == "arxiv":
@@ -195,7 +200,6 @@ __all__ = [
     "ExternalSourceArtifactEntry",
     "ExternalSourceSearchSourceName",
     "ExternalSourceFetchModelContent",
-    "ExternalSourceFetchModelSection",
     "ExternalSourceSearchModelContent",
     "ExternalSourceSearchModelResult",
     "ExternalSourceSearchModelSource",

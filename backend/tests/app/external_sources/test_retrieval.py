@@ -144,7 +144,11 @@ def test_bm25_projection_prefers_represented_stacks_tag_and_canonical_url() -> N
         kind="tagged_statement",
         heading_path=["Descent"],
         canonical_text="Exact tagged source.",
+        model_text="Readable tagged source.",
         search_text="exact tagged source",
+        start_offset=0,
+        end_offset=20,
+        references_json=[],
         is_oversized=False,
         diagnostics=[],
         embedding=None,
@@ -159,4 +163,42 @@ def test_bm25_projection_prefers_represented_stacks_tag_and_canonical_url() -> N
     assert result.public_key == "Z0HT"
     assert result.section_tag == "Z0HT"
     assert result.canonical_url == "https://stacks.math.columbia.edu/tag/Z0HT"
-    assert result.text == chunk.canonical_text
+    assert result.canonical_text == chunk.canonical_text
+    assert result.model_text == chunk.model_text
+
+
+def test_bm25_projection_rejects_malformed_trusted_reference_json() -> None:
+    document = ExternalSourceDocument(
+        source="nlab",
+        source_key="page.md",
+        public_id=external_source_document_public_id("nlab", "page.md"),
+        title="Page",
+        normalized_title="page",
+        canonical_url="https://example.test/page",
+        raw_source="raw",
+        markdown="Passage.",
+        sections=[],
+    )
+    chunk = ExternalSourceSearchChunk(
+        source="nlab",
+        chunk_key="lead",
+        represented_section_keys=["lead"],
+        kind="document",
+        heading_path=[],
+        canonical_text="[[Target]]",
+        model_text="Target (reference: Target)",
+        search_text="target",
+        start_offset=0,
+        end_offset=10,
+        references_json=[{"source": "nlab", "title": "Target"}],
+        is_oversized=False,
+        diagnostics=[],
+        embedding=None,
+    )
+
+    with pytest.raises(ValueError, match="reference 0 has invalid fields"):
+        _project_bm25_result(
+            source=ExternalSource.NLAB,
+            chunk=chunk,
+            document=document,
+        )

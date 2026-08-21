@@ -11,7 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
+from app.external_sources.catalog import stored_reference_catalog
+from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.models import ExternalSource, ExternalSourceDocument
+from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
 from app.external_sources.repository import ExternalSourceRepository
 import app.external_sources.sync as sync_module
 from app.external_sources.sync import (
@@ -19,16 +22,22 @@ from app.external_sources.sync import (
     ExternalSourceSynchronizer,
     ExternalSourceSyncResult,
     GitExternalSourceWorkspace,
+    _owned_stacks_tags,
     _parse_stacks_tags,
     _stacks_tags_for_source,
 )
+from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 
 
 class _EmbeddingRuntime:
     def __init__(self, dimensions: int = 3) -> None:
         self.dimensions = dimensions
+        self.calls = 0
+        self.texts: list[str] = []
 
     def embed_texts(self, texts: list[str], **_: object) -> list[list[float]]:
+        self.calls += 1
+        self.texts.extend(texts)
         return [[1.0] * self.dimensions for _ in texts]
 
     def embed_query(self, query: str) -> list[float]:
@@ -199,12 +208,28 @@ def test_stacks_tag_manifest_accepts_both_common_orientations() -> None:
         "lemma-map": "Z1AB",
         "lemma-other": "Z2CD",
     }
-    assert (
-        _stacks_tags_for_source({"fixture-schemes-lemma-separated": "Z1AB"}, "fixture-schemes.tex")[
-            "lemma-separated"
-        ]
-        == "Z1AB"
+    owned = _owned_stacks_tags(
+        {
+            "fixture-schemes-lemma-separated": "Z1AB",
+            "fixture-algebra-lemma-unrelated": "Z2CD",
+            "fixture-spaces-duality-lemma-pairing": "Z3EF",
+        },
+        (
+            "fixture-schemes.tex",
+            "fixture-algebra.tex",
+            "fixture-spaces.tex",
+            "fixture-spaces-duality.tex",
+        ),
     )
+    assert _stacks_tags_for_source(owned, "fixture-schemes.tex") == {
+        "fixture-schemes-lemma-separated": "Z1AB",
+        "lemma-separated": "Z1AB",
+    }
+    assert _stacks_tags_for_source(owned, "fixture-spaces.tex") == {}
+    assert _stacks_tags_for_source(owned, "fixture-spaces-duality.tex") == {
+        "fixture-spaces-duality-lemma-pairing": "Z3EF",
+        "lemma-pairing": "Z3EF",
+    }
 
 
 def _git(repository: Path, *arguments: str) -> str:
@@ -258,26 +283,91 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
 
     monkeypatch.setattr(sync_module, "parse_external_source_file", record_parse)
     progress = []
+    runtime = _EmbeddingRuntime()
+    catalog_builds = 0
+    fingerprint_calls = 0
+    resolution_calls = 0
+    projection_hash_calls = 0
+    add_incoming_identities = (
+        ExternalSourceSynchronizer._add_incoming_reference_identities
+    )
+    embedding_fingerprint = sync_module.external_source_embedding_fingerprint
+    resolve_links = sync_module.resolve_document_links
+    projection_fingerprint = sync_module.resolved_projection_fingerprint
+
+    def record_catalog_build(*args, **kwargs):
+        nonlocal catalog_builds
+        catalog_builds += 1
+        return add_incoming_identities(*args, **kwargs)
+
+    def record_embedding_fingerprint(settings: Settings) -> str:
+        nonlocal fingerprint_calls
+        fingerprint_calls += 1
+        return embedding_fingerprint(settings)
+
+    def record_resolution(*args, **kwargs):
+        nonlocal resolution_calls
+        resolution_calls += 1
+        return resolve_links(*args, **kwargs)
+
+    def record_projection_hash(*args, **kwargs):
+        nonlocal projection_hash_calls
+        projection_hash_calls += 1
+        return projection_fingerprint(*args, **kwargs)
+
+    monkeypatch.setattr(
+        ExternalSourceSynchronizer,
+        "_add_incoming_reference_identities",
+        record_catalog_build,
+    )
+    monkeypatch.setattr(
+        sync_module,
+        "external_source_embedding_fingerprint",
+        record_embedding_fingerprint,
+    )
+    monkeypatch.setattr(sync_module, "resolve_document_links", record_resolution)
+    monkeypatch.setattr(
+        sync_module,
+        "resolved_projection_fingerprint",
+        record_projection_hash,
+    )
     synchronizer = ExternalSourceSynchronizer(
         session_factory,
         settings=settings,
-        embedding_runtime=_EmbeddingRuntime(),
+        embedding_runtime=runtime,
         progress_reporter=progress.append,
     )
 
     result = await synchronizer.synchronize(ExternalSource.NLAB)
     current_result = await synchronizer.synchronize(ExternalSource.NLAB)
+
+    unrelated = upstream / "pages" / "3"
+    unrelated.mkdir()
+    (unrelated / "name").write_text("Unrelated page", encoding="utf-8")
+    (unrelated / "content.md").write_text("Unrelated content.\n", encoding="utf-8")
+    _git(upstream, "add", "pages/3")
+    _git(upstream, "commit", "-m", "Add unrelated page")
+    updated_commit = _git(upstream, "rev-parse", "HEAD")
+    unrelated_result = await synchronizer.synchronize(ExternalSource.NLAB)
     rebuilt_result = await synchronizer.synchronize(ExternalSource.NLAB, rebuild=True)
 
     assert result.current_commit == expected_commit
     assert result.changed_documents == 2
     assert current_result.was_current
     assert current_result.changed_documents == 0
+    assert unrelated_result.changed_documents == 1
     assert rebuilt_result.rebuilt
     assert rebuilt_result.was_current is False
-    assert rebuilt_result.changed_documents == 2
-    assert parsed_source_keys.count("pages/1/content.md") == 2
-    assert parsed_source_keys.count("pages/2/content.md") == 2
+    assert rebuilt_result.changed_documents == 3
+    assert parsed_source_keys.count("pages/1/content.md") == 4
+    assert parsed_source_keys.count("pages/2/content.md") == 4
+    assert parsed_source_keys.count("pages/3/content.md") == 2
+    assert catalog_builds == 4
+    assert fingerprint_calls == 4
+    assert resolution_calls == 10
+    assert projection_hash_calls == 10
+    assert runtime.calls == 6
+    assert not hasattr(sync_module.ExternalSourceReferenceCatalog, "fingerprint")
     assert any(item.stage == "current" for item in progress)
     async with session_factory() as session:
         documents = list(
@@ -290,6 +380,7 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
         assert [document.title for document in documents] == [
             "First page",
             "Second page",
+            "Unrelated page",
         ]
         assert all(
             chunk.embedding is not None
@@ -298,5 +389,117 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
         )
         assert (
             await ExternalSourceRepository(session).current_commit(ExternalSource.NLAB)
-            == expected_commit
+            == updated_commit
         )
+
+
+@pytest.mark.toolchain
+async def test_nlab_sync_resolves_only_admitted_cross_corpus_targets(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    wikipedia = wikipedia_article_to_document(
+        "Zeta_widget_(fixture)",
+        "Zeta widget (fixture)",
+        "<p>A zeta widget is a fixture structure.</p>"
+        "<h2>Definition</h2><p>The widget invariants.</p>",
+    )
+    definition = next(
+        section for section in wikipedia.sections if section.title == "Definition"
+    )
+    stacks = parse_stacks_document(
+        "fixture-schemes.tex",
+        "\\section{Fixture separation}\\label{lemma-separated}\nTagged text.\n",
+        tags={"lemma-separated": "Z1AB"},
+    )
+    tagged_section = next(
+        section for section in stacks.sections if section.tag == "Z1AB"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            wikipedia,
+            build_external_source_chunks(wikipedia),
+        )
+        await ExternalSourceRepository(session).replace_document(
+            stacks,
+            build_external_source_chunks(stacks),
+        )
+
+    upstream = tmp_path / "upstream-cross-corpus"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "reference-test@example.invalid")
+    _git(upstream, "config", "user.name", "Reference Test")
+    page = upstream / "pages" / "1"
+    page.mkdir(parents=True)
+    (page / "name").write_text("Cross corpus", encoding="utf-8")
+    (page / "content.md").write_text(
+        "[definition](https://en.wikipedia.org/wiki/Zeta_widget_(fixture)#Definition)\n"
+        "[tag](https://stacks.math.columbia.edu/tag/Z1AB)\n"
+        "[absent](https://en.wikipedia.org/wiki/Absent_page#Definition)\n",
+        encoding="utf-8",
+    )
+    _git(upstream, "add", "pages")
+    _git(upstream, "commit", "-m", "Add cross-corpus links")
+
+    settings = Settings(
+        _env_file=None,
+        database_url="sqlite+aiosqlite:///unused",
+        external_source_corpora_dir=tmp_path / "workspaces-cross-corpus",
+        external_source_nlab_repository_url=upstream.as_uri(),
+        external_source_nlab_branch="main",
+        pgvector_dimensions=3,
+    )
+    await ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(),
+    ).synchronize(ExternalSource.NLAB)
+
+    async with session_factory() as session:
+        document = await session.scalar(
+            select(ExternalSourceDocument)
+            .where(ExternalSourceDocument.source == "nlab")
+            .options(selectinload(ExternalSourceDocument.link_occurrences))
+        )
+        assert document is not None
+        occurrences = sorted(document.link_occurrences, key=lambda item: item.ordinal)
+        assert occurrences[0].resolution_status == "resolved"
+        assert occurrences[0].target_source == "wikipedia"
+        assert occurrences[0].target_source_key == "Zeta_widget_(fixture)"
+        assert occurrences[0].target_section_key == definition.key
+        assert occurrences[1].resolution_status == "resolved"
+        assert occurrences[1].target_source == "stacks"
+        assert occurrences[1].target_title == "fixture-schemes.tex"
+        assert occurrences[1].target_source_key == "fixture-schemes.tex"
+        assert occurrences[1].target_section_key == tagged_section.key
+        assert occurrences[2].resolution_status == "unresolved"
+        assert occurrences[2].target_source_key is None
+
+
+async def test_stored_catalog_preserves_admitted_nlab_redirect_aliases(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    redirect = parse_nlab_document(
+        "pages/1/content.md",
+        "!redirect [[Former name]]\n",
+        title="Current name",
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            redirect,
+            build_external_source_chunks(redirect),
+        )
+
+    async with session_factory() as session:
+        catalog = await stored_reference_catalog(
+            session,
+            exclude_source=ExternalSource.WIKIPEDIA,
+        )
+        assert not session.identity_map
+        status, target = catalog.resolve("nlab", "Former name")
+
+    assert status == "resolved"
+    assert target is not None
+    assert target.article == "pages/1/content.md"
+    assert target.title == "Current name"

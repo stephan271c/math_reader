@@ -5,15 +5,21 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import ExternalSourceReference
-from app.external_sources.indexing import prepare_external_source_document
+from app.external_sources.indexing import (
+    external_source_content_hash,
+    external_source_embedding_fingerprint,
+    prepare_external_source_document,
+)
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
 from app.external_sources.references import (
     ExternalSourceReferenceCatalog,
+    resolved_projection_fingerprint,
     resolve_document_links,
 )
 from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.retrieval import ExternalSourceRetrievalService
 from app.external_sources.service import fetch_external_source
+from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 from app.chat.agent.tool.external_sources import external_source_fetch_impl
 
 
@@ -24,6 +30,70 @@ class _RecordingEmbeddingRuntime:
     def embed_texts(self, texts: list[str], **_: object) -> list[list[float]]:
         self.texts.extend(texts)
         return [[1.0, 2.0, 3.0] for _ in texts]
+
+
+def test_resolved_projection_fingerprint_tracks_only_document_resolution() -> None:
+    parsed = parse_nlab_document(
+        "pages/source/content.md",
+        "See [[Target#Part|the part]] and [[Missing]].\n",
+        title="Source",
+    )
+
+    def fingerprint(
+        *,
+        target_title: str = "Target",
+        section_key: str = "heading:part",
+        admit_missing: bool = False,
+        add_unrelated_ambiguity: bool = False,
+    ) -> str:
+        catalog = ExternalSourceReferenceCatalog()
+        catalog.add(
+            source="nlab",
+            lookup="Target",
+            title=target_title,
+            source_key="pages/target/content.md",
+        )
+        catalog.add(
+            source="nlab",
+            lookup="Target#Part",
+            title=target_title,
+            source_key="pages/target/content.md",
+            section_key=section_key,
+        )
+        if admit_missing:
+            catalog.add(
+                source="nlab",
+                lookup="Missing",
+                title="Missing",
+                source_key="pages/missing/content.md",
+            )
+        if add_unrelated_ambiguity:
+            for source_key in ("pages/other-a/content.md", "pages/other-b/content.md"):
+                catalog.add(
+                    source="nlab",
+                    lookup="Other",
+                    title="Other",
+                    source_key=source_key,
+                )
+        return resolved_projection_fingerprint(resolve_document_links(parsed, catalog))
+
+    baseline = fingerprint()
+
+    assert fingerprint() == baseline
+    assert fingerprint(add_unrelated_ambiguity=True) == baseline
+    assert fingerprint(target_title="Renamed target") != baseline
+    assert fingerprint(section_key="heading:renamed-part") != baseline
+    resolved_missing = fingerprint(admit_missing=True)
+    assert resolved_missing != baseline
+    assert external_source_content_hash(
+        parsed.raw_source,
+        title=parsed.title,
+        parser_inputs={"resolved_projection": resolved_missing},
+    ) != external_source_content_hash(
+        parsed.raw_source,
+        title=parsed.title,
+        parser_inputs={"resolved_projection": baseline},
+    )
 
 
 def test_nlab_links_have_exact_occurrences_readable_model_text_and_minimal_refs() -> (
@@ -54,10 +124,15 @@ See [[Zeta widget lemma|the result]] and [a paper](https://example.test/long/url
         "external",
         "include",
     ]
-    assert all(
+    assert [
         source[item.start_offset : item.end_offset]
         for item in document.link_occurrences
-    )
+    ] == [
+        "[[Zeta widget lemma|the result]]",
+        "[a paper](https://example.test/long/url)",
+        '<a href="https://doi.org/10.1/example">another paper</a>',
+        "[[Zeta widget lemma]]",
+    ]
     chunk = chunks[0]
     assert chunk.canonical_text == source
     assert "the result (reference: Zeta widget lemma)" in chunk.model_text
@@ -67,6 +142,7 @@ See [[Zeta widget lemma|the result]] and [a paper](https://example.test/long/url
     assert chunk.references == (
         ExternalSourceReference(
             source="nlab",
+            article="pages/zeta-widget/content.md",
             title="Zeta widget lemma",
             section_key="heading:statement",
         ),
@@ -139,6 +215,7 @@ def test_fragments_ambiguity_and_code_examples_are_resolved_conservatively() -> 
     assert len(document.link_occurrences) == 2
     assert document.link_occurrences[0].target == ExternalSourceReference(
         source="nlab",
+        article="pages/zeta-widget/content.md",
         title="Zeta widget lemma",
         section_key="heading:statement",
     )
@@ -177,8 +254,93 @@ See \href{https://example.test/a/very/long/path}{the paper}.
     assert len(chunk.references) == 1
 
 
+def test_stacks_href_preserves_fragment_for_cross_corpus_resolution() -> None:
+    source = (
+        r"See \href{https://en.wikipedia.org/wiki/Zeta_widget_(fixture)#Definition}"
+        r"{the definition}."
+    )
+    catalog = ExternalSourceReferenceCatalog()
+    catalog.add(
+        source="wikipedia",
+        lookup="Zeta_widget_(fixture)#Definition",
+        title="Zeta widget (fixture)",
+        source_key="Zeta_widget_(fixture)",
+        section_key="heading:definition",
+    )
+
+    document = resolve_document_links(
+        parse_stacks_document("use.tex", source),
+        catalog,
+    )
+    occurrence = document.link_occurrences[0]
+
+    assert source[occurrence.start_offset : occurrence.end_offset] == source[4:-1]
+    assert occurrence.raw_target == (
+        "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)"
+    )
+    assert occurrence.fragment == "Definition"
+    assert occurrence.target == ExternalSourceReference(
+        source="wikipedia",
+        article="Zeta_widget_(fixture)",
+        title="Zeta widget (fixture)",
+        section_key="heading:definition",
+    )
+    chunk = build_external_source_chunks(document)[0]
+    assert chunk.model_text == "See the definition (reference: Zeta widget (fixture))."
+    assert chunk.references == (occurrence.target,)
+
+
+def test_every_local_source_pair_resolves_from_canonical_urls() -> None:
+    targets = (
+        ("https://ncatlab.org/nlab/show/Synthetic_fixture_target", "nlab"),
+        (
+            "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)#Definition",
+            "wikipedia",
+        ),
+        ("https://stacks.math.columbia.edu/tag/Z0AA", "stacks"),
+    )
+    catalog = ExternalSourceReferenceCatalog()
+    catalog.add(source="nlab", lookup="Synthetic_fixture_target", title="Synthetic_fixture_target", source_key="foo.md")
+    catalog.add(
+        source="wikipedia",
+        lookup="Zeta_widget_(fixture)#Definition",
+        title="Zeta widget (fixture)",
+        source_key="Zeta_widget_(fixture)",
+        section_key="heading:definition",
+    )
+    catalog.add(
+        source="stacks",
+        lookup="Z0AA",
+        title="fixture-algebra.tex",
+        source_key="fixture-algebra.tex",
+        section_key="tag:Z0AA",
+    )
+    markdown = "\n".join(f"[{target_source}]({url})" for url, target_source in targets)
+    html = "".join(
+        f'<a href="{url}">{target_source}</a>' for url, target_source in targets
+    )
+    latex = "\n".join(
+        rf"\href{{{url}}}{{{target_source}}}" for url, target_source in targets
+    )
+    documents = (
+        parse_nlab_document("source.md", markdown, title="Source"),
+        wikipedia_article_to_document("Source", "Source", f"<p>{html}</p>"),
+        parse_stacks_document("source.tex", latex),
+    )
+
+    for document in documents:
+        resolved = resolve_document_links(document, catalog)
+        assert tuple(
+            occurrence.target.source if occurrence.target is not None else None
+            for occurrence in resolved.link_occurrences
+        ) == tuple(target_source for _url, target_source in targets)
+        assert len(build_external_source_chunks(resolved)[0].references) == 3
+
+
 def test_wikipedia_parenthesized_article_url_resolves_locally() -> None:
-    source = "See [groups](/wiki/Zeta_widget_(fixture)#Definition).\n"
+    source = (
+        "See [widgets](https://en.wikipedia.org/wiki/Zeta_widget_(fixture)#Definition).\n"
+    )
     catalog = ExternalSourceReferenceCatalog()
     catalog.add(
         source="wikipedia",
@@ -194,9 +356,191 @@ def test_wikipedia_parenthesized_article_url_resolves_locally() -> None:
 
     assert document.link_occurrences[0].target == ExternalSourceReference(
         source="wikipedia",
+        article="Zeta_widget_(fixture)",
         title="Zeta widget (fixture)",
         section_key="heading:definition",
     )
+
+
+def test_same_document_fragment_resolves_or_remains_conservatively_unresolved() -> None:
+    source = (
+        "# Use\n###### Proof\nProof body.\nSee [there](#Proof), [missing](#missing), and "
+        "[remote](https://example.test/a#proof).\n"
+    )
+    parsed = parse_nlab_document("pages/use/content.md", source, title="Use")
+    proof_section = next(
+        section for section in parsed.sections if section.title == "Proof"
+    )
+    catalog = ExternalSourceReferenceCatalog()
+    catalog.add(
+        source="nlab",
+        lookup="Use",
+        title="Use",
+        source_key="pages/use/content.md",
+    )
+    for section in parsed.sections:
+        if section.title:
+            catalog.add(
+                source="nlab",
+                lookup=f"Use#{section.title}",
+                title="Use",
+                source_key="pages/use/content.md",
+                section_key=section.key,
+            )
+    document = resolve_document_links(
+        parsed,
+        catalog,
+    )
+
+    same_page, missing, remote = document.link_occurrences
+    assert source[same_page.start_offset : same_page.end_offset] == "[there](#Proof)"
+    assert same_page.raw_target == "#Proof"
+    assert same_page.self_document
+    assert same_page.target == ExternalSourceReference(
+        source="nlab",
+        article="pages/use/content.md",
+        title="Use",
+        section_key=proof_section.key,
+    )
+    assert missing.resolution_status == "unresolved"
+    assert missing.target is None
+    assert remote.resolution_status == "external"
+
+
+def test_same_document_fragment_ambiguity_is_not_fetchable() -> None:
+    source = "See [there](#proof).\n"
+    catalog = ExternalSourceReferenceCatalog()
+    for section_key in ("heading:proof", "heading:other-proof"):
+        catalog.add(
+            source="nlab",
+            lookup="Use#proof",
+            title="Use",
+            source_key="pages/use/content.md",
+            section_key=section_key,
+        )
+
+    document = resolve_document_links(
+        parse_nlab_document("pages/use/content.md", source, title="Use"),
+        catalog,
+    )
+
+    assert document.link_occurrences[0].resolution_status == "ambiguous"
+    assert build_external_source_chunks(document)[0].references == ()
+
+
+def test_local_url_admission_rejects_deceptive_or_malformed_hosts() -> None:
+    targets = [
+        "https://ncatlab.org/nlab/show/Synthetic_fixture_target",
+        "https://beta.ncatlab.org/nlab/show/Synthetic_fixture_target",
+        "https://en.wikipedia.org/wiki/Synthetic_fixture_target",
+        "https://en.wikipedia.org/wiki/Synthetic_fixture_target",
+        "https://stacks.math.columbia.edu/tag/Z0AA",
+        "https://beta.stacks.math.columbia.edu/tag/Z0AA",
+        "https://evilwikipedia.org/wiki/Synthetic_fixture_target",
+        "https://wikipedia.org.evil.test/wiki/Synthetic_fixture_target",
+        "https://evilncatlab.org/nlab/show/Synthetic_fixture_target",
+        "https://ncatlab.org.evil.test/nlab/show/Synthetic_fixture_target",
+        "https://evilstacks.math.columbia.edu/tag/Z0AA",
+        "https://stacks.math.columbia.edu.evil.test/tag/Z0AA",
+        "https://user:pass@wikipedia.org/wiki/Synthetic_fixture_target",
+        "https://wikipedia.org:bad/wiki/Synthetic_fixture_target",
+        "https://wikipedia.org:99999/wiki/Synthetic_fixture_target",
+        "ftp://wikipedia.org/wiki/Synthetic_fixture_target",
+        "javascript://wikipedia.org/wiki/Synthetic_fixture_target",
+        "https://[not-ipv6]/wiki/Synthetic_fixture_target",
+        "https://ncatlab.org/evil/nlab/show/Synthetic_fixture_target",
+        "/evil/nlab/show/Synthetic_fixture_target",
+    ]
+    source = "\n".join(f"[{index}]({target})" for index, target in enumerate(targets))
+    catalog = ExternalSourceReferenceCatalog()
+    catalog.add(source="nlab", lookup="Synthetic_fixture_target", title="Synthetic_fixture_target", source_key="foo.md")
+    catalog.add(source="wikipedia", lookup="Synthetic_fixture_target", title="Synthetic_fixture_target", source_key="Synthetic_fixture_target")
+    catalog.add(
+        source="stacks",
+        lookup="Z0AA",
+        title="fixture-algebra.tex",
+        source_key="fixture-algebra.tex",
+        section_key="tag:Z0AA",
+    )
+    document = resolve_document_links(
+        parse_nlab_document("hosts.md", source),
+        catalog,
+    )
+
+    assert [occurrence.relation for occurrence in document.link_occurrences] == [
+        *("reference" for _ in range(6)),
+        *("external" for _ in range(14)),
+    ]
+    assert all(
+        source[item.start_offset : item.end_offset] == f"[{index}]({targets[index]})"
+        for index, item in enumerate(document.link_occurrences)
+    )
+    assert all(item.target is not None for item in document.link_occurrences[:6])
+    assert all(item.target is None for item in document.link_occurrences[6:])
+    assert len(build_external_source_chunks(document)[0].references) == 3
+
+
+def test_relative_source_paths_are_admitted_only_in_their_own_context() -> None:
+    assert (
+        parse_nlab_document("nlab.md", "[x](/nlab/show/Synthetic_fixture_target)")
+        .link_occurrences[0]
+        .relation
+        == "reference"
+    )
+    assert (
+        parse_nlab_document("nlab.md", "[x](/wiki/Synthetic_fixture_target)").link_occurrences[0].relation
+        == "external"
+    )
+    stacks = parse_stacks_document("stacks.tex", r"\href{/tag/Z0AA}{x}")
+    assert stacks.link_occurrences[0].relation == "reference"
+
+
+def test_bounded_markdown_titles_and_unquoted_html_anchors_render_readably() -> None:
+    source = (
+        '[paper](https://example.test/a_(b) "details") and '
+        "[other](https://example.test/c 'more') and "
+        '[escaped](https://example.test/e "details with \\"quote\\"") and '
+        "<a href=https://example.test/d>third</a>."
+    )
+
+    document = parse_nlab_document("syntax.md", source)
+    chunk = build_external_source_chunks(document)[0]
+
+    assert [
+        source[item.start_offset : item.end_offset]
+        for item in document.link_occurrences
+    ] == [
+        '[paper](https://example.test/a_(b) "details")',
+        "[other](https://example.test/c 'more')",
+        '[escaped](https://example.test/e "details with \\"quote\\"")',
+        "<a href=https://example.test/d>third</a>",
+    ]
+    assert chunk.model_text == "paper and other and escaped and third."
+    assert chunk.canonical_text == source
+
+
+def test_links_in_all_ignored_code_regions_remain_literal() -> None:
+    source = """`[inline](https://example.test/inline)`
+```
+[fenced](https://example.test/fenced)
+```
+<code><a href=https://example.test/code>code</a></code>
+<pre>[pre](https://example.test/pre)</pre>
+"""
+
+    document = parse_nlab_document("ignored.md", source)
+
+    assert document.link_occurrences == ()
+    assert build_external_source_chunks(document)[0].model_text == source
+
+
+def test_empty_fragment_is_left_literal_instead_of_becoming_a_self_reference() -> None:
+    source = "See [empty](#).\n"
+
+    document = parse_nlab_document("empty-fragment.md", source)
+
+    assert document.link_occurrences == ()
+    assert build_external_source_chunks(document)[0].model_text == source
 
 
 async def test_embeddings_use_model_text_without_changing_canonical_evidence() -> None:
@@ -214,17 +558,19 @@ async def test_embeddings_use_model_text_without_changing_canonical_evidence() -
     )
     chunks = build_external_source_chunks(document)
     runtime = _RecordingEmbeddingRuntime()
+    settings = Settings(
+        _env_file=None,
+        pgvector_dimensions=3,
+        embedding_batch_size=8,
+    )
 
     await prepare_external_source_document(
         document,
         chunks,
         embedding_runtime=runtime,  # type: ignore[arg-type]
-        settings=Settings(
-            _env_file=None,
-            pgvector_dimensions=3,
-            embedding_batch_size=8,
-        ),
+        settings=settings,
         upstream_revision="revision",
+        embedding_fingerprint=external_source_embedding_fingerprint(settings),
     )
 
     assert runtime.texts == [chunk.model_text for chunk in chunks]
@@ -266,18 +612,18 @@ By \ref{fixture-algebra-lemma-target}, the claim follows.
         result = await service._exact_tag("Z0BB")
 
     assert result is not None
-    assert result.text == result.model_text
-    assert result.text != result.canonical_text
+    assert result.model_text != result.canonical_text
     assert result.references == (
         ExternalSourceReference(
             source="stacks",
+            article="fixture-algebra.tex",
             title="fixture-algebra.tex",
             section_key="tag:Z0AA",
         ),
     )
 
 
-async def test_forward_edges_derive_document_references_used_by_and_direct_fetch(
+async def test_forward_edges_derive_document_references_and_direct_fetch(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     target = parse_nlab_document(
@@ -309,26 +655,24 @@ async def test_forward_edges_derive_document_references_used_by_and_direct_fetch
     async with session_factory() as session:
         repository = ExternalSourceRepository(session)
         assert await repository.document_references("nlab", source.source_key) == (
-            {"source": "nlab", "title": "Zeta widget lemma"},
+            {
+                "source": "nlab",
+                "article": target.source_key,
+                "title": "Zeta widget lemma",
+            },
         )
-        used_by = await repository.used_by(
-            target_source="nlab",
-            target_source_key=target.source_key,
-        )
-        assert used_by == (("nlab", "Use", ("lead",)),)
-
     fetched = await fetch_external_source(
         session_factory=session_factory,
-        reference=ExternalSourceReference(source="nlab", title="Zeta widget lemma"),
-        max_chars=1_000,
+        source="nlab",
+        article=target.title,
     )
     assert fetched.title == "Zeta widget lemma"
-    assert "Target content." in fetched.content
+    assert "Target content." in fetched.text
 
     model_content, _ = await external_source_fetch_impl(
         session_factory=session_factory,
-        reference=ExternalSourceReference(source="nlab", title="Zeta widget lemma"),
-        max_chars=1_000,
+        source="nlab",
+        article=target.title,
     )
     assert model_content["title"] == "Zeta widget lemma"
-    assert "Target content." in model_content["content"]
+    assert "Target content." in model_content["text"]

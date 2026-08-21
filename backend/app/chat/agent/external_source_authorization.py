@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.tool.types import ExternalSourceSearchSourceName
 from app.external_sources.models import ExternalSourcePreferenceSource
-from app.external_sources.service import decode_article_id
 from app.settings.external_sources import ExternalSourceSettingsService
 
 
@@ -151,25 +150,6 @@ async def authorize_local_search_sources(
     return requested_sources
 
 
-async def require_external_source_fetch_authorized(
-    session_factory: async_sessionmaker[AsyncSession],
-    article_id: str,
-) -> None:
-    source = _article_id_source(article_id)
-    authorization = await load_external_source_authorization(session_factory)
-    if not authorization.allows(source):
-        raise ToolException(
-            f"{_SOURCE_LABELS[source.value]} access is disabled in External sources settings."
-        )
-
-
-def _article_id_source(article_id: str) -> ExternalSourcePreferenceSource:
-    if article_id.startswith("wikipedia:"):
-        return ExternalSourcePreferenceSource.WIKIPEDIA
-    source, _ = decode_article_id(article_id)
-    return ExternalSourcePreferenceSource(source.value)
-
-
 def _tool_name(tool: BaseTool | dict[str, Any]) -> str | None:
     if isinstance(tool, BaseTool):
         return tool.name
@@ -207,11 +187,12 @@ def _local_tool_description(
         return (
             f"Search indexed passages in the enabled local sources: {labels}. "
             "Omit sources to search every enabled source, or pass an enabled subset. "
-            "Results include article_id handles accepted by external_source_fetch."
+            "Results include source/article/offset references accepted directly by "
+            "external_source_fetch."
         )
     return (
-        f"Read a bounded stored article from the enabled local sources: {labels}. "
-        "Pass only an article_id returned by external_source_search."
+        f"Read numbered Markdown lines from the enabled local sources: {labels}. "
+        "Pass source, article, and offset from a returned reference."
     )
 
 
@@ -232,5 +213,4 @@ __all__ = [
     "authorize_local_search_sources",
     "load_external_source_authorization",
     "require_arxiv_authorized",
-    "require_external_source_fetch_authorized",
 ]

@@ -70,6 +70,15 @@ def test_external_source_reference_migration_clears_derived_index_rows(
             chunk_columns
         )
         assert inspector.has_table("external_source_link_occurrences")
+        occurrence_columns = {
+            column["name"]
+            for column in inspector.get_columns("external_source_link_occurrences")
+        }
+        assert "source_chunk_keys" not in occurrence_columns
+        assert "ix_external_source_link_occurrences_target" not in {
+            index["name"]
+            for index in inspector.get_indexes("external_source_link_occurrences")
+        }
         with engine.connect() as connection:
             assert (
                 connection.scalar(

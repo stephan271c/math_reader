@@ -251,6 +251,7 @@ class PublicExternalSourceArtifactEntry(_PublicMetadataModel):
     canonical_url: NonBlankStr
     section_label_or_tag: StrictStr | None
     exact_model_visible_text: StrictStr
+    canonical_text: StrictStr
     result_kind: Literal["search", "fetch"]
     renderer: Literal["official", "ar5iv"] | None = None
 

@@ -7,15 +7,14 @@ from hashlib import sha256
 import re
 
 from app.external_sources.contracts import (
-    ParsedExternalSourceDocument,
     ExternalSourceChunkingConfig,
+    ExternalSourceLinkOccurrence,
     ExternalSourceSearchChunk,
     ExternalSourceSection,
+    ParsedExternalSourceDocument,
 )
 from app.external_sources.references import (
-    ExternalSourceReferenceCatalog,
     render_model_text,
-    resolve_document_links,
 )
 from doc_processing.retrieval.search_normalization import normalize_search_text
 from doc_processing.tex_source.latex_utils.syntax.environments import (
@@ -61,6 +60,8 @@ class _Unit:
     independent: bool = False
     statement_proof_atom: bool = False
     diagnostics: tuple[str, ...] = ()
+    synthetic_prefix: str = ""
+    repeated_source_spans: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,12 +76,9 @@ def build_external_source_chunks(
     document: ParsedExternalSourceDocument,
     *,
     config: ExternalSourceChunkingConfig = ExternalSourceChunkingConfig(),
-    reference_catalog: ExternalSourceReferenceCatalog | None = None,
 ) -> tuple[ExternalSourceSearchChunk, ...]:
     """Build bounded passages while leaving authoritative article text intact."""
 
-    if reference_catalog is not None:
-        document = resolve_document_links(document, reference_catalog)
     units = tuple(
         searchable
         for unit in _document_units(document)
@@ -101,26 +99,16 @@ def build_external_source_chunks(
     key_counts: dict[str, int] = {}
     for unit in combined_units:
         canonical_text = document.markdown[unit.start_offset : unit.end_offset]
-        occurrences = tuple(
-            occurrence
-            for occurrence in document.link_occurrences
-            if unit.start_offset <= occurrence.start_offset
-            and occurrence.end_offset <= unit.end_offset
+        model_text, displayed_occurrences = _project_displayed_text(
+            document,
+            unit,
         )
-        model_text = render_model_text(
-            canonical_text,
-            occurrences,
-            source_start_offset=unit.start_offset,
-        )
-        if "table_paginated" in unit.diagnostics:
-            synthetic_prefix_length = len(unit.text) - len(canonical_text)
-            model_text = unit.text[:synthetic_prefix_length] + model_text
         model_text = _SVG_BLOCK_RE.sub("\n\n", model_text)
         model_text = _SVG_SELF_CLOSING_RE.sub("\n\n", model_text)
         references = tuple(
             dict.fromkeys(
                 occurrence.target
-                for occurrence in occurrences
+                for occurrence in displayed_occurrences
                 if occurrence.target is not None
             )
         )
@@ -167,6 +155,35 @@ def build_external_source_chunks(
             )
         )
     return tuple(chunks)
+
+
+def _project_displayed_text(
+    document: ParsedExternalSourceDocument,
+    unit: _Unit,
+) -> tuple[str, tuple[ExternalSourceLinkOccurrence, ...]]:
+    """Render every source span displayed by a derived chunk in display order."""
+
+    parts = [unit.synthetic_prefix]
+    displayed_occurrences: list[ExternalSourceLinkOccurrence] = []
+    for start_offset, end_offset in (
+        *unit.repeated_source_spans,
+        (unit.start_offset, unit.end_offset),
+    ):
+        occurrences = tuple(
+            occurrence
+            for occurrence in document.link_occurrences
+            if start_offset <= occurrence.start_offset
+            and occurrence.end_offset <= end_offset
+        )
+        parts.append(
+            render_model_text(
+                document.markdown[start_offset:end_offset],
+                occurrences,
+                source_start_offset=start_offset,
+            )
+        )
+        displayed_occurrences.extend(occurrences)
+    return "".join(parts), tuple(displayed_occurrences)
 
 
 def _document_units(document: ParsedExternalSourceDocument) -> tuple[_Unit, ...]:
@@ -360,6 +377,7 @@ def _section_unit(section: ExternalSourceSection) -> _Unit | None:
         end_offset=section.end_offset,
         text=section.content,
         independent=independent,
+        diagnostics=section.diagnostics,
     )
 
 
@@ -485,11 +503,12 @@ def _paginate_markdown_table(
     first = 0
     while first < total_rows:
         last = first
-        page_text = _render_table_page(table, first, last + 1)
+        synthetic_prefix, page_text = _render_table_page(table, first, last + 1)
         while last + 1 < total_rows:
-            candidate = _render_table_page(table, first, last + 2)
+            candidate_prefix, candidate = _render_table_page(table, first, last + 2)
             if len(candidate) > soft_max_chars:
                 break
+            synthetic_prefix = candidate_prefix
             page_text = candidate
             last += 1
 
@@ -507,15 +526,24 @@ def _paginate_markdown_table(
                 text=page_text,
                 independent=True,
                 diagnostics=diagnostics,
+                synthetic_prefix=synthetic_prefix,
+                repeated_source_spans=(
+                    (
+                        unit.start_offset + table.start,
+                        unit.start_offset + table.rows[0][0],
+                    ),
+                ),
             )
         )
         first = last + 1
     return tuple(pages)
 
 
-def _render_table_page(table: _MarkdownTable, first: int, end: int) -> str:
+def _render_table_page(table: _MarkdownTable, first: int, end: int) -> tuple[str, str]:
     marker = f"Table rows {first + 1}-{end} of {len(table.rows)}.\n"
-    return marker + table.header + "".join(row[2] for row in table.rows[first:end])
+    return marker, marker + table.header + "".join(
+        row[2] for row in table.rows[first:end]
+    )
 
 
 def _slice_unit(unit: _Unit, start: int, end: int) -> _Unit:

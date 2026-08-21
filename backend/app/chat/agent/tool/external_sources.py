@@ -2,24 +2,18 @@
 
 from __future__ import annotations
 
-from typing import cast
-
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.tool.types import (
     ExternalSourceSearchSourceName,
     ExternalSourceFetchModelContent,
-    ExternalSourceFetchModelSection,
     ExternalSourceSearchModelContent,
     ExternalSourceSearchModelResult,
-    ExternalSourceReferenceModel,
     ExternalSourceSearchModelSource,
     ExternalSourceToolArtifact,
     external_source_artifact_entry,
 )
 from app.external_sources.service import fetch_external_source, search_external_sources
-from app.external_sources.contracts import ExternalSourceReference
-from app.external_sources.references import occurrence_reference_dict
 from app.core.config import Settings
 from app.rag.embeddings import EmbeddingRuntime
 
@@ -51,18 +45,23 @@ async def external_source_search_impl(
                 status=group.status,
                 results=[
                     ExternalSourceSearchModelResult(
-                        article_id=item.article_id,
+                        reference={
+                            "source": item.reference.source,
+                            "article": item.reference.article,
+                            "offset": item.reference.offset,
+                        },
                         title=item.title,
                         chunk=item.chunk,
-                        references=cast(
-                            list[ExternalSourceReferenceModel],
-                            [
-                                occurrence_reference_dict(reference)
-                                for reference in getattr(item, "references", ())[
-                                    :_MAX_MODEL_REFERENCES_PER_RESULT
-                                ]
-                            ],
-                        ),
+                        references=[
+                            {
+                                "source": reference.source,
+                                "article": reference.article,
+                                "offset": reference.offset,
+                            }
+                            for reference in item.references[
+                                :_MAX_MODEL_REFERENCES_PER_RESULT
+                            ]
+                        ],
                     )
                     for item in group.results
                 ],
@@ -78,35 +77,33 @@ async def external_source_search_impl(
 async def external_source_fetch_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    article_id: str | None = None,
-    section_id: str | None = None,
-    cursor: str | None = None,
-    max_chars: int = 10_000,
-    navigation_cursor: str | None = None,
-    reference: ExternalSourceReference | None = None,
+    source: ExternalSourceSearchSourceName,
+    article: str,
+    offset: int = 1,
+    limit: int = 200,
 ) -> tuple[ExternalSourceFetchModelContent, ExternalSourceToolArtifact]:
     response = await fetch_external_source(
         session_factory=session_factory,
-        article_id=article_id,
-        section_id=section_id,
-        cursor=cursor,
-        navigation_cursor=navigation_cursor,
-        max_chars=max_chars,
-        reference=reference,
+        source=source,
+        article=article,
+        offset=offset,
+        limit=limit,
     )
     model_content: ExternalSourceFetchModelContent = {
-        "article_id": response.article_id,
+        "source": response.source,
+        "article": response.article,
         "title": response.title,
-        "content": response.content,
-        "next_cursor": response.next_cursor,
-        "next_navigation_cursor": response.next_navigation_cursor,
-        "sections": [
-            ExternalSourceFetchModelSection(
-                section_id=section.section_id,
-                title=section.title,
-            )
-            for section in response.sections
-        ],
+        "content_type": "external_source_markdown",
+        "line_numbering": "1-indexed",
+        "offset": response.offset,
+        "limit": response.limit,
+        "total_lines": response.total_lines,
+        "start_line": response.start_line,
+        "end_line": response.end_line,
+        "has_more": response.has_more,
+        "next_offset": response.next_offset,
+        "truncated_by": response.truncated_by,
+        "text": response.text,
     }
     item = response.evidence
     return model_content, {"entries": [external_source_artifact_entry(item)]}

@@ -116,7 +116,11 @@ def _tool_parts() -> list[dict[str, object]]:
         ),
         (
             "tool-external_source_fetch",
-            {"article_id": "nlab:compactness"},
+            {
+                "source": "nlab",
+                "article": "compactness",
+                "offset": 1,
+            },
             {},
             "Reading reference",
         ),
@@ -341,6 +345,7 @@ def test_reference_exact_text_and_url_round_trip_without_corpus_lookup() -> None
                             "canonical_url": "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
                             "section_label_or_tag": "Definition",
                             "exact_model_visible_text": "Exact historical Wikipedia text.",
+                            "canonical_text": "Exact historical Wikipedia text.",
                             "result_kind": "fetch",
                         }
                     ],

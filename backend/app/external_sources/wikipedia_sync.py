@@ -10,9 +10,8 @@ import re
 from urllib.parse import quote
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
 from app.external_sources.background_sync import (
@@ -20,6 +19,10 @@ from app.external_sources.background_sync import (
     ExternalSourcePreferenceChanged,
     ExternalSourceSyncStateService,
     require_current_preference,
+)
+from app.external_sources.catalog import (
+    add_wikipedia_identities,
+    stored_reference_catalog,
 )
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import (
@@ -29,18 +32,23 @@ from app.external_sources.contracts import (
 )
 from app.external_sources.html_markdown import html_to_markdown
 from app.external_sources.references import (
-    ExternalSourceReferenceCatalog,
     extract_wikipedia_link_occurrences,
+    resolved_projection_fingerprint,
     resolve_document_links,
 )
 from app.external_sources.indexing import (
+    ExternalSourceIndexState,
     external_source_content_hash,
-    external_source_document_is_fresh,
     external_source_embedding_fingerprint,
+    external_source_index_state_is_fresh,
     prepare_external_source_document,
     publish_prepared_external_source_document,
 )
-from app.external_sources.models import ExternalSource, ExternalSourceDocument
+from app.external_sources.models import (
+    ExternalSource,
+    ExternalSourceDocument,
+    ExternalSourceSearchChunk,
+)
 from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.wikipedia_zim import (
     KiwixWikipediaSnapshotProvider,
@@ -142,21 +150,14 @@ class WikipediaExternalSourceSynchronizer:
             soft_max_chars=self.settings.external_source_chunk_soft_max_chars,
         )
         descriptors = await _run_archive_call(snapshot.reader.article_descriptors)
-        reference_catalog = ExternalSourceReferenceCatalog()
-        for descriptor in descriptors:
-            reference_catalog.add(
-                source="wikipedia",
-                lookup=descriptor.path,
-                title=descriptor.title,
-                source_key=descriptor.path,
+        async with self.session_factory() as session:
+            reference_catalog = await stored_reference_catalog(
+                session,
+                exclude_source=WIKIPEDIA_SOURCE,
             )
-            reference_catalog.add(
-                source="wikipedia",
-                lookup=descriptor.title,
-                title=descriptor.title,
-                source_key=descriptor.path,
-            )
-        admitted_keys: set[str] = set()
+            stored_documents = await _stored_wikipedia_documents(session)
+
+        incoming_keys: list[str] = []
         for descriptor in descriptors:
             await self._heartbeat_and_require_preference(
                 lease_token, preference_version
@@ -167,38 +168,57 @@ class WikipediaExternalSourceSynchronizer:
                 )
             except WikipediaNonArticleEntry:
                 continue
+            try:
+                document = wikipedia_article_to_document(
+                    article.path,
+                    article.title,
+                    article.html,
+                )
+            except WikipediaNonArticleEntry:
+                continue
+            sections = tuple(
+                (section.key, section.title) for section in document.sections
+            )
+            add_wikipedia_identities(
+                reference_catalog,
+                path=article.path,
+                title=article.title,
+                sections=sections,
+            )
+            incoming_keys.append(article.path)
+
+        for source_key in incoming_keys:
+            await self._heartbeat_and_require_preference(
+                lease_token, preference_version
+            )
+            try:
+                article = await _run_archive_call(
+                    snapshot.reader.get_article, source_key
+                )
+            except WikipediaNonArticleEntry:
+                continue
+            try:
+                document = wikipedia_article_to_document(
+                    article.path, article.title, article.html
+                )
+                document = resolve_document_links(document, reference_catalog)
+            except WikipediaNonArticleEntry:
+                continue
             content_hash = external_source_content_hash(
                 article.html,
                 title=article.title,
                 parser_inputs={
-                    "reference_catalog": reference_catalog.fingerprint(),
+                    "resolved_projection": resolved_projection_fingerprint(document),
                 },
             )
-            async with self.session_factory() as session:
-                existing = await session.scalar(
-                    select(ExternalSourceDocument)
-                    .where(
-                        ExternalSourceDocument.source == WIKIPEDIA_SOURCE.value,
-                        ExternalSourceDocument.source_key == article.path,
-                    )
-                    .options(selectinload(ExternalSourceDocument.chunks))
-                )
-                fresh = external_source_document_is_fresh(
-                    existing,
-                    content_hash=content_hash,
-                    upstream_revision=None,
-                    embedding_fingerprint=fingerprint,
-                )
+            existing = stored_documents.get(article.path)
+            fresh = external_source_index_state_is_fresh(
+                existing,
+                content_hash=content_hash,
+                upstream_revision=None,
+                embedding_fingerprint=fingerprint,
+            )
             if not fresh:
-                try:
-                    document = wikipedia_article_to_document(
-                        article.path,
-                        article.title,
-                        article.html,
-                    )
-                    document = resolve_document_links(document, reference_catalog)
-                except WikipediaNonArticleEntry:
-                    continue
                 chunks = build_external_source_chunks(document, config=chunking_config)
                 prepared = await prepare_external_source_document(
                     document,
@@ -207,6 +227,7 @@ class WikipediaExternalSourceSynchronizer:
                     settings=self.settings,
                     upstream_revision=None,
                     content_hash=content_hash,
+                    embedding_fingerprint=fingerprint,
                     between_batches=lambda: self._heartbeat_and_require_preference(
                         lease_token, preference_version
                     ),
@@ -218,18 +239,11 @@ class WikipediaExternalSourceSynchronizer:
                     lease_token=lease_token,
                     preference_version=preference_version,
                 )
-            admitted_keys.add(article.path)
             if self.after_document is not None:
                 self.after_document(article.path)
 
-        async with self.session_factory() as session:
-            stored_keys = set(
-                await session.scalars(
-                    select(ExternalSourceDocument.source_key).where(
-                        ExternalSourceDocument.source == WIKIPEDIA_SOURCE.value
-                    )
-                )
-            )
+        admitted_keys = set(incoming_keys)
+        stored_keys = set(stored_documents)
         for source_key in sorted(stored_keys - admitted_keys):
             await self._publish_removal(
                 source_key,
@@ -374,6 +388,57 @@ def wikipedia_article_to_document(
 def canonical_wikipedia_url(path: str) -> str:
     public_path = path.replace(" ", "_")
     return "https://en.wikipedia.org/wiki/" + quote(public_path, safe="/()_-'!,")
+
+
+async def _stored_wikipedia_documents(
+    session: AsyncSession,
+) -> dict[str, ExternalSourceIndexState]:
+    has_chunks = exists(
+        select(ExternalSourceSearchChunk.id).where(
+            ExternalSourceSearchChunk.document_id == ExternalSourceDocument.id
+        )
+    )
+    has_missing_embedding = exists(
+        select(ExternalSourceSearchChunk.id).where(
+            ExternalSourceSearchChunk.document_id == ExternalSourceDocument.id,
+            ExternalSourceSearchChunk.embedding.is_(None),
+        )
+    )
+    rows = await session.execute(
+        select(
+            ExternalSourceDocument.source_key,
+            ExternalSourceDocument.content_hash,
+            ExternalSourceDocument.upstream_revision,
+            ExternalSourceDocument.parser_version,
+            ExternalSourceDocument.chunker_version,
+            ExternalSourceDocument.embedding_fingerprint,
+            has_chunks,
+            ~has_missing_embedding,
+        )
+        .where(ExternalSourceDocument.source == WIKIPEDIA_SOURCE.value)
+        .order_by(ExternalSourceDocument.source_key)
+    )
+    return {
+        source_key: ExternalSourceIndexState(
+            content_hash=content_hash,
+            upstream_revision=upstream_revision,
+            parser_version=parser_version,
+            chunker_version=chunker_version,
+            embedding_fingerprint=embedding_fingerprint,
+            has_chunks=bool(stored_has_chunks),
+            embeddings_complete=bool(embeddings_complete),
+        )
+        for (
+            source_key,
+            content_hash,
+            upstream_revision,
+            parser_version,
+            chunker_version,
+            embedding_fingerprint,
+            stored_has_chunks,
+            embeddings_complete,
+        ) in rows
+    }
 
 
 async def _run_archive_call[T](operation: Callable[..., T], *args: object) -> T:

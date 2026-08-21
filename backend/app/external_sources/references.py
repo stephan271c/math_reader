@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from hashlib import sha256
 import json
 import re
@@ -24,8 +24,11 @@ from doc_processing.tex_source.latex_utils.syntax.environments import (
 _WIKILINK_RE = re.compile(r"\[\[(?P<target>[^\]|\n]+)(?:\|(?P<label>[^\]\n]+))?\]\]")
 _MARKDOWN_LINK_START_RE = re.compile(r"\[(?P<label>[^\]\n]+)\]\(")
 _HTML_LINK_RE = re.compile(
-    r"(?is)<a\b[^>]*\bhref\s*=\s*(?P<quote>['\"])(?P<target>.*?)"
-    r"(?P=quote)[^>]*>(?P<label>.*?)</a\s*>"
+    r"(?is)<a\b[^>]*\bhref\s*=\s*(?:"
+    r'"(?P<double_target>[^\"]*)"|'
+    r"'(?P<single_target>[^']*)'|"
+    r"(?P<unquoted_target>[^\s'\"=<>`]+)"
+    r")(?P<suffix>[^>]*)>(?P<label>.*?)</a\s*>"
 )
 _HTML_TAG_RE = re.compile(r"(?s)<[^>]+>")
 _LATEX_HREF_RE = re.compile(
@@ -36,26 +39,22 @@ _INLINE_CODE_RE = re.compile(r"(?s)(?P<ticks>`+).*?(?P=ticks)")
 _HTML_CODE_RE = re.compile(r"(?is)<(?:code|pre)\b[^>]*>.*?</(?:code|pre)\s*>")
 
 
-@dataclass(frozen=True, slots=True)
-class _CatalogTarget:
-    reference: ExternalSourceReference
-    source_key: str
-
-
 class ExternalSourceReferenceCatalog:
     """Exact-first catalog of identities already admitted to local storage."""
 
     def __init__(self) -> None:
-        self._exact: dict[tuple[str, str], list[_CatalogTarget]] = defaultdict(list)
-        self._normalized: dict[tuple[str, str], list[_CatalogTarget]] = defaultdict(
+        self._exact: dict[tuple[str, str], list[ExternalSourceReference]] = defaultdict(
             list
         )
-        self._scoped_exact: dict[tuple[str, str, str], list[_CatalogTarget]] = (
+        self._normalized: dict[tuple[str, str], list[ExternalSourceReference]] = (
             defaultdict(list)
         )
-        self._scoped_normalized: dict[tuple[str, str, str], list[_CatalogTarget]] = (
-            defaultdict(list)
-        )
+        self._scoped_exact: dict[
+            tuple[str, str, str], list[ExternalSourceReference]
+        ] = defaultdict(list)
+        self._scoped_normalized: dict[
+            tuple[str, str, str], list[ExternalSourceReference]
+        ] = defaultdict(list)
 
     def add(
         self,
@@ -69,10 +68,10 @@ class ExternalSourceReferenceCatalog:
     ) -> None:
         reference = ExternalSourceReference(
             source=source,
+            article=source_key,
             title=title,
             section_key=section_key,
         )
-        target = _CatalogTarget(reference=reference, source_key=source_key)
         if scope_source_key is None:
             exact_targets = self._exact[(source, _exact_identity(lookup))]
             normalized_targets = self._normalized[
@@ -85,10 +84,10 @@ class ExternalSourceReferenceCatalog:
             normalized_targets = self._scoped_normalized[
                 (source, scope_source_key, _normalized_identity(lookup))
             ]
-        if target not in exact_targets:
-            exact_targets.append(target)
-        if target not in normalized_targets:
-            normalized_targets.append(target)
+        if reference not in exact_targets:
+            exact_targets.append(reference)
+        if reference not in normalized_targets:
+            normalized_targets.append(reference)
 
     def resolve(
         self,
@@ -96,7 +95,7 @@ class ExternalSourceReferenceCatalog:
         lookup: str,
         *,
         source_key: str | None = None,
-    ) -> tuple[str, _CatalogTarget | None]:
+    ) -> tuple[str, ExternalSourceReference | None]:
         if source_key is not None:
             scoped_exact = self._scoped_exact.get(
                 (source, source_key, _exact_identity(lookup)), ()
@@ -122,39 +121,6 @@ class ExternalSourceReferenceCatalog:
         if len(normalized) == 1:
             return "resolved", normalized[0]
         return ("ambiguous", None) if normalized else ("unresolved", None)
-
-    def fingerprint(self) -> str:
-        """Hash all admitted identities so graph changes invalidate derived rows."""
-
-        def entries(
-            values: dict[tuple[str, ...], list[_CatalogTarget]],
-        ) -> list[tuple[tuple[str, ...], tuple[tuple[str, str, str | None], ...]]]:
-            return [
-                (
-                    key,
-                    tuple(
-                        sorted(
-                            (
-                                target.source_key,
-                                target.reference.title,
-                                target.reference.section_key or "",
-                            )
-                            for target in targets
-                        )
-                    ),
-                )
-                for key, targets in sorted(values.items())
-            ]
-
-        payload = {
-            "exact": entries(self._exact),
-            "normalized": entries(self._normalized),
-            "scoped_exact": entries(self._scoped_exact),
-            "scoped_normalized": entries(self._scoped_normalized),
-        }
-        return sha256(
-            json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
-        ).hexdigest()
 
 
 def extract_nlab_link_occurrences(
@@ -222,8 +188,21 @@ def extract_stacks_link_occurrences(
     occurrences: list[ExternalSourceLinkOccurrence] = []
     last_end = -1
     for start, end, syntax, relation, target, display in sorted(candidates):
-        if start < last_end or not target.strip():
+        raw_target = target.strip()
+        if start < last_end or not raw_target:
             continue
+        fragment = None
+        self_document = False
+        if syntax in {"latex_href", "latex_url"}:
+            target_without_fragment, fragment = _split_fragment(raw_target)
+            self_document = (
+                relation == "reference"
+                and not target_without_fragment
+                and fragment is not None
+            )
+            if not target_without_fragment and not self_document:
+                continue
+            raw_target = raw_target if self_document else target_without_fragment
         occurrences.append(
             ExternalSourceLinkOccurrence(
                 ordinal=len(occurrences),
@@ -231,8 +210,10 @@ def extract_stacks_link_occurrences(
                 end_offset=end,
                 syntax=syntax,
                 relation=relation,  # type: ignore[arg-type]
-                raw_target=target.strip(),
-                display_text=display.strip() or target.strip(),
+                raw_target=raw_target,
+                display_text=display.strip() or raw_target,
+                fragment=fragment,
+                self_document=self_document,
                 resolution_status="external"
                 if relation == "external"
                 else "unresolved",
@@ -254,9 +235,9 @@ def resolve_document_links(
         if occurrence.relation != "reference":
             resolved.append(occurrence)
             continue
-        target_source, lookup = _resolution_identity(document.source, occurrence)
+        target_source, lookup = _resolution_identity(document, occurrence)
         status: str
-        target: _CatalogTarget | None
+        target: ExternalSourceReference | None
         if occurrence.fragment:
             status, target = catalog.resolve(
                 target_source,
@@ -265,7 +246,7 @@ def resolve_document_links(
             )
         else:
             status, target = "unresolved", None
-        if status == "unresolved":
+        if status == "unresolved" and not occurrence.self_document:
             status, target = catalog.resolve(
                 target_source,
                 lookup,
@@ -275,11 +256,35 @@ def resolve_document_links(
             replace(
                 occurrence,
                 resolution_status=status,  # type: ignore[arg-type]
-                target=target.reference if target is not None else None,
-                target_source_key=target.source_key if target is not None else None,
+                target=target,
+                target_source_key=target.article if target is not None else None,
             )
         )
     return replace(document, link_occurrences=tuple(resolved))
+
+
+def resolved_projection_fingerprint(document: ParsedExternalSourceDocument) -> str:
+    """Hash only resolution facts capable of changing this document's output."""
+
+    projection = [
+        (
+            occurrence.ordinal,
+            occurrence.relation,
+            occurrence.resolution_status,
+            occurrence.target.source if occurrence.target is not None else None,
+            occurrence.target.article if occurrence.target is not None else None,
+            occurrence.target.title if occurrence.target is not None else None,
+            occurrence.target.section_key if occurrence.target is not None else None,
+        )
+        for occurrence in document.link_occurrences
+    ]
+    return sha256(
+        json.dumps(
+            projection,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
 
 
 def render_model_text(
@@ -305,10 +310,52 @@ def render_model_text(
 
 
 def occurrence_reference_dict(reference: ExternalSourceReference) -> dict[str, str]:
-    value = {"source": reference.source, "title": reference.title}
+    value = {
+        "source": reference.source,
+        "article": reference.article,
+        "title": reference.title,
+    }
     if reference.section_key is not None:
         value["section_key"] = reference.section_key
     return value
+
+
+def hydrate_reference_rows(value: object) -> tuple[ExternalSourceReference, ...]:
+    """Validate trusted persisted reference JSON without partial-row salvage."""
+
+    if type(value) is not list:
+        raise ValueError("persisted external-source references must be a list")
+    references: list[ExternalSourceReference] = []
+    required = {"source", "article", "title"}
+    allowed = required | {"section_key"}
+    for index, item in enumerate(value):
+        if type(item) is not dict or set(item) not in (required, allowed):
+            raise ValueError(
+                f"persisted external-source reference {index} has invalid fields"
+            )
+        source = item["source"]
+        article = item["article"]
+        title = item["title"]
+        section_key = item.get("section_key")
+        if (
+            type(source) is not str
+            or source not in {"nlab", "stacks", "wikipedia"}
+            or type(article) is not str
+            or type(title) is not str
+            or ("section_key" in item and type(section_key) is not str)
+        ):
+            raise ValueError(
+                f"persisted external-source reference {index} has invalid values"
+            )
+        references.append(
+            ExternalSourceReference(
+                source=source,  # type: ignore[arg-type]
+                article=article,
+                title=title,
+                section_key=section_key,
+            )
+        )
+    return tuple(references)
 
 
 def _extract_markdown_occurrences(
@@ -366,13 +413,18 @@ def _extract_markdown_occurrences(
     for match in _HTML_LINK_RE.finditer(text):
         if _position_in_spans(match.start(), ignored_spans):
             continue
+        target = next(
+            value
+            for group in ("double_target", "single_target", "unquoted_target")
+            if (value := match.group(group)) is not None
+        )
         candidates.append(
             (
                 match.start(),
                 match.end(),
                 "html_anchor",
-                _url_relation(match.group("target"), default_source),
-                match.group("target"),
+                _url_relation(target, default_source),
+                target,
                 _HTML_TAG_RE.sub("", match.group("label")).strip(),
             )
         )
@@ -381,7 +433,11 @@ def _extract_markdown_occurrences(
     for start, end, syntax, relation, raw_target, display in sorted(candidates):
         if start < last_end or not raw_target.strip():
             continue
-        target, fragment = _split_fragment(raw_target.strip())
+        raw_target = raw_target.strip()
+        target, fragment = _split_fragment(raw_target)
+        self_document = relation == "reference" and not target and fragment is not None
+        if not target and not self_document:
+            continue
         occurrences.append(
             ExternalSourceLinkOccurrence(
                 ordinal=len(occurrences),
@@ -389,9 +445,10 @@ def _extract_markdown_occurrences(
                 end_offset=end,
                 syntax=syntax,
                 relation=relation,  # type: ignore[arg-type]
-                raw_target=target,
+                raw_target=raw_target if self_document else target,
                 display_text=(display or target).strip(),
                 fragment=fragment,
+                self_document=self_document,
                 resolution_status="external"
                 if relation == "external"
                 else "unresolved",
@@ -414,36 +471,68 @@ def _render_occurrence(occurrence: ExternalSourceLinkOccurrence) -> str:
 
 
 def _resolution_identity(
-    document_source: str,
+    document: ParsedExternalSourceDocument,
     occurrence: ExternalSourceLinkOccurrence,
 ) -> tuple[str, str]:
     if occurrence.syntax == "stacks_ref":
         return "stacks", occurrence.raw_target
-    parsed = urlparse(occurrence.raw_target)
-    path = unquote(parsed.path)
-    if "ncatlab.org" in parsed.netloc or "/nlab/show/" in path:
-        return "nlab", path.rsplit("/nlab/show/", 1)[-1].replace("+", " ")
-    if "wikipedia.org" in parsed.netloc or path.startswith("/wiki/"):
-        return "wikipedia", path.removeprefix("/wiki/")
-    if "stacks.math" in parsed.netloc or path.startswith("/tag/"):
-        return "stacks", path.removeprefix("/tag/").strip("/")
-    return document_source, occurrence.raw_target
+    if occurrence.self_document:
+        return document.source, document.title
+    identity = _local_target_identity(occurrence.raw_target, document.source)
+    return identity or (document.source, occurrence.raw_target)
 
 
 def _url_relation(target: str, default_source: str) -> str:
-    parsed = urlparse(target)
-    if not parsed.scheme and not parsed.netloc:
-        if parsed.path.startswith("/wiki/"):
-            return "reference"
-        if default_source == "nlab" and "/nlab/show/" in parsed.path:
-            return "reference"
-        if default_source == "stacks" and parsed.path.startswith("/tag/"):
-            return "reference"
-        return "external"
-    host = parsed.netloc.casefold()
-    if "ncatlab.org" in host or "wikipedia.org" in host or "stacks.math" in host:
-        return "reference"
-    return "external"
+    return (
+        "reference"
+        if _local_target_identity(target, default_source) is not None
+        else "external"
+    )
+
+
+def _local_target_identity(target: str, default_source: str) -> tuple[str, str] | None:
+    """Return an admitted local identity, or reject the URL as external."""
+
+    if target.startswith("#") and "#" not in target[1:]:
+        return default_source, target
+    try:
+        parsed = urlparse(target)
+        hostname = parsed.hostname.casefold() if parsed.hostname is not None else None
+        _ = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme and parsed.scheme.casefold() not in {"http", "https"}:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+
+    source: str | None = None
+    if parsed.netloc:
+        if hostname is None:
+            return None
+        if _host_is(hostname, "ncatlab.org"):
+            source = "nlab"
+        elif _host_is(hostname, "wikipedia.org"):
+            source = "wikipedia"
+        elif _host_is(hostname, "stacks.math.columbia.edu"):
+            source = "stacks"
+    elif not parsed.scheme:
+        source = default_source
+    if source is None:
+        return None
+
+    path = unquote(parsed.path)
+    if source == "nlab" and path.startswith("/nlab/show/"):
+        return source, path.removeprefix("/nlab/show/").replace("+", " ")
+    if source == "wikipedia" and path.startswith("/wiki/"):
+        return source, path.removeprefix("/wiki/")
+    if source == "stacks" and path.startswith("/tag/"):
+        return source, path.removeprefix("/tag/").strip("/")
+    return None
+
+
+def _host_is(hostname: str, domain: str) -> bool:
+    return hostname == domain or hostname.endswith(f".{domain}")
 
 
 def _split_fragment(value: str) -> tuple[str, str | None]:
@@ -467,10 +556,57 @@ def _markdown_links(text: str) -> tuple[tuple[int, int, str, str], ...]:
             cursor += 1
         if depth:
             continue
-        target = text[match.end() : cursor - 1].strip()
-        if target and not any(character.isspace() for character in target):
+        target = _markdown_destination(text[match.end() : cursor - 1])
+        if target is not None:
             links.append((match.start(), cursor, match.group("label"), target))
     return tuple(links)
+
+
+def _markdown_destination(value: str) -> str | None:
+    value = value.strip()
+    if not value:
+        return None
+    depth = 0
+    escaped = False
+    for index, character in enumerate(value):
+        if escaped:
+            escaped = False
+            continue
+        if character == "\\":
+            escaped = True
+            continue
+        if character == "(":
+            depth += 1
+            continue
+        if character == ")":
+            if depth == 0:
+                return None
+            depth -= 1
+            continue
+        if character.isspace() and depth == 0:
+            destination = value[:index]
+            title = value[index:].strip()
+            if destination and _is_quoted_markdown_title(title):
+                return destination
+            return None
+    return value if depth == 0 and not any(c.isspace() for c in value) else None
+
+
+def _is_quoted_markdown_title(value: str) -> bool:
+    if len(value) < 2 or value[0] not in {'"', "'"}:
+        return False
+    quote = value[0]
+    escaped = False
+    for index, character in enumerate(value[1:], start=1):
+        if escaped:
+            escaped = False
+            continue
+        if character == "\\":
+            escaped = True
+            continue
+        if character == quote:
+            return index == len(value) - 1
+    return False
 
 
 def _ignored_markdown_spans(text: str) -> tuple[tuple[int, int], ...]:
@@ -515,7 +651,9 @@ __all__ = [
     "extract_nlab_link_occurrences",
     "extract_stacks_link_occurrences",
     "extract_wikipedia_link_occurrences",
+    "hydrate_reference_rows",
     "occurrence_reference_dict",
     "render_model_text",
+    "resolved_projection_fingerprint",
     "resolve_document_links",
 ]

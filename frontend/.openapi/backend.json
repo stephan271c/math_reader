@@ -2218,6 +2218,10 @@
             "title": "Article Id",
             "type": "string"
           },
+          "canonical_text": {
+            "title": "Canonical Text",
+            "type": "string"
+          },
           "canonical_url": {
             "minLength": 1,
             "title": "Canonical Url",
@@ -2289,6 +2293,7 @@
           "canonical_url",
           "section_label_or_tag",
           "exact_model_visible_text",
+          "canonical_text",
           "result_kind"
         ],
         "title": "PublicExternalSourceArtifactEntry",

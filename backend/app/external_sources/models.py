@@ -294,12 +294,6 @@ class ExternalSourceLinkOccurrence(UUIDPrimaryKeyMixin, Base):
             "start_offset >= 0 AND end_offset > start_offset",
             name="ck_external_source_link_occurrence_offsets",
         ),
-        Index(
-            "ix_external_source_link_occurrences_target",
-            "target_source",
-            "target_source_key",
-            "target_section_key",
-        ),
     )
 
     document_id: Mapped[UUID] = mapped_column(
@@ -326,9 +320,6 @@ class ExternalSourceLinkOccurrence(UUIDPrimaryKeyMixin, Base):
     )
     target_section_key: Mapped[str | None] = mapped_column(
         NulStrippingString(1024), nullable=True
-    )
-    source_chunk_keys: Mapped[list[str]] = mapped_column(
-        NulStrippingStringList(), nullable=False
     )
 
     document: Mapped[ExternalSourceDocument] = relationship(

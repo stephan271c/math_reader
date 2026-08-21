@@ -25,9 +25,8 @@ from app.chat.assistant_payloads import (
     AssistantToolInput,
     PDF_CHAT_TOOL_INPUT_TYPES,
     PositiveStrictInt,
-    EXTERNAL_SOURCE_FETCH_DEFAULT_MAX_CHARS,
     EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE,
-    ExternalSourceFetchMaxChars,
+    ExternalSourceReadLimit,
     ExternalSourceSearchSourceName,
     ExternalSourceSearchLimit,
     RetrievalLimit,
@@ -45,7 +44,6 @@ from app.chat.agent.tool.arxiv import (
 from app.chat.agent.external_source_authorization import (
     authorize_local_search_sources,
     require_arxiv_authorized,
-    require_external_source_fetch_authorized,
 )
 from app.chat.context.read_file_limits import DEFAULT_READ_FILE_LIMIT
 from app.chat.agent.tool.document_target import (
@@ -59,7 +57,7 @@ from app.chat.agent.tool.external_sources import (
     external_source_fetch_impl,
     external_source_search_impl,
 )
-from app.external_sources.contracts import ExternalSourceReference
+from app.external_sources.read_limits import EXTERNAL_SOURCE_READ_DEFAULT_LIMIT
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.tool.statement_search import statement_search_impl
 from app.chat.agent.tool.runtime import PdfChatToolRuntime
@@ -271,8 +269,8 @@ def build_pdf_chat_tools(
         """Search exact passages in the currently enabled local sources.
 
         Omit sources to search every enabled source, or choose an enabled subset.
-        Results are grouped by source and include an article_id accepted by
-        external_source_fetch.
+        Results are grouped by source and include a reference accepted directly
+        by external_source_fetch.
         """
         sources = await authorize_local_search_sources(session_factory, sources)
         tool_runtime = PdfChatToolRuntime.from_langchain(
@@ -295,47 +293,28 @@ def build_pdf_chat_tools(
     )
     async def external_source_fetch(
         runtime: ToolRuntime[PdfChatModelCallContext],
-        article_id: StrictStr | None = None,
-        source: ExternalSourceSearchSourceName | None = None,
-        title: StrictStr | None = None,
-        section_key: StrictStr | None = None,
-        section_id: StrictStr | None = None,
-        cursor: StrictStr | None = None,
-        navigation_cursor: StrictStr | None = None,
-        max_chars: ExternalSourceFetchMaxChars = EXTERNAL_SOURCE_FETCH_DEFAULT_MAX_CHARS,
+        source: ExternalSourceSearchSourceName,
+        article: StrictStr,
+        offset: PositiveStrictInt = 1,
+        limit: ExternalSourceReadLimit = EXTERNAL_SOURCE_READ_DEFAULT_LIMIT,
     ) -> tuple[str, ExternalSourceToolArtifact]:
-        """Read a bounded stored external-source article or structural section.
+        """Read numbered Markdown lines from one stored external-source article.
 
-        Pass either an article_id or a returned source/title/section_key reference.
-        Use next_cursor to continue the same exact content window, or
-        next_navigation_cursor to continue the section listing.
+        Pass source, article, and offset directly from a search or link reference.
+        Use next_offset to continue reading the same article.
         This tool never fetches an arbitrary URL or a project PDF.
         """
-        if article_id is not None:
-            await require_external_source_fetch_authorized(session_factory, article_id)
-        elif source is not None:
-            await authorize_local_search_sources(session_factory, (source,))
-        reference = (
-            ExternalSourceReference(
-                source=source,
-                title=title,
-                section_key=section_key,
-            )
-            if source is not None and title is not None
-            else None
-        )
+        await authorize_local_search_sources(session_factory, (source,))
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
         )
         model_result, artifact = await external_source_fetch_impl(
             session_factory=tool_runtime.session_factory,
-            article_id=article_id,
-            section_id=section_id,
-            cursor=cursor,
-            navigation_cursor=navigation_cursor,
-            max_chars=max_chars,
-            reference=reference,
+            source=source,
+            article=article,
+            offset=offset,
+            limit=limit,
         )
         return json.dumps(model_result), artifact
 

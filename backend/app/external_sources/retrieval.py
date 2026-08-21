@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from sqlalchemy import (
@@ -32,6 +32,7 @@ from app.external_sources.models import (
 )
 from app.external_sources.contracts import ExternalSourceReference
 from app.external_sources.repository import normalize_external_source_identity
+from app.external_sources.references import hydrate_reference_rows
 from app.rag.embeddings import EmbeddingRuntime
 from app.rag.retrieval import RRF_K, _rrf_candidate_limit
 from app.rag.retrieval_config import normalize_hnsw_iterative_scan
@@ -64,16 +65,10 @@ class ExternalSourceSearchResult:
     section_keys: tuple[str, ...]
     kind: str
     heading_path: tuple[str, ...]
-    text: str
-    canonical_text: str | None = None
-    model_text: str | None = None
+    offset: int
+    canonical_text: str
+    model_text: str
     references: tuple[ExternalSourceReference, ...] = ()
-
-    def __post_init__(self) -> None:
-        if self.model_text is None:
-            object.__setattr__(self, "model_text", self.text)
-        if self.canonical_text is None:
-            object.__setattr__(self, "canonical_text", self.text)
 
 
 class ExternalSourceRetrievalDatabaseBoundaryError(RuntimeError):
@@ -151,24 +146,7 @@ class ExternalSourceRetrievalService:
                 limit=limit_per_source,
             )
             results.extend(
-                ExternalSourceSearchResult(
-                    source=result.source,
-                    source_rank=rank,
-                    match_kind=result.match_kind,
-                    source_key=result.source_key,
-                    public_key=result.public_key,
-                    section_tag=result.section_tag,
-                    title=result.title,
-                    canonical_url=result.canonical_url,
-                    chunk_key=result.chunk_key,
-                    section_keys=result.section_keys,
-                    kind=result.kind,
-                    heading_path=result.heading_path,
-                    text=result.text,
-                    canonical_text=result.canonical_text,
-                    model_text=result.model_text,
-                    references=result.references,
-                )
+                replace(result, source_rank=rank)
                 for rank, result in enumerate(source_results, start=1)
             )
         return results
@@ -261,7 +239,10 @@ class ExternalSourceRetrievalService:
             heading_path=(
                 tuple(chunk.heading_path) if chunk else tuple(section.heading_path)
             ),
-            text=(chunk.model_text if chunk else section.content),
+            offset=_markdown_line_offset(
+                document.markdown,
+                chunk.start_offset if chunk else section.start_offset,
+            ),
             canonical_text=(chunk.canonical_text if chunk else section.content),
             model_text=(chunk.model_text if chunk else section.content),
             references=_chunk_references(chunk) if chunk else (),
@@ -310,19 +291,14 @@ class ExternalSourceRetrievalService:
                     ),
                     kind=chunk.kind if chunk else "document",
                     heading_path=tuple(chunk.heading_path) if chunk else (),
-                    text=(
-                        (chunk.model_text or chunk.canonical_text)
-                        if chunk
-                        else document.markdown
+                    offset=_markdown_line_offset(
+                        document.markdown,
+                        chunk.start_offset if chunk else 0,
                     ),
                     canonical_text=(
                         chunk.canonical_text if chunk else document.markdown
                     ),
-                    model_text=(
-                        (chunk.model_text or chunk.canonical_text)
-                        if chunk
-                        else document.markdown
-                    ),
+                    model_text=chunk.model_text if chunk else document.markdown,
                     references=_chunk_references(chunk) if chunk else (),
                 )
             )
@@ -624,9 +600,9 @@ def _project_result(
         section_keys=tuple(chunk.represented_section_keys),
         kind=chunk.kind,
         heading_path=tuple(chunk.heading_path),
-        text=chunk.model_text or chunk.canonical_text,
+        offset=_markdown_line_offset(document.markdown, chunk.start_offset),
         canonical_text=chunk.canonical_text,
-        model_text=chunk.model_text or chunk.canonical_text,
+        model_text=chunk.model_text,
         references=_chunk_references(chunk),
     )
 
@@ -634,20 +610,13 @@ def _project_result(
 def _chunk_references(
     chunk: ExternalSourceSearchChunk,
 ) -> tuple[ExternalSourceReference, ...]:
-    references: list[ExternalSourceReference] = []
-    for value in chunk.references_json or ():
-        source = value.get("source")
-        title = value.get("title")
-        if source not in {"nlab", "stacks", "wikipedia"} or not title:
-            continue
-        references.append(
-            ExternalSourceReference(
-                source=source,  # type: ignore[arg-type]
-                title=title,
-                section_key=value.get("section_key"),
-            )
-        )
-    return tuple(references)
+    return hydrate_reference_rows(chunk.references_json)
+
+
+def _markdown_line_offset(markdown: str, character_offset: int) -> int:
+    """Translate a stored zero-based character boundary to a one-based line."""
+
+    return markdown.count("\n", 0, character_offset) + 1
 
 
 def _represented_tagged_section(

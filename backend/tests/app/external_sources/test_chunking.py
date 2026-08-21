@@ -4,9 +4,14 @@ from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import (
     ParsedExternalSourceDocument,
     ExternalSourceChunkingConfig,
+    ExternalSourceReference,
     ExternalSourceSection,
 )
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
+from app.external_sources.references import (
+    ExternalSourceReferenceCatalog,
+    resolve_document_links,
+)
 
 
 def test_chunker_combines_lead_with_first_child_and_short_child_siblings_only() -> None:
@@ -320,6 +325,61 @@ After.
     } <= represented
 
 
+def test_chunker_keeps_mixed_heading_and_environment_proof_in_one_atom() -> None:
+    source = r"""###### Proposition
+Every widget is blue.
+
+###### Proof
+\begin{proof}
+By inspection.
+\end{proof}
+"""
+
+    chunks = build_external_source_chunks(parse_nlab_document("mixed.md", source))
+
+    assert len(chunks) == 1
+    assert chunks[0].canonical_text == source
+    assert chunks[0].represented_section_keys == (
+        "heading:proposition",
+        "heading:proposition:proof",
+    )
+
+
+def test_chunker_does_not_absorb_statement_crossed_by_explicit_proof() -> None:
+    source = r"""###### Theorem
+\label{a}A.
+
+###### Lemma
+\label{b}B.
+
+###### Proof of Theorem \ref{a}
+Proof of A.
+"""
+
+    document = parse_nlab_document("barrier.md", source)
+    chunks = build_external_source_chunks(document)
+    represented = {
+        key: chunk.canonical_text
+        for chunk in chunks
+        for key in chunk.represented_section_keys
+    }
+
+    assert "heading:lemma" in represented
+    assert "Proof of A" not in represented["heading:theorem"]
+    assert sum(chunk.canonical_text.count("B.") for chunk in chunks) == 1
+    proof_chunk = next(
+        chunk for chunk in chunks if "Proof of A" in chunk.canonical_text
+    )
+    proof = next(section for section in document.sections if section.kind == "proof")
+    assert proof_chunk.represented_section_keys == (proof.key,)
+    assert proof_chunk.diagnostics == ("noncontiguous_explicit_proof_owner",)
+    assert "".join(chunk.canonical_text for chunk in chunks) == source
+    assert all(
+        chunk.canonical_text == source[chunk.start_offset : chunk.end_offset]
+        for chunk in chunks
+    )
+
+
 def test_chunker_keeps_nested_nlab_statement_without_a_proof_atomic() -> None:
     source = r"""# Result
 \begin{proposition}Before.\begin{equation}x=y\end{equation}After.\end{proposition}
@@ -369,20 +429,62 @@ def test_chunker_reports_semantic_and_unmatched_oversize_precisely() -> None:
 
 
 def test_chunker_paginates_large_markdown_table_with_headers_and_row_ranges() -> None:
-    rows = "".join(f"|row-{index}|{'x' * 24}|\n" for index in range(1, 9))
-    source = f"# Data\nBefore.\n\n|Name|Value|\n|---|---|\n{rows}\nAfter.\n"
-    document = parse_nlab_document("table.md", source)
+    linked_rows = {
+        2: "[[Header target|repeated header ref]]",
+        4: "[[Row target|row ref]]",
+    }
+    rows = "".join(
+        f"|row-{index}|{linked_rows.get(index, 'x' * 30)}|\n" for index in range(1, 9)
+    )
+    header = (
+        "|[documentation](https://example.test/header/path)|"
+        "[[Header target|header ref]]|\n|---|---|\n"
+    )
+    source = f"# Data\nBefore.\n\n{header}{rows}\nAfter.\n"
+    catalog = ExternalSourceReferenceCatalog()
+    catalog.add(
+        source="nlab",
+        lookup="Header target",
+        title="Header target",
+        source_key="pages/header/content.md",
+    )
+    catalog.add(
+        source="nlab",
+        lookup="Row target",
+        title="Row target",
+        source_key="pages/row/content.md",
+    )
+    document = resolve_document_links(
+        parse_nlab_document("table.md", source),
+        catalog,
+    )
 
     chunks = build_external_source_chunks(
         document,
-        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=130),
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=180),
     )
 
     table_chunks = [chunk for chunk in chunks if chunk.kind == "table"]
     assert len(table_chunks) > 1
-    assert all(len(chunk.canonical_text) <= 130 for chunk in table_chunks)
+    assert document.markdown == source
+    assert "https://example.test/header/path" in document.markdown
+    assert all(len(chunk.canonical_text) <= 180 for chunk in table_chunks)
     assert all(
-        "|Name|Value|\n|---|---|\n" in chunk.model_text for chunk in table_chunks
+        chunk.canonical_text == source[chunk.start_offset : chunk.end_offset]
+        for chunk in table_chunks
+    )
+    assert all(header not in chunk.canonical_text for chunk in table_chunks)
+    assert all("documentation" in chunk.model_text for chunk in table_chunks)
+    assert all(
+        "https://example.test/header/path" not in chunk.model_text
+        for chunk in table_chunks
+    )
+    assert all(
+        "header ref (reference: Header target)" in chunk.model_text
+        for chunk in table_chunks
+    )
+    assert all(
+        "[[Header target|header ref]]" not in chunk.model_text for chunk in table_chunks
     )
     assert table_chunks[0].model_text.startswith("Table rows 1-")
     assert "of 8.\n" in table_chunks[-1].model_text
@@ -391,6 +493,30 @@ def test_chunker_paginates_large_markdown_table_with_headers_and_row_ranges() ->
         assert (
             sum(f"|row-{index}|" in chunk.canonical_text for chunk in table_chunks) == 1
         )
+
+    header_reference = ExternalSourceReference(
+        source="nlab",
+        article="pages/header/content.md",
+        title="Header target",
+    )
+    row_reference = ExternalSourceReference(
+        source="nlab",
+        article="pages/row/content.md",
+        title="Row target",
+    )
+    row_link_chunks = [
+        chunk
+        for chunk in table_chunks
+        if "[[Row target|row ref]]" in chunk.canonical_text
+    ]
+    assert len(row_link_chunks) == 1
+    assert "row ref (reference: Row target)" in row_link_chunks[0].model_text
+    assert row_link_chunks[0].references == (header_reference, row_reference)
+    assert all(
+        chunk.references == (header_reference,)
+        for chunk in table_chunks
+        if chunk is not row_link_chunks[0]
+    )
 
 
 def test_chunker_keeps_one_oversized_table_row_intact() -> None:

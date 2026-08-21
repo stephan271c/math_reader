@@ -28,7 +28,7 @@ from doc_processing.retrieval.search_normalization import SEARCH_NORMALIZATION_P
 
 EXTERNAL_SOURCE_PARSER_VERSION = "external-source-parser-v1"
 EXTERNAL_SOURCE_CHUNKER_VERSION = "external-source-chunker-v1"
-EXTERNAL_SOURCE_MODEL_RENDERER_VERSION = "external-source-model-renderer-v1"
+EXTERNAL_SOURCE_MODEL_RENDERER_VERSION = "external-source-model-renderer-v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +41,19 @@ class PreparedExternalSourceDocument:
     parser_version: str
     chunker_version: str
     embedding_fingerprint: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalSourceIndexState:
+    """Lightweight persisted facts needed to decide whether indexing is current."""
+
+    content_hash: str
+    upstream_revision: str | None
+    parser_version: str
+    chunker_version: str
+    embedding_fingerprint: str
+    has_chunks: bool
+    embeddings_complete: bool
 
 
 def external_source_embedding_fingerprint(settings: Settings) -> str:
@@ -83,6 +96,7 @@ async def prepare_external_source_document(
     embedding_runtime: EmbeddingRuntime,
     settings: Settings,
     upstream_revision: str | None,
+    embedding_fingerprint: str,
     content_hash: str | None = None,
     between_batches: Callable[[], Awaitable[None]] | None = None,
 ) -> PreparedExternalSourceDocument:
@@ -117,7 +131,7 @@ async def prepare_external_source_document(
         upstream_revision=upstream_revision,
         parser_version=EXTERNAL_SOURCE_PARSER_VERSION,
         chunker_version=EXTERNAL_SOURCE_CHUNKER_VERSION,
-        embedding_fingerprint=external_source_embedding_fingerprint(settings),
+        embedding_fingerprint=embedding_fingerprint,
     )
 
 
@@ -128,15 +142,45 @@ def external_source_document_is_fresh(
     upstream_revision: str | None,
     embedding_fingerprint: str,
 ) -> bool:
+    state = (
+        ExternalSourceIndexState(
+            content_hash=record.content_hash,
+            upstream_revision=record.upstream_revision,
+            parser_version=record.parser_version,
+            chunker_version=record.chunker_version,
+            embedding_fingerprint=record.embedding_fingerprint,
+            has_chunks=bool(record.chunks),
+            embeddings_complete=all(
+                chunk.embedding is not None for chunk in record.chunks
+            ),
+        )
+        if record is not None
+        else None
+    )
+    return external_source_index_state_is_fresh(
+        state,
+        content_hash=content_hash,
+        upstream_revision=upstream_revision,
+        embedding_fingerprint=embedding_fingerprint,
+    )
+
+
+def external_source_index_state_is_fresh(
+    state: ExternalSourceIndexState | None,
+    *,
+    content_hash: str,
+    upstream_revision: str | None,
+    embedding_fingerprint: str,
+) -> bool:
     return bool(
-        record is not None
-        and record.content_hash == content_hash
-        and record.upstream_revision == upstream_revision
-        and record.parser_version == EXTERNAL_SOURCE_PARSER_VERSION
-        and record.chunker_version == EXTERNAL_SOURCE_CHUNKER_VERSION
-        and record.embedding_fingerprint == embedding_fingerprint
-        and bool(record.chunks)
-        and all(chunk.embedding is not None for chunk in record.chunks)
+        state is not None
+        and state.content_hash == content_hash
+        and state.upstream_revision == upstream_revision
+        and state.parser_version == EXTERNAL_SOURCE_PARSER_VERSION
+        and state.chunker_version == EXTERNAL_SOURCE_CHUNKER_VERSION
+        and state.embedding_fingerprint == embedding_fingerprint
+        and state.has_chunks
+        and state.embeddings_complete
     )
 
 
@@ -172,10 +216,12 @@ __all__ = [
     "EXTERNAL_SOURCE_CHUNKER_VERSION",
     "EXTERNAL_SOURCE_PARSER_VERSION",
     "EXTERNAL_SOURCE_MODEL_RENDERER_VERSION",
+    "ExternalSourceIndexState",
     "PreparedExternalSourceDocument",
     "external_source_document_is_fresh",
     "external_source_content_hash",
     "external_source_embedding_fingerprint",
+    "external_source_index_state_is_fresh",
     "prepare_external_source_document",
     "publish_prepared_external_source_document",
 ]

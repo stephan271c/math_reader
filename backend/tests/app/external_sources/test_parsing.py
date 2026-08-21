@@ -140,12 +140,177 @@ Heading proof.
         section for section in document.sections if section.kind == "statement"
     )
     proof = next(section for section in document.sections if section.kind == "proof")
-    wrapper = next(
-        section for section in document.sections if section.title == "Proposition"
+    assert (
+        len([section for section in document.sections if section.kind == "statement"])
+        == 1
     )
-    assert wrapper.kind == "section"
+    assert statement.start_offset == source.index("###### Proposition")
+    assert statement.content.startswith("###### Proposition\n\\begin{proposition}")
     assert statement.linked_section_keys == (proof.key,)
     assert proof.linked_section_keys == (statement.key,)
+
+
+def test_nlab_directive_label_links_an_explicit_proof() -> None:
+    source = r"""+-- {: .num_theorem #classical}
+###### Theorem
+Every classical widget is blue.
+=--
+
+###### Proof of Theorem \ref{classical}
+By inspection.
+"""
+
+    document = parse_nlab_document("directive.md", source)
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+    proof = next(section for section in document.sections if section.kind == "proof")
+
+    assert statement.label == "classical"
+    assert statement.linked_section_keys == (proof.key,)
+    assert proof.linked_section_keys == (statement.key,)
+
+
+def test_nlab_directive_label_does_not_cross_a_structural_parent() -> None:
+    source = r"""## First
++-- {: .num_theorem #classical}
+###### Theorem
+Every classical widget is blue.
+=--
+
+## Second
+###### Proof of Theorem \ref{classical}
+By inspection.
+"""
+
+    document = parse_nlab_document("parents.md", source)
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+    proof = next(section for section in document.sections if section.kind == "proof")
+
+    assert statement.label == "classical"
+    assert statement.linked_section_keys == ()
+    assert proof.linked_section_keys == ()
+
+
+def test_nlab_explicit_proof_cannot_cross_an_intervening_statement() -> None:
+    source = r"""###### Theorem
+\label{a}A.
+
+###### Lemma
+\label{b}B.
+
+###### Proof of Theorem \ref{a}
+Proof of A.
+"""
+
+    document = parse_nlab_document("barrier.md", source)
+    statements = [
+        section for section in document.sections if section.kind == "statement"
+    ]
+    proof = next(section for section in document.sections if section.kind == "proof")
+
+    assert [statement.label for statement in statements] == ["a", "b"]
+    assert all(statement.linked_section_keys == () for statement in statements)
+    assert proof.linked_section_keys == ()
+    assert proof.diagnostics == ("noncontiguous_explicit_proof_owner",)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        r"""###### Theorem
+\label{duplicate}First.
+###### Lemma
+\label{duplicate}Second.
+###### Proof of Theorem \ref{duplicate}
+Ambiguous.
+""",
+        r"""###### Theorem
+Earlier.
+###### Proof of Theorem \ref{missing}
+Orphaned.
+""",
+        r"""###### Theorem
+Earlier.
+###### Proof of Theorem \ref{
+Malformed.
+""",
+        r"""###### Theorem
+Earlier.
+###### Proof of Theorem \ref missing
+Malformed.
+""",
+        r"""###### Proof of Theorem \ref{later}
+Forward.
+###### Theorem
+\label{later}Later.
+""",
+    ],
+)
+def test_nlab_explicit_ambiguous_or_invalid_proofs_remain_unlinked(
+    source: str,
+) -> None:
+    document = parse_nlab_document("conservative-explicit.md", source)
+    proof = next(section for section in document.sections if section.kind == "proof")
+
+    assert proof.linked_section_keys == ()
+    assert proof.diagnostics == ("unlinked_explicit_proof_owner",)
+    assert all(
+        section.linked_section_keys == ()
+        for section in document.sections
+        if section.kind == "statement"
+    )
+
+
+def test_nlab_heading_does_not_absorb_a_later_different_statement_family() -> None:
+    source = r"""## Context
+###### Definition
+Defined object.
+=--
+Intervening prose.
+\begin{proposition}\label{later}Later claim.\end{proposition}
+\begin{proof}Later proof.\end{proof}
+"""
+
+    document = parse_nlab_document("different-family.md", source)
+    statements = [
+        section for section in document.sections if section.kind == "statement"
+    ]
+    definition, proposition = statements
+    proof = next(section for section in document.sections if section.kind == "proof")
+
+    assert definition.title == "Definition"
+    assert proposition.title == "Proposition"
+    assert proposition.label == "later"
+    assert definition.linked_section_keys == ()
+    assert proposition.linked_section_keys == (proof.key,)
+    assert proof.linked_section_keys == (proposition.key,)
+
+
+def test_nlab_mixed_heading_and_environment_forms_have_one_fact_per_atom() -> None:
+    source = r"""###### Proposition
+Every widget is blue.
+
+###### Proof
+\begin{proof}
+By inspection.
+\end{proof}
+"""
+
+    document = parse_nlab_document("mixed.md", source)
+    statements = [
+        section for section in document.sections if section.kind == "statement"
+    ]
+    proofs = [section for section in document.sections if section.kind == "proof"]
+
+    assert len(statements) == 1
+    assert len(proofs) == 1
+    assert proofs[0].content == source[proofs[0].start_offset : proofs[0].end_offset]
+    assert "\\begin{proof}" in proofs[0].content
+    assert statements[0].linked_section_keys == (proofs[0].key,)
+    assert proofs[0].linked_section_keys == (statements[0].key,)
 
 
 def test_stacks_parser_preserves_tex_and_links_tagged_statement_and_proof() -> None:

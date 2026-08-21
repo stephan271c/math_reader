@@ -327,6 +327,7 @@ test("external-source projection retains exact historical text and canonical lin
               canonical_url: "https://stacks.math.columbia.edu/tag/Z0HT",
               section_label_or_tag: "Z0HT",
               exact_model_visible_text: "Lemma and proof exactly as fetched.",
+              canonical_text: "Lemma and proof exactly as fetched.",
               result_kind: "fetch",
               renderer: null,
             },
@@ -380,6 +381,7 @@ test("restored arXiv projection retains exact text, identity, and renderer", () 
               canonical_url: "https://arxiv.org/abs/2012.40076v2",
               section_label_or_tag: "Main theorem",
               exact_model_visible_text: "Exact $x+y$ window.",
+              canonical_text: "Exact $x+y$ window.",
               result_kind: "fetch",
               renderer: "ar5iv",
             },
@@ -403,6 +405,7 @@ test("restored arXiv projection retains exact text, identity, and renderer", () 
       canonical_url: "https://arxiv.org/abs/2012.40076v2",
       section_label_or_tag: "Main theorem",
       exact_model_visible_text: "Exact $x+y$ window.",
+      canonical_text: "Exact $x+y$ window.",
       result_kind: "fetch",
       renderer: "ar5iv",
     });

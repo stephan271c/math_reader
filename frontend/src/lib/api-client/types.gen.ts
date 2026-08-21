@@ -1278,6 +1278,10 @@ export type PublicExternalSourceArtifactEntry = {
      */
     article_id: string;
     /**
+     * Canonical Text
+     */
+    canonical_text: string;
+    /**
      * Canonical Url
      */
     canonical_url: string;

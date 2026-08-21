@@ -30,6 +30,11 @@ from doc_processing.tex_source.latex_utils.syntax.labels import (
 _NLAB_HEADING_RE = re.compile(
     r"(?m)^(?P<marks>#{1,6})[ \t]+(?P<title>.*?)[ \t]*#*[ \t]*(?:\n|$)"
 )
+_NLAB_NUMBERED_DIRECTIVE_RE = re.compile(
+    r"^[ \t]*\+--[ \t]+\{:[^}\n]*\.num_[^\s}]+[^}\n]*\}[ \t]*(?:\n|$)"
+)
+_NLAB_DIRECTIVE_ID_RE = re.compile(r"(?<![A-Za-z0-9_-])#(?P<label>[^\s}]+)")
+_NLAB_DIRECTIVE_END_RE = re.compile(r"(?m)^=--[ \t]*(?:\n|$)")
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(?P<fence>`{3,}|~{3,})")
 _STACKS_HEADING_COMMANDS = {
     "chapter": 1,
@@ -71,6 +76,7 @@ _ITEM_RE = re.compile(r"\\item\b")
 _LABEL_REFERENCE_RE = re.compile(
     r"\\(?:auto|c|C|eq|page|v)?ref\*?\s*\{(?P<label>[^{}]+)\}"
 )
+_LABEL_REFERENCE_COMMAND_RE = re.compile(r"\\(?:auto|c|C|eq|page|v)?ref\*?(?![A-Za-z])")
 _NLAB_HEADING_KIND_RE = re.compile(
     r"^(?P<kind>proof(?:\s+(?:sketch|idea|variant))?|"
     r"axiom|claim|conjecture|construction|corollary|definition|equation|"
@@ -86,6 +92,8 @@ class _Heading:
     level: int
     title: str
     tag: str | None = None
+    label: str | None = None
+    directive_owned: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +155,7 @@ def parse_nlab_document(
             source="nlab",
         )
     )
-    heading_sections = _classify_nlab_heading_sections(
+    heading_sections, structural_sections = _reconcile_nlab_semantic_sections(
         heading_sections,
         structural_sections,
     )
@@ -238,6 +246,8 @@ def parse_stacks_document(
 def _nlab_headings(text: str) -> tuple[_Heading, ...]:
     headings: list[_Heading] = []
     fence: str | None = None
+    preceding_directive_label: str | None = None
+    preceding_numbered_directive = False
     offset = 0
     for line in text.splitlines(keepends=True):
         fence_match = _FENCE_RE.match(line)
@@ -248,6 +258,8 @@ def _nlab_headings(text: str) -> tuple[_Heading, ...]:
             elif marker[0] == fence:
                 fence = None
             offset += len(line)
+            preceding_directive_label = None
+            preceding_numbered_directive = False
             continue
         if fence is None and (match := _NLAB_HEADING_RE.match(line)):
             headings.append(
@@ -256,8 +268,16 @@ def _nlab_headings(text: str) -> tuple[_Heading, ...]:
                     marker_end=offset + len(line),
                     level=len(match.group("marks")),
                     title=match.group("title").strip(),
+                    label=preceding_directive_label,
+                    directive_owned=preceding_numbered_directive,
                 )
             )
+        directive = _NLAB_NUMBERED_DIRECTIVE_RE.match(line) if fence is None else None
+        directive_id = _NLAB_DIRECTIVE_ID_RE.search(line) if directive else None
+        preceding_directive_label = (
+            directive_id.group("label") if directive_id else None
+        )
+        preceding_numbered_directive = directive is not None
         offset += len(line)
     return tuple(headings)
 
@@ -320,7 +340,15 @@ def _heading_sections(
         heading_path = tuple(item[2] for item in stack) + (heading.title,)
         base_key = "heading:" + "/".join(_slug(part) for part in heading_path)
         key = _unique_key(base_key, used_keys)
-        end = headings[index + 1].start if index + 1 < len(headings) else len(text)
+        default_end = (
+            headings[index + 1].start if index + 1 < len(headings) else len(text)
+        )
+        directive_end = (
+            _NLAB_DIRECTIVE_END_RE.search(text, heading.marker_end, default_end)
+            if heading.directive_owned
+            else None
+        )
+        end = directive_end.end() if directive_end is not None else default_end
         sections.append(
             ExternalSourceSection(
                 key=f"tag:{heading.tag}" if heading.tag else key,
@@ -333,7 +361,7 @@ def _heading_sections(
                 end_offset=end,
                 content=text[heading.start : end],
                 tag=heading.tag,
-                label=_leading_label(text, heading.marker_end),
+                label=heading.label or _leading_label(text, heading.marker_end),
             )
         )
         stack.append(
@@ -404,6 +432,8 @@ def _external_environment_sections(
         if name in _LIST_ENVIRONMENTS:
             continue
         parent = _containing_heading(headings, environment.start)
+        if parent is None and source == "nlab":
+            parent = _nlab_parent_after_closed_directive(headings, environment.start)
         parent_key = parent.key if parent is not None else "lead"
         heading_path = parent.heading_path if parent is not None else ()
         body = text[environment.start : environment.end]
@@ -499,19 +529,21 @@ def _proof_title(environment_name: str) -> str:
     }.get(environment_name, "Proof")
 
 
-def _classify_nlab_heading_sections(
+def _reconcile_nlab_semantic_sections(
     headings: list[ExternalSourceSection],
     environments: list[ExternalSourceSection],
-) -> list[ExternalSourceSection]:
-    """Promote semantic Markdown headings unless an environment owns the atom."""
+) -> tuple[list[ExternalSourceSection], list[ExternalSourceSection]]:
+    """Make a semantic Markdown heading the canonical wrapper for its environment."""
 
     classified: list[ExternalSourceSection] = []
+    environment_keys_owned_by_headings: set[str] = set()
     for heading in headings:
         match = _NLAB_HEADING_KIND_RE.match(heading.title.strip())
         if match is None:
             classified.append(heading)
             continue
         raw_kind = match.group("kind").casefold()
+        family = "proof" if raw_kind.startswith("proof") else raw_kind
         kind = (
             "proof"
             if raw_kind.startswith("proof")
@@ -519,16 +551,33 @@ def _classify_nlab_heading_sections(
             if raw_kind == "equation"
             else "statement"
         )
-        if any(
-            environment.kind == kind
+        owned_environments = tuple(
+            environment
+            for environment in environments
+            if environment.kind == kind
+            and _semantic_family(environment) == family
             and heading.start_offset < environment.start_offset
             and environment.end_offset <= heading.end_offset
-            for environment in environments
-        ):
+            and not heading.content[
+                heading.content.find("\n") + 1 : environment.start_offset
+                - heading.start_offset
+            ].strip()
+        )
+        if len(owned_environments) > 1:
             classified.append(heading)
             continue
-        classified.append(replace(heading, kind=kind))
-    return classified
+        environment_keys_owned_by_headings.update(
+            environment.key for environment in owned_environments
+        )
+        label = heading.label
+        if label is None and owned_environments:
+            label = owned_environments[0].label
+        classified.append(replace(heading, kind=kind, label=label))
+    return classified, [
+        environment
+        for environment in environments
+        if environment.key not in environment_keys_owned_by_headings
+    ]
 
 
 def _link_statement_proofs(
@@ -557,13 +606,28 @@ def _link_statement_proofs(
             statement_by_label.setdefault(statement.label, []).append(statement)
 
     proof_owner: dict[str, str] = {}
+    proof_diagnostics: dict[str, tuple[str, ...]] = {}
     for proof in (section for section in ordered if section.kind == "proof"):
-        owner = _explicit_proof_owner(
-            proof,
-            statement_by_label=statement_by_label,
-            sections_by_key=sections_by_key,
+        has_explicit_reference = (
+            _LABEL_REFERENCE_COMMAND_RE.search(proof.title) is not None
         )
-        if owner is None:
+        if has_explicit_reference:
+            owner = _explicit_proof_owner(
+                proof,
+                statement_by_label=statement_by_label,
+                sections_by_key=sections_by_key,
+            )
+            if owner is not None and _has_intervening_semantic_statement(
+                owner,
+                proof,
+                ordered,
+            ):
+                owner = None
+                proof_diagnostics[proof.key] = ("noncontiguous_explicit_proof_owner",)
+            elif owner is None:
+                proof_diagnostics[proof.key] = ("unlinked_explicit_proof_owner",)
+        else:
+            owner = None
             candidates = [
                 statement
                 for statement in statements
@@ -587,6 +651,8 @@ def _link_statement_proofs(
                     owner = candidate
         if owner is not None:
             proof_owner[proof.key] = owner.key
+        elif proof.key not in proof_diagnostics:
+            proof_diagnostics[proof.key] = ("unlinked_proof_owner",)
 
     key_replacements: dict[str, str] = {}
     used_keys = {section.key: 1 for section in ordered if section.kind != "proof"}
@@ -609,6 +675,7 @@ def _link_statement_proofs(
                 if section.parent_key is not None
                 else None
             ),
+            diagnostics=proof_diagnostics.get(section.key, section.diagnostics),
         )
         for section in ordered
     ]
@@ -633,6 +700,11 @@ def _link_statement_proofs(
     return tuple(
         replace(section, ordinal=index) for index, section in enumerate(linked)
     )
+
+
+def _semantic_family(section: ExternalSourceSection) -> str:
+    title = section.title.casefold().split(" (", 1)[0]
+    return "proof" if title.startswith("proof") else title
 
 
 def _explicit_proof_owner(
@@ -668,7 +740,6 @@ def _proof_link_parent(
     parent = sections_by_key.get(section.parent_key or "")
     if (
         parent is not None
-        and parent.kind == "section"
         and _NLAB_HEADING_KIND_RE.match(parent.title.strip()) is not None
     ):
         return parent.parent_key
@@ -687,6 +758,19 @@ def _has_intervening_heading_barrier(
         and _NLAB_HEADING_RE.match(section.content) is not None
         for section in sections
         if section.key not in {statement.key, proof.key}
+    )
+
+
+def _has_intervening_semantic_statement(
+    statement: ExternalSourceSection,
+    proof: ExternalSourceSection,
+    sections: list[ExternalSourceSection],
+) -> bool:
+    return any(
+        section.kind in {"statement", "tagged_statement"}
+        and section.key != statement.key
+        and statement.end_offset <= section.start_offset < proof.start_offset
+        for section in sections
     )
 
 
@@ -821,6 +905,27 @@ def _containing_heading(
         if section.start_offset <= position < section.end_offset
     ]
     return candidates[-1] if candidates else None
+
+
+def _nlab_parent_after_closed_directive(
+    headings: list[ExternalSourceSection],
+    position: int,
+) -> ExternalSourceSection | None:
+    previous = next(
+        (
+            section
+            for section in reversed(headings)
+            if section.end_offset <= position
+            and section.content.rstrip().endswith("=--")
+        ),
+        None,
+    )
+    if previous is None or previous.parent_key is None:
+        return None
+    return next(
+        (section for section in headings if section.key == previous.parent_key),
+        None,
+    )
 
 
 def _stacks_title(text: str) -> str | None:

@@ -251,7 +251,7 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
             query="compactness"
         ),
         "external_source_fetch": AssistantExternalSourceFetchInput(
-            article_id="nlab:compactness"
+            source="nlab", article="compactness"
         ),
         "arxiv_search": AssistantArxivSearchInput(query="compactness"),
         "arxiv_read": AssistantArxivReadInput(versioned_arxiv_id="2012.40071v1"),

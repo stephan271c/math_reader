@@ -160,6 +160,7 @@ async def test_arxiv_search_content_and_artifact_have_deliberate_shapes() -> Non
                 "canonical_url": "https://arxiv.org/abs/2012.40076v2",
                 "section_label_or_tag": None,
                 "exact_model_visible_text": "Exact abstract with $x$.",
+                "canonical_text": "Exact abstract with $x$.",
                 "result_kind": "search",
                 "renderer": None,
             }

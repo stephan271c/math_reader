@@ -8,17 +8,35 @@ from typing import Literal
 
 @dataclass(frozen=True, slots=True)
 class ExternalSourceReference:
-    """Minimal stable target accepted directly by the local fetch boundary."""
+    """Resolved structural target retained inside the local reference graph."""
 
     source: Literal["nlab", "stacks", "wikipedia"]
+    article: str
     title: str
     section_key: str | None = None
 
     def __post_init__(self) -> None:
+        if not self.article.strip():
+            raise ValueError("external-source reference article must not be blank")
         if not self.title.strip():
             raise ValueError("external-source reference title must not be blank")
         if self.section_key is not None and not self.section_key.strip():
             raise ValueError("external-source reference section_key must not be blank")
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalSourceReadReference:
+    """Stable model-facing location in locally stored article Markdown."""
+
+    source: Literal["nlab", "stacks", "wikipedia"]
+    article: str
+    offset: int = 1
+
+    def __post_init__(self) -> None:
+        if not self.article.strip():
+            raise ValueError("external-source read article must not be blank")
+        if type(self.offset) is not int or self.offset < 1:
+            raise ValueError("external-source read offset must be a positive integer")
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +51,7 @@ class ExternalSourceLinkOccurrence:
     raw_target: str
     display_text: str
     fragment: str | None = None
+    self_document: bool = False
     resolution_status: Literal["unresolved", "resolved", "ambiguous", "external"] = (
         "unresolved"
     )
@@ -48,6 +67,8 @@ class ExternalSourceLinkOccurrence:
             raise ValueError("external-source link occurrence has an invalid span")
         if not self.raw_target.strip():
             raise ValueError("external-source link target must not be blank")
+        if self.self_document and self.fragment is None:
+            raise ValueError("self-document links require a nonblank fragment")
         if self.resolution_status == "resolved" and self.target is None:
             raise ValueError("resolved external-source links require a target")
         if self.target is not None and self.resolution_status != "resolved":
@@ -56,7 +77,7 @@ class ExternalSourceLinkOccurrence:
 
 @dataclass(frozen=True, slots=True)
 class ExternalSourceEvidence:
-    """Exact source evidence retained independently of mutable upstream data."""
+    """Explicit model-visible and canonical evidence projections."""
 
     source: Literal["nlab", "stacks", "wikipedia", "arxiv"]
     article_id: str
@@ -65,6 +86,7 @@ class ExternalSourceEvidence:
     canonical_url: str
     section_label_or_tag: str | None
     exact_model_visible_text: str
+    canonical_text: str
     result_kind: Literal["search", "fetch"]
     renderer: Literal["official", "ar5iv"] | None = None
 
@@ -85,6 +107,7 @@ class ExternalSourceSection:
     tag: str | None = None
     label: str | None = None
     linked_section_keys: tuple[str, ...] = ()
+    diagnostics: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.key:

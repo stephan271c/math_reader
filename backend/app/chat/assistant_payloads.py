@@ -46,6 +46,10 @@ from app.documents.regions import (
     normalize_pdf_regions_for_app,
     pdf_regions_to_payload,
 )
+from app.external_sources.read_limits import (
+    EXTERNAL_SOURCE_READ_DEFAULT_LIMIT,
+    EXTERNAL_SOURCE_READ_MAX_LIMIT,
+)
 from doc_processing.arxiv.research import admit_versioned_arxiv_id
 
 
@@ -59,9 +63,6 @@ ExternalSourceSearchSourceName = Literal["nlab", "stacks", "wikipedia"]
 
 EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE = 5
 EXTERNAL_SOURCE_SEARCH_MAX_SOURCES = 3
-EXTERNAL_SOURCE_FETCH_DEFAULT_MAX_CHARS = 6_000
-EXTERNAL_SOURCE_FETCH_MAX_CHARS = 12_000
-EXTERNAL_SOURCE_FETCH_MIN_CHARS = 1
 EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES = max(
     20,
     EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE * EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
@@ -69,9 +70,8 @@ EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES = max(
 ExternalSourceSearchLimit = Annotated[
     StrictInt, Field(ge=1, le=EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE)
 ]
-ExternalSourceFetchMaxChars = Annotated[
-    StrictInt,
-    Field(ge=EXTERNAL_SOURCE_FETCH_MIN_CHARS, le=EXTERNAL_SOURCE_FETCH_MAX_CHARS),
+ExternalSourceReadLimit = Annotated[
+    StrictInt, Field(ge=1, le=EXTERNAL_SOURCE_READ_MAX_LIMIT)
 ]
 ArxivSearchLimit = Annotated[StrictInt, Field(ge=1, le=20)]
 ArxivReadMaxChars = Annotated[StrictInt, Field(ge=1, le=20_000)]
@@ -146,34 +146,10 @@ class AssistantExternalSourceSearchInput(AssistantPayload):
 
 
 class AssistantExternalSourceFetchInput(AssistantPayload):
-    article_id: Annotated[StrictStr, Field(min_length=1, max_length=2048)] | None = None
-    source: ExternalSourceSearchSourceName | None = None
-    title: Annotated[StrictStr, Field(min_length=1, max_length=2048)] | None = None
-    section_key: Annotated[StrictStr, Field(min_length=1, max_length=2048)] | None = (
-        None
-    )
-    section_id: Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None = None
-    cursor: Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None = None
-    navigation_cursor: (
-        Annotated[StrictStr, Field(min_length=1, max_length=4096)] | None
-    ) = None
-    max_chars: ExternalSourceFetchMaxChars = EXTERNAL_SOURCE_FETCH_DEFAULT_MAX_CHARS
-
-    @model_validator(mode="after")
-    def require_one_fetch_identity(self) -> AssistantExternalSourceFetchInput:
-        has_handle = self.article_id is not None
-        has_reference = self.source is not None or self.title is not None
-        if has_handle == has_reference:
-            raise ValueError(
-                "external source fetch requires either article_id or source and title"
-            )
-        if has_reference and (self.source is None or self.title is None):
-            raise ValueError("external source reference requires source and title")
-        if has_reference and self.section_id is not None:
-            raise ValueError("section_id cannot be mixed with a stable section_key")
-        if has_handle and self.section_key is not None:
-            raise ValueError("section_key cannot be mixed with an opaque article_id")
-        return self
+    source: ExternalSourceSearchSourceName
+    article: Annotated[StrictStr, Field(min_length=1, max_length=2048)]
+    offset: PositiveStrictInt = 1
+    limit: ExternalSourceReadLimit = EXTERNAL_SOURCE_READ_DEFAULT_LIMIT
 
 
 class AssistantArxivSearchInput(AssistantPayload):
@@ -266,9 +242,8 @@ def compact_tool_input_summary(
         text = f"Query: {tool_input.query} ({source_text})"
     elif isinstance(tool_input, AssistantExternalSourceFetchInput):
         text = (
-            f"Article: {tool_input.article_id}"
-            if tool_input.article_id is not None
-            else f"Article: {tool_input.source}:{tool_input.title}"
+            f"Article: {tool_input.source}:{tool_input.article}, "
+            f"starting at line {tool_input.offset}"
         )
     elif isinstance(tool_input, AssistantArxivSearchInput):
         text = f"Query: {tool_input.query}"
@@ -473,10 +448,17 @@ class AssistantStatementSearchResult(AssistantPayload):
         return value
 
 
+class AssistantExternalSourceReadReference(AssistantPayload):
+    source: ExternalSourceSearchSourceName
+    article: StrictStr
+    offset: PositiveStrictInt
+
+
 class AssistantExternalSourceSearchResult(AssistantPayload):
-    article_id: StrictStr
+    reference: AssistantExternalSourceReadReference
     title: StrictStr
     chunk: StrictStr
+    references: tuple[AssistantExternalSourceReadReference, ...] = ()
 
 
 class AssistantExternalSourceSearchSourceResult(AssistantPayload):
@@ -504,18 +486,21 @@ class AssistantExternalSourceSearchOutput(AssistantPayload):
     )
 
 
-class AssistantExternalSourceFetchSection(AssistantPayload):
-    section_id: StrictStr
-    title: StrictStr
-
-
 class AssistantExternalSourceFetchOutput(AssistantPayload):
-    article_id: StrictStr
+    source: ExternalSourceSearchSourceName
+    article: StrictStr
     title: StrictStr
-    content: StrictStr
-    next_cursor: StrictStr | None
-    next_navigation_cursor: StrictStr | None
-    sections: tuple[AssistantExternalSourceFetchSection, ...] | None = None
+    content_type: Literal["external_source_markdown"]
+    line_numbering: Literal["1-indexed"]
+    offset: PositiveStrictInt
+    limit: ExternalSourceReadLimit
+    total_lines: NonNegativeStrictInt
+    start_line: PositiveStrictInt
+    end_line: NonNegativeStrictInt
+    has_more: StrictBool
+    next_offset: PositiveStrictInt | None
+    truncated_by: Literal["line_limit", "total_chars"] | None
+    text: StrictStr
 
 
 class AssistantExternalSourceArtifactEntry(AssistantPayload):
@@ -526,6 +511,7 @@ class AssistantExternalSourceArtifactEntry(AssistantPayload):
     canonical_url: StrictStr
     section_label_or_tag: StrictStr | None
     exact_model_visible_text: StrictStr
+    canonical_text: StrictStr
     result_kind: Literal["search", "fetch"]
     renderer: Literal["official", "ar5iv"] | None = None
 

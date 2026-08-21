@@ -189,7 +189,11 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "status": "success",
                 "results": [
                     {
-                        "article_id": "stacks:Z0HT",
+                        "reference": {
+                            "source": "stacks",
+                            "article": "descent.tex",
+                            "offset": 12,
+                        },
                         "title": "Descent",
                         "chunk": "Synthetic lemma fixture text.",
                     }
@@ -201,7 +205,11 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "status": "success",
                 "results": [
                     {
-                        "article_id": "wikipedia:signed-article",
+                        "reference": {
+                            "source": "wikipedia",
+                            "article": "Zeta_widget_(fixture)",
+                            "offset": 1,
+                        },
                         "title": "Zeta widget (fixture)",
                         "chunk": "A model has an identity $e$.",
                     }
@@ -219,6 +227,7 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "canonical_url": "https://stacks.math.columbia.edu/tag/Z0HT",
                 "section_label_or_tag": "Z0HT",
                 "exact_model_visible_text": "Synthetic lemma fixture text.",
+                "canonical_text": "Lemma. [[Exact source|Exact source text]].",
                 "result_kind": "search",
             },
             {
@@ -229,6 +238,7 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "canonical_url": "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
                 "section_label_or_tag": None,
                 "exact_model_visible_text": "A model has an identity $e$.",
+                "canonical_text": "A model has an identity $e$.",
                 "result_kind": "search",
             },
         ]
@@ -249,6 +259,9 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
     assert chunks[0].data.entries[0].exact_model_visible_text == (
         "Synthetic lemma fixture text."
     )
+    assert chunks[0].data.entries[0].canonical_text == (
+        "Lemma. [[Exact source|Exact source text]]."
+    )
     assert chunks[0].data.entries[1].upstream_source_key == "A/Zeta_widget_(fixture)"
     assert [(item.source, item.status) for item in chunks[0].data.source_statuses] == [
         ("stacks", "success"),
@@ -263,11 +276,20 @@ def test_reference_artifact_rejects_internal_metadata() -> None:
             _reference_message(
                 tool_name="external_source_fetch",
                 content={
-                    "article_id": "nlab:sheaf",
-                    "title": "sheaf",
-                    "content": "Exact text",
-                    "next_cursor": None,
-                    "sections": [],
+                    "source": "nlab",
+                    "article": "pages/sheaf/content.md",
+                    "title": "Sheaf",
+                    "content_type": "external_source_markdown",
+                    "line_numbering": "1-indexed",
+                    "offset": 1,
+                    "limit": 200,
+                    "total_lines": 1,
+                    "start_line": 1,
+                    "end_line": 1,
+                    "has_more": False,
+                    "next_offset": None,
+                    "truncated_by": None,
+                    "text": "00001 | Exact text",
                 },
                 artifact={"entries": [], "database_id": 42},
             )
@@ -299,6 +321,7 @@ def test_arxiv_read_artifact_survives_stream_persistence_exactly() -> None:
                     "canonical_url": "https://arxiv.org/abs/2012.40076v2",
                     "section_label_or_tag": "Main theorem",
                     "exact_model_visible_text": exact_text,
+                    "canonical_text": exact_text,
                     "result_kind": "fetch",
                     "renderer": "ar5iv",
                 }

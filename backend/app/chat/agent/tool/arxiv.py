@@ -164,6 +164,7 @@ async def arxiv_search_impl(
                         canonical_url=result.canonical_abstract_url,
                         section_label_or_tag=None,
                         exact_model_visible_text=result.abstract,
+                        canonical_text=result.abstract,
                         result_kind="search",
                         renderer=None,
                     )
@@ -201,6 +202,7 @@ async def arxiv_read_impl(
                     canonical_url=result.canonical_abstract_url,
                     section_label_or_tag=result.section_title,
                     exact_model_visible_text=result.content,
+                    canonical_text=result.content,
                     result_kind="fetch",
                     renderer=result.renderer.value,
                 )

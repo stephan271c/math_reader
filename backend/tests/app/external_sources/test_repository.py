@@ -1,16 +1,22 @@
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.external_sources.chunking import build_external_source_chunks
+from app.external_sources.contracts import ExternalSourceChunkingConfig
 from app.external_sources.models import (
     ExternalSourceDocument,
+    ExternalSourceLinkOccurrence,
     ExternalSourceSearchChunk,
     ExternalSourceSection,
     ExternalSource,
 )
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
+from app.external_sources.references import (
+    ExternalSourceReferenceCatalog,
+    resolve_document_links,
+)
 from app.external_sources.repository import ExternalSourceRepository
 
 
@@ -46,6 +52,162 @@ async def test_replace_document_is_idempotent_and_preserves_complete_projection(
         assert await session.scalar(
             select(func.count()).select_from(ExternalSourceSearchChunk)
         ) == len(chunks)
+
+
+async def test_document_references_are_the_ordered_union_of_chunk_references(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    catalog = ExternalSourceReferenceCatalog()
+    for title in ("Alpha", "Beta", "Gamma"):
+        catalog.add(
+            source="nlab",
+            lookup=title,
+            title=title,
+            source_key=f"pages/{title.casefold()}/content.md",
+        )
+
+    document = resolve_document_links(
+        parse_nlab_document(
+            "pages/source/content.md",
+            "# First\n[[Beta]] and [[Alpha]].\n\n# Second\n[[Alpha]] and [[Gamma]].\n",
+            title="Source",
+        ),
+        catalog,
+    )
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0),
+    )
+    assert len(chunks) == 2
+
+    async with session_factory() as session, session.begin():
+        repository = ExternalSourceRepository(session)
+        await repository.replace_document(document, chunks)
+        # Occurrences retain canonical parser evidence, but document projection is
+        # owned solely by the forward references already persisted on each chunk.
+        await session.execute(delete(ExternalSourceLinkOccurrence))
+
+    async with session_factory() as session:
+        repository = ExternalSourceRepository(session)
+        assert await repository.document_references("nlab", document.source_key) == (
+            {
+                "source": "nlab",
+                "article": "pages/beta/content.md",
+                "title": "Beta",
+            },
+            {
+                "source": "nlab",
+                "article": "pages/alpha/content.md",
+                "title": "Alpha",
+            },
+            {
+                "source": "nlab",
+                "article": "pages/gamma/content.md",
+                "title": "Gamma",
+            },
+        )
+
+
+async def test_republishing_with_new_chunk_boundaries_only_changes_membership(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    catalog = ExternalSourceReferenceCatalog()
+    for title in ("Alpha", "Beta"):
+        catalog.add(
+            source="nlab",
+            lookup=title,
+            title=title,
+            source_key=f"pages/{title.casefold()}/content.md",
+        )
+    document = resolve_document_links(
+        parse_nlab_document(
+            "pages/rechunk/content.md",
+            "# Parent\nIntro.\n## First\n[[Alpha]]\n"
+            + "a" * 60
+            + "\n## Second\n[[Beta]]\n"
+            + "b" * 60
+            + "\n",
+            title="Rechunk",
+        ),
+        catalog,
+    )
+    split_chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(
+            soft_min_chars=0,
+            soft_max_chars=1_000,
+        ),
+    )
+    combined_chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(
+            soft_min_chars=500,
+            soft_max_chars=1_000,
+        ),
+    )
+    assert [len(chunk.references) for chunk in split_chunks] == [0, 1, 1]
+    assert [len(chunk.references) for chunk in combined_chunks] == [2]
+
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(document, split_chunks)
+    async with session_factory() as session:
+        split_targets = tuple(
+            (
+                await session.execute(
+                    select(
+                        ExternalSourceLinkOccurrence.target_source,
+                        ExternalSourceLinkOccurrence.target_source_key,
+                        ExternalSourceLinkOccurrence.target_section_key,
+                    ).order_by(ExternalSourceLinkOccurrence.ordinal)
+                )
+            ).all()
+        )
+
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            document,
+            combined_chunks,
+        )
+    async with session_factory() as session:
+        combined_targets = tuple(
+            (
+                await session.execute(
+                    select(
+                        ExternalSourceLinkOccurrence.target_source,
+                        ExternalSourceLinkOccurrence.target_source_key,
+                        ExternalSourceLinkOccurrence.target_section_key,
+                    ).order_by(ExternalSourceLinkOccurrence.ordinal)
+                )
+            ).all()
+        )
+        stored_chunk_references = tuple(
+            await session.scalars(
+                select(ExternalSourceSearchChunk.references_json).order_by(
+                    ExternalSourceSearchChunk.start_offset
+                )
+            )
+        )
+
+    assert combined_targets == split_targets
+    assert stored_chunk_references == (
+        [
+            {
+                "source": "nlab",
+                "article": "pages/alpha/content.md",
+                "title": "Alpha",
+            },
+            {
+                "source": "nlab",
+                "article": "pages/beta/content.md",
+                "title": "Beta",
+            },
+        ],
+    )
+
+
+def test_external_source_repository_has_no_reverse_graph_contract() -> None:
+    assert not hasattr(ExternalSourceRepository, "used_by")
+    assert not hasattr(ExternalSourceLinkOccurrence, "source_chunk_keys")
 
 
 async def test_tag_resolution_returns_owning_document_statement_and_proof(

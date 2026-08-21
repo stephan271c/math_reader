@@ -1152,7 +1152,11 @@ async def test_agent_continues_to_local_reference_after_arxiv_failure(
                         "status": "success",
                         "results": [
                             {
-                                "article_id": "stacks:Z001",
+                                "reference": {
+                                    "source": "stacks",
+                                    "article": "local-fallback.tex",
+                                    "offset": 1,
+                                },
                                 "title": "Local fallback",
                                 "chunk": "Local reference evidence.",
                             }

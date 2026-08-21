@@ -363,7 +363,7 @@ async def test_read_file_truncates_single_line_that_exceeds_total_char_limit(
     assert result["next_offset"] == 2
     assert result["truncated_by"] == "total_chars"
     assert text.startswith("00001 | ")
-    assert text.endswith("[line truncated to fit read_file total char limit]")
+    assert text.endswith("[line truncated to fit total character limit]")
 
 
 async def test_read_file_clamps_limit(

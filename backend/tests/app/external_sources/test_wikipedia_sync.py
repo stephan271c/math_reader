@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
 from uuid import UUID
@@ -13,11 +13,13 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
 from app.external_sources.background_sync import ExternalSourceSyncStateService
+from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.models import (
     ExternalSourceDocument,
     ExternalSourcePreferenceSource,
     ExternalSourceSyncState,
 )
+from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.service import (
     fetch_external_source,
     search_external_sources,
@@ -223,7 +225,7 @@ def test_wikipedia_conversion_flattens_nested_headings_without_duplicate_spans()
     )
 
 
-async def test_snapshot_import_skips_unchanged_conversion_and_embedding(
+async def test_snapshot_import_skips_unchanged_embedding_after_identity_pass(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -252,12 +254,17 @@ async def test_snapshot_import_skips_unchanged_conversion_and_embedding(
     )
     token, version = await _admit(session_factory)
 
-    def conversion_would_be_repeated(*_args: object) -> None:
-        raise AssertionError("unchanged Wikipedia content was converted again")
+    conversion_calls = 0
+    convert = wikipedia_article_to_document
+
+    def record_conversion(path: str, title: str, html: str):
+        nonlocal conversion_calls
+        conversion_calls += 1
+        return convert(path, title, html)
 
     monkeypatch.setattr(
         "app.external_sources.wikipedia_sync.wikipedia_article_to_document",
-        conversion_would_be_repeated,
+        record_conversion,
     )
     await WikipediaExternalSourceSynchronizer(
         session_factory,
@@ -267,10 +274,85 @@ async def test_snapshot_import_skips_unchanged_conversion_and_embedding(
     ).synchronize_admitted(lease_token=token, preference_version=version)
 
     assert second_runtime.calls == 0
+    # One pass builds the complete snapshot catalog; the second resolves each
+    # document's projection before deciding whether embedding is necessary.
+    assert conversion_calls == 4
     assert second_provider.prepared_from == "checkpoint-1"
     async with session_factory() as session:
         state = await session.get(ExternalSourceSyncState, "wikipedia")
         assert state is not None and state.upstream_commit == "checkpoint-2"
+
+
+async def test_snapshot_two_pass_resolves_wikipedia_section_fragments(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    articles = {
+        "Source": (
+            "Source",
+            '<p>See <a href="/wiki/Target#Definition">the definition</a> and '
+            '<a href="/wiki/Absent#Definition">an absent page</a>.</p>',
+        ),
+        "Target": (
+            "Target",
+            "<p>Target lead.</p><h2>Definition</h2><p>Target definition.</p>",
+        ),
+    }
+    target_title, target_html = articles["Target"]
+    legacy_target = wikipedia_article_to_document("Target", target_title, target_html)
+    legacy_target = replace(
+        legacy_target,
+        sections=tuple(
+            replace(section, key="legacy-definition")
+            if section.title == "Definition"
+            else section
+            for section in legacy_target.sections
+        ),
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            legacy_target,
+            build_external_source_chunks(legacy_target),
+        )
+
+    token, version = await _admit(session_factory)
+    await WikipediaExternalSourceSynchronizer(
+        session_factory,
+        settings=_settings(tmp_path),
+        embedding_runtime=_EmbeddingRuntime(3),
+        snapshot_provider=_Provider(
+            "checkpoint-fragments", _Reader(articles), tmp_path / "cache"
+        ),
+    ).synchronize_admitted(lease_token=token, preference_version=version)
+
+    async with session_factory() as session:
+        source = await session.scalar(
+            select(ExternalSourceDocument)
+            .where(
+                ExternalSourceDocument.source == "wikipedia",
+                ExternalSourceDocument.source_key == "Source",
+            )
+            .options(selectinload(ExternalSourceDocument.link_occurrences))
+        )
+        target = await session.scalar(
+            select(ExternalSourceDocument)
+            .where(
+                ExternalSourceDocument.source == "wikipedia",
+                ExternalSourceDocument.source_key == "Target",
+            )
+            .options(selectinload(ExternalSourceDocument.sections))
+        )
+        assert source is not None and target is not None
+        definition = next(
+            section for section in target.sections if section.title == "Definition"
+        )
+        assert definition.section_key != "legacy-definition"
+        occurrences = sorted(source.link_occurrences, key=lambda item: item.ordinal)
+        assert occurrences[0].resolution_status == "resolved"
+        assert occurrences[0].target_source_key == "Target"
+        assert occurrences[0].target_section_key == definition.section_key
+        assert occurrences[1].resolution_status == "unresolved"
+        assert occurrences[1].target_source_key is None
 
 
 @pytest.mark.parametrize(
@@ -317,10 +399,6 @@ async def test_chunk_bound_change_republishes_wikipedia_articles_exactly_once(
         raise AssertionError("fresh Wikipedia content was rebuilt again")
 
     monkeypatch.setattr(
-        "app.external_sources.wikipedia_sync.wikipedia_article_to_document",
-        expensive_work_would_be_repeated,
-    )
-    monkeypatch.setattr(
         "app.external_sources.wikipedia_sync.build_external_source_chunks",
         expensive_work_would_be_repeated,
     )
@@ -344,16 +422,12 @@ async def test_changed_article_replaces_one_document_and_removed_article_disappe
     ).synchronize_admitted(lease_token=token, preference_version=version)
     original = await _documents(session_factory)
     original_group_id = original["Zeta_widget_(fixture)"].id
-    article_id = "wikipedia:Zeta_widget_%28fixture%29"
     original_fetch = await fetch_external_source(
         session_factory=session_factory,
-        article_id=article_id,
-        section_id=None,
-        cursor=None,
-        navigation_cursor=None,
-        max_chars=10_000,
+        source="wikipedia",
+        article="Zeta_widget_(fixture)",
     )
-    assert "source changed" not in original_fetch.content
+    assert "source changed" not in original_fetch.text
 
     runtime = _EmbeddingRuntime(3)
     token, version = await _admit(session_factory)
@@ -375,14 +449,11 @@ async def test_changed_article_replaces_one_document_and_removed_article_disappe
     assert runtime.calls == 1
     changed_fetch = await fetch_external_source(
         session_factory=session_factory,
-        article_id=article_id,
-        section_id=None,
-        cursor=None,
-        navigation_cursor=None,
-        max_chars=10_000,
+        source="wikipedia",
+        article="Zeta_widget_(fixture)",
     )
-    assert changed_fetch.article_id == article_id
-    assert "source changed" in changed_fetch.content
+    assert changed_fetch.article == "Zeta_widget_(fixture)"
+    assert "source changed" in changed_fetch.text
 
 
 async def test_failed_run_retains_completed_documents_and_checkpoint_then_resumes(
@@ -425,6 +496,130 @@ async def test_failed_run_retains_completed_documents_and_checkpoint_then_resume
         "Lambda_widget_(fixture)",
     }
     assert retry_runtime.calls == 1
+
+
+async def test_interrupted_target_rename_repairs_referencing_document_on_retry(
+    session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> None:
+    settings = _settings(tmp_path)
+    initial_articles = {
+        "A_Target": ("Target", "<p>Target text.</p>"),
+        "M_Unrelated": ("Unrelated", "<p>Unrelated text.</p>"),
+        "Z_Source": (
+            "Source",
+            '<p>See <a href="/wiki/A_Target">the target</a>.</p>',
+        ),
+    }
+    token, version = await _admit(session_factory)
+    await WikipediaExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(3),
+        snapshot_provider=_Provider(
+            "checkpoint-initial",
+            _Reader(initial_articles),
+            tmp_path / "cache",
+        ),
+    ).synchronize_admitted(lease_token=token, preference_version=version)
+    initial = await _documents(session_factory)
+    unrelated_id = initial["M_Unrelated"].id
+
+    renamed_articles = {
+        **initial_articles,
+        "A_Target": ("Renamed target", "<p>Target text.</p>"),
+    }
+    token, version = await _admit(session_factory)
+    with pytest.raises(RuntimeError, match="injected Wikipedia embedding failure"):
+        await WikipediaExternalSourceSynchronizer(
+            session_factory,
+            settings=settings,
+            embedding_runtime=_EmbeddingRuntime(3, fail_on_call=2),
+            snapshot_provider=_Provider(
+                "checkpoint-renamed",
+                _Reader(renamed_articles),
+                tmp_path / "cache",
+            ),
+        ).synchronize_admitted(lease_token=token, preference_version=version)
+
+    interrupted = await _documents(session_factory)
+    assert interrupted["A_Target"].title == "Renamed target"
+    assert interrupted["M_Unrelated"].id == unrelated_id
+    assert "reference: Target" in interrupted["Z_Source"].chunks[0].model_text
+
+    retry_runtime = _EmbeddingRuntime(3)
+    token, version = await _admit(session_factory)
+    await WikipediaExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=retry_runtime,
+        snapshot_provider=_Provider(
+            "checkpoint-renamed",
+            _Reader(renamed_articles),
+            tmp_path / "cache",
+        ),
+    ).synchronize_admitted(lease_token=token, preference_version=version)
+
+    repaired = await _documents(session_factory)
+    assert retry_runtime.calls == 1
+    assert repaired["M_Unrelated"].id == unrelated_id
+    assert "reference: Renamed target" in repaired["Z_Source"].chunks[0].model_text
+
+
+async def test_target_section_identity_change_rebuilds_only_affected_documents(
+    session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> None:
+    settings = _settings(tmp_path)
+    initial_articles = {
+        "A_Target": (
+            "Target",
+            "<p>Lead.</p><h2>Part</h2><p>Target part.</p>",
+        ),
+        "M_Unrelated": ("Unrelated", "<p>Unrelated text.</p>"),
+        "Z_Source": (
+            "Source",
+            '<p>See <a href="/wiki/A_Target#Part">the part</a>.</p>',
+        ),
+    }
+    token, version = await _admit(session_factory)
+    await WikipediaExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(3),
+        snapshot_provider=_Provider(
+            "checkpoint-section-initial",
+            _Reader(initial_articles),
+            tmp_path / "cache",
+        ),
+    ).synchronize_admitted(lease_token=token, preference_version=version)
+    initial = await _documents(session_factory)
+    unrelated_id = initial["M_Unrelated"].id
+    initial_references = initial["Z_Source"].chunks[0].references_json
+
+    changed_articles = {
+        **initial_articles,
+        "A_Target": (
+            "Target",
+            "<p>Lead.</p><h2>Earlier</h2><p>Earlier text.</p>"
+            "<h2>Part</h2><p>Target part.</p>",
+        ),
+    }
+    runtime = _EmbeddingRuntime(3)
+    token, version = await _admit(session_factory)
+    await WikipediaExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=runtime,
+        snapshot_provider=_Provider(
+            "checkpoint-section-changed",
+            _Reader(changed_articles),
+            tmp_path / "cache",
+        ),
+    ).synchronize_admitted(lease_token=token, preference_version=version)
+
+    changed = await _documents(session_factory)
+    assert runtime.calls == 2
+    assert changed["M_Unrelated"].id == unrelated_id
+    assert changed["Z_Source"].chunks[0].references_json != initial_references
 
 
 async def test_enumeration_failure_keeps_existing_rows_and_checkpoint(
@@ -579,17 +774,15 @@ async def test_imported_wikipedia_exact_title_search_and_fetch_use_postgres_rows
     )
 
     result = response.groups[0].results[0]
-    assert result.article_id == "wikipedia:Zeta_widget_%28fixture%29"
+    assert result.reference.article == "Zeta_widget_(fixture)"
     fetched = await fetch_external_source(
         session_factory=session_factory,
-        article_id=result.article_id,
-        section_id=None,
-        cursor=None,
-        navigation_cursor=None,
-        max_chars=10_000,
+        source=result.reference.source,
+        article=result.reference.article,
+        offset=result.reference.offset,
     )
     assert response.groups[0].source == "wikipedia"
     assert "composable fixture operation" in result.chunk
-    assert "$e$" in fetched.content
+    assert "$e$" in fetched.text
     assert fetched.evidence.source == "wikipedia"
-    assert fetched.evidence.article_id == result.article_id
+    assert fetched.evidence.article_id == "wikipedia:Zeta_widget_%28fixture%29"

@@ -21,10 +21,6 @@ def _json_type(dialect_name: str) -> sa.types.TypeEngine[object]:
     return postgresql.JSONB() if dialect_name == "postgresql" else sa.JSON()
 
 
-def _string_list_type(dialect_name: str) -> sa.types.TypeEngine[object]:
-    return postgresql.ARRAY(sa.Text()) if dialect_name == "postgresql" else sa.JSON()
-
-
 def upgrade() -> None:
     bind = op.get_bind()
     dialect_name = bind.dialect.name
@@ -65,7 +61,6 @@ def upgrade() -> None:
         sa.Column("target_title", sa.Text(), nullable=True),
         sa.Column("target_source_key", sa.String(1024), nullable=True),
         sa.Column("target_section_key", sa.String(1024), nullable=True),
-        sa.Column("source_chunk_keys", _string_list_type(dialect_name), nullable=False),
         sa.CheckConstraint(
             "start_offset >= 0 AND end_offset > start_offset",
             name="ck_external_source_link_occurrence_offsets",
@@ -77,11 +72,6 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "document_id", "ordinal", name="uq_external_source_link_occurrence_order"
         ),
-    )
-    op.create_index(
-        "ix_external_source_link_occurrences_target",
-        "external_source_link_occurrences",
-        ["target_source", "target_source_key", "target_section_key"],
     )
 
 

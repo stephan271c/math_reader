@@ -306,6 +306,7 @@ test("external-source history adaptation retains exact stored evidence", () => {
             canonical_url: "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
             section_label_or_tag: "Definition",
             exact_model_visible_text: "Exact historical Wikipedia text.",
+            canonical_text: "Exact historical Wikipedia text.",
             result_kind: "fetch",
             renderer: null,
           },
@@ -318,6 +319,10 @@ test("external-source history adaptation retains exact stored evidence", () => {
   if (adapted[0]?.type === "data-external-source-tool-result") {
     assert.equal(
       adapted[0].data.entries[0]?.exact_model_visible_text,
+      "Exact historical Wikipedia text.",
+    );
+    assert.equal(
+      adapted[0].data.entries[0]?.canonical_text,
       "Exact historical Wikipedia text.",
     );
     assert.equal(
