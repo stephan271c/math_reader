@@ -397,7 +397,7 @@ async def test_later_submit_selects_canonical_rich_head_not_raw_latest(
             turn_id=first.turn_id,
             canonical_index=1,
             metadata_json={
-                "message_schema_version": 3,
+                "message_schema_version": 4,
                 "canonical_checkpoint": canonical_ref.model_dump(mode="json"),
             },
         )

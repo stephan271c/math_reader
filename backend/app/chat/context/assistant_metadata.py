@@ -1,4 +1,4 @@
-"""Canonical version-three assistant metadata and its strict SQL JSON codec."""
+"""Canonical version-four assistant metadata and its strict SQL JSON codec."""
 
 from __future__ import annotations
 
@@ -153,7 +153,7 @@ class AssistantStatementMentionAnnotationsPart(_CanonicalAssistantValue):
     data: AssistantStatementMentionAnnotationsData
 
 
-type AssistantUiPartV3 = Annotated[
+type AssistantUiPartV4 = Annotated[
     AssistantStepStartPart
     | AssistantTextPart
     | AssistantReasoningPart
@@ -171,9 +171,9 @@ type AssistantUiPartV3 = Annotated[
 AssistantCheckpointRef = CanonicalCheckpointRef
 
 
-class AssistantMessageMetadataV3(_CanonicalAssistantValue):
-    message_schema_version: Literal[3]
-    ui_parts: tuple[AssistantUiPartV3, ...] = Field(default=(), min_length=1)
+class AssistantMessageMetadataV4(_CanonicalAssistantValue):
+    message_schema_version: Literal[4]
+    ui_parts: tuple[AssistantUiPartV4, ...] = Field(default=(), min_length=1)
     empty_response: Literal[True] | None = None
     citation_context: AssistantCitationContext | None = None
     canonical_checkpoint: AssistantCheckpointRef | None = None
@@ -194,7 +194,7 @@ class AssistantMessageMetadataV3(_CanonicalAssistantValue):
         return value
 
     @model_validator(mode="after")
-    def validate_statement_mention_part_references(self) -> AssistantMessageMetadataV3:
+    def validate_statement_mention_part_references(self) -> AssistantMessageMetadataV4:
         annotation_indexes = [
             index
             for index, part in enumerate(self.ui_parts)
@@ -236,7 +236,7 @@ class AssistantMessageMetadataV3(_CanonicalAssistantValue):
         return self
 
 
-type AssistantMessageMetadata = AssistantMessageMetadataV3
+type AssistantMessageMetadata = AssistantMessageMetadataV4
 type AssistantMetadataStorage = dict[str, object]
 
 
@@ -279,7 +279,7 @@ def assistant_metadata_from_storage(
             )
         if "empty_response" in raw and raw["empty_response"] is not True:
             raise ValueError("empty_response must be the boolean true")
-        return AssistantMessageMetadataV3.model_validate(raw)
+        return AssistantMessageMetadataV4.model_validate(raw)
     except (TypeError, ValueError, ValidationError) as exc:
         raise AssistantMetadataDecodeError(
             f"Stored assistant message {message_id} metadata is undecodable."
@@ -380,14 +380,14 @@ def assistant_data_part(
     raise ValueError(f"Source data does not match assistant part {part_type!r}.")
 
 
-def assistant_metadata_v3(
+def assistant_metadata_v4(
     *,
-    ui_parts: Sequence[AssistantUiPartV3],
+    ui_parts: Sequence[AssistantUiPartV4],
     citation_context: AssistantCitationContext | None,
     empty_response: bool,
     canonical_checkpoint: AssistantCheckpointRef,
     model_route: ModelRouteSummary | None = None,
-) -> AssistantMessageMetadataV3:
+) -> AssistantMessageMetadataV4:
     """Construct current canonical assistant metadata once before persistence."""
 
     has_current_pdf = (
@@ -415,7 +415,7 @@ def assistant_metadata_v3(
         fields_set.add("empty_response")
     if model_route is not None:
         fields_set.add("model_route")
-    return AssistantMessageMetadataV3.model_construct(
+    return AssistantMessageMetadataV4.model_construct(
         _fields_set=fields_set,
         message_schema_version=CURRENT_ASSISTANT_MESSAGE_METADATA_SCHEMA_VERSION,
         ui_parts=tuple(ui_parts),

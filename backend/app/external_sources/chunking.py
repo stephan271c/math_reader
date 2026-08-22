@@ -194,50 +194,78 @@ def _document_units(document: ParsedExternalSourceDocument) -> tuple[_Unit, ...]
             if (unit := _section_unit(section)) is not None
         )
 
-    headings = [
-        section for section in document.sections if section.kind in {"lead", "section"}
-    ]
-    atoms = [
+    all_sections = tuple(document.sections)
+    roots = [
         section
-        for section in document.sections
-        if section.kind not in {"lead", "section"}
+        for section in all_sections
+        if not any(
+            owner.start_offset <= section.start_offset
+            and section.end_offset <= owner.end_offset
+            and (
+                (owner.start_offset, owner.end_offset)
+                != (section.start_offset, section.end_offset)
+                or _coextensive_root_priority(owner)
+                < _coextensive_root_priority(section)
+            )
+            for owner in all_sections
+            if owner is not section
+        )
     ]
     units: list[_Unit] = []
-    for heading in headings:
-        children = tuple(
-            atom
-            for atom in atoms
-            if heading.start_offset <= atom.start_offset
-            and atom.end_offset <= heading.end_offset
-        )
-        units.extend(_partition_section(heading, children, document.markdown))
-    contained_keys = {
-        atom.key
-        for heading in headings
-        for atom in atoms
-        if heading.start_offset <= atom.start_offset
-        and atom.end_offset <= heading.end_offset
-    }
-    standalone = [atom for atom in atoms if atom.key not in contained_keys]
     consumed: set[str] = set()
-    for atom in standalone:
-        if atom.key in consumed:
+    for owner in roots:
+        if owner.key in consumed:
             continue
-        if grouped := _statement_atom_unit(atom, tuple(standalone), document.markdown):
+        if grouped := _statement_atom_unit(owner, all_sections, document.markdown):
             units.append(grouped)
             consumed.update(grouped.represented_section_keys)
             continue
-        unit = _section_unit(atom)
+        descendants = tuple(
+            candidate
+            for candidate in all_sections
+            if candidate is not owner
+            and owner.start_offset <= candidate.start_offset
+            and candidate.end_offset <= owner.end_offset
+            and (owner.start_offset, owner.end_offset)
+            != (candidate.start_offset, candidate.end_offset)
+        )
+        if descendants:
+            partitioned = _partition_section(
+                owner,
+                descendants,
+                document.markdown,
+                represented_sections=all_sections,
+            )
+            units.extend(partitioned)
+            consumed.update(
+                key for unit in partitioned for key in unit.represented_section_keys
+            )
+            continue
+        unit = _section_unit(owner)
         if unit is not None:
             units.append(unit)
-            consumed.add(atom.key)
+            consumed.add(owner.key)
     return tuple(sorted(units, key=lambda unit: (unit.start_offset, unit.end_offset)))
+
+
+def _coextensive_root_priority(
+    section: ExternalSourceSection,
+) -> tuple[bool, int, str]:
+    """Prefer one semantic fact when structural and semantic spans coincide."""
+
+    return (
+        section.kind in {"lead", "section", "passage"},
+        section.ordinal,
+        section.key,
+    )
 
 
 def _partition_section(
     owner: ExternalSourceSection,
     descendants: tuple[ExternalSourceSection, ...],
     projection: str,
+    *,
+    represented_sections: tuple[ExternalSourceSection, ...],
 ) -> tuple[_Unit, ...]:
     """Partition overlapping Stacks structure into one source-faithful stream."""
 
@@ -282,7 +310,7 @@ def _partition_section(
             )
             if gap is not None:
                 units.append(gap)
-        if grouped := _statement_atom_unit(child, descendants, projection):
+        if grouped := _statement_atom_unit(child, represented_sections, projection):
             units.append(grouped)
             cursor = max(cursor, grouped.end_offset)
             continue
@@ -293,7 +321,14 @@ def _partition_section(
             and child.start_offset <= candidate.start_offset
             and candidate.end_offset <= child.end_offset
         )
-        units.extend(_partition_section(child, nested, projection))
+        units.extend(
+            _partition_section(
+                child,
+                nested,
+                projection,
+                represented_sections=represented_sections,
+            )
+        )
         cursor = max(cursor, child.end_offset)
     if cursor < owner.end_offset:
         gap = _span_unit(
@@ -323,10 +358,7 @@ def _statement_atom_unit(
         for candidate in descendants
         if candidate.kind == "proof" and candidate.key in linked_keys
     )
-    end_offset = max(
-        (proof.end_offset for proof in proofs),
-        default=section.end_offset,
-    )
+    end_offset = max((section.end_offset, *(proof.end_offset for proof in proofs)))
     represented = tuple(
         candidate.key
         for candidate in sorted(
@@ -339,6 +371,7 @@ def _statement_atom_unit(
         )
         if section.start_offset <= candidate.start_offset
         and candidate.end_offset <= end_offset
+        and candidate.end_offset > candidate.start_offset
     )
     return _Unit(
         represented_section_keys=tuple(dict.fromkeys(represented)),

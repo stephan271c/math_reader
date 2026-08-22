@@ -230,7 +230,7 @@ async def test_edit_selects_target_ancestry_not_raw_latest(
             turn_id=first.turn_id,
             canonical_index=1,
             metadata_json={
-                "message_schema_version": 3,
+                "message_schema_version": 4,
                 "canonical_checkpoint": first_ref.model_dump(mode="json"),
             },
         )
@@ -270,7 +270,7 @@ async def test_edit_selects_target_ancestry_not_raw_latest(
             turn_id=second.turn_id,
             canonical_index=3,
             metadata_json={
-                "message_schema_version": 3,
+                "message_schema_version": 4,
                 "canonical_checkpoint": second_ref.model_dump(mode="json"),
             },
         )

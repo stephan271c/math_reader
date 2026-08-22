@@ -129,7 +129,7 @@ async def test_canonical_head_rejects_absent_reference_metadata() -> None:
         assistant_id=uuid4(),
         checkpoint_id="unused",
     )
-    assistant.metadata_json = {"message_schema_version": 3}
+    assistant.metadata_json = {"message_schema_version": 4}
 
     with pytest.raises(CanonicalCheckpointError, match="reference is missing"):
         await PdfChatCheckpointHistory(
@@ -149,7 +149,7 @@ async def test_canonical_head_rejects_malformed_reference_metadata() -> None:
         checkpoint_id="unused",
     )
     assistant.metadata_json = {
-        "message_schema_version": 3,
+        "message_schema_version": 4,
         "canonical_checkpoint": "not-a-reference",
     }
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import Settings
 from app.chat.agent.tool.external_sources import (
@@ -15,6 +16,7 @@ from app.external_sources.parsing import parse_nlab_document, parse_stacks_docum
 from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.retrieval import (
     ExternalSourceMatchKind,
+    ExternalSourceRetrievalInvariantError,
     ExternalSourceRetrievalService,
 )
 from app.external_sources.wikipedia_sync import wikipedia_article_to_document
@@ -169,6 +171,92 @@ async def test_external_source_retrieval_orders_exact_title_before_real_bm25_mat
     assert [result.source_rank for result in results[:2]] == [1, 2]
 
 
+async def test_exact_title_rejects_persisted_document_without_chunks(
+    postgres_session_factory,
+) -> None:
+    document = parse_nlab_document(
+        "pages/missing-title-chunk/content.md",
+        "Raw document text must not become a retrieval result.",
+        title="Missing title chunk",
+    )
+    async with postgres_session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(document, ())
+
+    async with postgres_session_factory() as session:
+        with pytest.raises(ExternalSourceRetrievalInvariantError, match="persisted"):
+            await ExternalSourceRetrievalService(session).search(
+                "Missing title chunk",
+                sources=(ExternalSource.NLAB,),
+            )
+
+
+async def test_exact_tag_rejects_persisted_section_without_representing_chunk(
+    postgres_session_factory,
+) -> None:
+    document = parse_stacks_document(
+        "missing-tag-chunk.tex",
+        r"\begin{lemma}\label{lemma-missing}Raw section text.\end{lemma}",
+        tags={"lemma-missing": "ZBAD"},
+    )
+    async with postgres_session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(document, ())
+
+    async with postgres_session_factory() as session:
+        with pytest.raises(ExternalSourceRetrievalInvariantError, match="persisted"):
+            await ExternalSourceRetrievalService(session).search(
+                "ZBAD",
+                sources=(ExternalSource.STACKS,),
+            )
+
+
+async def test_exact_title_observes_only_committed_atomic_replacements(
+    postgres_database,
+) -> None:
+    source_key = "pages/atomic-title/content.md"
+    title = "Atomic title"
+    old_document = parse_nlab_document(
+        source_key,
+        "Old completely indexed projection.",
+        title=title,
+    )
+    new_document = parse_nlab_document(
+        source_key,
+        "New completely indexed projection.",
+        title=title,
+    )
+    factory = async_sessionmaker(postgres_database.engine, expire_on_commit=False)
+    async with factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            old_document,
+            build_external_source_chunks(old_document),
+        )
+
+    async with factory() as writer:
+        await writer.begin()
+        await ExternalSourceRepository(writer).replace_document(
+            new_document,
+            build_external_source_chunks(new_document),
+        )
+
+        async with factory() as reader:
+            [visible] = await ExternalSourceRetrievalService(reader)._exact_titles(
+                title,
+                ExternalSource.NLAB,
+                1,
+            )
+        assert "Old completely indexed projection." in visible.canonical_text
+
+        await writer.commit()
+
+    async with factory() as reader:
+        [visible] = await ExternalSourceRetrievalService(reader)._exact_titles(
+            title,
+            ExternalSource.NLAB,
+            1,
+        )
+    assert "New completely indexed projection." in visible.canonical_text
+
+
 async def test_tagged_proof_bm25_hit_searches_and_fetches_owning_statement(
     postgres_session_factory,
 ) -> None:
@@ -238,6 +326,9 @@ The quasaric frobnicator argument proves the assertion uniquely.
         limit=50,
     )
 
-    assert statement.content in fetched["text"]
-    assert proof.content in fetched["text"]
+    fetched_text = fetched["text"]
+    assert "Every admitted object has the stated descent property." in fetched_text
+    assert "The quasaric frobnicator argument proves the assertion uniquely." in (
+        fetched_text
+    )
     assert fetch_artifact["entries"][0]["section_label_or_tag"] is None

@@ -83,13 +83,14 @@ async def stored_reference_catalog(
         tag,
         label,
     ) in section_identities:
-        if source == ExternalSource.NLAB.value and section_title:
-            catalog.add(
-                source="nlab",
-                lookup=f"{title}#{section_title}",
-                title=title,
+        if source == ExternalSource.NLAB.value:
+            add_nlab_section_identities(
+                catalog,
                 source_key=source_key,
+                title=title,
                 section_key=section_key,
+                section_title=section_title,
+                label=label,
             )
         elif source == ExternalSource.STACKS.value and tag:
             add_stacks_tag_identity(
@@ -137,6 +138,37 @@ async def stored_reference_catalog(
             source_key=source_key,
         )
     return catalog
+
+
+def add_nlab_section_identities(
+    catalog: ExternalSourceReferenceCatalog,
+    *,
+    source_key: str,
+    title: str,
+    section_key: str,
+    section_title: str | None,
+    label: str | None,
+) -> None:
+    """Register the title and parser-owned label of one stable nLab section."""
+
+    identities = tuple(
+        dict.fromkeys(
+            identity.strip()
+            for identity in (section_title, label)
+            if identity and identity.strip()
+        )
+    )
+    for identity in identities:
+        lookup = f"{title}#{identity}"
+        for scope_source_key in (None, source_key):
+            catalog.add(
+                source="nlab",
+                lookup=lookup,
+                title=title,
+                source_key=source_key,
+                section_key=section_key,
+                scope_source_key=scope_source_key,
+            )
 
 
 def add_stacks_tag_identity(
@@ -224,6 +256,7 @@ def _add_wikipedia_section_identity(
 
 
 __all__ = [
+    "add_nlab_section_identities",
     "add_stacks_tag_identity",
     "add_wikipedia_identities",
     "stored_reference_catalog",

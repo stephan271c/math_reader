@@ -104,8 +104,10 @@ class ExternalSourceSection:
     start_offset: int
     end_offset: int
     content: str
+    heading_start_offset: int | None = None
     tag: str | None = None
     label: str | None = None
+    explicit_proof_owner_labels: tuple[str, ...] | None = None
     linked_section_keys: tuple[str, ...] = ()
     diagnostics: tuple[str, ...] = ()
 
@@ -114,6 +116,10 @@ class ExternalSourceSection:
             raise ValueError("section key must not be blank")
         if self.start_offset < 0 or self.end_offset < self.start_offset:
             raise ValueError("section offsets must form a non-negative span")
+        if self.heading_start_offset is not None and not (
+            self.start_offset <= self.heading_start_offset < self.end_offset
+        ):
+            raise ValueError("section heading offset must lie within its source span")
         if self.ordinal < 0:
             raise ValueError("section ordinal must be non-negative")
 

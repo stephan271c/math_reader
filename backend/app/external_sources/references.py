@@ -23,12 +23,17 @@ from doc_processing.tex_source.latex_utils.syntax.environments import (
 
 _WIKILINK_RE = re.compile(r"\[\[(?P<target>[^\]|\n]+)(?:\|(?P<label>[^\]\n]+))?\]\]")
 _MARKDOWN_LINK_START_RE = re.compile(r"\[(?P<label>[^\]\n]+)\]\(")
-_HTML_LINK_RE = re.compile(
-    r"(?is)<a\b[^>]*\bhref\s*=\s*(?:"
-    r'"(?P<double_target>[^\"]*)"|'
-    r"'(?P<single_target>[^']*)'|"
-    r"(?P<unquoted_target>[^\s'\"=<>`]+)"
-    r")(?P<suffix>[^>]*)>(?P<label>.*?)</a\s*>"
+_HTML_ANCHOR_OPEN_RE = re.compile(
+    r"(?is)<a\b(?P<attributes>(?:(?>[^>'\"]+)|(?>'[^']*')|(?>\"[^\"]*\"))*)>"
+)
+_HTML_ANCHOR_END_RE = re.compile(r"(?is)</a\s*>")
+_HTML_ATTRIBUTE_RE = re.compile(
+    r"(?ix)[ \t\r\n]+(?P<name>[^\s\"'<>/=]+)"
+    r"(?:[ \t\r\n]*=[ \t\r\n]*(?:"
+    r'"(?P<double_value>[^\"]*)"|'
+    r"'(?P<single_value>[^']*)'|"
+    r"(?P<unquoted_value>[^\s'\"=<>`]+)"
+    r"))?"
 )
 _HTML_TAG_RE = re.compile(r"(?s)<[^>]+>")
 _LATEX_HREF_RE = re.compile(
@@ -95,7 +100,10 @@ class ExternalSourceReferenceCatalog:
         lookup: str,
         *,
         source_key: str | None = None,
+        scoped_only: bool = False,
     ) -> tuple[str, ExternalSourceReference | None]:
+        if scoped_only and source_key is None:
+            raise ValueError("scoped-only reference resolution requires a source key")
         if source_key is not None:
             scoped_exact = self._scoped_exact.get(
                 (source, source_key, _exact_identity(lookup)), ()
@@ -104,6 +112,15 @@ class ExternalSourceReferenceCatalog:
                 return "resolved", scoped_exact[0]
             if len(scoped_exact) > 1:
                 return "ambiguous", None
+            if scoped_only:
+                scoped_normalized = self._scoped_normalized.get(
+                    (source, source_key, _normalized_identity(lookup)), ()
+                )
+                if len(scoped_normalized) == 1:
+                    return "resolved", scoped_normalized[0]
+                return (
+                    ("ambiguous", None) if scoped_normalized else ("unresolved", None)
+                )
         exact = self._exact.get((source, _exact_identity(lookup)), ())
         if len(exact) == 1:
             return "resolved", exact[0]
@@ -243,6 +260,7 @@ def resolve_document_links(
                 target_source,
                 f"{lookup}#{occurrence.fragment}",
                 source_key=document.source_key,
+                scoped_only=occurrence.self_document and target_source == "nlab",
             )
         else:
             status, target = "unresolved", None
@@ -410,22 +428,17 @@ def _extract_markdown_occurrences(
                 label,
             )
         )
-    for match in _HTML_LINK_RE.finditer(text):
-        if _position_in_spans(match.start(), ignored_spans):
+    for start, end, label, target in _html_links(text):
+        if _position_in_spans(start, ignored_spans):
             continue
-        target = next(
-            value
-            for group in ("double_target", "single_target", "unquoted_target")
-            if (value := match.group(group)) is not None
-        )
         candidates.append(
             (
-                match.start(),
-                match.end(),
+                start,
+                end,
                 "html_anchor",
                 _url_relation(target, default_source),
                 target,
-                _HTML_TAG_RE.sub("", match.group("label")).strip(),
+                _HTML_TAG_RE.sub("", label).strip(),
             )
         )
     occurrences: list[ExternalSourceLinkOccurrence] = []
@@ -456,6 +469,52 @@ def _extract_markdown_occurrences(
         )
         last_end = end
     return tuple(occurrences)
+
+
+def _html_links(text: str) -> tuple[tuple[int, int, str, str], ...]:
+    """Return anchors with one exact, unambiguous href attribute."""
+
+    links: list[tuple[int, int, str, str]] = []
+    position = 0
+    while (anchor := _HTML_ANCHOR_OPEN_RE.search(text, position)) is not None:
+        closing = _HTML_ANCHOR_END_RE.search(text, anchor.end())
+        if closing is None:
+            break
+        position = closing.end()
+        attributes = anchor.group("attributes")
+        attribute_position = 0
+        href: str | None = None
+        malformed = False
+        while attribute_position < len(attributes):
+            attribute = _HTML_ATTRIBUTE_RE.match(attributes, attribute_position)
+            if attribute is None:
+                malformed = True
+                break
+            attribute_position = attribute.end()
+            if attribute.group("name").casefold() != "href":
+                continue
+            value = next(
+                (
+                    candidate
+                    for name in ("double_value", "single_value", "unquoted_value")
+                    if (candidate := attribute.group(name)) is not None
+                ),
+                None,
+            )
+            if value is None or href is not None:
+                malformed = True
+                break
+            href = value
+        if not malformed and href is not None:
+            links.append(
+                (
+                    anchor.start(),
+                    closing.end(),
+                    text[anchor.end() : closing.start()],
+                    href,
+                )
+            )
+    return tuple(links)
 
 
 def _render_occurrence(occurrence: ExternalSourceLinkOccurrence) -> str:

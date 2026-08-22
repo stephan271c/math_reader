@@ -22,6 +22,7 @@ from app.external_sources.background_sync import (
     require_current_preference,
 )
 from app.external_sources.catalog import (
+    add_nlab_section_identities,
     add_stacks_tag_identity,
     stored_reference_catalog,
 )
@@ -479,14 +480,14 @@ class ExternalSourceSynchronizer:
                     title=title,
                 )
                 for section in parsed.sections:
-                    if section.title:
-                        catalog.add(
-                            source="nlab",
-                            lookup=f"{title}#{section.title}",
-                            title=title,
-                            source_key=source_key,
-                            section_key=section.key,
-                        )
+                    add_nlab_section_identities(
+                        catalog,
+                        source_key=source_key,
+                        title=title,
+                        section_key=section.key,
+                        section_title=section.title,
+                        label=section.label,
+                    )
                 for occurrence in extract_nlab_link_occurrences(raw_source):
                     if occurrence.relation == "redirect_alias":
                         catalog.add(

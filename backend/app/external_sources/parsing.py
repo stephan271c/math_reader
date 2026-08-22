@@ -28,13 +28,16 @@ from doc_processing.tex_source.latex_utils.syntax.labels import (
 
 
 _NLAB_HEADING_RE = re.compile(
-    r"(?m)^(?P<marks>#{1,6})[ \t]+(?P<title>.*?)[ \t]*#*[ \t]*(?:\n|$)"
+    r"(?m)^ {0,3}(?P<marks>#{1,6})[ \t]+(?P<title>.*?)[ \t]*#*[ \t]*(?:\n|$)"
 )
-_NLAB_NUMBERED_DIRECTIVE_RE = re.compile(
-    r"^[ \t]*\+--[ \t]+\{:[^}\n]*\.num_[^\s}]+[^}\n]*\}[ \t]*(?:\n|$)"
+_NLAB_SEMANTIC_DIRECTIVE_RE = re.compile(
+    r"^ {0,3}\+--[ \t]*\{:(?P<attributes>[^}\n]*)\}[ \t]*(?:\r?\n|$)"
 )
-_NLAB_DIRECTIVE_ID_RE = re.compile(r"(?<![A-Za-z0-9_-])#(?P<label>[^\s}]+)")
-_NLAB_DIRECTIVE_END_RE = re.compile(r"(?m)^=--[ \t]*(?:\n|$)")
+_NLAB_NUMBERED_DIRECTIVE_CLASS_RE = re.compile(r"(?<!\S)\.num_[^\s}]+")
+_NLAB_UNNUMBERED_DIRECTIVE_CLASS_RE = re.compile(r"(?<!\S)\.un_[^\s}]+")
+_NLAB_PROOF_DIRECTIVE_CLASS_RE = re.compile(r"(?<!\S)\.proof(?![^\s}])")
+_NLAB_DIRECTIVE_ID_RE = re.compile(r"(?<!\S)#(?P<label>[^\s#\"'=}]+)(?!\S)")
+_NLAB_DIRECTIVE_END_RE = re.compile(r"^ {0,3}=--[ \t]*(?:\r?\n|$)")
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(?P<fence>`{3,}|~{3,})")
 _STACKS_HEADING_COMMANDS = {
     "chapter": 1,
@@ -78,22 +81,28 @@ _LABEL_REFERENCE_RE = re.compile(
 )
 _LABEL_REFERENCE_COMMAND_RE = re.compile(r"\\(?:auto|c|C|eq|page|v)?ref\*?(?![A-Za-z])")
 _NLAB_HEADING_KIND_RE = re.compile(
-    r"^(?P<kind>proof(?:\s+(?:sketch|idea|variant))?|"
+    r"^(?P<kind>construction\s+and\s+proof|proof(?:\s+(?:sketch|idea|variant))?|"
     r"axiom|claim|conjecture|construction|corollary|definition|equation|"
     r"example|fact|lemma|proposition|remark|statement|theorem|warning)\b",
     re.IGNORECASE,
+)
+_NLAB_HEADING_ENVIRONMENT_PREFIX_RE = re.compile(
+    r"(?:[ \t]*\r?\n)*"
+    r"(?: {0,3}\{#[^\s{}]+\}[ \t]*(?:\r?\n|$))?"
+    r"(?:[ \t]*\r?\n)*[ \t]*\Z"
 )
 
 
 @dataclass(frozen=True, slots=True)
 class _Heading:
     start: int
+    marker_start: int
     marker_end: int
     level: int
     title: str
     tag: str | None = None
     label: str | None = None
-    directive_owned: bool = False
+    directive_end: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,7 +152,7 @@ def parse_nlab_document(
     """Parse Markdown+iTeX headings without rewriting any source content."""
 
     document_title = (title or _title_from_source_key(source_key)).strip()
-    headings = _nlab_headings(raw_source)
+    headings = _nlab_headings(raw_source, _nlab_directive_spans(raw_source))
     heading_sections = list(_heading_sections(raw_source, headings, lead_title="Lead"))
     environments = _shared_environments(raw_source, markdown_fences=True)
     structural_sections = list(
@@ -159,9 +168,13 @@ def parse_nlab_document(
         heading_sections,
         structural_sections,
     )
-    sections = _link_statement_proofs(
+    gap_sections = _source_gap_sections(
         raw_source,
         [*heading_sections, *structural_sections],
+    )
+    sections = _link_statement_proofs(
+        raw_source,
+        [*heading_sections, *structural_sections, *gap_sections],
     )
     return ParsedExternalSourceDocument(
         source="nlab",
@@ -243,11 +256,39 @@ def parse_stacks_document(
     )
 
 
-def _nlab_headings(text: str) -> tuple[_Heading, ...]:
+def _nlab_directive_spans(text: str) -> dict[int, int]:
+    """Pair bounded directive lines outside fences, including nested pairs."""
+
+    spans: dict[int, int] = {}
+    openers: list[int] = []
+    fence: str | None = None
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        fence_match = _FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group("fence")
+            if fence is None:
+                fence = marker[0]
+            elif marker[0] == fence:
+                fence = None
+        elif fence is None:
+            if _NLAB_SEMANTIC_DIRECTIVE_RE.fullmatch(line):
+                openers.append(offset)
+            elif _NLAB_DIRECTIVE_END_RE.fullmatch(line) and openers:
+                spans[openers.pop()] = offset + len(line)
+        offset += len(line)
+    return spans
+
+
+def _nlab_headings(
+    text: str, directive_spans: Mapping[int, int]
+) -> tuple[_Heading, ...]:
     headings: list[_Heading] = []
     fence: str | None = None
+    preceding_directive_start: int | None = None
+    preceding_directive_end: int | None = None
     preceding_directive_label: str | None = None
-    preceding_numbered_directive = False
+    preceding_semantic_directive: str | None = None
     offset = 0
     for line in text.splitlines(keepends=True):
         fence_match = _FENCE_RE.match(line)
@@ -258,26 +299,67 @@ def _nlab_headings(text: str) -> tuple[_Heading, ...]:
             elif marker[0] == fence:
                 fence = None
             offset += len(line)
+            preceding_directive_start = None
+            preceding_directive_end = None
             preceding_directive_label = None
-            preceding_numbered_directive = False
+            preceding_semantic_directive = None
             continue
         if fence is None and (match := _NLAB_HEADING_RE.match(line)):
+            heading_kind = _NLAB_HEADING_KIND_RE.match(match.group("title").strip())
+            directive_matches_heading = bool(
+                preceding_semantic_directive
+                and preceding_directive_end is not None
+                and (
+                    preceding_semantic_directive in {"numbered", "unnumbered"}
+                    or preceding_semantic_directive == "proof"
+                    and heading_kind is not None
+                    and _is_proof_family(heading_kind.group("kind").casefold())
+                )
+            )
             headings.append(
                 _Heading(
-                    start=offset,
+                    start=(
+                        preceding_directive_start
+                        if directive_matches_heading
+                        and preceding_directive_start is not None
+                        else offset
+                    ),
+                    marker_start=offset,
                     marker_end=offset + len(line),
                     level=len(match.group("marks")),
                     title=match.group("title").strip(),
-                    label=preceding_directive_label,
-                    directive_owned=preceding_numbered_directive,
+                    label=(
+                        preceding_directive_label if directive_matches_heading else None
+                    ),
+                    directive_end=(
+                        preceding_directive_end if directive_matches_heading else None
+                    ),
                 )
             )
-        directive = _NLAB_NUMBERED_DIRECTIVE_RE.match(line) if fence is None else None
-        directive_id = _NLAB_DIRECTIVE_ID_RE.search(line) if directive else None
+        directive = _NLAB_SEMANTIC_DIRECTIVE_RE.match(line) if fence is None else None
+        attributes = directive.group("attributes") if directive is not None else ""
+        numbered = _NLAB_NUMBERED_DIRECTIVE_CLASS_RE.search(attributes) is not None
+        unnumbered = _NLAB_UNNUMBERED_DIRECTIVE_CLASS_RE.search(attributes) is not None
+        proof = _NLAB_PROOF_DIRECTIVE_CLASS_RE.search(attributes) is not None
+        directive_id = (
+            _NLAB_DIRECTIVE_ID_RE.search(attributes) if numbered or unnumbered else None
+        )
+        preceding_directive_start = offset if numbered or unnumbered or proof else None
+        preceding_directive_end = (
+            directive_spans.get(offset) if numbered or unnumbered or proof else None
+        )
         preceding_directive_label = (
             directive_id.group("label") if directive_id else None
         )
-        preceding_numbered_directive = directive is not None
+        preceding_semantic_directive = (
+            "numbered"
+            if numbered
+            else "unnumbered"
+            if unnumbered
+            else "proof"
+            if proof
+            else None
+        )
         offset += len(line)
     return tuple(headings)
 
@@ -301,6 +383,7 @@ def _stacks_headings(text: str, tags: Mapping[str, str]) -> tuple[_Heading, ...]
         headings.append(
             _Heading(
                 start=match.start(),
+                marker_start=match.start(),
                 marker_end=marker_end,
                 level=_STACKS_HEADING_COMMANDS[match.group("command")],
                 title=heading_title.strip(),
@@ -332,23 +415,27 @@ def _heading_sections(
         )
     )
     stack: list[tuple[int, str, str]] = []
+    directive_owners: list[tuple[int, str, tuple[str, ...]]] = []
     used_keys: dict[str, int] = {"lead": 1}
     for index, heading in enumerate(headings):
+        while directive_owners and directive_owners[-1][0] <= heading.start:
+            directive_owners.pop()
         while stack and stack[-1][0] >= heading.level:
             stack.pop()
-        parent_key = stack[-1][1] if stack else None
-        heading_path = tuple(item[2] for item in stack) + (heading.title,)
+        if directive_owners:
+            _, parent_key, parent_path = directive_owners[-1]
+            heading_path = (*parent_path, heading.title)
+        else:
+            parent_key = stack[-1][1] if stack else None
+            heading_path = tuple(item[2] for item in stack) + (heading.title,)
         base_key = "heading:" + "/".join(_slug(part) for part in heading_path)
         key = _unique_key(base_key, used_keys)
         default_end = (
             headings[index + 1].start if index + 1 < len(headings) else len(text)
         )
-        directive_end = (
-            _NLAB_DIRECTIVE_END_RE.search(text, heading.marker_end, default_end)
-            if heading.directive_owned
-            else None
-        )
-        end = directive_end.end() if directive_end is not None else default_end
+        if directive_owners:
+            default_end = min(default_end, directive_owners[-1][0])
+        end = heading.directive_end or default_end
         sections.append(
             ExternalSourceSection(
                 key=f"tag:{heading.tag}" if heading.tag else key,
@@ -360,6 +447,7 @@ def _heading_sections(
                 start_offset=heading.start,
                 end_offset=end,
                 content=text[heading.start : end],
+                heading_start_offset=heading.marker_start,
                 tag=heading.tag,
                 label=heading.label or _leading_label(text, heading.marker_end),
             )
@@ -371,7 +459,48 @@ def _heading_sections(
                 heading.title,
             )
         )
+        if heading.directive_end is not None:
+            directive_owners.append((heading.directive_end, key, heading_path))
     return tuple(sections)
+
+
+def _source_gap_sections(
+    text: str,
+    sections: list[ExternalSourceSection],
+) -> tuple[ExternalSourceSection, ...]:
+    """Represent nonblank source outside every parser-owned section exactly once."""
+
+    covered = sorted(
+        (section.start_offset, section.end_offset)
+        for section in sections
+        if section.end_offset > section.start_offset
+    )
+    merged: list[tuple[int, int]] = []
+    for start, end in covered:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+
+    gaps: list[ExternalSourceSection] = []
+    cursor = 0
+    for start, end in (*merged, (len(text), len(text))):
+        if cursor < start and text[cursor:start].strip():
+            gaps.append(
+                ExternalSourceSection(
+                    key=f"passage:{len(gaps) + 1}",
+                    kind="passage",
+                    title="Passage",
+                    heading_path=(),
+                    parent_key=None,
+                    ordinal=0,
+                    start_offset=cursor,
+                    end_offset=start,
+                    content=text[cursor:start],
+                )
+            )
+        cursor = max(cursor, end)
+    return tuple(gaps)
 
 
 def _shared_environments(
@@ -455,6 +584,9 @@ def _external_environment_sections(
                     end_offset=environment.end,
                     content=body,
                     label=_leading_label(text, environment.body_start),
+                    explicit_proof_owner_labels=_proof_owner_labels(
+                        optional_title or ""
+                    ),
                 )
             )
             continue
@@ -543,36 +675,70 @@ def _reconcile_nlab_semantic_sections(
             classified.append(heading)
             continue
         raw_kind = match.group("kind").casefold()
-        family = "proof" if raw_kind.startswith("proof") else raw_kind
+        family = "proof" if _is_proof_family(raw_kind) else raw_kind
         kind = (
             "proof"
-            if raw_kind.startswith("proof")
+            if _is_proof_family(raw_kind)
             else "equation"
             if raw_kind == "equation"
             else "statement"
         )
-        owned_environments = tuple(
+        if heading.heading_start_offset is None:
+            raise RuntimeError("semantic Markdown heading is missing its marker offset")
+        heading_body_start = heading.content.find(
+            "\n",
+            heading.heading_start_offset - heading.start_offset,
+        )
+        heading_body_start = (
+            len(heading.content) if heading_body_start < 0 else heading_body_start + 1
+        )
+        contained_environments = tuple(
             environment
             for environment in environments
             if environment.kind == kind
-            and _semantic_family(environment) == family
             and heading.start_offset < environment.start_offset
             and environment.end_offset <= heading.end_offset
-            and not heading.content[
-                heading.content.find("\n") + 1 : environment.start_offset
-                - heading.start_offset
-            ].strip()
         )
-        if len(owned_environments) > 1:
+        if len(contained_environments) > 1:
             classified.append(heading)
             continue
+        owned_environments = tuple(
+            environment
+            for environment in contained_environments
+            if kind == "proof"
+            or family == "statement"
+            or _semantic_family(environment) == family
+        )
+        if owned_environments:
+            prefix = heading.content[
+                heading_body_start : owned_environments[0].start_offset
+                - heading.start_offset
+            ]
+            if _NLAB_HEADING_ENVIRONMENT_PREFIX_RE.fullmatch(prefix) is None:
+                classified.append(heading)
+                continue
         environment_keys_owned_by_headings.update(
             environment.key for environment in owned_environments
         )
         label = heading.label
         if label is None and owned_environments:
             label = owned_environments[0].label
-        classified.append(replace(heading, kind=kind, label=label))
+        explicit_proof_owner_labels = (
+            _proof_owner_labels(heading.title) if kind == "proof" else None
+        )
+        if owned_environments:
+            child_claim = owned_environments[0].explicit_proof_owner_labels
+            if child_claim is not None:
+                combined_claim = [*(explicit_proof_owner_labels or ()), *child_claim]
+                explicit_proof_owner_labels = tuple(dict.fromkeys(combined_claim))
+        classified.append(
+            replace(
+                heading,
+                kind=kind,
+                label=label,
+                explicit_proof_owner_labels=explicit_proof_owner_labels,
+            )
+        )
     return classified, [
         environment
         for environment in environments
@@ -608,9 +774,7 @@ def _link_statement_proofs(
     proof_owner: dict[str, str] = {}
     proof_diagnostics: dict[str, tuple[str, ...]] = {}
     for proof in (section for section in ordered if section.kind == "proof"):
-        has_explicit_reference = (
-            _LABEL_REFERENCE_COMMAND_RE.search(proof.title) is not None
-        )
+        has_explicit_reference = proof.explicit_proof_owner_labels is not None
         if has_explicit_reference:
             owner = _explicit_proof_owner(
                 proof,
@@ -707,18 +871,17 @@ def _semantic_family(section: ExternalSourceSection) -> str:
     return "proof" if title.startswith("proof") else title
 
 
+def _is_proof_family(kind: str) -> bool:
+    return kind.startswith("proof") or kind == "construction and proof"
+
+
 def _explicit_proof_owner(
     proof: ExternalSourceSection,
     *,
     statement_by_label: Mapping[str, list[ExternalSourceSection]],
     sections_by_key: Mapping[str, ExternalSourceSection],
 ) -> ExternalSourceSection | None:
-    referenced = tuple(
-        dict.fromkeys(
-            match.group("label").strip()
-            for match in _LABEL_REFERENCE_RE.finditer(proof.title)
-        )
-    )
+    referenced = proof.explicit_proof_owner_labels or ()
     candidates = {
         statement.key: statement
         for label in referenced
@@ -731,6 +894,19 @@ def _explicit_proof_owner(
         )
     }
     return next(iter(candidates.values())) if len(candidates) == 1 else None
+
+
+def _proof_owner_labels(title: str) -> tuple[str, ...] | None:
+    """Preserve an explicit proof claim even when its references are malformed."""
+
+    if _LABEL_REFERENCE_COMMAND_RE.search(title) is None:
+        return None
+    return tuple(
+        dict.fromkeys(
+            match.group("label").strip()
+            for match in _LABEL_REFERENCE_RE.finditer(title)
+        )
+    )
 
 
 def _proof_link_parent(
@@ -755,7 +931,7 @@ def _has_intervening_heading_barrier(
         section.kind != "proof"
         and section.start_offset >= statement.end_offset
         and section.start_offset < proof.start_offset
-        and _NLAB_HEADING_RE.match(section.content) is not None
+        and section.heading_start_offset is not None
         for section in sections
         if section.key not in {statement.key, proof.key}
     )

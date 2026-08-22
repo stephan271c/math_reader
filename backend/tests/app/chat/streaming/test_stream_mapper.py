@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
 from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
 from app.chat.assistant_payloads import AssistantProjectDocumentsResult
-from app.chat.context.assistant_metadata import AssistantUiPartV3
+from app.chat.context.assistant_metadata import AssistantUiPartV4
 from app.chat.streaming import mapper as stream_mapper_module
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.chat.streaming.mapper import (
@@ -56,7 +56,7 @@ def _state_with_started_tool_call(
 
 
 def _dump_parts(
-    parts: tuple[AssistantUiPartV3, ...],
+    parts: tuple[AssistantUiPartV4, ...],
 ) -> tuple[dict[str, object], ...]:
     return tuple(
         part.model_dump(mode="json", by_alias=True, exclude_unset=True)

@@ -14,7 +14,7 @@ from app.chat.assistant_payloads import (
 from app.chat.context.assistant_metadata import (
     AssistantStatementMentionAnnotationsPart,
     AssistantTextPart,
-    AssistantUiPartV3,
+    AssistantUiPartV4,
 )
 from app.statement_index.context import statement_display_name
 from app.statement_index.mentions import (
@@ -29,7 +29,7 @@ from app.statement_index.schemas import DocumentStatementIndexRecord
 
 def build_mention_annotations(
     *,
-    ui_parts: Sequence[AssistantUiPartV3],
+    ui_parts: Sequence[AssistantUiPartV4],
     records: Sequence[DocumentStatementIndexRecord],
 ) -> AssistantStatementMentionAnnotationsPart:
     """Resolve actual ordered assistant text parts into one immutable data part."""
@@ -42,7 +42,7 @@ def build_mention_annotations(
 
 def build_mention_annotations_from_registry(
     *,
-    ui_parts: Sequence[AssistantUiPartV3],
+    ui_parts: Sequence[AssistantUiPartV4],
     registry: tuple[
         StatementNameRegistryEntry[DocumentStatementIndexRecord],
         ...,
@@ -80,8 +80,8 @@ async def append_statement_mention_annotations(
     *,
     session: AsyncSession,
     document_id: UUID,
-    ui_parts: Sequence[AssistantUiPartV3],
-) -> tuple[tuple[AssistantUiPartV3, ...], AssistantStatementMentionAnnotationsPart]:
+    ui_parts: Sequence[AssistantUiPartV4],
+) -> tuple[tuple[AssistantUiPartV4, ...], AssistantStatementMentionAnnotationsPart]:
     """Load one registry and append its completed resolution result."""
 
     records = await StatementIndexQueries(session).list_document_statement_records(

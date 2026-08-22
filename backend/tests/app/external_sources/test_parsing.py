@@ -171,6 +171,434 @@ By inspection.
     assert proof.linked_section_keys == (statement.key,)
 
 
+def test_nlab_directive_opener_belongs_to_its_exact_semantic_span() -> None:
+    source = (
+        "Before.\n\n+-- {: .num_remark #note}\n###### Remark\nBounded.\n=--\nAfter.\n"
+    )
+    document = parse_nlab_document("directive-span.md", source)
+    remark = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+
+    assert remark.start_offset == source.index("+--")
+    assert remark.end_offset == source.index("After.")
+    assert remark.content == "+-- {: .num_remark #note}\n###### Remark\nBounded.\n=--\n"
+    assert source[remark.start_offset : remark.end_offset] == remark.content
+    assert (
+        next(
+            section for section in document.sections if section.kind == "passage"
+        ).content
+        == "After.\n"
+    )
+
+
+def test_nlab_numbered_directive_owns_identity_when_display_title_differs() -> None:
+    source = (
+        "+-- {: .num_remark #DR}\n###### Description\nInvented body.\n=--\n"
+        "See [reductions](#DR).\n"
+    )
+
+    document = parse_nlab_document("description.md", source, title="Synthetic page")
+    section = next(item for item in document.sections if item.label == "DR")
+
+    assert section.title == "Description"
+    assert section.content.startswith("+-- {: .num_remark #DR}")
+    assert document.link_occurrences[0].fragment == "DR"
+
+
+@pytest.mark.parametrize("indent", ["", " ", "  ", "   "])
+def test_nlab_semantic_heading_and_closer_admit_markdown_indentation(
+    indent: str,
+) -> None:
+    source = (
+        f"{indent}+-- {{: .num_theorem #bounded}}\n"
+        f"{indent}###### Theorem\n"
+        "Claim.\n"
+        f"{indent}=--\n"
+        "Transition.\n"
+    )
+
+    document = parse_nlab_document("indented.md", source)
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+
+    assert statement.label == "bounded"
+    assert statement.content == source[: source.index("Transition.")]
+    assert "Transition." not in statement.content
+
+
+def test_nlab_wrapper_heading_and_closer_indentation_need_not_match() -> None:
+    source = " +-- {: .num_theorem #bounded}\n###### Theorem\nClaim.\n   =--\n"
+
+    statement = next(
+        section
+        for section in parse_nlab_document("mixed-indent.md", source).sections
+        if section.kind == "statement"
+    )
+
+    assert statement.content == source
+
+
+def test_nlab_heading_indented_beyond_markdown_bound_is_literal() -> None:
+    source = "    ###### Theorem\nLiteral text.\n"
+
+    document = parse_nlab_document("too-indented.md", source)
+
+    assert [section.kind for section in document.sections] == ["lead"]
+    assert document.sections[0].content == source
+
+
+def test_nlab_proof_wrapper_owns_closer_without_absorbing_transition() -> None:
+    source = """+-- {: .num_theorem #claim}
+###### Theorem
+Claim.
+=--
+
++-- {: .proof}
+###### Proof
+Proof body.
+  =--
+Transition.
+"""
+
+    document = parse_nlab_document("proof-wrapper.md", source)
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+    proof = next(section for section in document.sections if section.kind == "proof")
+
+    assert proof.content.startswith("+-- {: .proof}\n###### Proof")
+    assert proof.content.endswith("  =--\n")
+    assert "Transition." not in proof.content
+    assert statement.linked_section_keys == (proof.key,)
+    assert proof.linked_section_keys == (statement.key,)
+
+
+def test_nlab_consecutive_directive_blocks_preserve_every_boundary_once() -> None:
+    source = """+-- {: .num_theorem #first}
+###### Theorem
+Claim.
+=--
+
++-- {: .proof}
+###### Proof
+Proof.
+=--
+
++-- {: .num_example #second}
+###### Example
+Example.
+=--
+
++-- {: .num_remark #third}
+###### Remark
+Remark.
+=--
+"""
+
+    document = parse_nlab_document("consecutive.md", source)
+    semantic = [
+        section
+        for section in document.sections
+        if section.kind in {"statement", "proof"}
+    ]
+
+    assert [section.content.count("+--") for section in semantic] == [1, 1, 1, 1]
+    assert [section.content.count("=--") for section in semantic] == [1, 1, 1, 1]
+    assert [section.content.splitlines()[0] for section in semantic] == [
+        "+-- {: .num_theorem #first}",
+        "+-- {: .proof}",
+        "+-- {: .num_example #second}",
+        "+-- {: .num_remark #third}",
+    ]
+
+
+def test_nlab_directives_do_not_associate_across_content_or_fences() -> None:
+    source = """+-- {: .num_theorem #detached}
+Intervening prose.
+###### Theorem
+Ordinary heading.
+
+```markdown
++-- {: .num_theorem #literal}
+###### Theorem
+=--
+```
+"""
+
+    document = parse_nlab_document("detached.md", source)
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+
+    assert statement.label is None
+    assert statement.content.startswith("###### Theorem")
+    assert "+-- {: .num_theorem #detached}" in document.sections[0].content
+    assert "+-- {: .num_theorem #literal}" in statement.content
+
+
+def test_nlab_unmatched_directive_stays_source_visible() -> None:
+    source = "+-- {: .num_theorem #open}\n###### Theorem\nUnclosed.\n"
+
+    document = parse_nlab_document("unmatched.md", source)
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+
+    assert statement.content == "###### Theorem\nUnclosed.\n"
+    assert statement.label is None
+    assert document.sections[0].content == "+-- {: .num_theorem #open}\n"
+
+
+def test_nlab_nested_directives_preserve_the_complete_outer_span() -> None:
+    source = """+-- {: .num_example #outer}
+###### Example
+Opening.
++-- {: .num_enum}
+=--
++-- {: .num_enum}
+=--
+Outer conclusion.
+=--
+After.
+"""
+
+    example = next(
+        section
+        for section in parse_nlab_document("nested-directives.md", source).sections
+        if section.kind == "statement"
+    )
+
+    assert example.label == "outer"
+    assert example.content == source[: source.index("After.")]
+    assert example.content.endswith("Outer conclusion.\n=--\n")
+
+
+def test_nlab_nested_semantic_heading_keeps_exact_parent_and_child_spans() -> None:
+    source = """+-- {: .num_defn #outer}
+###### Definition
+Opening.
++--{: .num_prop #inner}
+###### Proposition
+Nested claim.
+=--
+Outer conclusion.
+=--
+After.
+"""
+
+    document = parse_nlab_document("nested-semantic.md", source)
+    outer, child = [
+        section for section in document.sections if section.kind == "statement"
+    ]
+
+    assert outer.content == source[: source.index("After.")]
+    assert (
+        child.content
+        == source[source.index("+--{: .num_prop") : source.index("Outer conclusion.")]
+    )
+    assert child.parent_key == outer.key
+    assert child.heading_path == ("Definition", "Proposition")
+
+
+def test_nlab_proof_wrapper_is_not_clipped_by_a_nested_query() -> None:
+    source = """+-- {: .proof}
+###### Proof
+Opening.
++-- {: .query}
+Question.
+=--
+Proof conclusion.
+=--
+After.
+"""
+
+    proof = next(
+        section
+        for section in parse_nlab_document("nested-query.md", source).sections
+        if section.kind == "proof"
+    )
+
+    assert proof.content == source[: source.index("After.")]
+    assert proof.content.endswith("Proof conclusion.\n=--\n")
+
+
+@pytest.mark.parametrize(
+    "directive_class",
+    [
+        "un_defn",
+        "un_def",
+        "un_definition",
+        "un_prop",
+        "un_proposition",
+        "un_theorem",
+        "un_theo",
+        "un_thm",
+        "un_lemma",
+        "un_lem",
+        "un_remark",
+        "un_rem",
+        "un_example",
+        "un_note",
+        "un_cor",
+        "un_corllary",
+        "un_corolary",
+        "un_corollary",
+        "un_conjecture",
+        "un_proof",
+    ],
+)
+def test_nlab_unnumbered_semantic_family_owns_its_matched_span(
+    directive_class: str,
+) -> None:
+    source = f"+--{{: .{directive_class}}}\n###### Remark\nBody.\n=--\nAfter.\n"
+
+    statement = next(
+        section
+        for section in parse_nlab_document("unnumbered.md", source).sections
+        if section.kind == "statement"
+    )
+
+    assert statement.content == source[: source.index("After.")]
+
+
+def test_nlab_unnumbered_wrapper_preserves_only_a_source_authored_bare_id() -> None:
+    source = """+-- {: .un_defn #stable}
+###### Definition
+First.
+=--
++-- {: .un_defn}
+###### Definition
+Second.
+=--
+"""
+
+    statements = [
+        section
+        for section in parse_nlab_document("unnumbered-ids.md", source).sections
+        if section.kind == "statement"
+    ]
+
+    assert [statement.label for statement in statements] == ["stable", None]
+
+
+def test_nlab_unmatched_nested_pair_declines_outer_wrapper_ownership() -> None:
+    source = """+-- {: .num_theorem #outer}
+###### Theorem
+Opening.
++-- {: .query}
+Nested text.
+=--
+"""
+
+    document = parse_nlab_document("unmatched-nested.md", source)
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+
+    assert statement.label is None
+    assert statement.content.startswith("###### Theorem")
+    assert document.sections[0].content == "+-- {: .num_theorem #outer}\n"
+
+
+def test_nlab_directive_pairing_ignores_a_fenced_fake_closer() -> None:
+    source = """+-- {: .proof}
+###### Proof
+```text
+=--
+```
+Proof conclusion.
+=--
+After.
+"""
+
+    proof = next(
+        section
+        for section in parse_nlab_document("fenced-closer.md", source).sections
+        if section.kind == "proof"
+    )
+
+    assert proof.content == source[: source.index("After.")]
+    assert proof.content.count("=--") == 2
+
+
+def test_nlab_construction_and_proof_owns_an_observed_proof_wrapper() -> None:
+    source = """+-- {: .proof}
+###### Construction and Proof
+Combined argument.
+=--
+After.
+"""
+
+    proof = next(
+        section
+        for section in parse_nlab_document("construction-proof.md", source).sections
+        if section.kind == "proof"
+    )
+
+    assert proof.content == source[: source.index("After.")]
+
+
+def test_nlab_directive_owned_heading_reconciles_one_inner_environment() -> None:
+    source = r"""+-- {: .num_theorem #outer}
+###### Theorem
+\begin{theorem}\label{inner}Claim.\end{theorem}
+=--
+"""
+
+    document = parse_nlab_document("directive-environment.md", source)
+    statements = [
+        section for section in document.sections if section.kind == "statement"
+    ]
+
+    assert len(statements) == 1
+    assert statements[0].content == source
+    assert statements[0].label == "outer"
+
+
+def test_nlab_directive_identity_must_be_a_bare_numbered_attribute() -> None:
+    source = """+-- {: .num_theorem title="#fake"}
+###### Theorem
+Claim.
+=--
+"""
+
+    document = parse_nlab_document("directive-attributes.md", source)
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+
+    assert statement.label is None
+
+
+def test_nlab_proof_wrapper_does_not_own_a_nonproof_heading() -> None:
+    source = """+-- {: .proof}
+###### Remark
+Literal mismatch.
+=--
+"""
+
+    document = parse_nlab_document("mismatched-wrapper.md", source)
+    remark = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+
+    assert remark.content.startswith("###### Remark")
+    assert "+-- {: .proof}" in document.sections[0].content
+
+
+def test_nlab_unmatched_closer_remains_in_canonical_heading_content() -> None:
+    source = "###### Remark\nBody.\n=--\n"
+
+    document = parse_nlab_document("unmatched-closer.md", source)
+    remark = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+
+    assert remark.content == source
+
+
 def test_nlab_directive_label_does_not_cross_a_structural_parent() -> None:
     source = r"""## First
 +-- {: .num_theorem #classical}
@@ -311,6 +739,231 @@ By inspection.
     assert "\\begin{proof}" in proofs[0].content
     assert statements[0].linked_section_keys == (proofs[0].key,)
     assert proofs[0].linked_section_keys == (statements[0].key,)
+    assert proofs[0].explicit_proof_owner_labels is None
+
+
+@pytest.mark.parametrize(
+    "environment_name", ["proposition", "theorem", "lemma", "definition"]
+)
+def test_nlab_generic_statement_reconciles_one_immediate_statement_environment(
+    environment_name: str,
+) -> None:
+    source = (
+        "###### Statement\n"
+        f"\\begin{{{environment_name}}}\\label{{inner-label}}Claim."
+        f"\\end{{{environment_name}}}\n"
+    )
+
+    document = parse_nlab_document("generic-statement.md", source)
+    statements = [
+        section for section in document.sections if section.kind == "statement"
+    ]
+
+    assert len(statements) == 1
+    assert statements[0].title == "Statement"
+    assert statements[0].label == "inner-label"
+    assert statements[0].content == source
+
+
+def test_nlab_statement_and_proof_reconciles_statement_but_preserves_proof() -> None:
+    source = r"""###### Statement and Proof
+\begin{theorem}\label{claim}Claim.\end{theorem}
+\begin{proof}Argument.\end{proof}
+"""
+
+    document = parse_nlab_document("statement-and-proof.md", source)
+    statements = [
+        section for section in document.sections if section.kind == "statement"
+    ]
+    proofs = [section for section in document.sections if section.kind == "proof"]
+
+    assert len(statements) == 1
+    assert len(proofs) == 1
+    assert statements[0].content == source
+    assert statements[0].label == "claim"
+    assert statements[0].linked_section_keys == (proofs[0].key,)
+    assert proofs[0].linked_section_keys == (statements[0].key,)
+
+
+def test_nlab_generic_statement_with_multiple_environments_stays_structural() -> None:
+    source = r"""###### Statement
+\begin{proposition}\label{first}First.\end{proposition}
+\begin{proposition}\label{second}Second.\end{proposition}
+"""
+
+    document = parse_nlab_document("multiple-statement-environments.md", source)
+    heading = next(
+        section for section in document.sections if section.kind == "section"
+    )
+    statements = [
+        section for section in document.sections if section.kind == "statement"
+    ]
+
+    assert heading.title == "Statement"
+    assert [statement.label for statement in statements] == ["first", "second"]
+
+
+def test_nlab_generic_statement_with_a_real_preamble_stays_structural() -> None:
+    source = r"""###### Statement
+Introductory prose.
+\begin{lemma}\label{inner}Claim.\end{lemma}
+"""
+
+    document = parse_nlab_document("statement-preamble.md", source)
+    heading = next(
+        section for section in document.sections if section.kind == "section"
+    )
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+
+    assert heading.content == source
+    assert statement.label == "inner"
+    assert statement.content == r"\begin{lemma}\label{inner}Claim.\end{lemma}"
+
+
+def test_nlab_named_heading_keeps_a_different_statement_family_child() -> None:
+    source = r"""###### Proposition
+\begin{definition}\label{inner}Defined object.\end{definition}
+"""
+
+    document = parse_nlab_document("named-family-mismatch.md", source)
+    statements = [
+        section for section in document.sections if section.kind == "statement"
+    ]
+
+    assert [statement.title for statement in statements] == [
+        "Proposition",
+        "Definition",
+    ]
+    assert statements[0].label is None
+    assert statements[1].label == "inner"
+
+
+def test_nlab_named_heading_with_multiple_statement_families_stays_structural() -> None:
+    source = r"""###### Definition
+\begin{definition}\label{first}Defined object.\end{definition}
+\begin{theorem}\label{second}Derived claim.\end{theorem}
+"""
+
+    document = parse_nlab_document("named-multi-family.md", source)
+    heading = next(
+        section for section in document.sections if section.kind == "section"
+    )
+    statements = [
+        section for section in document.sections if section.kind == "statement"
+    ]
+
+    assert heading.title == "Definition"
+    assert heading.content == source
+    assert [statement.title for statement in statements] == ["Definition", "Theorem"]
+    assert [statement.label for statement in statements] == ["first", "second"]
+
+
+def test_nlab_reconciled_proof_preserves_explicit_noncontiguous_owner() -> None:
+    source = r"""###### Theorem
+\label{a}A.
+
+###### Lemma
+\label{b}B.
+
+###### Proof
+\begin{proof}[Proof of Theorem \ref{a}]
+Proof of A.
+\end{proof}
+"""
+
+    document = parse_nlab_document("explicit-inner-proof.md", source)
+    statements = [
+        section for section in document.sections if section.kind == "statement"
+    ]
+    proofs = [section for section in document.sections if section.kind == "proof"]
+
+    assert len(proofs) == 1
+    assert proofs[0].content.startswith("###### Proof")
+    assert proofs[0].explicit_proof_owner_labels == ("a",)
+    assert proofs[0].linked_section_keys == ()
+    assert proofs[0].diagnostics == ("noncontiguous_explicit_proof_owner",)
+    assert all(statement.linked_section_keys == () for statement in statements)
+
+
+def test_nlab_metadata_anchor_allows_one_statement_environment_owner() -> None:
+    source = r"""###### Theorem
+{#SyntheticAnchor}
+\begin{theorem}\label{inner}Claim.\end{theorem}
+"""
+
+    document = parse_nlab_document("anchored-environment.md", source)
+    statements = [
+        section for section in document.sections if section.kind == "statement"
+    ]
+
+    assert len(statements) == 1
+    assert statements[0].content == source
+    assert statements[0].label == "inner"
+
+
+def test_nlab_semantic_preamble_keeps_heading_structural_and_environment_canonical() -> (
+    None
+):
+    source = r"""###### Proof
+This paragraph introduces a separate argument.
+\begin{proof}Formal body.\end{proof}
+"""
+
+    document = parse_nlab_document("proof-preamble.md", source)
+    heading = next(
+        section for section in document.sections if section.kind == "section"
+    )
+    proof = next(section for section in document.sections if section.kind == "proof")
+
+    assert heading.content == source
+    assert proof.content == r"\begin{proof}Formal body.\end{proof}"
+    assert (
+        heading.start_offset
+        < proof.start_offset
+        < proof.end_offset
+        <= heading.end_offset
+    )
+
+
+def test_nlab_multiple_same_family_environments_do_not_promote_heading() -> None:
+    source = r"""###### Proof
+\begin{proof}First.\end{proof}
+\begin{proof}Second.\end{proof}
+"""
+
+    document = parse_nlab_document("multiple-proofs.md", source)
+    heading = next(
+        section for section in document.sections if section.kind == "section"
+    )
+    proofs = [section for section in document.sections if section.kind == "proof"]
+
+    assert heading.content == source
+    assert len(proofs) == 2
+    assert proofs[0].end_offset <= proofs[1].start_offset
+
+
+def test_nlab_reconciled_malformed_explicit_proof_never_uses_adjacency() -> None:
+    source = r"""###### Theorem
+\label{nearby}Claim.
+
+###### Proof
+\begin{proof}[Proof of Theorem \ref{]
+Malformed owner.
+\end{proof}
+"""
+
+    document = parse_nlab_document("malformed-inner-proof.md", source)
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+    proof = next(section for section in document.sections if section.kind == "proof")
+
+    assert proof.explicit_proof_owner_labels == ()
+    assert proof.linked_section_keys == ()
+    assert proof.diagnostics == ("unlinked_explicit_proof_owner",)
+    assert statement.linked_section_keys == ()
 
 
 def test_stacks_parser_preserves_tex_and_links_tagged_statement_and_proof() -> None:

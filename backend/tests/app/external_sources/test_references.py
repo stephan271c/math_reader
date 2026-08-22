@@ -3,6 +3,7 @@ from __future__ import annotations
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.external_sources.catalog import add_nlab_section_identities
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import ExternalSourceReference
 from app.external_sources.indexing import (
@@ -379,14 +380,14 @@ def test_same_document_fragment_resolves_or_remains_conservatively_unresolved() 
         source_key="pages/use/content.md",
     )
     for section in parsed.sections:
-        if section.title:
-            catalog.add(
-                source="nlab",
-                lookup=f"Use#{section.title}",
-                title="Use",
-                source_key="pages/use/content.md",
-                section_key=section.key,
-            )
+        add_nlab_section_identities(
+            catalog,
+            source_key="pages/use/content.md",
+            title="Use",
+            section_key=section.key,
+            section_title=section.title,
+            label=section.label,
+        )
     document = resolve_document_links(
         parsed,
         catalog,
@@ -411,12 +412,13 @@ def test_same_document_fragment_ambiguity_is_not_fetchable() -> None:
     source = "See [there](#proof).\n"
     catalog = ExternalSourceReferenceCatalog()
     for section_key in ("heading:proof", "heading:other-proof"):
-        catalog.add(
-            source="nlab",
-            lookup="Use#proof",
-            title="Use",
+        add_nlab_section_identities(
+            catalog,
             source_key="pages/use/content.md",
+            title="Use",
             section_key=section_key,
+            section_title="proof",
+            label=None,
         )
 
     document = resolve_document_links(
@@ -517,6 +519,141 @@ def test_bounded_markdown_titles_and_unquoted_html_anchors_render_readably() -> 
     ]
     assert chunk.model_text == "paper and other and escaped and third."
     assert chunk.canonical_text == source
+
+
+def test_html_anchor_scanner_uses_only_one_exact_href_attribute() -> None:
+    anchors = [
+        "<a data-href=https://en.wikipedia.org/wiki/Synthetic_fixture_target>data</a>",
+        '<a xlink:href="https://en.wikipedia.org/wiki/Synthetic_fixture_target">xlink</a>',
+        '<a title="href=https://en.wikipedia.org/wiki/Synthetic_fixture_target">title only</a>',
+        (
+            '<a href="https://example.test/actual" '
+            'title="href=https://en.wikipedia.org/wiki/Synthetic_fixture_target">external</a>'
+        ),
+        (
+            '<a aria-label="href=https://example.test/fake" '
+            'href="https://en.wikipedia.org/wiki/Synthetic_fixture_target" class="real">wiki</a>'
+        ),
+        "<a class='before' HREF='https://example.test/single'>single</a>",
+        "<a class=before href=https://example.test/unquoted id=after>unquoted</a>",
+        (
+            '<a href="https://example.test/one" '
+            'href="https://en.wikipedia.org/wiki/Synthetic_fixture_target">duplicate</a>'
+        ),
+    ]
+    source = "\n".join(anchors)
+    catalog = ExternalSourceReferenceCatalog()
+    catalog.add(
+        source="wikipedia",
+        lookup="Synthetic_fixture_target",
+        title="Synthetic_fixture_target",
+        source_key="Synthetic_fixture_target",
+    )
+
+    document = resolve_document_links(
+        parse_nlab_document("anchors.md", source), catalog
+    )
+    occurrences = document.link_occurrences
+
+    assert [source[item.start_offset : item.end_offset] for item in occurrences] == [
+        anchors[3],
+        anchors[4],
+        anchors[5],
+        anchors[6],
+    ]
+    assert [item.raw_target for item in occurrences] == [
+        "https://example.test/actual",
+        "https://en.wikipedia.org/wiki/Synthetic_fixture_target",
+        "https://example.test/single",
+        "https://example.test/unquoted",
+    ]
+    assert [item.relation for item in occurrences] == [
+        "external",
+        "reference",
+        "external",
+        "external",
+    ]
+    chunk = build_external_source_chunks(document)[0]
+    assert chunk.references == (
+        ExternalSourceReference(
+            source="wikipedia",
+            article="Synthetic_fixture_target",
+            title="Synthetic_fixture_target",
+        ),
+    )
+
+
+def test_nlab_section_label_identities_remain_missing_or_ambiguous() -> None:
+    catalog = ExternalSourceReferenceCatalog()
+    for section_key in ("heading:first", "heading:second"):
+        add_nlab_section_identities(
+            catalog,
+            source_key="pages/target/content.md",
+            title="Target",
+            section_key=section_key,
+            section_title=section_key.removeprefix("heading:").title(),
+            label="duplicate",
+        )
+
+    assert catalog.resolve(
+        "nlab",
+        "Target#duplicate",
+        source_key="pages/target/content.md",
+    ) == ("ambiguous", None)
+    assert catalog.resolve(
+        "nlab",
+        "Target#missing",
+        source_key="pages/target/content.md",
+    ) == ("unresolved", None)
+
+
+def test_cross_document_nlab_url_resolves_parser_owned_label() -> None:
+    catalog = ExternalSourceReferenceCatalog()
+    add_nlab_section_identities(
+        catalog,
+        source_key="pages/target/content.md",
+        title="Target",
+        section_key="heading:description",
+        section_title="Description",
+        label="DR",
+    )
+    source = "See [the reduction](/nlab/show/Target#DR)."
+
+    document = resolve_document_links(
+        parse_nlab_document("pages/other/content.md", source, title="Other"),
+        catalog,
+    )
+
+    occurrence = document.link_occurrences[0]
+    assert occurrence.resolution_status == "resolved"
+    assert occurrence.target is not None
+    assert occurrence.target.section_key == "heading:description"
+
+
+def test_nlab_self_fragment_cannot_use_same_titled_other_document_label() -> None:
+    catalog = ExternalSourceReferenceCatalog()
+    add_nlab_section_identities(
+        catalog,
+        source_key="pages/other-target/content.md",
+        title="Shared title",
+        section_key="heading:foreign",
+        section_title="Foreign",
+        label="only-elsewhere",
+    )
+    source = "See [the missing local part](#only-elsewhere)."
+
+    document = resolve_document_links(
+        parse_nlab_document(
+            "pages/current/content.md",
+            source,
+            title="Shared title",
+        ),
+        catalog,
+    )
+
+    occurrence = document.link_occurrences[0]
+    assert occurrence.resolution_status == "unresolved"
+    assert occurrence.target is None
 
 
 def test_links_in_all_ignored_code_regions_remain_literal() -> None:

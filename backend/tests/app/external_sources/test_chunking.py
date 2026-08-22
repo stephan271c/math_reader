@@ -107,6 +107,25 @@ def test_chunker_does_not_merge_independently_useful_short_definition() -> None:
     assert "## Notes" not in definition.canonical_text
 
 
+def test_whole_file_environment_has_one_canonical_chunk() -> None:
+    sources = (
+        r"\begin{proposition}\label{claim}Claim.\end{proposition}",
+        r"\begin{proof}Argument.\end{proof}",
+        r"\begin{equation}\label{identity}x=x\end{equation}",
+    )
+
+    for source in sources:
+        document = parse_nlab_document("whole-file-environment.md", source)
+        chunks = build_external_source_chunks(document)
+        semantic_keys = {
+            section.key for section in document.sections if section.kind != "lead"
+        }
+
+        assert len(chunks) == 1
+        assert chunks[0].canonical_text == source
+        assert semantic_keys <= set(chunks[0].represented_section_keys)
+
+
 def test_chunker_splits_at_safe_paragraphs_without_splitting_display_math() -> None:
     display = "$$\n" + "x + y = z " * 12 + "\n$$"
     source = (
@@ -293,6 +312,88 @@ Afterward.
     assert statement.diagnostics == ("oversized_statement_proof_atom",)
 
 
+def test_nlab_consecutive_directive_chunks_cover_every_nonblank_character_once() -> (
+    None
+):
+    source = """+-- {: .num_theorem #first}
+###### Theorem
+Claim.
+=--
+
++-- {: .proof}
+###### Proof
+Proof.
+=--
+
+Transition.
+
++-- {: .num_example #second}
+###### Example
+Example.
+=--
+"""
+
+    chunks = build_external_source_chunks(
+        parse_nlab_document("directive-coverage.md", source),
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+    )
+
+    coverage = [0] * len(source)
+    for chunk in chunks:
+        for position in range(chunk.start_offset, chunk.end_offset):
+            coverage[position] += 1
+    assert all(
+        count == 1
+        for count, character in zip(coverage, source)
+        if not character.isspace()
+    )
+    assert sum(chunk.canonical_text.count("+--") for chunk in chunks) == 3
+    assert sum(chunk.canonical_text.count("=--") for chunk in chunks) == 3
+
+
+def test_nested_nlab_semantic_wrappers_have_one_canonical_display_stream() -> None:
+    source = """+-- {: .proof}
+###### Proof
+Opening.
++-- {: .num_claim #nested}
+###### Claim
+Nested claim.
+=--
++-- {: .proof}
+###### Proof
+Nested proof.
+=--
+Outer conclusion.
+=--
+"""
+
+    document = parse_nlab_document("nested-wrapper-coverage.md", source)
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+    )
+
+    coverage = [0] * len(source)
+    for chunk in chunks:
+        assert chunk.canonical_text == source[chunk.start_offset : chunk.end_offset]
+        for position in range(chunk.start_offset, chunk.end_offset):
+            coverage[position] += 1
+    assert all(
+        count == 1
+        for count, character in zip(coverage, source)
+        if not character.isspace()
+    )
+    assert "".join(chunk.canonical_text for chunk in chunks) == source
+    assert sum(chunk.canonical_text.count("Nested claim.") for chunk in chunks) == 1
+    assert sum(chunk.canonical_text.count("Outer conclusion.") for chunk in chunks) == 1
+    represented = {key for chunk in chunks for key in chunk.represented_section_keys}
+    assert {
+        section.key
+        for section in document.sections
+        if section.kind in {"statement", "proof"}
+    } <= represented
+
+
 def test_chunker_keeps_nlab_environment_statement_and_proofs_atomic() -> None:
     source = r"""# Result
 \begin{proposition}[Comparison]
@@ -342,6 +443,114 @@ By inspection.
     assert chunks[0].represented_section_keys == (
         "heading:proposition",
         "heading:proposition:proof",
+    )
+
+
+def test_generic_statement_wrapper_has_one_canonical_statement_key() -> None:
+    source = r"""###### Statement
+\begin{proposition}\label{claim}Claim.\end{proposition}
+"""
+    document = parse_nlab_document("generic-statement.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+    )
+    statement = next(
+        section for section in document.sections if section.kind == "statement"
+    )
+
+    assert len(chunks) == 1
+    assert chunks[0].canonical_text == source
+    assert chunks[0].represented_section_keys == (statement.key,)
+
+
+def test_statement_and_proof_chunk_retains_the_complete_wrapper_span() -> None:
+    source = r"""###### Statement and Proof
+\begin{theorem}\label{claim}Claim.\end{theorem}
+\begin{proof}Argument.\end{proof}
+Concluding context.
+"""
+
+    chunks = build_external_source_chunks(
+        parse_nlab_document("statement-and-proof.md", source),
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+    )
+
+    assert len(chunks) == 1
+    assert chunks[0].canonical_text == source
+    assert "Concluding context." in chunks[0].model_text
+
+
+def test_ambiguous_generic_statement_containers_partition_source_once() -> None:
+    sources = (
+        r"""###### Statement
+\begin{proposition}\label{first}First body.\end{proposition}
+\begin{proposition}\label{second}Second body.\end{proposition}
+""",
+        r"""###### Statement
+Introductory prose.
+\begin{lemma}\label{inner}Only body.\end{lemma}
+""",
+    )
+
+    for source in sources:
+        chunks = build_external_source_chunks(
+            parse_nlab_document("ambiguous-statement.md", source),
+            config=ExternalSourceChunkingConfig(
+                soft_min_chars=0,
+                soft_max_chars=10_000,
+            ),
+        )
+
+        coverage = [0] * len(source)
+        for chunk in chunks:
+            for position in range(chunk.start_offset, chunk.end_offset):
+                coverage[position] += 1
+        assert all(
+            count == 1
+            for count, character in zip(coverage, source)
+            if not character.isspace()
+        )
+        assert all(
+            chunk.canonical_text == source[chunk.start_offset : chunk.end_offset]
+            for chunk in chunks
+        )
+        for body in ("First body.", "Second body.", "Only body."):
+            if body in source:
+                assert sum(chunk.model_text.count(body) for chunk in chunks) == 1
+
+
+def test_reconciled_explicit_proof_does_not_join_intervening_statement_atom() -> None:
+    source = r"""###### Theorem
+\label{a}A.
+
+###### Lemma
+\label{b}B.
+
+###### Proof
+\begin{proof}[Proof of Theorem \ref{a}]
+Proof of A.
+\end{proof}
+"""
+
+    chunks = build_external_source_chunks(
+        parse_nlab_document("explicit-inner-proof.md", source),
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+    )
+
+    lemma_chunk = next(
+        chunk for chunk in chunks if "\\label{b}" in chunk.canonical_text
+    )
+    proof_chunk = next(
+        chunk for chunk in chunks if "\\begin{proof}" in chunk.canonical_text
+    )
+    assert lemma_chunk is not proof_chunk
+    assert "Proof of A." not in lemma_chunk.canonical_text
+    assert proof_chunk.diagnostics == ("noncontiguous_explicit_proof_owner",)
+    assert all(
+        chunk.canonical_text == source[chunk.start_offset : chunk.end_offset]
+        for chunk in chunks
     )
 
 

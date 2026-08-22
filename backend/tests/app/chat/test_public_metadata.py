@@ -21,7 +21,7 @@ from app.chat.assistant_payloads import (
 )
 from app.chat.context.assistant_metadata import (
     AssistantCheckpointRef,
-    AssistantMessageMetadataV3,
+    AssistantMessageMetadataV4,
     AssistantRagCitationSource,
     AssistantRagSourcesData,
     AssistantRagSourcesPart,
@@ -57,7 +57,7 @@ def _checkpoint() -> AssistantCheckpointRef:
 
 
 def _public_dump(
-    metadata: AssistantMessageMetadataV3,
+    metadata: AssistantMessageMetadataV4,
 ) -> dict[str, object]:
     projected = project_public_chat_message_metadata(
         message_id=uuid4(),
@@ -139,9 +139,9 @@ def test_public_human_selections_project_only_card_and_navigation_fields() -> No
     }
 
 
-def test_version_three_content_preserves_exact_whitespace() -> None:
-    metadata = AssistantMessageMetadataV3(
-        message_schema_version=3,
+def test_version_four_content_preserves_exact_whitespace() -> None:
+    metadata = AssistantMessageMetadataV4(
+        message_schema_version=4,
         ui_parts=(
             AssistantTextPart(type="text", text="  exact answer\n", state="done"),
         ),
@@ -163,7 +163,7 @@ def test_current_completed_tool_part_missing_summary_fails_with_context() -> Non
             message_id=message_id,
             role=ChatMessageRole.ai,
             metadata={
-                "message_schema_version": 3,
+                "message_schema_version": 4,
                 "ui_parts": [
                     {
                         "type": "tool-statement_search",
@@ -184,8 +184,8 @@ def test_new_completed_tool_part_retains_only_bounded_input_summary() -> None:
         title="Using statement search",
     )
     completed = assistant_tool_output_part(pending, error_text=None)
-    metadata = AssistantMessageMetadataV3(
-        message_schema_version=3,
+    metadata = AssistantMessageMetadataV4(
+        message_schema_version=4,
         ui_parts=(completed,),
         canonical_checkpoint=_checkpoint(),
     )
@@ -218,8 +218,8 @@ def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
         pending,
         error_text="Unable to complete this tool call.",
     )
-    metadata = AssistantMessageMetadataV3(
-        message_schema_version=3,
+    metadata = AssistantMessageMetadataV4(
+        message_schema_version=4,
         ui_parts=(completed,),
         canonical_checkpoint=_checkpoint(),
     )
@@ -273,8 +273,8 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
         )
 
         for part in states:
-            metadata = AssistantMessageMetadataV3(
-                message_schema_version=3,
+            metadata = AssistantMessageMetadataV4(
+                message_schema_version=4,
                 ui_parts=(part,),
                 canonical_checkpoint=_checkpoint(),
             )
@@ -288,7 +288,7 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
 
 def test_completed_tool_part_rejects_raw_input_and_output() -> None:
     raw = {
-        "message_schema_version": 3,
+        "message_schema_version": 4,
         "ui_parts": [
             {
                 "type": "tool-statement_search",
@@ -333,7 +333,7 @@ def test_completed_tool_part_rejects_raw_input_and_output() -> None:
 
 def test_failed_tool_part_rejects_raw_input_and_output() -> None:
     raw = {
-        "message_schema_version": 3,
+        "message_schema_version": 4,
         "ui_parts": [
             {
                 "type": "tool-read_file",
@@ -394,8 +394,8 @@ def test_source_geometry_aliases_and_optional_omission_are_preserved() -> None:
         id="retrieve-1",
         data=AssistantRagSourcesData(sources=(_rag_source(),)),
     )
-    metadata = AssistantMessageMetadataV3(
-        message_schema_version=3,
+    metadata = AssistantMessageMetadataV4(
+        message_schema_version=4,
         ui_parts=(part,),
         canonical_checkpoint=_checkpoint(),
     )
@@ -418,8 +418,8 @@ def test_historical_long_source_labels_hydrate_and_project_to_new_bounds() -> No
             "snippet": "s" * 400,
         }
     )
-    metadata = AssistantMessageMetadataV3(
-        message_schema_version=3,
+    metadata = AssistantMessageMetadataV4(
+        message_schema_version=4,
         ui_parts=(
             AssistantRagSourcesPart(
                 type="data-rag-sources",
@@ -440,9 +440,9 @@ def test_historical_long_source_labels_hydrate_and_project_to_new_bounds() -> No
 
 
 def test_statement_mention_annotations_project_as_closed_public_contract() -> None:
-    metadata = AssistantMessageMetadataV3.model_validate(
+    metadata = AssistantMessageMetadataV4.model_validate(
         {
-            "message_schema_version": 3,
+            "message_schema_version": 4,
             "ui_parts": [
                 {"type": "text", "text": "😀 Theorem 4.5", "state": "done"},
                 {
@@ -497,8 +497,8 @@ def test_registry_requested_route_projects_without_execution_details() -> None:
         adapter_family="openai_compatible",
         compatibility=compatibility,
     )
-    metadata = AssistantMessageMetadataV3(
-        message_schema_version=3,
+    metadata = AssistantMessageMetadataV4(
+        message_schema_version=4,
         canonical_checkpoint=_checkpoint(),
         model_route=model_route_summary(requested=route, actual=(route,)),
     )
@@ -530,7 +530,7 @@ def test_typed_future_internal_fields_never_leak() -> None:
     class FutureRagSource(AssistantRagCitationSource):
         future_secret: StrictStr
 
-    class FutureAssistantMetadata(AssistantMessageMetadataV3):
+    class FutureAssistantMetadata(AssistantMessageMetadataV4):
         future_checkpoint: StrictStr
 
     source = FutureRagSource.model_validate(
@@ -547,7 +547,7 @@ def test_typed_future_internal_fields_never_leak() -> None:
         data=data,
     )
     metadata = FutureAssistantMetadata(
-        message_schema_version=3,
+        message_schema_version=4,
         ui_parts=(part,),
         canonical_checkpoint=_checkpoint(),
         future_checkpoint="also no",
@@ -563,8 +563,8 @@ def test_typed_future_internal_fields_never_leak() -> None:
 
 
 def test_checkpoint_only_metadata_has_no_public_payload() -> None:
-    metadata = AssistantMessageMetadataV3(
-        message_schema_version=3,
+    metadata = AssistantMessageMetadataV4(
+        message_schema_version=4,
         canonical_checkpoint=_checkpoint(),
     )
 
@@ -574,7 +574,7 @@ def test_checkpoint_only_metadata_has_no_public_payload() -> None:
 def test_unknown_top_level_internal_metadata_is_rejected() -> None:
     message_id = uuid4()
     raw = {
-        "message_schema_version": 3,
+        "message_schema_version": 4,
         "ui_parts": [{"type": "step-start"}],
         "private_assistant_data": {
             "retained": True,
@@ -602,11 +602,11 @@ def test_malformed_supported_version_has_contextual_failure() -> None:
         project_public_chat_message_metadata(
             message_id=message_id,
             role=ChatMessageRole.ai,
-            metadata={"message_schema_version": 3, "ui_parts": "bad"},
+            metadata={"message_schema_version": 4, "ui_parts": "bad"},
         )
 
 
-@pytest.mark.parametrize("version", [1, 2, True, 4, [], {}])
+@pytest.mark.parametrize("version", [1, 2, 3, True, 5, [], {}])
 def test_unsupported_version_fails_loudly(version: object) -> None:
     message_id = uuid4()
     with pytest.raises(

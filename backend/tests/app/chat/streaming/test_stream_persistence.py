@@ -96,7 +96,7 @@ async def test_persist_assistant_message_rejects_cross_identity_checkpoint_befor
         turn_id = previous.turn_id
         assert turn_id is not None
         previous.metadata_json = {
-            "message_schema_version": 3,
+            "message_schema_version": 4,
             "ui_parts": [
                 {"type": "reasoning", "text": "previous trace", "state": "done"},
                 {"type": "text", "text": "canonical answer", "state": "done"},
@@ -516,7 +516,7 @@ async def test_assistant_database_failure_preserves_previous_canonical_assistant
         turn_id = previous.turn_id
         assert turn_id is not None
         previous.metadata_json = {
-            "message_schema_version": 3,
+            "message_schema_version": 4,
             "ui_parts": [
                 {"type": "reasoning", "text": "previous trace", "state": "done"},
                 {"type": "text", "text": "canonical answer", "state": "done"},
@@ -568,7 +568,7 @@ async def test_assistant_database_failure_preserves_previous_canonical_assistant
         (previous_assistant_id, "canonical answer"),
     ]
     assert messages[-1].metadata_json == {
-        "message_schema_version": 3,
+        "message_schema_version": 4,
         "ui_parts": [
             {"type": "reasoning", "text": "previous trace", "state": "done"},
             {"type": "text", "text": "canonical answer", "state": "done"},

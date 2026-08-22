@@ -12,7 +12,7 @@ from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.model_history_lowering import model_routes_are_compatible
 from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.context.assistant_metadata import (
-    AssistantMessageMetadataV3,
+    AssistantMessageMetadataV4,
     assistant_metadata_from_storage,
     assistant_metadata_to_storage,
 )
@@ -272,8 +272,8 @@ def test_sql_route_summary_uses_admitted_route_and_round_trips() -> None:
     )
     producer_id = uuid4()
     turn_id = uuid4()
-    metadata = AssistantMessageMetadataV3(
-        message_schema_version=3,
+    metadata = AssistantMessageMetadataV4(
+        message_schema_version=4,
         canonical_checkpoint={
             "checkpoint_id": "checkpoint-route-summary",
             "turn_id": turn_id,

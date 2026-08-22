@@ -79,7 +79,7 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
 - Core admitted values are frozen; storage conversion owns UUID/string and
   tuple/list transformations and must not leak mutable aliases.
 - Persisted shapes are explicit and versioned: selection V1, turn snapshot V2,
-  baseline V4, human metadata V2, and assistant metadata V3. Canonical codecs
+  baseline V4, human metadata V2, and assistant metadata V4. Canonical codecs
   decode strictly; assistant metadata rejects unknown top-level internal JSON.
 - PDF page indexes are zero-based, while OCR markdown lines and `read_file`
   offsets are one-based. A page cannot exist without a document identity.

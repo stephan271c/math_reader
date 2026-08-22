@@ -26,6 +26,10 @@ from app.external_sources.sync import (
     _parse_stacks_tags,
     _stacks_tags_for_source,
 )
+from app.external_sources.references import (
+    ExternalSourceReferenceCatalog,
+    resolve_document_links,
+)
 from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 
 
@@ -503,3 +507,75 @@ async def test_stored_catalog_preserves_admitted_nlab_redirect_aliases(
     assert target is not None
     assert target.article == "pages/1/content.md"
     assert target.title == "Current name"
+
+
+async def test_stored_and_incoming_catalogs_share_nlab_title_and_label_identities(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    source_key = "pages/7/content.md"
+    title = "Synthetic target"
+    source = """+-- {: .num_remark #DR}
+###### Description
+Invented body.
+=--
+See [the reduction](#DR).
+"""
+    document = parse_nlab_document(source_key, source, title=title)
+    section = next(item for item in document.sections if item.label == "DR")
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            document,
+            build_external_source_chunks(document),
+        )
+    async with session_factory() as session:
+        stored = await stored_reference_catalog(
+            session,
+            exclude_source=ExternalSource.WIKIPEDIA,
+        )
+    resolved_self_link = resolve_document_links(document, stored).link_occurrences[0]
+    assert resolved_self_link.resolution_status == "resolved"
+    assert resolved_self_link.target is not None
+    assert resolved_self_link.target.section_key == section.key
+
+    class _Workspace:
+        def read_blob(self, commit: str, path: str) -> str:
+            assert commit == "prepared"
+            return title if path.endswith("/name") else source
+
+    incoming = ExternalSourceSynchronizer._add_incoming_reference_identities(
+        object(),  # type: ignore[arg-type]
+        ExternalSourceReferenceCatalog(),
+        _Workspace(),  # type: ignore[arg-type]
+        sync_module.ExternalSourceUpdatePlan(
+            source=ExternalSource.NLAB,
+            previous_commit=None,
+            current_commit="prepared",
+            changed_source_keys=(source_key,),
+        ),
+        (),
+    )
+
+    for identity in ("Description", "DR"):
+        stored_status, stored_target = stored.resolve(
+            "nlab",
+            f"{title}#{identity}",
+            source_key=source_key,
+        )
+        incoming_status, incoming_target = incoming.resolve(
+            "nlab",
+            f"{title}#{identity}",
+            source_key=source_key,
+        )
+        assert (stored_status, stored_target) == ("resolved", incoming_target)
+        assert incoming_status == "resolved"
+        assert stored_target is not None
+        assert stored_target.section_key == section.key
+
+    status, cross_document = incoming.resolve(
+        "nlab",
+        f"{title}#DR",
+        source_key="pages/other/content.md",
+    )
+    assert status == "resolved"
+    assert cross_document is not None
+    assert cross_document.section_key == section.key

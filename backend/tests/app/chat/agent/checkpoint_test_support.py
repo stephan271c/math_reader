@@ -157,7 +157,7 @@ def _assistant_row(
         content="answer",
         turn_id=turn_id,
         metadata_json={
-            "message_schema_version": 3,
+            "message_schema_version": 4,
             "canonical_checkpoint": {
                 "checkpoint_id": checkpoint_id,
                 "turn_id": str(turn_id),

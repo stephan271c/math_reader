@@ -19,7 +19,7 @@ from sqlalchemy import (
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import UnboundExecutionError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.core.config import Settings
 from app.external_sources.models import (
@@ -61,7 +61,7 @@ class ExternalSourceSearchResult:
     section_tag: str | None
     title: str
     canonical_url: str
-    chunk_key: str | None
+    chunk_key: str
     section_keys: tuple[str, ...]
     kind: str
     heading_path: tuple[str, ...]
@@ -73,6 +73,10 @@ class ExternalSourceSearchResult:
 
 class ExternalSourceRetrievalDatabaseBoundaryError(RuntimeError):
     """Raised when external-source retrieval is attempted without PostgreSQL."""
+
+
+class ExternalSourceRetrievalInvariantError(RuntimeError):
+    """Raised when an exact result has no atomically published search chunk."""
 
 
 class ExternalSourceRetrievalService:
@@ -192,21 +196,18 @@ class ExternalSourceRetrievalService:
         tag = query.strip().upper()
         if len(tag) != 4 or not tag.isalnum():
             return None
-        row = (
-            await self.session.execute(
-                select(ExternalSourceSection, ExternalSourceDocument)
-                .join(ExternalSourceDocument)
-                .where(
-                    ExternalSourceSection.source == ExternalSource.STACKS.value,
-                    ExternalSourceSection.tag == tag,
-                )
-                .options(selectinload(ExternalSourceDocument.chunks))
-                .order_by(
-                    ExternalSourceDocument.source_key, ExternalSourceSection.ordinal
-                )
-                .limit(1)
+        result = await self.session.execute(
+            select(ExternalSourceSection, ExternalSourceDocument)
+            .join(ExternalSourceDocument)
+            .where(
+                ExternalSourceSection.source == ExternalSource.STACKS.value,
+                ExternalSourceSection.tag == tag,
             )
-        ).one_or_none()
+            .options(joinedload(ExternalSourceDocument.chunks))
+            .order_by(ExternalSourceDocument.source_key, ExternalSourceSection.ordinal)
+            .limit(1)
+        )
+        row = result.unique().one_or_none()
         if row is None:
             return None
         section, document = row
@@ -220,6 +221,10 @@ class ExternalSourceRetrievalService:
             ),
             None,
         )
+        if chunk is None:
+            raise ExternalSourceRetrievalInvariantError(
+                "Exact Stacks tag retrieval requires its persisted search chunk."
+            )
         return ExternalSourceSearchResult(
             source=ExternalSource.STACKS,
             source_rank=0,
@@ -229,23 +234,17 @@ class ExternalSourceRetrievalService:
             section_tag=tag,
             title=document.title,
             canonical_url=_stacks_tag_url(tag),
-            chunk_key=chunk.chunk_key if chunk else None,
-            section_keys=(
-                tuple(chunk.represented_section_keys)
-                if chunk
-                else (section.section_key,)
-            ),
-            kind=chunk.kind if chunk else section.kind,
-            heading_path=(
-                tuple(chunk.heading_path) if chunk else tuple(section.heading_path)
-            ),
+            chunk_key=chunk.chunk_key,
+            section_keys=tuple(chunk.represented_section_keys),
+            kind=chunk.kind,
+            heading_path=tuple(chunk.heading_path),
             offset=_markdown_line_offset(
                 document.markdown,
-                chunk.start_offset if chunk else section.start_offset,
+                chunk.start_offset,
             ),
-            canonical_text=(chunk.canonical_text if chunk else section.content),
-            model_text=(chunk.model_text if chunk else section.content),
-            references=_chunk_references(chunk) if chunk else (),
+            canonical_text=chunk.canonical_text,
+            model_text=chunk.model_text,
+            references=_chunk_references(chunk),
         )
 
     async def _exact_titles(
@@ -256,25 +255,28 @@ class ExternalSourceRetrievalService:
         identity = normalize_external_source_identity(query)
         if not identity:
             return []
-        documents = list(
-            await self.session.scalars(
-                select(ExternalSourceDocument)
-                .where(
-                    ExternalSourceDocument.source == source.value,
-                    ExternalSourceDocument.normalized_title == identity,
-                )
-                .order_by(ExternalSourceDocument.source_key)
-                .limit(limit)
+        result = await self.session.execute(
+            select(ExternalSourceDocument)
+            .where(
+                ExternalSourceDocument.source == source.value,
+                ExternalSourceDocument.normalized_title == identity,
             )
+            .options(joinedload(ExternalSourceDocument.chunks))
+            .order_by(ExternalSourceDocument.source_key)
+            .limit(limit)
         )
+        documents = list(result.unique().scalars())
         results: list[ExternalSourceSearchResult] = []
         for document in documents:
-            chunk = await self.session.scalar(
-                select(ExternalSourceSearchChunk)
-                .where(ExternalSourceSearchChunk.document_id == document.id)
-                .order_by(ExternalSourceSearchChunk.chunk_key)
-                .limit(1)
+            chunk = min(
+                document.chunks,
+                key=lambda candidate: candidate.chunk_key,
+                default=None,
             )
+            if chunk is None:
+                raise ExternalSourceRetrievalInvariantError(
+                    "Exact title retrieval requires a persisted search chunk."
+                )
             results.append(
                 ExternalSourceSearchResult(
                     source=source,
@@ -285,21 +287,17 @@ class ExternalSourceRetrievalService:
                     section_tag=None,
                     title=document.title,
                     canonical_url=document.canonical_url,
-                    chunk_key=chunk.chunk_key if chunk else None,
-                    section_keys=(
-                        tuple(chunk.represented_section_keys) if chunk else ()
-                    ),
-                    kind=chunk.kind if chunk else "document",
-                    heading_path=tuple(chunk.heading_path) if chunk else (),
+                    chunk_key=chunk.chunk_key,
+                    section_keys=tuple(chunk.represented_section_keys),
+                    kind=chunk.kind,
+                    heading_path=tuple(chunk.heading_path),
                     offset=_markdown_line_offset(
                         document.markdown,
-                        chunk.start_offset if chunk else 0,
+                        chunk.start_offset,
                     ),
-                    canonical_text=(
-                        chunk.canonical_text if chunk else document.markdown
-                    ),
-                    model_text=chunk.model_text if chunk else document.markdown,
-                    references=_chunk_references(chunk) if chunk else (),
+                    canonical_text=chunk.canonical_text,
+                    model_text=chunk.model_text,
+                    references=_chunk_references(chunk),
                 )
             )
         return results

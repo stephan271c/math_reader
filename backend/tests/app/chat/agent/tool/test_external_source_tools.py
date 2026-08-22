@@ -26,6 +26,7 @@ from app.external_sources.repository import (
 )
 from app.external_sources.retrieval import (
     ExternalSourceMatchKind,
+    ExternalSourceRetrievalInvariantError,
     ExternalSourceRetrievalService,
     ExternalSourceSearchResult,
     _project_bm25_result,
@@ -55,6 +56,36 @@ def _result(*, source: ExternalSource, public_key: str) -> ExternalSourceSearchR
         canonical_text="Exact [[source|source-derived]] passage.",
         model_text="Exact source-derived passage.",
     )
+
+
+async def test_search_isolates_missing_chunk_invariant_to_affected_source(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_search(self, _query, *, sources, limit_per_source):
+        del self, limit_per_source
+        if sources == (ExternalSource.NLAB,):
+            raise ExternalSourceRetrievalInvariantError("missing indexed chunk")
+        return []
+
+    monkeypatch.setattr(ExternalSourceRetrievalService, "search", fake_search)
+    monkeypatch.setattr(
+        "app.external_sources.retrieval._is_postgresql_session",
+        lambda _session: True,
+    )
+
+    content, artifact = await external_source_search_impl(
+        session_factory=session_factory,
+        query="synthetic query",
+        sources=("nlab", "stacks"),
+        limit_per_source=1,
+    )
+
+    assert content["sources"] == [
+        {"source": "nlab", "status": "error", "results": []},
+        {"source": "stacks", "status": "no_results", "results": []},
+    ]
+    assert artifact["entries"] == []
 
 
 @pytest.mark.parametrize(

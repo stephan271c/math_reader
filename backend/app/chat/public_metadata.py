@@ -486,7 +486,7 @@ def _project_selection(selection: ChatSelection) -> PublicChatSelection:
     return PublicChatSelection.model_construct(**cast(dict[str, Any], values))
 
 
-def _project_ui_part(part: assistant.AssistantUiPartV3) -> object:
+def _project_ui_part(part: assistant.AssistantUiPartV4) -> object:
     if isinstance(part, assistant.AssistantStepStartPart):
         return PublicStepStartPart.model_construct(type=part.type)
     if isinstance(part, assistant.AssistantTextPart):

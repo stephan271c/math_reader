@@ -12,7 +12,7 @@ from app.chat.assistant_payloads import (
     TOOL_DOCUMENT_TITLE_MAX_CHARS,
     TOOL_RESULT_PREVIEW_MAX_CHARS,
 )
-from app.chat.context.assistant_metadata import AssistantUiPartV3
+from app.chat.context.assistant_metadata import AssistantUiPartV4
 from app.chat.streaming.mapper import AssistantStreamState
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
@@ -73,7 +73,7 @@ def _retrieval_output() -> list[dict[str, object]]:
     ]
 
 
-def _dump_parts(parts: tuple[AssistantUiPartV3, ...]) -> list[dict[str, object]]:
+def _dump_parts(parts: tuple[AssistantUiPartV4, ...]) -> list[dict[str, object]]:
     return [
         part.model_dump(mode="json", by_alias=True, exclude_unset=True)
         for part in parts

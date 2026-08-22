@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -16,6 +16,7 @@ from app.external_sources.models import (
 from app.external_sources.retrieval import (
     MAX_EXTERNAL_SOURCE_RESULTS_PER_SOURCE,
     ExternalSourceRetrievalDatabaseBoundaryError,
+    ExternalSourceRetrievalInvariantError,
     ExternalSourceRetrievalService,
     _project_bm25_result,
 )
@@ -107,6 +108,120 @@ async def test_hybrid_retrieval_rejects_wrong_query_embedding_dimension() -> Non
 
     with pytest.raises(ValueError, match="embedding dimension"):
         await service.search("query", sources=(ExternalSource.NLAB,))
+
+
+async def test_exact_tag_requires_representing_persisted_chunk() -> None:
+    document = ExternalSourceDocument(
+        source="stacks",
+        source_key="synthetic.tex",
+        public_id="stacks:synthetic",
+        title="Synthetic",
+        normalized_title="synthetic",
+        canonical_url="https://stacks.math.columbia.edu/",
+        raw_source="raw section text",
+        markdown="raw section text",
+        chunks=[],
+    )
+    section = ExternalSourceSection(
+        source="stacks",
+        section_key="tag:Z0AA",
+        kind="tagged_statement",
+        title="Lemma",
+        heading_path=[],
+        parent_key=None,
+        ordinal=0,
+        start_offset=0,
+        end_offset=16,
+        content="raw section text",
+        tag="Z0AA",
+        linked_section_keys=[],
+    )
+    result = MagicMock()
+    result.unique.return_value = result
+    result.one_or_none.return_value = (section, document)
+    service = object.__new__(ExternalSourceRetrievalService)
+    service.session = AsyncMock(spec=AsyncSession)
+    service.session.execute.return_value = result
+
+    with pytest.raises(ExternalSourceRetrievalInvariantError, match="persisted"):
+        await service._exact_tag("Z0AA")
+
+
+async def test_exact_title_requires_first_persisted_chunk() -> None:
+    document = ExternalSourceDocument(
+        source="nlab",
+        source_key="pages/synthetic/content.md",
+        public_id="nlab:synthetic",
+        title="Synthetic",
+        normalized_title="synthetic",
+        canonical_url="https://example.test/synthetic",
+        raw_source="raw document fallback",
+        markdown="raw document fallback",
+        chunks=[],
+    )
+    result = MagicMock()
+    result.unique.return_value = result
+    result.scalars.return_value = [document]
+    service = object.__new__(ExternalSourceRetrievalService)
+    service.session = AsyncMock(spec=AsyncSession)
+    service.session.execute.return_value = result
+
+    with pytest.raises(ExternalSourceRetrievalInvariantError, match="persisted"):
+        await service._exact_titles("Synthetic", ExternalSource.NLAB, 1)
+
+
+async def test_exact_title_projects_only_complete_persisted_chunk() -> None:
+    chunk = ExternalSourceSearchChunk(
+        source="nlab",
+        chunk_key="lead",
+        represented_section_keys=["lead"],
+        kind="passage",
+        heading_path=["Synthetic"],
+        canonical_text="Canonical chunk text.",
+        model_text="Readable chunk text.",
+        search_text="readable chunk text",
+        start_offset=7,
+        end_offset=28,
+        references_json=[
+            {
+                "source": "nlab",
+                "article": "pages/target/content.md",
+                "title": "Target",
+                "section_key": "heading:target",
+            }
+        ],
+        is_oversized=False,
+        diagnostics=[],
+        embedding=None,
+    )
+    document = ExternalSourceDocument(
+        source="nlab",
+        source_key="pages/synthetic/content.md",
+        public_id="nlab:synthetic",
+        title="Synthetic",
+        normalized_title="synthetic",
+        canonical_url="https://example.test/synthetic",
+        raw_source="prefix\nCanonical chunk text.",
+        markdown="prefix\nCanonical chunk text.",
+        chunks=[chunk],
+    )
+    result = MagicMock()
+    result.unique.return_value = result
+    result.scalars.return_value = [document]
+    service = object.__new__(ExternalSourceRetrievalService)
+    service.session = AsyncMock(spec=AsyncSession)
+    service.session.execute.return_value = result
+
+    [projected] = await service._exact_titles("Synthetic", ExternalSource.NLAB, 1)
+
+    assert projected.chunk_key == "lead"
+    assert projected.section_keys == ("lead",)
+    assert projected.kind == "passage"
+    assert projected.heading_path == ("Synthetic",)
+    assert projected.offset == 2
+    assert projected.canonical_text == "Canonical chunk text."
+    assert projected.model_text == "Readable chunk text."
+    assert projected.references[0].section_key == "heading:target"
 
 
 def test_bm25_projection_prefers_represented_stacks_tag_and_canonical_url() -> None:
