@@ -153,6 +153,7 @@ def test_valid_config_round_trip_preserves_versioned_schema(
     assert payload == {
         "schema_version": 1,
         "ocr": preference.model_dump(mode="json"),
+        "vector_embeddings": {"device": "gpu"},
     }
 
 
@@ -391,6 +392,7 @@ def test_service_update_persists_and_returns_preference_without_rereading(
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "schema_version": 1,
         "ocr": configured.model_dump(mode="json"),
+        "vector_embeddings": {"device": "gpu"},
     }
     assert changed.configured is configured
     assert changed.active is active

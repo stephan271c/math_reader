@@ -30,8 +30,46 @@ dependencies = [
     "uvicorn>=0.43.0",
 ]
 
+[project.optional-dependencies]
+cpu = ["torch==2.11.0"]
+cu128 = ["torch==2.11.0"]
+rocm72 = [
+    "torch==2.11.0",
+    "triton-rocm==3.6.0; sys_platform == 'linux'",
+]
+
 [tool.uv]
 default-groups = "all"
+conflicts = [
+    [{ extra = "cpu" }, { extra = "cu128" }],
+    [{ extra = "cpu" }, { extra = "rocm72" }],
+    [{ extra = "cu128" }, { extra = "rocm72" }],
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu", marker = "sys_platform == 'linux'" },
+    { index = "pytorch-cu128", extra = "cu128", marker = "sys_platform == 'linux'" },
+    { index = "pytorch-rocm72", extra = "rocm72", marker = "sys_platform == 'linux'" },
+]
+triton-rocm = [
+    { index = "pytorch-rocm72", extra = "rocm72", marker = "sys_platform == 'linux'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-rocm72"
+url = "https://download.pytorch.org/whl/rocm7.2"
+explicit = true
 
 [dependency-groups]
 research = [

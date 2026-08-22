@@ -35,6 +35,13 @@ function glmStatus() {
   };
 }
 
+function vectorEmbeddingStatus(device: "cpu" | "gpu" = "gpu") {
+  return {
+    active: { device: "gpu" as const },
+    configured: { device },
+  };
+}
+
 function externalSourceSettings() {
   const timestamp = "2026-08-14T12:00:00Z";
   return [
@@ -108,6 +115,8 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
     const request = input instanceof Request ? input : new Request(input, init);
     if (request.url.endsWith("/settings/ocr"))
       return Response.json(glmStatus());
+    if (request.url.endsWith("/settings/vector-embeddings"))
+      return Response.json(vectorEmbeddingStatus());
     if (request.url.endsWith("/settings/external-sources"))
       return Response.json(externalSourceSettings());
     if (request.url.endsWith("/llm/providers")) {
@@ -150,6 +159,9 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
   assert.ok(view.getByRole("heading", { name: "Configuration" }));
   const languageTab = view.getByRole("tab", { name: "Language models" });
   const ocrTab = view.getByRole("tab", { name: "OCR service" });
+  const vectorEmbeddingTab = view.getByRole("tab", {
+    name: "Vector embeddings",
+  });
   const externalSourcesTab = view.getByRole("tab", {
     name: "External sources",
   });
@@ -198,6 +210,13 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
     null,
   );
   ocrTab.focus();
+  await user.keyboard("{ArrowDown}");
+  await waitFor(() => {
+    assert.equal(vectorEmbeddingTab.matches(":focus"), true);
+    assert.equal(vectorEmbeddingTab.getAttribute("aria-selected"), "true");
+  });
+  assert.ok(view.getByText("Vector-embedding processor"));
+  vectorEmbeddingTab.focus();
   await user.keyboard("{ArrowDown}");
   await waitFor(() => {
     assert.equal(externalSourcesTab.matches(":focus"), true);
@@ -297,6 +316,9 @@ test("manual connections use manual models without remote refresh", async (t) =>
 
     if (request.url.endsWith("/settings/ocr")) {
       return Response.json(glmStatus());
+    }
+    if (request.url.endsWith("/settings/vector-embeddings")) {
+      return Response.json(vectorEmbeddingStatus());
     }
     if (request.url.endsWith("/settings/external-sources")) {
       return Response.json(externalSourceSettings());

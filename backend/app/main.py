@@ -46,9 +46,11 @@ from app.observability.diagnostics import DiagnosticRecorder
 from app.rag.embeddings import EmbeddingModelCache
 from app.settings.ocr import (
     get_process_boot_ocr_preference,
+    get_process_boot_vector_embedding_preference,
     OcrConfigRepository,
     OcrSettingsService,
     resolve_process_ocr_config_path,
+    VectorEmbeddingSettingsService,
 )
 
 logger = logging.getLogger(__name__)
@@ -98,6 +100,10 @@ async def _lifespan(app: FastAPI):
     app.state.ocr_settings_service = OcrSettingsService(
         ocr_config_repository,
         active=active_ocr_preference,
+    )
+    app.state.vector_embedding_settings_service = VectorEmbeddingSettingsService(
+        ocr_config_repository,
+        active=get_process_boot_vector_embedding_preference(),
     )
     # One client can serve imports and research: the process gate owns legacy
     # metadata API concurrency, while the normal pool leaves PDF/source/HTML

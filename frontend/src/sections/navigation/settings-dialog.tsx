@@ -18,13 +18,16 @@ import { LanguageModelSettingsPanel } from "@/sections/navigation/language-model
 import { OPEN_LANGUAGE_MODEL_SETTINGS_EVENT } from "@/sections/navigation/language-model-settings-event";
 import { OcrSettingsPanel } from "@/sections/navigation/ocr-settings-panel";
 import { ExternalSourceSettingsPanel } from "@/sections/navigation/external-source-settings-panel";
+import { VectorEmbeddingSettingsPanel } from "@/sections/navigation/vector-embedding-settings-panel";
 
-type SettingsSection = "language-models" | "ocr-service" | "external-sources";
+type SettingsSection =
+  "language-models" | "ocr-service" | "vector-embeddings" | "external-sources";
 
 function isSettingsSection(value: string): value is SettingsSection {
   return (
     value === "language-models" ||
     value === "ocr-service" ||
+    value === "vector-embeddings" ||
     value === "external-sources"
   );
 }
@@ -40,6 +43,11 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
   const isSavingExternalSource =
     useIsMutating({
       mutationKey: mutationKeys.externalSourceSettings(apiUrl),
+    }) > 0;
+  const isSavingVectorEmbeddings =
+    useIsMutating({
+      exact: true,
+      mutationKey: mutationKeys.vectorEmbeddingSettings(apiUrl),
     }) > 0;
 
   useEffect(() => {
@@ -59,7 +67,10 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
   }, []);
 
   function handleOpenChange(nextOpen: boolean) {
-    if (!nextOpen && (isSavingOcr || isSavingExternalSource)) {
+    if (
+      !nextOpen &&
+      (isSavingOcr || isSavingVectorEmbeddings || isSavingExternalSource)
+    ) {
       return;
     }
     if (nextOpen) {
@@ -119,6 +130,12 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
                 OCR service
               </TabsTrigger>
               <TabsTrigger
+                value="vector-embeddings"
+                className="justify-start px-3 py-2"
+              >
+                Vector embeddings
+              </TabsTrigger>
+              <TabsTrigger
                 value="external-sources"
                 className="justify-start px-3 py-2"
               >
@@ -140,6 +157,13 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
                 className="mt-0 h-full overflow-y-auto data-[state=inactive]:hidden"
               >
                 <OcrSettingsPanel key={apiUrl} apiUrl={apiUrl} />
+              </TabsContent>
+              <TabsContent
+                forceMount
+                value="vector-embeddings"
+                className="mt-0 h-full overflow-y-auto data-[state=inactive]:hidden"
+              >
+                <VectorEmbeddingSettingsPanel key={apiUrl} apiUrl={apiUrl} />
               </TabsContent>
               <TabsContent
                 forceMount

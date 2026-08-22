@@ -2042,6 +2042,28 @@ export type ThreadSelectionHighlightRead = {
 };
 
 /**
+ * VectorEmbeddingPreference
+ *
+ * Select the processor used for vector-embedding inference.
+ */
+export type VectorEmbeddingPreference = {
+    /**
+     * Device
+     */
+    device: 'cpu' | 'gpu';
+};
+
+/**
+ * VectorEmbeddingSettingsStatus
+ *
+ * Startup embedding mode compared with the currently saved preference.
+ */
+export type VectorEmbeddingSettingsStatus = {
+    active: VectorEmbeddingPreference;
+    configured: VectorEmbeddingPreference;
+};
+
+/**
  * ConnectionUpsert
  */
 export type ConnectionUpsertWritable = {
@@ -4699,6 +4721,104 @@ export type UpdateOcrSettingsResponses = {
 };
 
 export type UpdateOcrSettingsResponse = UpdateOcrSettingsResponses[keyof UpdateOcrSettingsResponses];
+
+export type GetVectorEmbeddingSettingsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/settings/vector-embeddings';
+};
+
+export type GetVectorEmbeddingSettingsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type GetVectorEmbeddingSettingsError = GetVectorEmbeddingSettingsErrors[keyof GetVectorEmbeddingSettingsErrors];
+
+export type GetVectorEmbeddingSettingsResponses = {
+    /**
+     * Successful Response
+     */
+    200: VectorEmbeddingSettingsStatus;
+};
+
+export type GetVectorEmbeddingSettingsResponse = GetVectorEmbeddingSettingsResponses[keyof GetVectorEmbeddingSettingsResponses];
+
+export type UpdateVectorEmbeddingSettingsData = {
+    body: VectorEmbeddingPreference;
+    path?: never;
+    query?: never;
+    url: '/api/v1/settings/vector-embeddings';
+};
+
+export type UpdateVectorEmbeddingSettingsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type UpdateVectorEmbeddingSettingsError = UpdateVectorEmbeddingSettingsErrors[keyof UpdateVectorEmbeddingSettingsErrors];
+
+export type UpdateVectorEmbeddingSettingsResponses = {
+    /**
+     * Successful Response
+     */
+    200: VectorEmbeddingSettingsStatus;
+};
+
+export type UpdateVectorEmbeddingSettingsResponse = UpdateVectorEmbeddingSettingsResponses[keyof UpdateVectorEmbeddingSettingsResponses];
 
 export type HealthData = {
     body?: never;

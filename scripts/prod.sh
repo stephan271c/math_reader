@@ -6,6 +6,9 @@
 # worker invokes the configured `mineru` executable once per PDF.
 #
 # Usage: scripts/prod.sh {up|down|restart|logs|ps}
+#
+# Embedding runtime override:
+#   MATH_READER_PYTORCH_VARIANT=auto|cpu|cu128|rocm72
 
 set -euo pipefail
 
@@ -13,6 +16,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 COMPOSE_FILE="$ROOT/compose.prod.yaml"
+EMBEDDING_GPU_COMPOSE_FILE="$ROOT/compose.embedding-gpu.yaml"
+EMBEDDING_ROCM_COMPOSE_FILE="$ROOT/compose.embedding-rocm.yaml"
 BACKEND_IMAGE="math-reader-backend:local"
 RUNTIME_DIR="$ROOT/.runtime"
 WORKER_PID_FILE="$RUNTIME_DIR/prod-worker.pid"
@@ -26,6 +31,103 @@ export DB_PASSWORD="${DB_PASSWORD:-postgres}"
 export BACKEND_PORT="${BACKEND_PORT:-8000}"
 export FRONTEND_PORT="${FRONTEND_PORT:-3000}"
 export MATH_READER_OCR_BOOT_PREFERENCE='{"provider":"glmocr"}'
+export MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE='{"device":"gpu"}'
+export EMBEDDING_DEVICE="cpu"
+export PYTORCH_VARIANT="cpu"
+
+configure_embedding_runtime() {
+  local requested="${MATH_READER_PYTORCH_VARIANT:-auto}"
+  local platform architecture dri_device
+  local rocm_kfd_path="${MATH_READER_ROCM_KFD_PATH:-/dev/kfd}"
+  local rocm_dri_path="${MATH_READER_ROCM_DRI_PATH:-/dev/dri}"
+
+  platform="$(uname -s)"
+  architecture="$(uname -m)"
+  case "$requested" in
+    auto)
+      if [[ "$platform" == Linux* ]] \
+        && command -v nvidia-smi >/dev/null 2>&1 \
+        && nvidia-smi -L >/dev/null 2>&1; then
+        embedding_profile="cu128"
+      elif [[ "$platform" == Linux* && "$architecture" == "x86_64" \
+        && -e "$rocm_kfd_path" && -d "$rocm_dri_path" ]]; then
+        embedding_profile="rocm72"
+      else
+        embedding_profile="cpu"
+      fi
+      ;;
+    cpu|cu128|rocm72)
+      embedding_profile="$requested"
+      ;;
+    *)
+      printf '%s MATH_READER_PYTORCH_VARIANT must be auto, cpu, cu128, or rocm72.\n' \
+        "$PROD_PREFIX" >&2
+      return 1
+      ;;
+  esac
+
+  if [[ "$embedding_profile" != "cpu" && "$platform" != Linux* ]]; then
+    printf '%s GPU embedding containers require Linux; using CPU.\n' \
+      "$PROD_PREFIX" >&2
+    embedding_profile="cpu"
+  fi
+
+  gpu_embedding_compose_file=""
+  case "$embedding_profile" in
+    cu128)
+      if ! command -v nvidia-smi >/dev/null 2>&1 \
+        || ! nvidia-smi -L >/dev/null 2>&1; then
+        printf '%s NVIDIA CUDA was requested but no NVIDIA GPU is available; using CPU.\n' \
+          "$PROD_PREFIX" >&2
+        embedding_profile="cpu"
+        gpu_embedding_device="cpu"
+      else
+        gpu_embedding_device="cuda"
+        gpu_embedding_compose_file="$EMBEDDING_GPU_COMPOSE_FILE"
+      fi
+      ;;
+    rocm72)
+      if [[ "$architecture" != "x86_64" \
+        || ! -e "$rocm_kfd_path" || ! -d "$rocm_dri_path" ]]; then
+        printf '%s AMD ROCm was requested but /dev/kfd and /dev/dri are unavailable; using CPU.\n' \
+          "$PROD_PREFIX" >&2
+        embedding_profile="cpu"
+        gpu_embedding_device="cpu"
+      else
+        gpu_embedding_device="cuda"
+        gpu_embedding_compose_file="$EMBEDDING_ROCM_COMPOSE_FILE"
+        dri_device=""
+        for candidate in "$rocm_dri_path"/card* "$rocm_dri_path"/renderD*; do
+          if [[ -e "$candidate" ]]; then
+            dri_device="$candidate"
+            break
+          fi
+        done
+        [[ -n "$dri_device" ]] || {
+          printf '%s AMD ROCm device nodes could not be resolved.\n' \
+            "$PROD_PREFIX" >&2
+          return 1
+        }
+        export MATH_READER_ROCM_KFD_PATH="$rocm_kfd_path"
+        export MATH_READER_ROCM_DRI_PATH="$rocm_dri_path"
+        export MATH_READER_KFD_GID="$(stat -c '%g' "$rocm_kfd_path")"
+        export MATH_READER_DRI_GID="$(stat -c '%g' "$dri_device")"
+        if [[ "$MATH_READER_DRI_GID" == "$MATH_READER_KFD_GID" ]]; then
+          if [[ "$MATH_READER_KFD_GID" == "0" ]]; then
+            export MATH_READER_DRI_GID="1"
+          else
+            export MATH_READER_DRI_GID="0"
+          fi
+        fi
+      fi
+      ;;
+    cpu)
+      gpu_embedding_device="cpu"
+      ;;
+  esac
+
+  export PYTORCH_VARIANT="$embedding_profile"
+}
 
 resolve_path() {
   # Print a path canonicalized as far as the existing ancestor allows, without
@@ -132,7 +234,7 @@ read_config() {
   cat -- "$CONFIG_PATH"
 }
 
-load_ocr_preference() {
+load_preferences() {
   local config_raw parsed parsed_line status
   local -a parsed_lines
   parsed_lines=()
@@ -145,39 +247,77 @@ load_ocr_preference() {
   if [[ "$status" -eq 3 ]]; then
     provider="glmocr"
     boot_preference='{"provider":"glmocr"}'
-    printf '%s No saved OCR setting; using GLM-OCR.\n' "$PROD_PREFIX"
+    embedding_preference="gpu"
+    embedding_boot_preference='{"device":"gpu"}'
+    printf '%s No saved settings; using GLM-OCR and GPU embeddings.\n' \
+      "$PROD_PREFIX"
   elif [[ "$status" -ne 0 ]]; then
-    printf '%s Could not read the saved OCR setting.\n' "$PROD_PREFIX" >&2
+    printf '%s Could not read the saved application settings.\n' "$PROD_PREFIX" >&2
     return 1
   else
     # Use the application's parser instead of duplicating its JSON schema in
     # bash. up() builds this image exactly once before reading the preference.
     if ! parsed="$(printf '%s' "$config_raw" | docker run --rm --interactive \
       "$BACKEND_IMAGE" python -m app.settings.ocr_launcher)"; then
-      printf '%s The saved OCR setting is invalid.\n' "$PROD_PREFIX" >&2
+      printf '%s The saved application settings are invalid.\n' "$PROD_PREFIX" >&2
       return 1
     fi
     while IFS= read -r parsed_line; do
       parsed_lines+=("$parsed_line")
     done <<<"$parsed"
-    [[ "${#parsed_lines[@]}" -eq 2 ]] || return 1
+    [[ "${#parsed_lines[@]}" -eq 4 ]] || return 1
     provider="${parsed_lines[0]}"
     boot_preference="${parsed_lines[1]}"
+    embedding_preference="${parsed_lines[2]}"
+    embedding_boot_preference="${parsed_lines[3]}"
   fi
 
   export MATH_READER_OCR_BOOT_PREFERENCE="$boot_preference"
+  export MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE="$embedding_boot_preference"
   printf '%s OCR mode: %s\n' "$PROD_PREFIX" "$provider"
 }
 
+apply_embedding_preference() {
+  embedding_compose_file=""
+  case "$embedding_preference" in
+    cpu)
+      embedding_device="cpu"
+      ;;
+    gpu)
+      embedding_device="$gpu_embedding_device"
+      if [[ "$embedding_device" == "cuda" ]]; then
+        embedding_compose_file="$gpu_embedding_compose_file"
+      else
+        printf '%s GPU embeddings are configured, but no supported GPU is available; using CPU.\n' \
+          "$PROD_PREFIX" >&2
+      fi
+      ;;
+    *)
+      printf '%s The saved vector-embedding setting is invalid.\n' \
+        "$PROD_PREFIX" >&2
+      return 1
+      ;;
+  esac
+
+  export EMBEDDING_DEVICE="$embedding_device"
+  printf '%s Vector embedding runtime: %s (mode: %s, device: %s).\n' \
+    "$PROD_PREFIX" "$embedding_profile" "$embedding_preference" \
+    "$embedding_device"
+}
+
 compose() {
+  local -a compose_files=(-f "$COMPOSE_FILE")
+  if [[ -n "${embedding_compose_file:-}" ]]; then
+    compose_files+=(-f "$embedding_compose_file")
+  fi
   if [[ "${provider:-}" == "glmocr" ]]; then
     COMPOSE_PROFILES=glmocr docker compose --env-file /dev/null \
-      -f "$COMPOSE_FILE" "$@"
+      "${compose_files[@]}" "$@"
   else
     # Explicitly clear the profile: a user-exported COMPOSE_PROFILES=glmocr
     # would otherwise pull the GPU OCR service into MinerU mode.
     COMPOSE_PROFILES='' docker compose --env-file /dev/null \
-      -f "$COMPOSE_FILE" "$@"
+      "${compose_files[@]}" "$@"
   fi
 }
 
@@ -226,6 +366,8 @@ start_host_worker() {
       "REDIS_URL=redis://localhost:6380/0" \
       "CELERY_BROKER_URL=redis://localhost:6380/0" \
       "MATH_READER_OCR_BOOT_PREFERENCE=${boot_preference}" \
+      "MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE=${embedding_boot_preference}" \
+      "EMBEDDING_DEVICE=${embedding_device}" \
       "OCR_ENABLED=true" \
       "OCR_MANAGE_CONTAINER=false" \
       "STATEMENT_TASK_SOFT_TIME_LIMIT_SECONDS=18000" \
@@ -233,7 +375,7 @@ start_host_worker() {
       "APP_EXTRACTION_CONCURRENCY=2" \
       "APP_EXTRACTION_DELAY_SECONDS=15" \
       "APP_EXTRACTION_DELAY_AFTER_REQUEST=5" \
-      uv run celery -A app.celery_app worker \
+      uv run --extra "$PYTORCH_VARIANT" celery -A app.celery_app worker \
         --loglevel=info --queues=math_reader.ocr --concurrency=1
   ) >"$WORKER_LOG_FILE" 2>&1 &
   local worker_pid=$!
@@ -263,8 +405,10 @@ preflight_mineru() {
 }
 
 up() {
+  configure_embedding_runtime
   build_backend_image
-  load_ocr_preference
+  load_preferences
+  apply_embedding_preference
 
   if [[ "$provider" == "mineru" ]]; then
     preflight_mineru

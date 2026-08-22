@@ -42,7 +42,10 @@ def isolate_user_configuration(
 ) -> Iterator[None]:
     """Keep every app test away from the developer's real user configuration."""
 
-    from app.settings.ocr import get_process_boot_ocr_preference
+    from app.settings.ocr import (
+        get_process_boot_ocr_preference,
+        get_process_boot_vector_embedding_preference,
+    )
 
     monkeypatch.setenv(
         "MATH_READER_CONFIG_PATH",
@@ -52,11 +55,17 @@ def isolate_user_configuration(
         "MATH_READER_OCR_BOOT_PREFERENCE",
         '{"provider":"glmocr"}',
     )
+    monkeypatch.setenv(
+        "MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE",
+        '{"device":"gpu"}',
+    )
     get_process_boot_ocr_preference.cache_clear()
+    get_process_boot_vector_embedding_preference.cache_clear()
     try:
         yield
     finally:
         get_process_boot_ocr_preference.cache_clear()
+        get_process_boot_vector_embedding_preference.cache_clear()
 
 
 @pytest_asyncio.fixture

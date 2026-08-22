@@ -26,12 +26,16 @@ from urllib.request import urlopen
 from dotenv import dotenv_values
 
 from app.settings.ocr import (
+    DEFAULT_VECTOR_EMBEDDING_PREFERENCE,
     OCR_BOOT_PREFERENCE_ENV,
+    VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV,
     OcrConfigRepository,
     OcrConfigurationError,
     OcrPreference,
+    VectorEmbeddingPreference,
     resolve_ocr_config_path,
     serialize_ocr_boot_preference,
+    serialize_vector_embedding_boot_preference,
 )
 
 
@@ -355,6 +359,10 @@ def build_launch_plan(
     platform_name: str,
     environ: Mapping[str, str],
     reload_enabled: bool = True,
+    vector_embedding_preference: VectorEmbeddingPreference = (
+        DEFAULT_VECTOR_EMBEDDING_PREFERENCE
+    ),
+    embedding_device: Literal["cpu", "cuda"] = "cpu",
 ) -> LaunchPlan:
     """Build commands without executing Docker, Celery, or application processes."""
 
@@ -411,10 +419,15 @@ def build_launch_plan(
         cleanup_compose = Command((*compose_base, "down"), root)
 
     serialized_preference = serialize_ocr_boot_preference(preference)
+    serialized_embedding_preference = serialize_vector_embedding_boot_preference(
+        vector_embedding_preference
+    )
     host_environment = environment.copy()
     host_environment.update(
         {
             OCR_BOOT_PREFERENCE_ENV: serialized_preference,
+            VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV: serialized_embedding_preference,
+            "EMBEDDING_DEVICE": embedding_device,
             "DATABASE_URL": (
                 "postgresql+asyncpg://postgres:postgres@localhost:5433/math_reader"
             ),
@@ -583,6 +596,19 @@ def build_launch_plan(
         backend_ready_url=f"http://127.0.0.1:{backend_port}/health",
         frontend_ready_url=f"http://{frontend_host}:{frontend_port}",
     )
+
+
+def resolve_vector_embedding_device(
+    preference: VectorEmbeddingPreference,
+) -> Literal["cpu", "cuda"]:
+    """Map the saved CPU/GPU mode onto the PyTorch build available locally."""
+
+    if preference.device == "cpu":
+        return "cpu"
+
+    import torch
+
+    return "cuda" if torch.cuda.is_available() else "cpu"
 
 
 class LocalDevLauncher:
@@ -1024,12 +1050,22 @@ def main(argv: Sequence[str] = ()) -> int:
             )
         )
         preference = repository.read()
+        vector_embedding_preference = repository.read_vector_embeddings()
+        embedding_device = resolve_vector_embedding_device(vector_embedding_preference)
+        if vector_embedding_preference.device == "gpu" and embedding_device == "cpu":
+            print(
+                "[dev] GPU embeddings are configured, but this PyTorch runtime "
+                "has no supported GPU; using CPU.",
+                file=sys.stderr,
+            )
         plan = build_launch_plan(
             preference,
             root=REPOSITORY_ROOT,
             platform_name=platform_name,
             environ=environment,
             reload_enabled=not args.no_reload,
+            vector_embedding_preference=vector_embedding_preference,
+            embedding_device=embedding_device,
         )
         return compose_system_local_dev_launcher(
             plan,

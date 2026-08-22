@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import sys
 from tempfile import NamedTemporaryFile
+from threading import RLock
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -27,6 +28,7 @@ from app.core.exceptions import AppError
 OCR_CONFIG_SCHEMA_VERSION = 1
 OCR_CONFIG_PATH_ENV = "MATH_READER_CONFIG_PATH"
 OCR_BOOT_PREFERENCE_ENV = "MATH_READER_OCR_BOOT_PREFERENCE"
+VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV = "MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE"
 
 
 class OcrConfigurationError(AppError):
@@ -77,11 +79,22 @@ OcrPreference = Annotated[
 ]
 
 
+class VectorEmbeddingPreference(_StrictFrozenModel):
+    """Select the processor used for vector-embedding inference."""
+
+    device: Literal["cpu", "gpu"]
+
+
+DEFAULT_VECTOR_EMBEDDING_PREFERENCE = VectorEmbeddingPreference(device="gpu")
+_VECTOR_EMBEDDING_PREFERENCE_ADAPTER = TypeAdapter(VectorEmbeddingPreference)
+
+
 class OcrConfigFile(_StrictFrozenModel):
     """Versioned on-disk envelope for non-secret user preferences."""
 
     schema_version: StrictInt
     ocr: OcrPreference
+    vector_embeddings: VectorEmbeddingPreference = DEFAULT_VECTOR_EMBEDDING_PREFERENCE
 
     @field_validator("schema_version", mode="after")
     @classmethod
@@ -98,11 +111,26 @@ class OcrSettingsStatus(_StrictFrozenModel):
     configured: OcrPreference
 
 
+class VectorEmbeddingSettingsStatus(_StrictFrozenModel):
+    """Startup embedding mode compared with the currently saved preference."""
+
+    active: VectorEmbeddingPreference
+    configured: VectorEmbeddingPreference
+
+
 DEFAULT_OCR_PREFERENCE = GlmOcrPreference(provider="glmocr")
 _OCR_PREFERENCE_ADAPTER = TypeAdapter(OcrPreference)
 
 
 def serialize_ocr_boot_preference(preference: OcrPreference) -> str:
+    """Serialize one launcher-owned preference for child process environments."""
+
+    return preference.model_dump_json()
+
+
+def serialize_vector_embedding_boot_preference(
+    preference: VectorEmbeddingPreference,
+) -> str:
     """Serialize one launcher-owned preference for child process environments."""
 
     return preference.model_dump_json()
@@ -144,6 +172,45 @@ def get_process_boot_ocr_preference() -> OcrPreference:
     """Return the one OCR preference captured for this process lifetime."""
 
     return resolve_boot_ocr_preference(environ=dict(os.environ))
+
+
+def resolve_boot_vector_embedding_preference(
+    *,
+    environ: Mapping[str, str],
+) -> VectorEmbeddingPreference:
+    """Validate the launcher-supplied embedding mode for this process boot."""
+
+    payload = environ.get(VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV)
+    if payload is None:
+        raise OcrConfigurationError(
+            f"{VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV} is required for process startup. "
+            "Start Math Reader through the supported launcher.",
+            details={"environment_variable": VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV},
+        )
+    if not payload.strip():
+        raise OcrConfigurationError(
+            f"{VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV} must be nonblank when present.",
+            details={"environment_variable": VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV},
+        )
+    try:
+        return _VECTOR_EMBEDDING_PREFERENCE_ADAPTER.validate_json(payload)
+    except ValidationError as exc:
+        raise OcrConfigurationError(
+            f"{VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV} contains an invalid "
+            "vector-embedding preference.",
+            details={
+                "environment_variable": VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV,
+                "operation": "validate_boot_preference",
+                "issues": _validation_issues(exc),
+            },
+        ) from exc
+
+
+@lru_cache(maxsize=1)
+def get_process_boot_vector_embedding_preference() -> VectorEmbeddingPreference:
+    """Return the embedding preference captured for this process lifetime."""
+
+    return resolve_boot_vector_embedding_preference(environ=dict(os.environ))
 
 
 def resolve_ocr_config_path(
@@ -207,14 +274,31 @@ class OcrConfigRepository:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._lock = RLock()
 
     def read(self) -> OcrPreference:
         """Load a validated preference; only absence receives the GLM default."""
 
+        with self._lock:
+            return self._read_config().ocr
+
+    def read_vector_embeddings(self) -> VectorEmbeddingPreference:
+        """Load the saved embedding preference, defaulting to GPU."""
+
+        with self._lock:
+            return self._read_config().vector_embeddings
+
+    def _read_config(self) -> OcrConfigFile:
+        """Load the complete versioned application configuration."""
+
         try:
             payload = self.path.read_bytes()
         except FileNotFoundError:
-            return DEFAULT_OCR_PREFERENCE
+            return OcrConfigFile(
+                schema_version=OCR_CONFIG_SCHEMA_VERSION,
+                ocr=DEFAULT_OCR_PREFERENCE,
+                vector_embeddings=DEFAULT_VECTOR_EMBEDDING_PREFERENCE,
+            )
         except OSError as exc:
             raise self._error("read", exc) from exc
 
@@ -229,15 +313,30 @@ class OcrConfigRepository:
                     "issues": _validation_issues(exc),
                 },
             ) from exc
-        return config.ocr
+        return config
 
     def write(self, preference: OcrPreference) -> None:
         """Persist one canonical preference through an atomic same-directory write."""
 
-        config = OcrConfigFile(
-            schema_version=OCR_CONFIG_SCHEMA_VERSION,
-            ocr=preference,
-        )
+        with self._lock:
+            config = self._read_config().model_copy(
+                update={"ocr": preference},
+            )
+            self._write_config(config)
+
+    def write_vector_embeddings(
+        self,
+        preference: VectorEmbeddingPreference,
+    ) -> None:
+        """Persist the embedding preference without changing OCR configuration."""
+
+        with self._lock:
+            config = self._read_config().model_copy(
+                update={"vector_embeddings": preference},
+            )
+            self._write_config(config)
+
+    def _write_config(self, config: OcrConfigFile) -> None:
         payload = (config.model_dump_json(indent=2) + "\n").encode("utf-8")
         parent = self.path.parent
         parent_existed = parent.exists()
@@ -298,6 +397,33 @@ class OcrSettingsService:
 
     def _status(self, configured: OcrPreference) -> OcrSettingsStatus:
         return OcrSettingsStatus(
+            active=self.active,
+            configured=configured,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class VectorEmbeddingSettingsService:
+    """Compare the startup embedding mode with the live configured value."""
+
+    repository: OcrConfigRepository
+    active: VectorEmbeddingPreference
+
+    def status(self) -> VectorEmbeddingSettingsStatus:
+        return self._status(self.repository.read_vector_embeddings())
+
+    def update(
+        self,
+        preference: VectorEmbeddingPreference,
+    ) -> VectorEmbeddingSettingsStatus:
+        self.repository.write_vector_embeddings(preference)
+        return self._status(preference)
+
+    def _status(
+        self,
+        configured: VectorEmbeddingPreference,
+    ) -> VectorEmbeddingSettingsStatus:
+        return VectorEmbeddingSettingsStatus(
             active=self.active,
             configured=configured,
         )

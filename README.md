@@ -63,6 +63,17 @@ irm https://raw.githubusercontent.com/stephan271c/math_reader/main/scripts/insta
 
 The installer downloads Math Reader to `~/.local/share/math-reader`, verifies that Docker and Compose are available, and starts the application.
 
+During the backend build, Math Reader detects the host accelerator and installs
+exactly one PyTorch runtime: CUDA 12.8 for an available NVIDIA GPU, ROCm 7.2 for
+a Linux AMD GPU exposed through `/dev/kfd`, or the CPU-only build as a fallback.
+It does not install every PyTorch variant. Vector embeddings default to GPU
+mode; choose CPU or GPU under **Settings → Vector embeddings**, then restart the
+application to apply the change. GPU mode uses the detected CUDA or ROCm runtime
+and falls back to CPU when no supported accelerator is available. Advanced users
+can override package detection with
+`MATH_READER_PYTORCH_VARIANT=cpu`, `cu128`, or `rocm72` when invoking
+`scripts/prod.sh up`.
+
 Open <http://localhost:3000>, then add your model provider and credentials under **Settings → Language models**.
 
 ### Open Math Reader later

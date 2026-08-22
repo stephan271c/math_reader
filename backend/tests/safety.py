@@ -72,6 +72,7 @@ def install_hermetic_environment(environ: MutableMapping[str, str]) -> None:
         f"/tmp/math-reader-test-config-{os.getpid()}/config.json"
     )
     environ["MATH_READER_OCR_BOOT_PREFERENCE"] = '{"provider":"glmocr"}'
+    environ["MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE"] = '{"device":"gpu"}'
     environ["HTTP_PROXY"] = "http://127.0.0.1:1"
     environ["HTTPS_PROXY"] = "http://127.0.0.1:1"
     environ["ALL_PROXY"] = "http://127.0.0.1:1"

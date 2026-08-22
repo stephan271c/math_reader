@@ -100,6 +100,14 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ("put", "/api/v1/settings/ocr"): "updateOcrSettings",
         (
             "get",
+            "/api/v1/settings/vector-embeddings",
+        ): "getVectorEmbeddingSettings",
+        (
+            "put",
+            "/api/v1/settings/vector-embeddings",
+        ): "updateVectorEmbeddingSettings",
+        (
+            "get",
             "/api/v1/settings/external-sources",
         ): "listExternalSourceSettings",
         (
@@ -156,7 +164,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 48
+    assert len(actual) == 50
 
 
 def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> None:

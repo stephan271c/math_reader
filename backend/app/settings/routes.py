@@ -1,4 +1,4 @@
-"""HTTP endpoints for backend-owned OCR settings."""
+"""HTTP endpoints for backend-owned application settings."""
 
 from __future__ import annotations
 
@@ -18,6 +18,9 @@ from app.settings.ocr import (
     OcrPreference,
     OcrSettingsService,
     OcrSettingsStatus,
+    VectorEmbeddingPreference,
+    VectorEmbeddingSettingsService,
+    VectorEmbeddingSettingsStatus,
 )
 
 
@@ -35,6 +38,23 @@ def get_ocr_settings_service(request: Request) -> OcrSettingsService:
 OcrSettingsServiceDependency = Annotated[
     OcrSettingsService,
     Depends(get_ocr_settings_service),
+]
+
+
+def get_vector_embedding_settings_service(
+    request: Request,
+) -> VectorEmbeddingSettingsService:
+    """Return the process-scoped embedding settings service."""
+
+    return cast(
+        VectorEmbeddingSettingsService,
+        request.app.state.vector_embedding_settings_service,
+    )
+
+
+VectorEmbeddingSettingsServiceDependency = Annotated[
+    VectorEmbeddingSettingsService,
+    Depends(get_vector_embedding_settings_service),
 ]
 
 
@@ -58,6 +78,29 @@ def update_ocr_settings(
     preference: OcrPreference,
     service: OcrSettingsServiceDependency,
 ) -> OcrSettingsStatus:
+    return service.update(preference)
+
+
+@router.get(
+    "/vector-embeddings",
+    response_model=VectorEmbeddingSettingsStatus,
+    operation_id="getVectorEmbeddingSettings",
+)
+def get_vector_embedding_settings(
+    service: VectorEmbeddingSettingsServiceDependency,
+) -> VectorEmbeddingSettingsStatus:
+    return service.status()
+
+
+@router.put(
+    "/vector-embeddings",
+    response_model=VectorEmbeddingSettingsStatus,
+    operation_id="updateVectorEmbeddingSettings",
+)
+def update_vector_embedding_settings(
+    preference: VectorEmbeddingPreference,
+    service: VectorEmbeddingSettingsServiceDependency,
+) -> VectorEmbeddingSettingsStatus:
     return service.update(preference)
 
 

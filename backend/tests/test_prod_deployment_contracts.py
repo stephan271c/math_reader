@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
+import tomllib
 
 import pytest
 
@@ -58,6 +59,7 @@ def _render_compose(**environment: str) -> dict[str, object]:
                 if name in os.environ
             },
             "MATH_READER_OCR_BOOT_PREFERENCE": '{"provider":"glmocr"}',
+            "MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE": '{"device":"gpu"}',
             "MATH_READER_CONFIG_DIR": "/tmp/math-reader-config-contract",
             "MATH_READER_CONFIG_BASENAME": "config.json",
             "MATH_READER_HF_CACHE_DIR": "/tmp/math-reader-huggingface-contract",
@@ -114,6 +116,26 @@ def test_external_network_docker_environment_is_strictly_allowlisted(
     assert set(environment).isdisjoint(excluded)
 
 
+def test_backend_build_selects_one_platform_specific_pytorch_profile() -> None:
+    backend_root = REPOSITORY_ROOT / "backend"
+    project = tomllib.loads((backend_root / "pyproject.toml").read_text())
+    extras = project["project"]["optional-dependencies"]
+
+    assert set(extras) >= {"cpu", "cu128", "rocm72"}
+    assert project["tool"]["uv"]["conflicts"] == [
+        [{"extra": "cpu"}, {"extra": "cu128"}],
+        [{"extra": "cpu"}, {"extra": "rocm72"}],
+        [{"extra": "cu128"}, {"extra": "rocm72"}],
+    ]
+    indexes = {index["name"]: index["url"] for index in project["tool"]["uv"]["index"]}
+    assert indexes["pytorch-cpu"].endswith("/whl/cpu")
+    assert indexes["pytorch-cu128"].endswith("/whl/cu128")
+    assert indexes["pytorch-rocm72"].endswith("/whl/rocm7.2")
+
+    dockerfile = (backend_root / "Dockerfile").read_text(encoding="utf-8")
+    assert dockerfile.count('--extra "$PYTORCH_VARIANT"') == 3
+
+
 @pytest.mark.toolchain
 def test_compose_uses_isolated_runtime_builds_loopback_ports_and_matching_cors_port(
     monkeypatch: pytest.MonkeyPatch,
@@ -141,10 +163,12 @@ def test_compose_uses_isolated_runtime_builds_loopback_ports_and_matching_cors_p
     backend_context = str(REPOSITORY_ROOT / "backend")
     frontend_context = str(REPOSITORY_ROOT / "frontend")
     assert default_services["backend"]["build"] == {
+        "args": {"PYTORCH_VARIANT": "cpu"},
         "context": backend_context,
         "dockerfile": "Dockerfile",
     }
     assert default_services["external-source-worker"]["build"] == {
+        "args": {"PYTORCH_VARIANT": "cpu"},
         "context": backend_context,
         "dockerfile": "Dockerfile",
         "target": "external-source-worker",

@@ -29,11 +29,15 @@ from app.local_dev import (
     build_launch_plan,
     compose_system_local_dev_launcher,
     resolve_launch_environment,
+    resolve_vector_embedding_device,
 )
 from app.settings.ocr import (
+    DEFAULT_VECTOR_EMBEDDING_PREFERENCE,
     GlmOcrPreference,
     MineruOcrPreference,
     OCR_BOOT_PREFERENCE_ENV,
+    VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV,
+    VectorEmbeddingPreference,
 )
 from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_env
 
@@ -56,6 +60,23 @@ class FakeClock:
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.now += seconds
+
+
+def test_vector_embedding_device_honors_cpu_and_available_gpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    assert (
+        resolve_vector_embedding_device(VectorEmbeddingPreference(device="cpu"))
+        == "cpu"
+    )
+    assert (
+        resolve_vector_embedding_device(VectorEmbeddingPreference(device="gpu"))
+        == "cuda"
+    )
 
 
 class FakeExecutor:
@@ -347,6 +368,12 @@ def test_glm_plan_uses_profile_host_addresses_and_one_boot_snapshot(
         == plan.backend.env[OCR_BOOT_PREFERENCE_ENV]
         == '{"provider":"glmocr"}'
     )
+    assert (
+        plan.worker.env[VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV]
+        == plan.backend.env[VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV]
+        == '{"device":"gpu"}'
+    )
+    assert plan.worker.env["EMBEDDING_DEVICE"] == "cpu"
     assert plan.worker.env["APP_EXTRACTION_CONCURRENCY"] == "2"
     assert plan.worker.argv[-1] == "--concurrency=1"
 
@@ -843,6 +870,9 @@ def test_launcher_main_returns_failed_command_status(
         def read(self):
             return MineruOcrPreference(provider="mineru", mineru_executable=None)
 
+        def read_vector_embeddings(self):
+            return DEFAULT_VECTOR_EMBEDDING_PREFERENCE
+
     class FailingLauncher:
         def run(self) -> int:
             raise LaunchCommandError(plan.migrate, 23)
@@ -891,6 +921,9 @@ def test_launcher_main_resolves_dotenv_precedence_and_disables_reload(
         def read(self):
             return MineruOcrPreference(provider="mineru", mineru_executable=None)
 
+        def read_vector_embeddings(self):
+            return VectorEmbeddingPreference(device="cpu")
+
     class SuccessfulLauncher:
         def run(self) -> int:
             return 0
@@ -902,12 +935,16 @@ def test_launcher_main_resolves_dotenv_precedence_and_disables_reload(
         platform_name: str,
         environ,
         reload_enabled: bool,
+        vector_embedding_preference: VectorEmbeddingPreference,
+        embedding_device: str,
     ):
         assert root == tmp_path
         assert platform_name == sys.platform
         assert isinstance(environ, dict)
         received_frontend_ports.append(environ["FRONTEND_PORT"])
         received_reload_enabled.append(reload_enabled)
+        assert vector_embedding_preference.device == "cpu"
+        assert embedding_device == "cpu"
         return plan
 
     monkeypatch.setattr(local_dev_module, "OcrConfigRepository", Repository)

@@ -1,13 +1,16 @@
 # Math Reader backend — production API image.
 #
-# Used by the `backend` service in compose.prod.yaml. This is the slim,
-# non-GPU image: it serves the FastAPI app and (in glmocr mode) connects to
-# the separate `ocr` container over HTTP. In MinerU mode the worker runs on the
-# host so it can use the host-installed MinerU executable and GPU environment.
+# Used by the `backend` service in compose.prod.yaml. The build selects exactly
+# one CPU, CUDA, or ROCm PyTorch profile. It serves the FastAPI app and (in
+# glmocr mode) connects to the separate `ocr` container over HTTP. In MinerU
+# mode the worker runs on the host so it can use the host-installed MinerU
+# executable and matching embedding environment.
 
 # ---------- builder ----------
 # uv ships as a static binary; we copy it in rather than depending on the host.
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS builder
+
+ARG PYTORCH_VARIANT=cpu
 
 ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
@@ -21,7 +24,8 @@ WORKDIR /src
 # research-only and development groups stay outside this shared runtime image.
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-install-project --no-default-groups
+    uv sync --frozen --no-install-project --no-default-groups \
+        --extra "$PYTORCH_VARIANT"
 
 # Install the project itself. Copy the complete small runtime source trees so
 # imports, prompts, JSON vocabularies, and other package assets cannot drift
@@ -34,14 +38,15 @@ COPY alembic ./alembic
 COPY alembic.ini ./
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-default-groups
+    uv sync --frozen --no-default-groups --extra "$PYTORCH_VARIANT"
 
 # Add GPL-licensed libzim only to the corpus worker environment. The API image
 # below retains the base environment and never contains or imports this package.
 FROM builder AS external-source-worker-builder
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-default-groups --group external-source-worker
+    uv sync --frozen --no-default-groups --group external-source-worker \
+        --extra "$PYTORCH_VARIANT"
 
 # ---------- runtime ----------
 FROM python:3.13-slim-bookworm AS runtime-base

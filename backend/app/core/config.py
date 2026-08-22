@@ -13,6 +13,7 @@ EXTERNAL_SOURCE_QUEUE_NAME = "math_reader.external_sources"
 EXTERNAL_SOURCE_LEASE_DURATION_SECONDS = 7 * 60 * 60
 EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS = 15 * 60
 EmbeddingBackend = Literal["torch", "onnx", "openvino"]
+EmbeddingDevice = Literal["cpu", "cuda"]
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -50,7 +51,7 @@ class Settings(BaseSettings):
     pgvector_dimensions: int = 1024
     embedding_model_name: str = "microsoft/harrier-oss-v1-0.6b"
     embedding_query_prompt_name: str | None = "web_search_query"
-    embedding_device: str = "cpu"
+    embedding_device: EmbeddingDevice = "cpu"
     embedding_backend: EmbeddingBackend = "torch"
     embedding_batch_size: int = Field(default=32, ge=1)
     llm_model: str | None = None

@@ -163,6 +163,13 @@ cd /path/to/math_reader
 This launcher supports Linux, macOS, and WSL2. Run it inside WSL2 on Windows;
 native Windows and Cygwin are unsupported.
 
-The shared launcher starts the frontend, API, and worker with one immutable OCR
-boot preference. Do not start the API or worker directly without explicitly
-providing the same serialized `MATH_READER_OCR_BOOT_PREFERENCE` value to both.
+The **Settings → Vector embeddings** panel similarly stores CPU or GPU mode,
+with GPU as the default. The saved mode takes effect on the next full restart;
+GPU mode currently targets CUDA or ROCm and falls back to CPU when neither is
+available.
+
+The shared launcher starts the frontend, API, and worker with immutable OCR and
+vector-embedding boot preferences. Do not start the API or worker directly
+without explicitly providing the same serialized
+`MATH_READER_OCR_BOOT_PREFERENCE` and
+`MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE` values to both.

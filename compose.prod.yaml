@@ -100,6 +100,8 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      args:
+        PYTORCH_VARIANT: ${PYTORCH_VARIANT:-cpu}
     restart: unless-stopped
     # Keep the single-user API on the host loopback interface.
     ports:
@@ -109,8 +111,10 @@ services:
       SYNC_DATABASE_URL: postgresql+psycopg://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/${DB_NAME:-math_reader}
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
-      # Injected by prod.sh from config.json.
+      # Preferences come from config.json; the installed GPU backend is host-detected.
       MATH_READER_OCR_BOOT_PREFERENCE: ${MATH_READER_OCR_BOOT_PREFERENCE}
+      EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-cpu}
+      MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE: ${MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE:?Run this Compose file through scripts/prod.sh}
       # In-container Settings path.
       MATH_READER_CONFIG_PATH: /var/lib/math-reader/${MATH_READER_CONFIG_BASENAME:?Run this Compose file through scripts/prod.sh}
       # Use writable temporary caches for the host-mapped runtime user.
@@ -188,6 +192,8 @@ services:
       context: ./backend
       dockerfile: Dockerfile
       target: external-source-worker
+      args:
+        PYTORCH_VARIANT: ${PYTORCH_VARIANT:-cpu}
     restart: unless-stopped
     environment:
       <<: *app-env

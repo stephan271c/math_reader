@@ -91,6 +91,7 @@ record = {
         for name in (
             "DATABASE_URL", "SYNC_DATABASE_URL", "REDIS_URL",
             "CELERY_BROKER_URL", "OCR_ENABLED", "OCR_MANAGE_CONTAINER",
+            "EMBEDDING_DEVICE", "MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE",
         )
     },
 }
@@ -119,6 +120,7 @@ done
         "REAL_BACKEND_ROOT": str(BACKEND_ROOT),
         "REAL_PYTHON": sys.executable,
         "HOME": str(root / "home"),
+        "MATH_READER_PYTORCH_VARIANT": "cpu",
     }
     environment.pop("MATH_READER_CONFIG_PATH", None)
     environment.pop("XDG_CONFIG_HOME", None)
@@ -148,9 +150,20 @@ def _run(
     )
 
 
-def _write_preference(config: Path, preference: dict[str, object]) -> None:
+def _write_preference(
+    config: Path,
+    preference: dict[str, object],
+    *,
+    embedding_device: str = "gpu",
+) -> None:
     config.write_text(
-        json.dumps({"schema_version": 1, "ocr": preference}),
+        json.dumps(
+            {
+                "schema_version": 1,
+                "ocr": preference,
+                "vector_embeddings": {"device": embedding_device},
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -179,6 +192,7 @@ def test_fresh_up_needs_no_env_file_and_defaults_to_glmocr(launcher) -> None:
     assert (root / "home" / ".cache" / "huggingface").is_dir()
     assert not worker_records.exists()
     assert "OCR mode: glmocr" in result.stdout
+    assert "Vector embedding runtime: cpu (mode: gpu, device: cpu)." in result.stdout
     assert any(
         event.startswith("docker profiles=glmocr compose --env-file /dev/null ")
         and event.endswith(" up --no-build -d")
@@ -206,6 +220,8 @@ def test_mineru_up_starts_plain_host_worker_with_saved_preference(launcher) -> N
     assert record["cwd"] == str(root / "backend")
     assert record["argv"] == [
         "run",
+        "--extra",
+        "cpu",
         "celery",
         "-A",
         "app.celery_app",
@@ -229,6 +245,8 @@ def test_mineru_up_starts_plain_host_worker_with_saved_preference(launcher) -> N
         "CELERY_BROKER_URL": "redis://localhost:6380/0",
         "OCR_ENABLED": "true",
         "OCR_MANAGE_CONTAINER": "false",
+        "EMBEDDING_DEVICE": "cpu",
+        "MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE": '{"device":"gpu"}',
     }
     recorded = _events(events)
     stop_index = next(
@@ -242,7 +260,13 @@ def test_mineru_up_starts_plain_host_worker_with_saved_preference(launcher) -> N
         if event.endswith(" up --no-build -d")
     )
     assert stop_index < up_index
-    assert sum(event.endswith(" build backend") for event in recorded) == 1
+    assert (
+        sum(
+            event.endswith(" build backend external-source-worker")
+            for event in recorded
+        )
+        == 1
+    )
     assert sum(event.endswith(" build postgres frontend") for event in recorded) == 1
     assert not any(event.endswith(" build postgres frontend ocr") for event in recorded)
     assert any(
@@ -257,6 +281,102 @@ def test_mineru_up_starts_plain_host_worker_with_saved_preference(launcher) -> N
     )
     pid_file = root / ".runtime" / "prod-worker.pid"
     assert pid_file.read_text(encoding="utf-8").strip().isdigit()
+
+
+def test_detected_cuda_profile_reaches_container_and_host_worker(launcher) -> None:
+    root, config, events, worker_records, environment = launcher
+    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    nvidia_smi = root / "fake-bin" / "nvidia-smi"
+    nvidia_smi.write_text(
+        "#!/usr/bin/env bash\nprintf 'GPU 0: test\\n'\n", encoding="utf-8"
+    )
+    nvidia_smi.chmod(0o755)
+    environment.pop("MATH_READER_PYTORCH_VARIANT")
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode == 0, result.stderr
+    _wait_for_path(worker_records)
+    [record] = [
+        json.loads(line)
+        for line in worker_records.read_text(encoding="utf-8").splitlines()
+    ]
+    assert record["environment"]["EMBEDDING_DEVICE"] == "cuda"
+    assert record["argv"][:4] == ["run", "--extra", "cu128", "celery"]
+    assert "Vector embedding runtime: cu128 (mode: gpu, device: cuda)." in result.stdout
+    assert any(
+        "compose.embedding-gpu.yaml" in event and event.endswith(" up --no-build -d")
+        for event in _events(events)
+    )
+
+
+def test_cpu_preference_keeps_detected_cuda_build_off_the_gpu(launcher) -> None:
+    root, config, events, worker_records, environment = launcher
+    _write_preference(
+        config,
+        {"provider": "mineru", "mineru_executable": None},
+        embedding_device="cpu",
+    )
+    nvidia_smi = root / "fake-bin" / "nvidia-smi"
+    nvidia_smi.write_text(
+        "#!/usr/bin/env bash\nprintf 'GPU 0: test\\n'\n", encoding="utf-8"
+    )
+    nvidia_smi.chmod(0o755)
+    environment.pop("MATH_READER_PYTORCH_VARIANT")
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode == 0, result.stderr
+    _wait_for_path(worker_records)
+    [record] = [
+        json.loads(line)
+        for line in worker_records.read_text(encoding="utf-8").splitlines()
+    ]
+    assert record["environment"]["EMBEDDING_DEVICE"] == "cpu"
+    assert (
+        record["environment"]["MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE"]
+        == '{"device":"cpu"}'
+    )
+    assert record["argv"][:4] == ["run", "--extra", "cu128", "celery"]
+    assert "Vector embedding runtime: cu128 (mode: cpu, device: cpu)." in result.stdout
+    assert not any(
+        "compose.embedding-gpu.yaml" in event and event.endswith(" up --no-build -d")
+        for event in _events(events)
+    )
+
+
+def test_detected_rocm_profile_reaches_container_and_host_worker(launcher) -> None:
+    root, config, events, worker_records, environment = launcher
+    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    nvidia_smi = root / "fake-bin" / "nvidia-smi"
+    nvidia_smi.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    nvidia_smi.chmod(0o755)
+    kfd = root / "fake-dev" / "kfd"
+    dri = root / "fake-dev" / "dri"
+    dri.mkdir(parents=True)
+    kfd.touch()
+    (dri / "card0").touch()
+    environment.pop("MATH_READER_PYTORCH_VARIANT")
+    environment["MATH_READER_ROCM_KFD_PATH"] = str(kfd)
+    environment["MATH_READER_ROCM_DRI_PATH"] = str(dri)
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode == 0, result.stderr
+    _wait_for_path(worker_records)
+    [record] = [
+        json.loads(line)
+        for line in worker_records.read_text(encoding="utf-8").splitlines()
+    ]
+    assert record["environment"]["EMBEDDING_DEVICE"] == "cuda"
+    assert record["argv"][:4] == ["run", "--extra", "rocm72", "celery"]
+    assert (
+        "Vector embedding runtime: rocm72 (mode: gpu, device: cuda)." in result.stdout
+    )
+    assert any(
+        "compose.embedding-rocm.yaml" in event and event.endswith(" up --no-build -d")
+        for event in _events(events)
+    )
 
 
 def test_mineru_uv_preflight_does_not_stop_running_worker(launcher) -> None:
@@ -433,13 +553,13 @@ def test_saved_config_is_parsed_by_application_adapter(launcher) -> None:
     assert result.returncode == 0, result.stderr
     assert any(
         event.startswith("docker profiles=glmocr compose --env-file /dev/null ")
-        and event.endswith(" build backend")
+        and event.endswith(" build backend external-source-worker")
         for event in _events(events)
     )
     assert "OCR mode: glmocr" in result.stdout
 
 
-def test_up_builds_shared_backend_once_and_builds_no_backend_consumers(
+def test_up_builds_backend_images_once_and_builds_no_backend_consumers(
     launcher,
 ) -> None:
     root, config, events, _worker_records, environment = launcher
@@ -449,7 +569,13 @@ def test_up_builds_shared_backend_once_and_builds_no_backend_consumers(
 
     assert result.returncode == 0, result.stderr
     recorded = _events(events)
-    assert sum(event.endswith(" build backend") for event in recorded) == 1
+    assert (
+        sum(
+            event.endswith(" build backend external-source-worker")
+            for event in recorded
+        )
+        == 1
+    )
     assert (
         sum(event.endswith(" build postgres frontend ocr") for event in recorded) == 1
     )
@@ -466,7 +592,7 @@ def test_invalid_saved_config_stops_before_compose_up(launcher) -> None:
     result = _run(root, environment, "up")
 
     assert result.returncode != 0
-    assert "saved OCR setting is invalid" in result.stderr
+    assert "saved application settings are invalid" in result.stderr
     assert not any(event.endswith(" up --no-build -d") for event in _events(events))
 
 

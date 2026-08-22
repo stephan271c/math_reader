@@ -6,7 +6,11 @@ import sys
 
 from pydantic import ValidationError
 
-from app.settings.ocr import OcrConfigFile, serialize_ocr_boot_preference
+from app.settings.ocr import (
+    OcrConfigFile,
+    serialize_ocr_boot_preference,
+    serialize_vector_embedding_boot_preference,
+)
 
 
 def main() -> int:
@@ -18,6 +22,8 @@ def main() -> int:
 
     print(config.ocr.provider)
     print(serialize_ocr_boot_preference(config.ocr))
+    print(config.vector_embeddings.device)
+    print(serialize_vector_embedding_boot_preference(config.vector_embeddings))
     return 0
 
 

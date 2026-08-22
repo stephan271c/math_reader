@@ -2,7 +2,7 @@
 
 This directory is the frontend's handwritten boundary around the generated
 OpenAPI client in `@/lib/api-client`. It exposes application-oriented operations
-for projects, documents, persisted chat threads, and OCR preferences while
+for projects, documents, persisted chat threads, and restart-scoped preferences while
 normalizing request payloads, response shapes, and backend failures.
 
 It does not own server-state caching, optimistic updates, UI notifications, or
@@ -23,6 +23,8 @@ and chat runtime that call these adapters.
 - `ocr-settings.ts`: aliases for backend-owned OCR preferences and status plus
   the runtime equality helper used by settings state; the settings feature calls
   the generated operations directly.
+- `vector-embedding-settings.ts`: aliases for the backend-owned embedding-device
+  preference and active/configured restart status.
 - `errors.ts`: the shared `ApiError` model and helpers for recognizing structured
   backend error codes and HTTP statuses while preserving aborts.
 - Co-located tests verify payload serialization, route contracts, response
@@ -54,6 +56,7 @@ handwritten adapter exists:
 - Use `@/lib/api/chat` for persisted thread directory, lifecycle, and history
   operations. The live assistant stream is managed by the chat runtime, not here.
 - Use `@/lib/api/ocr-settings` for settings type aliases.
+- Use `@/lib/api/vector-embedding-settings` for embedding-device setting types.
 - Use `@/lib/api/errors` when callers need structured branching or logging.
 
 TanStack Query integrations in `@/hooks/use-server-state` and
