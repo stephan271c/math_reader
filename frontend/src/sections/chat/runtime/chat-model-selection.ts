@@ -1,4 +1,5 @@
 import type { LlmRouteRefSchema } from "@/lib/api-client/types.gen";
+import type { ReasoningEffort } from "@/lib/chat/reasoning-control";
 import {
   getLlmProviderConnection,
   listLlmModels,
@@ -20,11 +21,13 @@ export type ChatModelOption = Readonly<{
   modelName: string;
   providerId: string | null;
   providerName: string;
+  reasoningControl: ModelRead["reasoning_control"];
   route: LlmRouteRefSchema | null;
 }>;
 
 export type ChatModelCatalog = Readonly<{
   defaultOptionKey: string | null;
+  defaultReasoningEffort: ReasoningEffort | null;
   options: readonly ChatModelOption[];
 }>;
 
@@ -34,7 +37,9 @@ export type ChatModelSelection = Readonly<{
   isLocked: boolean;
   options: readonly ChatModelOption[];
   refetch: () => Promise<void>;
+  reasoningEffort: ReasoningEffort | null;
   select: (key: string) => void;
+  selectReasoningEffort: (effort: ReasoningEffort) => void;
   selected: ChatModelOption | null;
 }>;
 
@@ -64,6 +69,7 @@ function connectedModelOption(
     modelName: model.display_name,
     providerId: provider.id,
     providerName: provider.display_name,
+    reasoningControl: model.reasoning_control,
     route,
   };
 }
@@ -75,6 +81,7 @@ function taskDefaultOption(task: TaskSelectionRead): ChatModelOption {
     modelName: task.modelDisplayName ?? task.remoteModelId ?? "Default model",
     providerId: task.route?.providerId ?? null,
     providerName: task.providerDisplayName ?? "Environment default",
+    reasoningControl: null,
     route: task.route,
   };
 }
@@ -111,12 +118,20 @@ export async function loadChatModelCatalog(
     (selection) => selection.taskKind === "agent_chat",
   );
   if (!agentDefault) {
-    return { defaultOptionKey: null, options: connectedOptions };
+    return {
+      defaultOptionKey: null,
+      defaultReasoningEffort: null,
+      options: connectedOptions,
+    };
   }
 
   const defaultKey = chatModelRouteKey(agentDefault.route);
   const options = connectedOptions.some((option) => option.key === defaultKey)
     ? connectedOptions
     : [taskDefaultOption(agentDefault), ...connectedOptions];
-  return { defaultOptionKey: defaultKey, options };
+  return {
+    defaultOptionKey: defaultKey,
+    defaultReasoningEffort: agentDefault.reasoningEffort,
+    options,
+  };
 }

@@ -106,7 +106,7 @@ def test_openapi_chat_observation_and_history_revision(openapi_schema: dict) -> 
 def test_openapi_chat_command_requests_are_strict_and_operation_specific(
     openapi_schema: dict,
 ) -> None:
-    runtime_fields = {"modelRoute"}
+    runtime_fields = {"modelRoute", "reasoningEffort"}
     expected = {"ChatForkRequest": ({"workspaceState"}, {"workspaceState"})}
 
     for schema_name, (properties, required) in expected.items():
@@ -152,6 +152,16 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
         assert request_schema["properties"]["modelRoute"]["anyOf"] == [
             {"$ref": "#/components/schemas/LlmRouteRefSchema"},
             {"type": "null"},
+        ]
+        assert request_schema["properties"]["reasoningEffort"]["anyOf"][0]["enum"] == [
+            "default",
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
         ]
     assert {
         "ChatStreamEditActionRequest",

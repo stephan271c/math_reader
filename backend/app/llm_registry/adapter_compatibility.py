@@ -51,7 +51,10 @@ class NormalizedModelAdapterRequest:
         thinking: dict[str, object] = {"type": compatibility.thinking_mode}
         if compatibility.preserve_thinking:
             thinking["clear_thinking"] = False
-        return {"thinking": thinking}
+        body: dict[str, object] = {"thinking": thinking}
+        if compatibility.reasoning_effort is not None:
+            body["reasoning_effort"] = compatibility.reasoning_effort
+        return body
 
 
 def effective_adapter_family(
@@ -102,12 +105,21 @@ def normalize_model_adapter_request(
         compatibility = ModelAdapterCompatibility(
             adapter_family=family,
             adapter_version=_ZAI_ADAPTER_COMPATIBILITY_VERSION,
-            reasoning_effort=None,
+            reasoning_effort=(
+                effort if effort not in {None, "default", "none"} else None
+            ),
             thinking_mode=thinking_mode,
             preserve_thinking=thinking_mode == "enabled",
         )
     else:
-        effective_effort = effort if effort not in {None, "default", "none"} else None
+        effective_effort = effort if effort not in {None, "default"} else None
+        effective_thinking_enabled = (
+            True
+            if effort == "default"
+            else False
+            if effort == "none"
+            else thinking_enabled
+        )
         compatibility = ModelAdapterCompatibility(
             adapter_family=family,
             adapter_version=(
@@ -116,7 +128,7 @@ def normalize_model_adapter_request(
                 else _LITELLM_ADAPTER_COMPATIBILITY_VERSION
             ),
             reasoning_effort=effective_effort,
-            thinking_mode="enabled" if thinking_enabled else None,
+            thinking_mode="enabled" if effective_thinking_enabled else None,
             preserve_thinking=False,
         )
     return NormalizedModelAdapterRequest(compatibility=compatibility)

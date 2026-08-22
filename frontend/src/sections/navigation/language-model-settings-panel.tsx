@@ -30,6 +30,10 @@ import {
   updateLlmTaskSelection,
   type LlmTaskKind,
 } from "@/lib/api/llm-task-selections";
+import {
+  reasoningOptionLabel,
+  type ReasoningEffort,
+} from "@/lib/chat/reasoning-control";
 import { mutationKeys, queryKeys } from "@/lib/query-keys";
 import { invalidateLlmCatalogsBestEffort } from "@/lib/chat/model-catalog-cache";
 import { useSettingsStore } from "@/lib/settings-store";
@@ -42,6 +46,7 @@ type RouteOption = Readonly<{
   label: string;
   modelId: string;
   providerId: string;
+  reasoningControl: ModelRead["reasoning_control"];
 }>;
 
 async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
@@ -76,6 +81,7 @@ async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
       label: `${provider.display_name} / ${model.display_name}`,
       modelId: model.id,
       providerId: provider.id,
+      reasoningControl: model.reasoning_control,
     })),
   );
 }
@@ -95,13 +101,16 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
     mutationFn: ({
       taskKind,
       route,
+      reasoningEffort,
     }: {
       taskKind: LlmTaskKind;
       route: RouteOption;
+      reasoningEffort?: ReasoningEffort;
     }) =>
       updateLlmTaskSelection(apiUrl, taskKind, {
         providerId: route.providerId,
         modelId: route.modelId,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
       }),
     onSuccess: async () => {
       await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
@@ -148,6 +157,18 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
         const selected = selection?.route
           ? `${selection.route.providerId}:${selection.route.modelId}`
           : "";
+        const selectedRoute = routeOptions.find(
+          (candidate) =>
+            `${candidate.providerId}:${candidate.modelId}` === selected,
+        );
+        const reasoningControl = selectedRoute?.reasoningControl;
+        const storedReasoning = selection?.reasoningEffort;
+        const selectedReasoning = reasoningControl
+          ? storedReasoning &&
+            reasoningControl.options.includes(storedReasoning)
+            ? storedReasoning
+            : reasoningControl.default
+          : null;
         return (
           <div className="grid gap-2" key={taskKind}>
             <Label htmlFor={`llm-task-${taskKind}`}>{label}</Label>
@@ -162,7 +183,13 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
                     `${candidate.providerId}:${candidate.modelId}` ===
                     event.currentTarget.value,
                 );
-                if (route) updateSelection.mutate({ taskKind, route });
+                if (route) {
+                  updateSelection.mutate({
+                    taskKind,
+                    route,
+                    reasoningEffort: route.reasoningControl?.default,
+                  });
+                }
               }}
             >
               <option value="" disabled>
@@ -186,6 +213,40 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
                 The selected route is unavailable. Choose another connected
                 model.
               </p>
+            ) : null}
+            {reasoningControl && selectedRoute && selectedReasoning ? (
+              <div className="grid gap-2">
+                <Label htmlFor={`llm-task-${taskKind}-reasoning`}>
+                  {reasoningControl.kind === "toggle"
+                    ? "Thinking"
+                    : "Reasoning effort"}
+                </Label>
+                <select
+                  id={`llm-task-${taskKind}-reasoning`}
+                  aria-label={`${label} ${
+                    reasoningControl.kind === "toggle"
+                      ? "thinking"
+                      : "reasoning effort"
+                  }`}
+                  className={SELECT_CLASS_NAME}
+                  value={selectedReasoning}
+                  disabled={updateSelection.isPending}
+                  onChange={(event) => {
+                    updateSelection.mutate({
+                      taskKind,
+                      route: selectedRoute,
+                      reasoningEffort: event.currentTarget
+                        .value as ReasoningEffort,
+                    });
+                  }}
+                >
+                  {reasoningControl.options.map((effort) => (
+                    <option value={effort} key={effort}>
+                      {reasoningOptionLabel(reasoningControl.kind, effort)}
+                    </option>
+                  ))}
+                </select>
+              </div>
             ) : null}
           </div>
         );
@@ -550,30 +611,47 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
   const [baseUrls, setBaseUrls] = useState<Record<string, string>>({});
   const [isConnecting, setIsConnecting] = useState(false);
-  const requiresBaseUrl = selectedProvider?.default_base_url === null;
   const selectedProviderId = selectedProvider?.id ?? "";
   const apiKey = apiKeys[selectedProviderId] ?? "";
   const baseUrl =
-    baseUrls[selectedProviderId] ?? connection.data?.base_url_override ?? "";
+    baseUrls[selectedProviderId] ??
+    connection.data?.base_url_override ??
+    selectedProvider?.default_base_url ??
+    "";
+  const savedBaseUrl =
+    connection.data?.base_url_override ??
+    selectedProvider?.default_base_url ??
+    "";
+  const baseUrlChanged = baseUrl.trim() !== savedBaseUrl;
 
   async function connect() {
     if (
       !selectedProvider ||
-      !apiKey.trim() ||
-      (requiresBaseUrl && !baseUrl.trim()) ||
-      isConnecting
+      !baseUrl.trim() ||
+      isConnecting ||
+      (!connection.data && !apiKey.trim()) ||
+      (connection.data && !apiKey.trim() && !baseUrlChanged)
     )
       return;
     setIsConnecting(true);
     try {
-      await putLlmProviderConnection(apiUrl, selectedProvider.id, {
-        authentication_kind: "api_key",
-        secret_json: { api_key: apiKey },
-        enabled: true,
-        ...(requiresBaseUrl
-          ? { base_url_override: baseUrl.trim() }
-          : {}),
-      });
+      const normalizedBaseUrl = baseUrl.trim();
+      const baseUrlOverride =
+        normalizedBaseUrl === selectedProvider.default_base_url
+          ? null
+          : normalizedBaseUrl;
+      if (connection.data && !apiKey.trim()) {
+        await updateLlmProviderConnection(apiUrl, selectedProvider.id, {
+          base_url_override: baseUrlOverride,
+        });
+      } else {
+        await putLlmProviderConnection(apiUrl, selectedProvider.id, {
+          authentication_kind: "api_key",
+          secret_json: { api_key: apiKey },
+          enabled: true,
+          base_url_override: baseUrlOverride,
+        });
+      }
       setApiKeys((current) => ({ ...current, [selectedProvider.id]: "" }));
       setBaseUrls((current) => {
         const next = { ...current };
@@ -640,35 +718,44 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
               }));
             }}
           />
+          {connection.data ? (
+            <p className="text-xs text-muted-foreground">
+              Leave blank to keep the current key.
+            </p>
+          ) : null}
         </div>
-        {requiresBaseUrl ? (
-          <div className="grid gap-2">
-            <Label htmlFor="llm-connection-base-url">Base URL</Label>
-            <Input
-              id="llm-connection-base-url"
-              value={baseUrl}
-              placeholder="https://provider.example/v1"
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                setBaseUrls((current) => ({
-                  ...current,
-                  [selectedProvider.id]: value,
-                }));
-              }}
-            />
-          </div>
-        ) : null}
+        <div className="grid gap-2">
+          <Label htmlFor="llm-connection-base-url">API URL</Label>
+          <Input
+            id="llm-connection-base-url"
+            inputMode="url"
+            value={baseUrl}
+            placeholder="https://provider.example/v1"
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              setBaseUrls((current) => ({
+                ...current,
+                [selectedProvider.id]: value,
+              }));
+            }}
+          />
+        </div>
         <Button
           type="button"
           disabled={
             isConnecting ||
-            !apiKey.trim() ||
-            (requiresBaseUrl && !baseUrl.trim())
+            !baseUrl.trim() ||
+            (!connection.data && !apiKey.trim()) ||
+            (Boolean(connection.data) && !apiKey.trim() && !baseUrlChanged)
           }
           onClick={() => void connect()}
         >
           {isConnecting ? <LoaderCircle className="animate-spin" /> : null}
-          {connection.data ? "Replace connection" : "Connect"}
+          {connection.data
+            ? apiKey.trim()
+              ? "Replace connection"
+              : "Save API URL"
+            : "Connect"}
         </Button>
       </div>
       <div className="space-y-2">

@@ -2,7 +2,15 @@ import type { ChatMessageSelection } from "@/lib/chat/types";
 import type { ActiveSelectionRequest } from "@/lib/api-client/types.gen";
 
 export type AgentReasoningEffort =
-  "" | "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  | ""
+  | "default"
+  | "none"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
 export const LITELLM_CHAT_PROVIDERS = [
   "zai",
   "openai",

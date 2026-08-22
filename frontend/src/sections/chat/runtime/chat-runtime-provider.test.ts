@@ -129,6 +129,7 @@ test("selected registry routes are serialized without credential secrets", () =>
     {
       kind: "submit" as const,
       modelRoute: route,
+      reasoningEffort: "high" as const,
       selections: [],
       text: "Question",
       workspaceState,
@@ -136,6 +137,7 @@ test("selected registry routes are serialized without credential secrets", () =>
     {
       kind: "edit" as const,
       modelRoute: route,
+      reasoningEffort: "high" as const,
       targetMessageId: "human-id",
       text: "Edited",
       workspaceState,
@@ -143,6 +145,7 @@ test("selected registry routes are serialized without credential secrets", () =>
     {
       kind: "regenerate" as const,
       modelRoute: route,
+      reasoningEffort: "high" as const,
       targetMessageId: "assistant-id",
     },
   ]) {
@@ -152,6 +155,7 @@ test("selected registry routes are serialized without credential secrets", () =>
       canonicalThreadId: canonicalThreadId("thread-id"),
     });
     assert.deepEqual(request.body.modelRoute, route);
+    assert.equal(request.body.reasoningEffort, "high");
     assert.equal("apiKey" in request.body, false);
   }
 });

@@ -528,6 +528,27 @@
               }
             ]
           },
+          "reasoningEffort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "default",
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoningeffort"
+          },
           "targetMessageId": {
             "format": "uuid",
             "title": "Targetmessageid",
@@ -570,6 +591,27 @@
                 "type": "null"
               }
             ]
+          },
+          "reasoningEffort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "default",
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoningeffort"
           },
           "targetMessageId": {
             "format": "uuid",
@@ -625,6 +667,27 @@
                 "type": "null"
               }
             ]
+          },
+          "reasoningEffort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "default",
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoningeffort"
           },
           "selections": {
             "items": {
@@ -939,14 +1002,30 @@
       "ConnectionUpdate": {
         "additionalProperties": false,
         "properties": {
+          "base_url_override": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url Override"
+          },
           "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
           }
         },
-        "required": [
-          "enabled"
-        ],
         "title": "ConnectionUpdate",
         "type": "object"
       },
@@ -1600,6 +1679,16 @@
             "title": "Provider Id",
             "type": "string"
           },
+          "reasoning_control": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReasoningControlRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "remote_model_id": {
             "title": "Remote Model Id",
             "type": "string"
@@ -1616,7 +1705,8 @@
           "discovery_source",
           "discovered_at",
           "enabled",
-          "available"
+          "available",
+          "reasoning_control"
         ],
         "title": "ModelRead",
         "type": "object"
@@ -3134,6 +3224,56 @@
         "title": "RAGIndexingState",
         "type": "string"
       },
+      "ReasoningControlRead": {
+        "properties": {
+          "default": {
+            "enum": [
+              "default",
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Default",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "effort",
+              "toggle"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "enum": [
+                "default",
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "options",
+          "default"
+        ],
+        "title": "ReasoningControlRead",
+        "type": "object"
+      },
       "ResolvedSelectionPageRead": {
         "description": "Complete drawable geometry for one resolved-selection response page.",
         "properties": {
@@ -3373,7 +3513,8 @@
                   "low",
                   "medium",
                   "high",
-                  "xhigh"
+                  "xhigh",
+                  "max"
                 ],
                 "type": "string"
               },
@@ -3450,7 +3591,8 @@
                   "low",
                   "medium",
                   "high",
-                  "xhigh"
+                  "xhigh",
+                  "max"
                 ],
                 "type": "string"
               },

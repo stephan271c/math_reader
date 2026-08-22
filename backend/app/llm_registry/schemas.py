@@ -6,7 +6,14 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 from app.llm_registry.contracts import admit_http_base_url, admit_remote_model_id
 from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_effort
@@ -61,7 +68,21 @@ class ConnectionUpsert(BaseModel):
 
 class ConnectionUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    enabled: bool
+    base_url_override: str | None = Field(default=None, max_length=2048)
+    enabled: bool | None = None
+
+    @field_validator("base_url_override", mode="before")
+    @classmethod
+    def validate_base_url_override(cls, value: object) -> str | None:
+        return admit_http_base_url(value)
+
+    @model_validator(mode="after")
+    def require_update(self) -> "ConnectionUpdate":
+        if not self.model_fields_set:
+            raise ValueError("connection update must contain a field")
+        if "enabled" in self.model_fields_set and self.enabled is None:
+            raise ValueError("enabled must be a boolean")
+        return self
 
 
 class ConnectionStatusRead(BaseModel):
@@ -99,6 +120,12 @@ class ManualModelUpdate(BaseModel):
         return _trimmed_non_blank(value)
 
 
+class ReasoningControlRead(BaseModel):
+    kind: Literal["effort", "toggle"]
+    options: list[ReasoningEffort]
+    default: ReasoningEffort
+
+
 class ModelRead(BaseModel):
     id: UUID
     provider_id: UUID
@@ -111,6 +138,7 @@ class ModelRead(BaseModel):
     discovered_at: datetime | None
     enabled: bool
     available: bool
+    reasoning_control: ReasoningControlRead | None
 
 
 class CatalogRead(BaseModel):

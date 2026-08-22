@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from app.core.config import Settings
+from app.llm_registry.models import LlmTaskSelection
 from app.llm_registry.schemas import (
     ConnectionUpdate,
     ConnectionUpsert,
@@ -11,7 +12,7 @@ from app.llm_registry.schemas import (
     TaskSelectionUpdate,
 )
 from app.llm_registry.service import LlmRegistryService
-from app.llm_registry.task_routing import LlmTaskKind
+from app.llm_registry.task_routing import LlmRouteRef, LlmTaskKind
 
 
 @pytest.mark.asyncio
@@ -193,6 +194,90 @@ async def test_task_selection_rejects_connection_without_base_url(
                 TaskSelectionUpdate(
                     providerId=provider.id,
                     modelId=model.id,
+                ),
+                settings=Settings(_env_file=None),
+            )
+
+
+@pytest.mark.asyncio
+async def test_task_selection_enforces_known_model_reasoning_capability(
+    session_factory,
+) -> None:
+    async with (
+        session_factory() as session,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _request: httpx.Response(200, json={"data": [{"id": "glm-5.3"}]})
+            )
+        ) as discovery_client,
+    ):
+        service = LlmRegistryService(session, client=discovery_client)
+        provider = next(
+            row for row in await service.list_providers() if row.slug == "zai"
+        )
+        await service.put_connection(
+            provider.id,
+            ConnectionUpsert(secret_json={"api_key": "secret"}),
+        )
+        model = (await service.refresh_models(provider.id)).models[0]
+        assert model.reasoning_control is not None
+        assert model.reasoning_control.options == ["low", "high", "max"]
+
+        selected = await service.update_task_selection(
+            LlmTaskKind.AGENT_CHAT,
+            TaskSelectionUpdate(
+                providerId=provider.id,
+                modelId=model.id,
+                reasoningEffort="high",
+            ),
+            settings=Settings(_env_file=None),
+        )
+        assert selected.reasoning_effort == "high"
+
+        defaulted = await service.resolve_route(
+            LlmTaskKind.AGENT_CHAT,
+            settings=Settings(_env_file=None),
+            route_ref=LlmRouteRef(provider_id=provider.id, model_id=model.id),
+        )
+        assert defaulted.reasoning_effort == "max"
+
+        resolved = await service.resolve_route(
+            LlmTaskKind.AGENT_CHAT,
+            settings=Settings(_env_file=None),
+            route_ref=LlmRouteRef(provider_id=provider.id, model_id=model.id),
+            reasoning_effort="max",
+        )
+        assert resolved.reasoning_effort == "max"
+
+        stored_selection = await session.get(
+            LlmTaskSelection,
+            LlmTaskKind.AGENT_CHAT.value,
+        )
+        assert stored_selection is not None
+        stored_selection.options_json = {"reasoning_effort": "default"}
+        await session.commit()
+
+        migrated = await service.resolve_route(
+            LlmTaskKind.AGENT_CHAT,
+            settings=Settings(_env_file=None),
+        )
+        assert migrated.reasoning_effort == "max"
+
+        with pytest.raises(Exception, match="not supported by this model"):
+            await service.resolve_route(
+                LlmTaskKind.AGENT_CHAT,
+                settings=Settings(_env_file=None),
+                route_ref=LlmRouteRef(provider_id=provider.id, model_id=model.id),
+                reasoning_effort="none",
+            )
+
+        with pytest.raises(Exception, match="not supported by this model"):
+            await service.update_task_selection(
+                LlmTaskKind.AGENT_CHAT,
+                TaskSelectionUpdate(
+                    providerId=provider.id,
+                    modelId=model.id,
+                    reasoningEffort="none",
                 ),
                 settings=Settings(_env_file=None),
             )

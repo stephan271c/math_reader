@@ -83,12 +83,13 @@ def test_secret_free_model_route_reaches_every_command(variant: RequestVariant) 
             "modelRoute": {
                 "providerId": str(provider_id),
                 "modelId": str(model_id),
-            }
+            },
+            "reasoningEffort": "max",
         },
     )
 
     assert command.agent_runtime_override == AgentRuntimeOverride(
-        route_ref=LlmRouteRef(provider_id, model_id)
+        route_ref=LlmRouteRef(provider_id, model_id), reasoning_effort="max"
     )
 
 

@@ -34,6 +34,7 @@ from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.llm_registry.schemas import LlmRouteRefSchema
 from app.llm_registry.task_routing import LlmRouteRef
 from app.core.schemas import ORMModel
+from doc_processing.llm_io.reasoning import ReasoningEffort
 from app.selection.contracts import SelectionOffsetRange
 from app.selection.sentence_indices import SentenceIndex
 
@@ -202,6 +203,9 @@ class _AgentRuntimeOverrideRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     model_route: LlmRouteRefSchema | None = Field(default=None, alias="modelRoute")
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None, alias="reasoningEffort"
+    )
 
     @property
     def agent_runtime_override(self) -> AgentRuntimeOverride:
@@ -216,7 +220,8 @@ class _AgentRuntimeOverrideRequest(BaseModel):
                     provider_id=route.provider_id,
                     model_id=route.model_id,
                 )
-            )
+            ),
+            reasoning_effort=self.reasoning_effort,
         )
 
 

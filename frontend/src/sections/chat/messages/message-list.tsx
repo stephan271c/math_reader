@@ -279,7 +279,7 @@ export function runThreadActionIfIdle(
 
 function useCurrentRegenerationRunConfig() {
   const localThreadId = useAuiState((state) => state.threadListItem.id);
-  const { readModelRoute } = useMathReaderChatRuntime();
+  const { readModelRoute, readReasoningEffort } = useMathReaderChatRuntime();
   return (targetMessageId: string) => {
     const modelRoute = readModelRoute(localThreadId);
     if (modelRoute === undefined) {
@@ -288,7 +288,13 @@ function useCurrentRegenerationRunConfig() {
       });
       return null;
     }
-    return regenerationRunConfig(targetMessageId, modelRoute);
+    const reasoningEffort = readReasoningEffort(localThreadId);
+    if (reasoningEffort === undefined) return null;
+    return regenerationRunConfig(
+      targetMessageId,
+      modelRoute,
+      reasoningEffort ?? undefined,
+    );
   };
 }
 

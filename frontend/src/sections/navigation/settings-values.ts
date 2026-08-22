@@ -15,6 +15,7 @@ export const SETTINGS_REASONING_EFFORT_VALUES = [
   "medium",
   "high",
   "xhigh",
+  "max",
 ] as const satisfies readonly AgentReasoningEffort[];
 
 const REASONING_VALUES = new Set<string>(SETTINGS_REASONING_EFFORT_VALUES);

@@ -37,6 +37,10 @@ import {
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import {
+  supportedReasoningEffort,
+  type ReasoningEffort,
+} from "@/lib/chat/reasoning-control";
+import {
   buildMathReaderStreamAction,
   canonicalMessageRepository,
   mathReaderRunContext,
@@ -202,6 +206,8 @@ export function usePerThreadChatRuntime(
   const [pendingModelKey, setPendingModelKey] = useState<
     string | null | undefined
   >(undefined);
+  const [pendingReasoningEffort, setPendingReasoningEffort] =
+    useState<ReasoningEffort | null>(null);
   const hasLocalPendingModelChoiceRef = useRef(false);
   const resumableScope = (
     remoteCanonicalId
@@ -245,13 +251,24 @@ export function usePerThreadChatRuntime(
         .filter((option) => option.available)
         .map((option) => option.key),
     );
-    setPendingModelKey(
+    const nextModelKey =
       (lastAdmittedModelKey && availableKeys.has(lastAdmittedModelKey)
         ? lastAdmittedModelKey
         : null) ??
-        (catalog.defaultOptionKey && availableKeys.has(catalog.defaultOptionKey)
-          ? catalog.defaultOptionKey
-          : null),
+      (catalog.defaultOptionKey && availableKeys.has(catalog.defaultOptionKey)
+        ? catalog.defaultOptionKey
+        : null);
+    setPendingModelKey(nextModelKey);
+    const option = catalog.options.find(
+      (candidate) => candidate.key === nextModelKey,
+    );
+    setPendingReasoningEffort(
+      supportedReasoningEffort(
+        option?.reasoningControl ?? null,
+        nextModelKey === catalog.defaultOptionKey
+          ? catalog.defaultReasoningEffort
+          : null,
+      ),
     );
   }, [
     chatModelCatalogQuery.data,
@@ -494,6 +511,10 @@ export function usePerThreadChatRuntime(
     chatModelCatalogQuery.data?.options.find(
       (option) => option.key === pendingModelKey,
     ) ?? null;
+  const selectedReasoningEffort = supportedReasoningEffort(
+    selectedModel?.reasoningControl ?? null,
+    pendingReasoningEffort,
+  );
   const selectModel = useCallback(
     (key: string) => {
       if (modelPickerLocked) return;
@@ -503,9 +524,24 @@ export function usePerThreadChatRuntime(
       if (option) {
         hasLocalPendingModelChoiceRef.current = true;
         setPendingModelKey(option.key);
+        setPendingReasoningEffort(
+          supportedReasoningEffort(option.reasoningControl, null),
+        );
       }
     },
     [chatModelCatalogQuery.data?.options, modelPickerLocked],
+  );
+  const selectReasoningEffort = useCallback(
+    (effort: ReasoningEffort) => {
+      if (
+        modelPickerLocked ||
+        !selectedModel?.reasoningControl?.options.includes(effort)
+      ) {
+        return;
+      }
+      setPendingReasoningEffort(effort);
+    },
+    [modelPickerLocked, selectedModel],
   );
   const refetchModels = useCallback(async () => {
     if (modelPickerLocked) return;
@@ -522,7 +558,9 @@ export function usePerThreadChatRuntime(
       isLocked: modelPickerLocked,
       options: chatModelCatalogQuery.data?.options ?? [],
       refetch: refetchModels,
+      reasoningEffort: selectedReasoningEffort,
       select: selectModel,
+      selectReasoningEffort,
       selected: selectedModel,
     }),
     [
@@ -531,8 +569,10 @@ export function usePerThreadChatRuntime(
       chatModelCatalogQuery.isPending,
       modelPickerLocked,
       refetchModels,
+      selectReasoningEffort,
       selectModel,
       selectedModel,
+      selectedReasoningEffort,
     ],
   );
   const mustAwaitRunningOrParserSettlement = useCallback(

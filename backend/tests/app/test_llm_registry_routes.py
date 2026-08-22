@@ -46,6 +46,14 @@ async def test_singular_connection_routes_replace_without_returning_secrets(
     assert replaced.status_code == 200
     assert replaced.json()["enabled"] is False
 
+    url_updated = await client.patch(
+        path,
+        json={"base_url_override": "https://openai-proxy.example/v1"},
+    )
+    assert url_updated.status_code == 200
+    assert url_updated.json()["base_url_override"] == "https://openai-proxy.example/v1"
+    assert url_updated.json()["enabled"] is False
+
     status = await client.get(path)
     assert status.status_code == 200
     assert "replacement-secret" not in status.text
@@ -61,6 +69,7 @@ async def test_singular_connection_routes_replace_without_returning_secrets(
         ).all()
         assert len(rows) == 1
         assert rows[0].secret_json == {"api_key": "replacement-secret"}
+        assert rows[0].base_url_override == "https://openai-proxy.example/v1"
 
     deleted = await client.delete(path)
     assert deleted.status_code == 204

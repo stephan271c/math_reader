@@ -1,7 +1,7 @@
 "use client";
 
 import { ComposerPrimitive, useAuiState } from "@assistant-ui/react";
-import { Check, ChevronDown, LoaderCircle, Search } from "lucide-react";
+import { Brain, Check, ChevronDown, LoaderCircle, Search } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -36,6 +36,10 @@ import type {
   ChatModelSelection,
 } from "@/sections/chat/runtime/chat-model-selection";
 import { openLanguageModelSettings } from "@/sections/navigation/language-model-settings-event";
+import {
+  reasoningOptionLabel,
+  type ReasoningEffort,
+} from "@/lib/chat/reasoning-control";
 
 interface ChatComposerProps {
   hideToolCalls: boolean;
@@ -126,7 +130,10 @@ export function ChatComposer({
         />
 
         <div className="flex flex-wrap items-center justify-between gap-3 px-3 pt-2 pb-3">
-          <ChatModelPicker selection={presentation.modelSelection} />
+          <div className="flex min-w-0 items-center gap-1">
+            <ChatModelPicker selection={presentation.modelSelection} />
+            <ChatReasoningPicker selection={presentation.modelSelection} />
+          </div>
           <div className="flex min-w-0 items-center space-x-2">
             <Switch
               id={hideToolCallsId}
@@ -198,6 +205,39 @@ export function ChatComposer({
         </div>
       </div>
     </ComposerPrimitive.Root>
+  );
+}
+
+export function ChatReasoningPicker({
+  selection,
+}: {
+  selection: ChatModelSelection;
+}) {
+  const control = selection.selected?.reasoningControl;
+  if (!control || !selection.reasoningEffort) return null;
+
+  return (
+    <div className="relative flex items-center text-muted-foreground">
+      <Brain className="pointer-events-none absolute left-2 size-4" />
+      <select
+        aria-label={control.kind === "toggle" ? "Thinking" : "Reasoning effort"}
+        className="h-8 max-w-36 appearance-none rounded-md bg-transparent pr-7 pl-7 text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        disabled={selection.isLoading || selection.isLocked}
+        onChange={(event) =>
+          selection.selectReasoningEffort(
+            event.currentTarget.value as ReasoningEffort,
+          )
+        }
+        value={selection.reasoningEffort}
+      >
+        {control.options.map((effort) => (
+          <option key={effort} value={effort}>
+            {reasoningOptionLabel(control.kind, effort)}
+          </option>
+        ))}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-2 size-3.5" />
+    </div>
   );
 }
 

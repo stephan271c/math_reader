@@ -266,6 +266,7 @@ test("manual connections use manual models without remote refresh", async (t) =>
     remote_model_id: "local/model-v1",
     display_name: "Local model",
     capability_hints: {},
+    reasoning_control: null,
     context_limit: null,
     output_limit: null,
     discovery_source: "manual",
@@ -386,13 +387,13 @@ test("manual connections use manual models without remote refresh", async (t) =>
     view.getByText(/does not expose \/models, add its exact model ID here/),
   );
   assert.equal(
-    (view.getByLabelText("Base URL") as HTMLInputElement).value,
+    (view.getByLabelText("API URL") as HTMLInputElement).value,
     "http://localhost:8000/v1",
   );
 
   await user.type(view.getByLabelText("API key"), "write-only");
-  await user.clear(view.getByLabelText("Base URL"));
-  await user.type(view.getByLabelText("Base URL"), "http://localhost:9000/v1");
+  await user.clear(view.getByLabelText("API URL"));
+  await user.type(view.getByLabelText("API URL"), "http://localhost:9000/v1");
   await user.click(view.getByRole("button", { name: "Replace connection" }));
   await waitFor(() => {
     assert.ok(
@@ -450,19 +451,24 @@ test("manual connections use manual models without remote refresh", async (t) =>
   await user.selectOptions(view.getByLabelText("Provider"), "provider-openai");
   assert.ok(await view.findByRole("button", { name: "Refresh" }));
   assert.equal(view.queryByLabelText("Remote model ID"), null);
-  assert.equal(view.queryByLabelText("Base URL"), null);
+  assert.equal(
+    (view.getByLabelText("API URL") as HTMLInputElement).value,
+    "https://api.openai.com/v1",
+  );
 
-  await user.type(view.getByLabelText("API key"), "openai-write-only");
-  await user.click(view.getByRole("button", { name: "Replace connection" }));
+  await user.clear(view.getByLabelText("API URL"));
+  await user.type(
+    view.getByLabelText("API URL"),
+    "https://openai-proxy.example/v1",
+  );
+  await user.click(view.getByRole("button", { name: "Save API URL" }));
   await waitFor(() => {
     const openaiPut = requests.find(
       ({ method, url }) =>
-        method === "PUT" && url.endsWith("provider-openai/connection"),
+        method === "PATCH" && url.endsWith("provider-openai/connection"),
     );
     assert.deepEqual(openaiPut?.body, {
-      authentication_kind: "api_key",
-      secret_json: { api_key: "openai-write-only" },
-      enabled: true,
+      base_url_override: "https://openai-proxy.example/v1",
     });
   });
   assert.equal(

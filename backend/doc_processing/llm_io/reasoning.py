@@ -13,9 +13,10 @@ ReasoningEffort = Literal[
     "medium",
     "high",
     "xhigh",
+    "max",
 ]
 REASONING_EFFORT_VALUES = frozenset(
-    {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
+    {"default", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
 )
 
 

@@ -8,6 +8,10 @@ import type {
 } from "@/lib/api-client/types.gen";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import {
+  isReasoningEffort,
+  type ReasoningEffort,
+} from "@/lib/chat/reasoning-control";
 
 export const CHAT_HUMAN_MESSAGE_MAX_LENGTH = 20_000;
 // HTML maxLength counts UTF-16 code units. Keep that native backstop large
@@ -27,6 +31,7 @@ export function isChatHumanMessageOverLimit(text: string): boolean {
 export type MathReaderRunContext = Readonly<{
   localSubmissionId?: string;
   modelRoute?: LlmRouteRefSchema | null;
+  reasoningEffort?: ReasoningEffort;
   selections: ActiveSelectionRequest[];
   workspaceState: ChatThreadWorkspaceStateUpdate;
 }>;
@@ -34,6 +39,7 @@ export type MathReaderRunContext = Readonly<{
 export type MathReaderRegenerationContext = Readonly<{
   targetMessageId: string;
   modelRoute?: LlmRouteRefSchema | null;
+  reasoningEffort?: ReasoningEffort;
 }>;
 
 export type MathReaderStreamAction =
@@ -41,6 +47,7 @@ export type MathReaderStreamAction =
       kind: "submit";
       localSubmissionId?: string;
       modelRoute?: LlmRouteRefSchema | null;
+      reasoningEffort?: ReasoningEffort;
       text: string;
       selections: ActiveSelectionRequest[];
       workspaceState: ChatThreadWorkspaceStateUpdate;
@@ -48,6 +55,7 @@ export type MathReaderStreamAction =
   | Readonly<{
       kind: "edit";
       modelRoute?: LlmRouteRefSchema | null;
+      reasoningEffort?: ReasoningEffort;
       text: string;
       targetMessageId: string;
       workspaceState: ChatThreadWorkspaceStateUpdate;
@@ -55,6 +63,7 @@ export type MathReaderStreamAction =
   | Readonly<{
       kind: "regenerate";
       modelRoute?: LlmRouteRefSchema | null;
+      reasoningEffort?: ReasoningEffort;
       targetMessageId: string;
     }>;
 
@@ -123,6 +132,9 @@ export function prepareMathReaderStreamRequest({
           ...(action.modelRoute === undefined
             ? {}
             : { modelRoute: action.modelRoute }),
+          ...(action.reasoningEffort
+            ? { reasoningEffort: action.reasoningEffort }
+            : {}),
           text: action.text,
           selections: action.selections,
           workspaceState: action.workspaceState,
@@ -136,6 +148,9 @@ export function prepareMathReaderStreamRequest({
           ...(action.modelRoute === undefined
             ? {}
             : { modelRoute: action.modelRoute }),
+          ...(action.reasoningEffort
+            ? { reasoningEffort: action.reasoningEffort }
+            : {}),
           targetMessageId: action.targetMessageId,
           text: action.text,
           workspaceState: action.workspaceState,
@@ -149,6 +164,9 @@ export function prepareMathReaderStreamRequest({
           ...(action.modelRoute === undefined
             ? {}
             : { modelRoute: action.modelRoute }),
+          ...(action.reasoningEffort
+            ? { reasoningEffort: action.reasoningEffort }
+            : {}),
           targetMessageId: action.targetMessageId,
         },
       };
@@ -184,6 +202,7 @@ export function buildMathReaderStreamAction({
     return {
       kind: "regenerate",
       modelRoute: regenerationContext.modelRoute,
+      reasoningEffort: regenerationContext.reasoningEffort,
       targetMessageId: regenerationContext.targetMessageId,
     };
   }
@@ -202,6 +221,7 @@ export function buildMathReaderStreamAction({
     return {
       kind: "edit",
       modelRoute: runContext.modelRoute,
+      reasoningEffort: runContext.reasoningEffort,
       text,
       targetMessageId,
       workspaceState: runContext.workspaceState,
@@ -210,6 +230,7 @@ export function buildMathReaderStreamAction({
   return {
     kind: "submit",
     modelRoute: runContext.modelRoute,
+    reasoningEffort: runContext.reasoningEffort,
     localSubmissionId:
       runContext.localSubmissionId ?? submitted.metadata?.local_submission_id,
     text,
@@ -221,10 +242,11 @@ export function buildMathReaderStreamAction({
 export function regenerationRunConfig(
   targetMessageId: string,
   modelRoute?: LlmRouteRefSchema | null,
+  reasoningEffort?: ReasoningEffort,
 ) {
   return {
     custom: {
-      mathReaderRegeneration: { modelRoute, targetMessageId },
+      mathReaderRegeneration: { modelRoute, reasoningEffort, targetMessageId },
     },
   } satisfies {
     custom: { mathReaderRegeneration: MathReaderRegenerationContext };
@@ -254,7 +276,13 @@ function mathReaderRegenerationContext(
   if (typeof targetMessageId !== "string") return null;
   const modelRoute = (context as { modelRoute?: LlmRouteRefSchema | null })
     .modelRoute;
-  return { modelRoute, targetMessageId };
+  const reasoningEffort = (context as { reasoningEffort?: unknown })
+    .reasoningEffort;
+  return {
+    modelRoute,
+    ...(isReasoningEffort(reasoningEffort) ? { reasoningEffort } : {}),
+    targetMessageId,
+  };
 }
 
 export function canonicalMessageRepository(

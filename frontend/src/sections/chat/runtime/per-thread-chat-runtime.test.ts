@@ -113,6 +113,7 @@ const requestRunContext: MathReaderRunContext = {
     modelId: "model-test",
     providerId: "provider-test",
   },
+  reasoningEffort: "high",
   selections: [],
   workspaceState: {
     activeDocumentId: "document-a",
@@ -386,6 +387,7 @@ test("request projection distinguishes submit, edit, and regenerate targets", ()
         custom: {
           mathReaderRegeneration: {
             modelRoute: requestRunContext.modelRoute,
+            reasoningEffort: requestRunContext.reasoningEffort,
             targetMessageId: "canonical-assistant",
           },
         },
@@ -403,6 +405,7 @@ test("request projection distinguishes submit, edit, and regenerate targets", ()
   assert.deepEqual(submitted.body, {
     command: "submit",
     modelRoute: requestRunContext.modelRoute,
+    reasoningEffort: "high",
     selections: [],
     text: "Latest",
     workspaceState: requestRunContext.workspaceState,
@@ -410,6 +413,7 @@ test("request projection distinguishes submit, edit, and regenerate targets", ()
   assert.deepEqual(edited.body, {
     command: "edit",
     modelRoute: requestRunContext.modelRoute,
+    reasoningEffort: "high",
     targetMessageId: "canonical-user",
     text: "Edited",
     workspaceState: requestRunContext.workspaceState,
@@ -417,6 +421,7 @@ test("request projection distinguishes submit, edit, and regenerate targets", ()
   assert.deepEqual(regenerated.body, {
     command: "regenerate",
     modelRoute: requestRunContext.modelRoute,
+    reasoningEffort: "high",
     targetMessageId: "canonical-assistant",
   });
 });

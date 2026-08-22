@@ -291,6 +291,10 @@ export type ChatStreamEditRequest = {
     command: 'edit';
     modelRoute?: LlmRouteRefSchema | null;
     /**
+     * Reasoningeffort
+     */
+    reasoningEffort?: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null;
+    /**
      * Targetmessageid
      */
     targetMessageId: string;
@@ -312,6 +316,10 @@ export type ChatStreamRegenerateRequest = {
      */
     command: 'regenerate';
     modelRoute?: LlmRouteRefSchema | null;
+    /**
+     * Reasoningeffort
+     */
+    reasoningEffort?: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null;
     /**
      * Targetmessageid
      */
@@ -342,6 +350,10 @@ export type ChatStreamSubmitRequest = {
      */
     command: 'submit';
     modelRoute?: LlmRouteRefSchema | null;
+    /**
+     * Reasoningeffort
+     */
+    reasoningEffort?: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null;
     /**
      * Selections
      */
@@ -526,9 +538,13 @@ export type ConnectionStatusRead = {
  */
 export type ConnectionUpdate = {
     /**
+     * Base Url Override
+     */
+    base_url_override?: string | null;
+    /**
      * Enabled
      */
-    enabled: boolean;
+    enabled?: boolean | null;
 };
 
 /**
@@ -926,6 +942,7 @@ export type ModelRead = {
      * Provider Id
      */
     provider_id: string;
+    reasoning_control: ReasoningControlRead | null;
     /**
      * Remote Model Id
      */
@@ -1795,6 +1812,24 @@ export type PublicToolPart = ({
 export type RagIndexingState = 'queued' | 'active' | 'completed' | 'interrupted';
 
 /**
+ * ReasoningControlRead
+ */
+export type ReasoningControlRead = {
+    /**
+     * Default
+     */
+    default: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+    /**
+     * Kind
+     */
+    kind: 'effort' | 'toggle';
+    /**
+     * Options
+     */
+    options: Array<'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'>;
+};
+
+/**
  * ResolvedSelectionPageRead
  *
  * Complete drawable geometry for one resolved-selection response page.
@@ -1943,7 +1978,7 @@ export type TaskSelectionRead = {
     /**
      * Reasoningeffort
      */
-    reasoningEffort: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | null;
+    reasoningEffort: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null;
     /**
      * Remotemodelid
      */
@@ -1974,7 +2009,7 @@ export type TaskSelectionUpdate = {
     /**
      * Reasoningeffort
      */
-    reasoningEffort?: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | null;
+    reasoningEffort?: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null;
 };
 
 /**

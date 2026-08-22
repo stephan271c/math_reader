@@ -110,6 +110,7 @@ def _submit_context_payload() -> dict[str, object]:
             "providerId": str(uuid4()),
             "modelId": str(uuid4()),
         },
+        "reasoningEffort": "high",
         "workspaceState": _workspace_payload(),
     }
 
@@ -227,6 +228,7 @@ def test_public_submit_admits_compact_shared_context() -> None:
     request = _admit_stream_request(_submit_stream_payload())
 
     assert isinstance(request, ChatStreamSubmitRequest)
+    assert request.agent_runtime_override.reasoning_effort == "high"
     assert request.selections[0].sentence_indices == [2]
     assert request.selections[0].source_offsets == SelectionOffsetRange(
         start=10, end=20

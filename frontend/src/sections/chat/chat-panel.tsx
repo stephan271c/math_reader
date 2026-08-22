@@ -45,8 +45,12 @@ export function ChatPanel() {
     threadId,
   } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
-  const { readModelRoute, startNewDraft, submitToLocalThread } =
-    useMathReaderChatRuntime();
+  const {
+    readModelRoute,
+    readReasoningEffort,
+    startNewDraft,
+    submitToLocalThread,
+  } = useMathReaderChatRuntime();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -109,8 +113,11 @@ export function ChatPanel() {
       });
       return null;
     }
+    const reasoningEffort = readReasoningEffort(localThreadId);
+    if (reasoningEffort === undefined) return null;
     return {
       modelRoute,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       selections,
       workspaceState,
     };

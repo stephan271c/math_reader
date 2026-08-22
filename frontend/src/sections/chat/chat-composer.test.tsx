@@ -10,7 +10,7 @@ import type {
   ChatModelOption,
   ChatModelSelection,
 } from "./runtime/chat-model-selection";
-import { ChatModelPicker } from "./chat-composer";
+import { ChatModelPicker, ChatReasoningPicker } from "./chat-composer";
 
 const primaryRoute = {
   modelId: "glm-5-2",
@@ -24,6 +24,7 @@ function option(overrides: Partial<ChatModelOption> = {}): ChatModelOption {
     modelName: "GLM 5.2",
     providerId: primaryRoute.providerId,
     providerName: "Zhipu AI",
+    reasoningControl: null,
     route: primaryRoute,
     ...overrides,
   };
@@ -66,11 +67,75 @@ function selection(
       }),
     ],
     refetch: async () => undefined,
+    reasoningEffort: null,
     select: () => undefined,
+    selectReasoningEffort: () => undefined,
     selected,
     ...overrides,
   };
 }
+
+test("reasoning picker follows the selected model's control", async () => {
+  const selectedEfforts: string[] = [];
+  const user = userEvent.setup();
+  const reasoningControl: NonNullable<ChatModelOption["reasoningControl"]> = {
+    default: "medium",
+    kind: "effort",
+    options: ["none", "minimal", "medium", "high"],
+  };
+  const selected = option({ reasoningControl });
+  const view = render(
+    <ChatReasoningPicker
+      selection={selection({
+        options: [selected],
+        reasoningEffort: "medium",
+        selected,
+        selectReasoningEffort: (effort) => selectedEfforts.push(effort),
+      })}
+    />,
+  );
+
+  const effort = view.getByRole("combobox", { name: "Reasoning effort" });
+  assert.deepEqual(
+    within(effort)
+      .getAllByRole("option")
+      .map((item) => item.textContent),
+    ["None", "Minimal", "Medium", "High"],
+  );
+  await user.selectOptions(effort, "high");
+  assert.deepEqual(selectedEfforts, ["high"]);
+
+  view.rerender(
+    <ChatReasoningPicker
+      selection={selection({
+        options: [
+          option({
+            reasoningControl: {
+              default: "default",
+              kind: "toggle",
+              options: ["none", "default"],
+            },
+          }),
+        ],
+        reasoningEffort: "default",
+        selected: option({
+          reasoningControl: {
+            default: "default",
+            kind: "toggle",
+            options: ["none", "default"],
+          },
+        }),
+      })}
+    />,
+  );
+  const thinking = view.getByRole("combobox", { name: "Thinking" });
+  assert.deepEqual(
+    within(thinking)
+      .getAllByRole("option")
+      .map((item) => item.textContent),
+    ["Off", "On"],
+  );
+});
 
 test("model picker refetches its cached catalog and groups options by provider", async () => {
   let refetchCount = 0;

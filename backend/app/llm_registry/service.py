@@ -30,6 +30,7 @@ from app.llm_registry.models import (
     LlmProviderModel,
     LlmTaskSelection,
 )
+from app.llm_registry.reasoning_capabilities import reasoning_control_for_model
 from app.llm_registry.schemas import (
     CatalogRead,
     ConnectionStatusRead,
@@ -39,6 +40,7 @@ from app.llm_registry.schemas import (
     ManualModelCreate,
     ManualModelUpdate,
     ModelRead,
+    ReasoningControlRead,
     TaskSelectionRead,
     TaskSelectionUpdate,
 )
@@ -47,7 +49,7 @@ from app.llm_registry.task_routing import (
     LlmTaskKind,
     ResolvedLlmRoute,
 )
-from doc_processing.llm_io.reasoning import validate_reasoning_effort
+from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_effort
 
 
 class LlmRegistryService:
@@ -117,7 +119,10 @@ class LlmRegistryService:
     ) -> ConnectionStatusRead:
         provider = await self._provider(provider_id)
         connection = await self.get_connection(provider_id, with_secret=True)
-        connection.enabled = payload.enabled
+        if "base_url_override" in payload.model_fields_set:
+            connection.base_url_override = payload.base_url_override
+        if payload.enabled is not None:
+            connection.enabled = payload.enabled
         await self.session.commit()
         return self._connection_status(provider, connection)
 
@@ -127,7 +132,7 @@ class LlmRegistryService:
         await self.session.commit()
 
     async def list_models(self, provider_id: UUID) -> CatalogRead:
-        await self._provider(provider_id)
+        provider = await self._provider(provider_id)
         rows = (
             await self.session.scalars(
                 select(LlmProviderModel)
@@ -137,7 +142,7 @@ class LlmRegistryService:
         ).all()
         return CatalogRead(
             provider_id=provider_id,
-            models=[self._model_read(model) for model in rows],
+            models=[self._model_read(model, provider) for model in rows],
         )
 
     async def create_manual_model(
@@ -180,7 +185,7 @@ class LlmRegistryService:
             model.last_seen_at = now
             model.enabled = True
         await self.session.commit()
-        return self._model_read(model)
+        return self._model_read(model, provider)
 
     async def update_manual_model(
         self,
@@ -202,7 +207,7 @@ class LlmRegistryService:
             raise NotFoundError("Manual LLM model was not found for this provider.")
         model.display_name = payload.display_name
         await self.session.commit()
-        return self._model_read(model)
+        return self._model_read(model, provider)
 
     async def refresh_models(self, provider_id: UUID) -> CatalogRead:
         return await self._discover_models(provider_id, allow_openai_compatible=False)
@@ -331,7 +336,22 @@ class LlmRegistryService:
             provider_id=payload.provider_id,
             model_id=payload.model_id,
         )
-        await self._route_records(route_ref, require_available=True)
+        provider, _, model = await self._route_records(
+            route_ref, require_available=True
+        )
+        reasoning_control = reasoning_control_for_model(
+            provider_slug=provider.slug,
+            remote_model_id=model.remote_model_id,
+            capability_hints=model.capability_hints,
+        )
+        if (
+            payload.reasoning_effort is not None
+            and reasoning_control is not None
+            and payload.reasoning_effort not in reasoning_control.options
+        ):
+            raise UnprocessableEntityError(
+                "Selected reasoning effort is not supported by this model."
+            )
         selection = await self.session.get(LlmTaskSelection, task_kind.value)
         if selection is None:
             selection = LlmTaskSelection(task_kind=task_kind.value)
@@ -348,8 +368,9 @@ class LlmRegistryService:
         *,
         settings: Settings,
         route_ref: LlmRouteRef | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
     ) -> ResolvedLlmRoute:
-        reasoning_effort: str | None = None
+        reasoning_from_stored_selection = False
         if route_ref is None:
             selection = await self.session.get(LlmTaskSelection, task_kind.value)
             if selection is None:
@@ -358,12 +379,32 @@ class LlmRegistryService:
                 provider_id=selection.provider_id,
                 model_id=selection.model_id,
             )
-            reasoning_effort = validate_reasoning_effort(
-                selection.options_json.get("reasoning_effort")
-            )
+            if reasoning_effort is None:
+                reasoning_effort = validate_reasoning_effort(
+                    selection.options_json.get("reasoning_effort")
+                )
+                reasoning_from_stored_selection = reasoning_effort is not None
         provider, connection, model = await self._route_records(
             route_ref, require_available=True
         )
+        reasoning_control = reasoning_control_for_model(
+            provider_slug=provider.slug,
+            remote_model_id=model.remote_model_id,
+            capability_hints=model.capability_hints,
+        )
+        if reasoning_effort is None and reasoning_control is not None:
+            reasoning_effort = reasoning_control.default
+        if (
+            reasoning_effort is not None
+            and reasoning_control is not None
+            and reasoning_effort not in reasoning_control.options
+        ):
+            if reasoning_from_stored_selection:
+                reasoning_effort = reasoning_control.default
+            else:
+                raise UnprocessableEntityError(
+                    "Selected reasoning effort is not supported by this model."
+                )
         assert connection is not None
         base_url = _effective_base_url(provider, connection)
         if not base_url:
@@ -578,7 +619,12 @@ class LlmRegistryService:
             )
 
     @staticmethod
-    def _model_read(model: LlmProviderModel) -> ModelRead:
+    def _model_read(model: LlmProviderModel, provider: LlmProvider) -> ModelRead:
+        reasoning_control = reasoning_control_for_model(
+            provider_slug=provider.slug,
+            remote_model_id=model.remote_model_id,
+            capability_hints=model.capability_hints,
+        )
         return ModelRead(
             id=model.id,
             provider_id=model.provider_id,
@@ -591,6 +637,15 @@ class LlmRegistryService:
             discovered_at=model.discovered_at,
             enabled=model.enabled,
             available=model.available,
+            reasoning_control=(
+                None
+                if reasoning_control is None
+                else ReasoningControlRead(
+                    kind=reasoning_control.kind,
+                    options=list(reasoning_control.options),
+                    default=reasoning_control.default,
+                )
+            ),
         )
 
 

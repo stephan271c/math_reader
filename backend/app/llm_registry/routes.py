@@ -72,9 +72,17 @@ async def put_connection(
     operation_id="updateLlmProviderConnection",
 )
 async def update_connection(
-    provider_id: UUID, payload: ConnectionUpdate, session: Session
+    provider_id: UUID,
+    payload: ConnectionUpdate,
+    request: Request,
+    session: Session,
 ) -> ConnectionStatusRead:
-    return await LlmRegistryService(session).update_connection(provider_id, payload)
+    connection = await LlmRegistryService(session).update_connection(
+        provider_id, payload
+    )
+    if "base_url_override" in payload.model_fields_set:
+        request.app.state.llm_catalog_refresher.request_refresh(provider_id)
+    return connection
 
 
 @router.delete(

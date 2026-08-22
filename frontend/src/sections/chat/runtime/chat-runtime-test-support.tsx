@@ -927,6 +927,7 @@ export function renderRuntimeHarness(
           {
             available: true,
             capability_hints: {},
+            reasoning_control: null,
             context_limit: null,
             discovered_at: null,
             discovery_source: "test",
@@ -940,6 +941,7 @@ export function renderRuntimeHarness(
           {
             available: true,
             capability_hints: {},
+            reasoning_control: null,
             context_limit: null,
             discovered_at: null,
             discovery_source: "test",

@@ -69,6 +69,7 @@ import {
   type SubmissionDraftRollback,
   type SubmissionSettlement,
 } from "./chat-runtime-coordinator";
+import type { ReasoningEffort } from "@/lib/chat/reasoning-control";
 
 export type { MathReaderRunContext } from "./stream-request";
 export type { ChatStopOutcome } from "./resumable-chat-session";
@@ -91,6 +92,9 @@ type ChatRuntimeContextValue = Readonly<{
   readModelRoute: (
     localThreadId: string,
   ) => LlmRouteRefSchema | null | undefined;
+  readReasoningEffort: (
+    localThreadId: string,
+  ) => ReasoningEffort | null | undefined;
   startNewDraft: () => Promise<DraftTransitionOutcome>;
   stopRun: (localThreadId: string) => Promise<ChatStopOutcome>;
   submitToLocalThread: (
@@ -473,6 +477,20 @@ export function ChatRuntimeProviderImplementation({
     },
     [presentationStore],
   );
+  const readReasoningEffort = useCallback(
+    (localThreadId: string) => {
+      const selection = presentationStore.get(localThreadId).modelSelection;
+      if (
+        selection.isLoading ||
+        selection.error ||
+        !selection.selected?.available
+      ) {
+        return undefined;
+      }
+      return selection.reasoningEffort;
+    },
+    [presentationStore],
+  );
 
   const { submitToLocalThread, transitionToDraft } = useMemo(() => {
     // The factory stores these lazy readers; it does not invoke them during
@@ -489,6 +507,7 @@ export function ChatRuntimeProviderImplementation({
         ownershipForCanonical(readScope(), canonicalId),
       readNavigationIntent,
       readModelRoute,
+      readReasoningEffort,
       readScope,
       readWorkspaceCapture,
       retainSubmissionDraft,
@@ -502,6 +521,7 @@ export function ChatRuntimeProviderImplementation({
     ownershipForCanonical,
     readNavigationIntent,
     readModelRoute,
+    readReasoningEffort,
     readScope,
     readWorkspaceCapture,
     retainSubmissionDraft,
@@ -573,6 +593,7 @@ export function ChatRuntimeProviderImplementation({
       value={{
         presentationStore,
         readModelRoute,
+        readReasoningEffort,
         registerSubmissionSettlementHandler,
         startNewDraft,
         stopRun,

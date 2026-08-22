@@ -392,7 +392,12 @@ def _stored_rect(
     y1 = _stored_number(stored["y1"], path=(*path, "y1"))
     width = x1 - x0
     height = y1 - y0
-    if not math.isfinite(width) or not math.isfinite(height) or width <= 0 or height <= 0:
+    if (
+        not math.isfinite(width)
+        or not math.isfinite(height)
+        or width <= 0
+        or height <= 0
+    ):
         raise _StoredSelectionStructureError(
             "expected a positive non-reversed rectangle",
             path=path,

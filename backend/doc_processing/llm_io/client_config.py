@@ -13,8 +13,6 @@ from urllib.parse import urlparse
 
 from doc_processing.llm_io.reasoning import validate_reasoning_effort
 
-_DISABLED_REASONING_EFFORTS = {"default", "none"}
-
 
 @dataclass(slots=True)
 class LiteLLMClientConfig:
@@ -82,7 +80,10 @@ def _extra_body(
         if reasoning_effort == "none"
         else {"type": "enabled", "clear_thinking": False}
     )
-    return {"thinking": thinking}
+    body: dict[str, Any] = {"thinking": thinking}
+    if reasoning_effort not in {None, "default", "none"}:
+        body["reasoning_effort"] = reasoning_effort
+    return body
 
 
 def _model_kwargs(
@@ -95,8 +96,10 @@ def _model_kwargs(
 
     if _is_zai_route(custom_llm_provider, base_url):
         return None
-    if not reasoning_effort or reasoning_effort in _DISABLED_REASONING_EFFORTS:
+    if not reasoning_effort:
         return None
+    if reasoning_effort == "default":
+        return {"thinking": {"type": "enabled"}, "drop_params": True}
     return {"reasoning_effort": reasoning_effort, "drop_params": True}
 
 

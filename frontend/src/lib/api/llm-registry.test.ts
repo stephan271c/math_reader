@@ -22,10 +22,7 @@ test("generated public API types contain no credential route fields", async () =
     new URL("../api-client/types.gen.ts", import.meta.url),
     "utf8",
   );
-  assert.doesNotMatch(
-    generatedTypes,
-    /credential(?:Id|_id|Label|_label)/,
-  );
+  assert.doesNotMatch(generatedTypes, /credential(?:Id|_id|Label|_label)/);
 });
 
 test("registry requests use singular connections and provider/model route identity", async () => {
@@ -47,6 +44,7 @@ test("registry requests use singular connections and provider/model route identi
         return jsonResponse({
           available: true,
           capability_hints: {},
+          reasoning_control: null,
           context_limit: null,
           discovered_at: null,
           discovery_source: "manual",
@@ -62,6 +60,7 @@ test("registry requests use singular connections and provider/model route identi
         return jsonResponse({
           available: true,
           capability_hints: {},
+          reasoning_control: null,
           context_limit: null,
           discovered_at: null,
           discovery_source: "manual",

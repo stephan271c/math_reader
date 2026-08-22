@@ -407,15 +407,17 @@ def test_create_chat_model_builds_openai_chat_model() -> None:
         pytest.param(
             {
                 "route": {
-                    "model": "glm-5.1",
+                    "model": "glm-5.3",
                     "provider": "zai",
                     "base_url": "https://api.z.ai/api/paas/v4/",
+                    "reasoning_effort": "max",
                 },
                 "expected_class": ZaiChatModel,
-                "expected_model": "glm-5.1",
+                "expected_model": "glm-5.3",
                 "expected_base_url": "https://api.z.ai/api/paas/v4/",
                 "expected_extra_body": {
-                    "thinking": {"type": "enabled", "clear_thinking": False}
+                    "thinking": {"type": "enabled", "clear_thinking": False},
+                    "reasoning_effort": "max",
                 },
             },
             id="zai-provider",
@@ -615,6 +617,42 @@ def test_create_chat_model_supports_litellm_native_reasoning_settings() -> None:
     assert isinstance(model, ChatLiteLLM)
     assert model.model_kwargs == {
         "reasoning_effort": "low",
+        "drop_params": True,
+    }
+
+
+def test_create_chat_model_preserves_explicit_none_reasoning_effort() -> None:
+    model = create_chat_model(
+        route=_resolved_route(
+            model="gpt-5.2",
+            provider="openai",
+            base_url="https://api.openai.com/v1",
+            reasoning_effort="none",
+        ),
+        settings=Settings(_env_file=None),
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model_kwargs == {
+        "reasoning_effort": "none",
+        "drop_params": True,
+    }
+
+
+def test_create_chat_model_maps_thinking_toggle_on_to_litellm() -> None:
+    model = create_chat_model(
+        route=_resolved_route(
+            model="thinking-model",
+            provider="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            reasoning_effort="default",
+        ),
+        settings=Settings(_env_file=None),
+    )
+
+    assert isinstance(model, OpenRouterChatLiteLLM)
+    assert model.model_kwargs == {
+        "thinking": {"type": "enabled"},
         "drop_params": True,
     }
 

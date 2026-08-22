@@ -548,6 +548,7 @@ class ChatRunService:
             LlmTaskKind.AGENT_CHAT,
             settings=self.settings,
             route_ref=requested.route_ref,
+            reasoning_effort=requested.reasoning_effort,
         )
         return cast(
             _ChatCommand,

@@ -16,6 +16,7 @@ import { backendSelectionsForChat } from "@/lib/chat/scope";
 import type { PendingSelectionEntry } from "@/providers/selection";
 import type { MathReaderRunContext } from "./stream-request";
 import type { LlmRouteRefSchema } from "@/lib/api-client/types.gen";
+import type { ReasoningEffort } from "@/lib/chat/reasoning-control";
 import {
   beginThreadInitialization,
   sameThreadOwner,
@@ -128,6 +129,9 @@ type ChatRuntimeCoordinatorDependencies = Readonly<{
   readModelRoute?: (
     localThreadId: string,
   ) => LlmRouteRefSchema | null | undefined;
+  readReasoningEffort?: (
+    localThreadId: string,
+  ) => ReasoningEffort | null | undefined;
   readScope: () => VisibleWorkspaceScope;
   readWorkspaceCapture: () => ThreadWorkspaceCapture | null;
   retainSubmissionDraft: (rollback: SubmissionDraftRollback) => void;
@@ -306,11 +310,18 @@ export function createChatRuntimeCoordinator(
       if (modelRoute === undefined) {
         return { type: "blocked", reason: "model-unavailable" };
       }
+      const reasoningEffort = dependencies.readReasoningEffort
+        ? dependencies.readReasoningEffort(localThreadId)
+        : null;
+      if (reasoningEffort === undefined) {
+        return { type: "blocked", reason: "model-unavailable" };
+      }
 
       const submissionId = dependencies.createSubmissionId();
       const context: MathReaderRunContext = {
         localSubmissionId: submissionId,
         modelRoute,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
         selections: backendSelectionsForChat(
           pending.map((entry) => entry.selection),
         ),

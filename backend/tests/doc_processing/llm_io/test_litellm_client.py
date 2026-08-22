@@ -129,7 +129,9 @@ async def test_installed_litellm_retryable_error_shapes_cross_the_adapter(
         ),
     )
     monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 2)
-    monkeypatch.setattr("doc_processing.llm_io.litellm_client.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client.asyncio.sleep", fake_sleep
+    )
 
     completion = await send_llm_request(
         get_client(api_key="key"),
@@ -162,16 +164,27 @@ def test_get_client_does_not_hardcode_thinking_for_non_zai_provider() -> None:
     assert client.model_kwargs is None
 
 
-def test_get_client_maps_non_zai_reasoning_effort_to_litellm_params() -> None:
+@pytest.mark.parametrize(
+    ("reasoning_effort", "expected_model_kwargs"),
+    [
+        ("none", {"reasoning_effort": "none", "drop_params": True}),
+        ("high", {"reasoning_effort": "high", "drop_params": True}),
+        ("default", {"thinking": {"type": "enabled"}, "drop_params": True}),
+    ],
+)
+def test_get_client_maps_non_zai_reasoning_to_litellm_params(
+    reasoning_effort: str,
+    expected_model_kwargs: dict[str, Any],
+) -> None:
     client = get_client(
         api_key="key",
         base_url="https://openrouter.ai/api/v1",
         custom_llm_provider="openrouter",
-        reasoning_effort="high",
+        reasoning_effort=reasoning_effort,
     )
 
     assert client.extra_body is None
-    assert client.model_kwargs == {"reasoning_effort": "high", "drop_params": True}
+    assert client.model_kwargs == expected_model_kwargs
 
 
 def test_get_client_rejects_unsupported_reasoning_effort() -> None:
@@ -183,17 +196,30 @@ def test_get_client_rejects_unsupported_reasoning_effort() -> None:
 
 
 @pytest.mark.parametrize(
-    ("reasoning_effort", "expected_thinking"),
+    ("reasoning_effort", "expected_body"),
     [
-        (None, {"type": "enabled", "clear_thinking": False}),
-        ("default", {"type": "enabled", "clear_thinking": False}),
-        ("high", {"type": "enabled", "clear_thinking": False}),
-        ("none", {"type": "disabled"}),
+        (None, {"thinking": {"type": "enabled", "clear_thinking": False}}),
+        ("default", {"thinking": {"type": "enabled", "clear_thinking": False}}),
+        (
+            "high",
+            {
+                "thinking": {"type": "enabled", "clear_thinking": False},
+                "reasoning_effort": "high",
+            },
+        ),
+        (
+            "max",
+            {
+                "thinking": {"type": "enabled", "clear_thinking": False},
+                "reasoning_effort": "max",
+            },
+        ),
+        ("none", {"thinking": {"type": "disabled"}}),
     ],
 )
 def test_get_client_maps_zai_reasoning_to_thinking(
     reasoning_effort: str | None,
-    expected_thinking: dict[str, Any],
+    expected_body: dict[str, Any],
 ) -> None:
     client = get_client(
         api_key="key",
@@ -202,7 +228,7 @@ def test_get_client_maps_zai_reasoning_to_thinking(
         reasoning_effort=reasoning_effort,
     )
 
-    assert client.extra_body == {"thinking": expected_thinking}
+    assert client.extra_body == expected_body
     assert client.model_kwargs is None
 
 
