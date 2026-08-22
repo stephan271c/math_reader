@@ -49,11 +49,14 @@ docker run --rm \
   "${image}" \
   python -c '
 from pathlib import Path
-from app.settings.ocr import DEFAULT_OCR_PREFERENCE, OcrConfigRepository
+from app.settings.application_preferences import (
+    ApplicationPreferencesRepository,
+    DEFAULT_OCR_PREFERENCE,
+)
 path = Path("/var/lib/math-reader/config.json")
-repository = OcrConfigRepository(path)
-repository.write(DEFAULT_OCR_PREFERENCE)
-assert repository.read() == DEFAULT_OCR_PREFERENCE
+repository = ApplicationPreferencesRepository(path)
+repository.write_ocr(DEFAULT_OCR_PREFERENCE)
+assert repository.read_ocr() == DEFAULT_OCR_PREFERENCE
 assert path.parent.stat().st_uid == 1001
 assert path.stat().st_uid == 1001
 assert not list(path.parent.glob(".config.json.*.tmp"))

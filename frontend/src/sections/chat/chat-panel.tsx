@@ -2,7 +2,6 @@
 
 import { useAuiState } from "@assistant-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { parseAsBoolean, useQueryState } from "nuqs";
 import { useCallback, useMemo, useRef } from "react";
 import { toast } from "sonner";
 
@@ -45,20 +44,8 @@ export function ChatPanel() {
     threadId,
   } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
-  const {
-    readModelRoute,
-    readReasoningEffort,
-    startNewDraft,
-    submitToLocalThread,
-  } = useMathReaderChatRuntime();
-  const [hideToolCalls, setHideToolCalls] = useQueryState(
-    "hideToolCalls",
-    parseAsBoolean.withDefault(false),
-  );
-  const [showReasoning, setShowReasoning] = useQueryState(
-    "showReasoning",
-    parseAsBoolean.withDefault(false),
-  );
+  const { readAgentRuntimeSelection, startNewDraft, submitToLocalThread } =
+    useMathReaderChatRuntime();
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const { pendingSelections } = useSelection();
   const { handoffPendingEntries, removePendingEntries } =
@@ -71,14 +58,7 @@ export function ChatPanel() {
     (entry) => entry.status === "resolving",
   );
   const chatStarted = Boolean(threadId || !threadIsEmpty);
-  const assistantRendering = useMemo(
-    () => ({
-      apiUrl,
-      hideToolCalls: hideToolCalls ?? false,
-      showReasoning: showReasoning ?? false,
-    }),
-    [apiUrl, hideToolCalls, showReasoning],
-  );
+  const assistantRendering = useMemo(() => ({ apiUrl }), [apiUrl]);
 
   const captureRunContext = (
     selections: MathReaderRunContext["selections"],
@@ -106,18 +86,18 @@ export function ChatPanel() {
       toast.error("The reader workspace is not ready for chat.");
       return null;
     }
-    const modelRoute = readModelRoute(localThreadId);
-    if (modelRoute === undefined) {
+    const runtimeSelection = readAgentRuntimeSelection(localThreadId);
+    if (runtimeSelection === undefined) {
       toast.error("Choose an available model before sending.", {
         description: "Refresh models or manage provider connections.",
       });
       return null;
     }
-    const reasoningEffort = readReasoningEffort(localThreadId);
-    if (reasoningEffort === undefined) return null;
     return {
-      modelRoute,
-      ...(reasoningEffort ? { reasoningEffort } : {}),
+      modelRoute: runtimeSelection.modelRoute,
+      ...(runtimeSelection.reasoningEffort
+        ? { reasoningEffort: runtimeSelection.reasoningEffort }
+        : {}),
       selections,
       workspaceState,
     };
@@ -296,14 +276,10 @@ export function ChatPanel() {
             ) : null}
 
             <ChatComposer
-              hideToolCalls={hideToolCalls ?? false}
               isSubmissionBlocked={hasResolvingSelection}
               workspaceCaptureReadiness={workspaceCaptureReadiness}
-              showReasoning={showReasoning ?? false}
               textareaRef={composerTextareaRef}
               onBeforeSubmit={handleSubmit}
-              onHideToolCallsChange={setHideToolCalls}
-              onShowReasoningChange={setShowReasoning}
             />
           </div>
         }

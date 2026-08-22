@@ -78,7 +78,7 @@ test("GET failures are visible in the OCR page", async (t) => {
     Response.json(
       {
         error: {
-          code: "ocr_configuration_error",
+          code: "application_preferences_error",
           message: "Could not load the OCR configuration.",
           request_id: "request-load",
         },
@@ -284,7 +284,7 @@ test("active MinerU and failed PUT stay visible without selecting GLM", async (t
     return Response.json(
       {
         error: {
-          code: "ocr_configuration_error",
+          code: "application_preferences_error",
           message: "Could not write OCR configuration.",
           request_id: "request-write",
         },

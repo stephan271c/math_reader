@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from typing import BinaryIO, Literal
 
 from app.core.config import Settings
-from app.settings.ocr import MineruOcrPreference
+from app.settings.application_preferences import MineruOcrPreference
 
 
 logger = logging.getLogger(__name__)

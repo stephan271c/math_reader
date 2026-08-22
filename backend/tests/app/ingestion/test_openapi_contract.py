@@ -64,7 +64,7 @@ def test_openapi_ocr_settings_uses_preference_only_request_union(
     } == {"GlmOcrPreference", "MineruOcrPreference"}
 
     schemas = openapi_schema["components"]["schemas"]
-    assert "OcrConfigFile" not in schemas
+    assert "ApplicationPreferencesFile" not in schemas
     assert schemas["GlmOcrPreference"]["additionalProperties"] is False
     assert set(schemas["GlmOcrPreference"]["properties"]) == {"provider"}
     assert schemas["MineruOcrPreference"]["additionalProperties"] is False

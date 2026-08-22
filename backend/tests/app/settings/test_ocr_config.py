@@ -8,29 +8,29 @@ import stat
 import pytest
 from pydantic import ValidationError
 
-import app.settings.ocr as ocr_module
+import app.settings.application_preferences as application_preferences_module
 from app.ingestion.ocr_providers.mineru_runtime import (
     MineruProcessState,
     UnavailableMineruRuntime,
 )
-from app.settings.ocr import (
+from app.settings.application_preferences import (
+    ApplicationPreferencesError,
+    ApplicationPreferencesFile,
+    ApplicationPreferencesRepository,
     DEFAULT_OCR_PREFERENCE,
     GlmOcrPreference,
     MineruOcrPreference,
     OCR_BOOT_PREFERENCE_ENV,
-    OcrConfigFile,
-    OcrConfigRepository,
-    OcrConfigurationError,
     OcrSettingsService,
     get_process_boot_ocr_preference,
     resolve_boot_ocr_preference,
-    resolve_ocr_config_path,
+    resolve_application_preferences_path,
     serialize_ocr_boot_preference,
 )
 
 
 def test_linux_config_path_honors_absolute_xdg_home() -> None:
-    assert resolve_ocr_config_path(
+    assert resolve_application_preferences_path(
         platform="linux",
         environ={"XDG_CONFIG_HOME": "/mnt/user-config"},
         home="/home/reader",
@@ -43,7 +43,7 @@ def test_linux_config_path_falls_back_to_home_for_unusable_xdg_home(
 ) -> None:
     environ = {} if xdg_home is None else {"XDG_CONFIG_HOME": xdg_home}
 
-    assert resolve_ocr_config_path(
+    assert resolve_application_preferences_path(
         platform="linux",
         environ=environ,
         home="/home/reader",
@@ -51,7 +51,7 @@ def test_linux_config_path_falls_back_to_home_for_unusable_xdg_home(
 
 
 def test_macos_config_path_uses_application_support() -> None:
-    assert resolve_ocr_config_path(
+    assert resolve_application_preferences_path(
         platform="darwin",
         environ={},
         home="/Users/reader",
@@ -61,7 +61,7 @@ def test_macos_config_path_uses_application_support() -> None:
 
 
 def test_linux_config_path_supports_wsl_home_spelling() -> None:
-    assert resolve_ocr_config_path(
+    assert resolve_application_preferences_path(
         platform="linux",
         environ={},
         home="/home/wsl-reader",
@@ -77,7 +77,7 @@ def test_explicit_config_path_override_wins_without_requiring_absolute(
     platform: str,
     override: str,
 ) -> None:
-    resolved = resolve_ocr_config_path(
+    resolved = resolve_application_preferences_path(
         platform=platform,
         environ={
             "MATH_READER_CONFIG_PATH": override,
@@ -91,8 +91,8 @@ def test_explicit_config_path_override_wins_without_requiring_absolute(
 
 @pytest.mark.parametrize("platform", ["win32", "cygwin_nt-10.0", "freebsd14"])
 def test_config_path_rejects_unsupported_platforms(platform: str) -> None:
-    with pytest.raises(OcrConfigurationError, match="Unsupported platform"):
-        resolve_ocr_config_path(
+    with pytest.raises(ApplicationPreferencesError, match="Unsupported platform"):
+        resolve_application_preferences_path(
             platform=platform,
             environ={"MATH_READER_CONFIG_PATH": "portable/config.json"},
             home="/home/reader",
@@ -106,10 +106,10 @@ def test_present_blank_config_path_override_fails_explicitly(
     override: str,
 ) -> None:
     with pytest.raises(
-        OcrConfigurationError,
+        ApplicationPreferencesError,
         match="MATH_READER_CONFIG_PATH must be nonblank when present",
     ):
-        resolve_ocr_config_path(
+        resolve_application_preferences_path(
             platform=platform,
             environ={
                 "MATH_READER_CONFIG_PATH": override,
@@ -121,9 +121,9 @@ def test_present_blank_config_path_override_fails_explicitly(
 
 def test_missing_config_defaults_to_glm_without_writing(tmp_path: Path) -> None:
     path = tmp_path / "missing" / "config.json"
-    repository = OcrConfigRepository(path)
+    repository = ApplicationPreferencesRepository(path)
 
-    assert repository.read() == DEFAULT_OCR_PREFERENCE
+    assert repository.read_ocr() == DEFAULT_OCR_PREFERENCE
     assert not path.exists()
     assert not path.parent.exists()
 
@@ -144,11 +144,11 @@ def test_valid_config_round_trip_preserves_versioned_schema(
     preference: GlmOcrPreference | MineruOcrPreference,
 ) -> None:
     path = tmp_path / "config" / "config.json"
-    repository = OcrConfigRepository(path)
+    repository = ApplicationPreferencesRepository(path)
 
-    repository.write(preference)
+    repository.write_ocr(preference)
 
-    assert repository.read() == preference
+    assert repository.read_ocr() == preference
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert payload == {
         "schema_version": 1,
@@ -160,7 +160,7 @@ def test_valid_config_round_trip_preserves_versioned_schema(
 def test_posix_mineru_path_with_spaces_is_preserved_exactly() -> None:
     executable = "/opt/MinerU Install/.venv/bin/mineru"
 
-    config = OcrConfigFile.model_validate(
+    config = ApplicationPreferencesFile.model_validate(
         {
             "schema_version": 1,
             "ocr": {
@@ -183,7 +183,7 @@ def test_posix_mineru_path_with_spaces_is_preserved_exactly() -> None:
 )
 def test_mineru_rejects_relative_posix_executable(executable: str) -> None:
     with pytest.raises(ValidationError, match="absolute POSIX path"):
-        OcrConfigFile.model_validate(
+        ApplicationPreferencesFile.model_validate(
             {
                 "schema_version": 1,
                 "ocr": {
@@ -201,7 +201,7 @@ def test_mineru_rejects_blank_executable() -> None:
 
 def test_mineru_rejects_nul_in_executable_path() -> None:
     with pytest.raises(ValidationError, match="NUL characters"):
-        OcrConfigFile.model_validate(
+        ApplicationPreferencesFile.model_validate(
             {
                 "schema_version": 1,
                 "ocr": {
@@ -214,7 +214,7 @@ def test_mineru_rejects_nul_in_executable_path() -> None:
 
 def test_glm_variant_rejects_mineru_only_field() -> None:
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        OcrConfigFile.model_validate(
+        ApplicationPreferencesFile.model_validate(
             {
                 "schema_version": 1,
                 "ocr": {
@@ -243,11 +243,11 @@ def test_config_file_rejects_non_exact_schema_version(schema_version: object) ->
     )
 
     with pytest.raises(ValidationError):
-        OcrConfigFile.model_validate_json(payload)
+        ApplicationPreferencesFile.model_validate_json(payload)
 
 
 def test_config_file_accepts_json_integer_schema_version_one() -> None:
-    config = OcrConfigFile.model_validate_json(
+    config = ApplicationPreferencesFile.model_validate_json(
         '{"schema_version":1,"ocr":{"provider":"glmocr"}}'
     )
 
@@ -264,7 +264,7 @@ def test_config_file_accepts_json_integer_schema_version_one() -> None:
         ),
         (
             json.dumps({"schema_version": 2, "ocr": {"provider": "glmocr"}}).encode(),
-            "Unsupported OCR configuration schema version 2",
+            "Unsupported application preferences schema version 2",
         ),
         (
             json.dumps(
@@ -298,8 +298,8 @@ def test_present_invalid_config_fails_explicitly(
     path = tmp_path / "config.json"
     path.write_bytes(payload)
 
-    with pytest.raises(OcrConfigurationError) as exc_info:
-        OcrConfigRepository(path).read()
+    with pytest.raises(ApplicationPreferencesError) as exc_info:
+        ApplicationPreferencesRepository(path).read_ocr()
 
     assert str(path) in str(exc_info.value)
     assert expected_issue in json.dumps(exc_info.value.details)
@@ -310,7 +310,7 @@ def test_write_uses_same_directory_atomic_replace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "settings" / "config.json"
-    repository = OcrConfigRepository(path)
+    repository = ApplicationPreferencesRepository(path)
     replace_calls: list[tuple[Path, Path]] = []
     real_replace = os.replace
 
@@ -318,15 +318,15 @@ def test_write_uses_same_directory_atomic_replace(
         replace_calls.append((Path(source), Path(target)))
         real_replace(source, target)
 
-    monkeypatch.setattr(ocr_module.os, "replace", capture_replace)
+    monkeypatch.setattr(application_preferences_module.os, "replace", capture_replace)
 
-    repository.write(GlmOcrPreference(provider="glmocr"))
+    repository.write_ocr(GlmOcrPreference(provider="glmocr"))
 
     assert len(replace_calls) == 1
     temporary_path, target_path = replace_calls[0]
     assert temporary_path.parent == path.parent
     assert target_path == path
-    assert repository.read() == DEFAULT_OCR_PREFERENCE
+    assert repository.read_ocr() == DEFAULT_OCR_PREFERENCE
 
 
 def test_failed_atomic_replace_preserves_previous_config_and_cleans_temporary(
@@ -334,18 +334,20 @@ def test_failed_atomic_replace_preserves_previous_config_and_cleans_temporary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "settings" / "config.json"
-    repository = OcrConfigRepository(path)
-    repository.write(GlmOcrPreference(provider="glmocr"))
+    repository = ApplicationPreferencesRepository(path)
+    repository.write_ocr(GlmOcrPreference(provider="glmocr"))
     previous_payload = path.read_bytes()
 
     def fail_replace(source: object, target: object) -> None:
         del source, target
         raise OSError("replace failed")
 
-    monkeypatch.setattr(ocr_module.os, "replace", fail_replace)
+    monkeypatch.setattr(application_preferences_module.os, "replace", fail_replace)
 
-    with pytest.raises(OcrConfigurationError, match="replace failed"):
-        repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
+    with pytest.raises(ApplicationPreferencesError, match="replace failed"):
+        repository.write_ocr(
+            MineruOcrPreference(provider="mineru", mineru_executable=None)
+        )
 
     assert path.read_bytes() == previous_payload
     assert list(path.parent.glob(f".{path.name}.*.tmp")) == []
@@ -356,7 +358,7 @@ def test_write_applies_restrictive_posix_permissions(tmp_path: Path) -> None:
     parent = tmp_path / "new-settings"
     path = parent / "config.json"
 
-    OcrConfigRepository(path).write(DEFAULT_OCR_PREFERENCE)
+    ApplicationPreferencesRepository(path).write_ocr(DEFAULT_OCR_PREFERENCE)
 
     assert stat.S_IMODE(parent.stat().st_mode) == 0o700
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -367,7 +369,7 @@ def test_service_update_persists_and_returns_preference_without_rereading(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "config.json"
-    repository = OcrConfigRepository(path)
+    repository = ApplicationPreferencesRepository(path)
     active = MineruOcrPreference(
         provider="mineru",
         mineru_executable="/opt/mineru/bin/mineru",
@@ -384,11 +386,11 @@ def test_service_update_persists_and_returns_preference_without_rereading(
     def fail_on_read() -> None:
         pytest.fail("OcrSettingsService.update reread the repository after writing")
 
-    monkeypatch.setattr(repository, "read", fail_on_read)
+    monkeypatch.setattr(repository, "read_ocr", fail_on_read)
 
     changed = service.update(configured)
 
-    assert OcrConfigRepository(path).read() == configured
+    assert ApplicationPreferencesRepository(path).read_ocr() == configured
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "schema_version": 1,
         "ocr": configured.model_dump(mode="json"),
@@ -400,7 +402,7 @@ def test_service_update_persists_and_returns_preference_without_rereading(
 
     restored = service.update(active)
 
-    assert OcrConfigRepository(path).read() == active
+    assert ApplicationPreferencesRepository(path).read_ocr() == active
     assert restored.configured is active
     assert restored.active is active
 
@@ -416,7 +418,7 @@ def test_runtime_status_is_not_part_of_preference_or_config_file() -> None:
     }
 
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        OcrConfigFile.model_validate(
+        ApplicationPreferencesFile.model_validate(
             {
                 "schema_version": 1,
                 "ocr": {
@@ -431,8 +433,8 @@ def test_runtime_status_is_not_part_of_preference_or_config_file() -> None:
 def test_boot_preference_snapshot_wins_over_later_repository_edits(
     tmp_path: Path,
 ) -> None:
-    repository = OcrConfigRepository(tmp_path / "config.json")
-    repository.write(GlmOcrPreference(provider="glmocr"))
+    repository = ApplicationPreferencesRepository(tmp_path / "config.json")
+    repository.write_ocr(GlmOcrPreference(provider="glmocr"))
     active = MineruOcrPreference(
         provider="mineru",
         mineru_executable="/opt/MinerU Install/bin/mineru",
@@ -444,7 +446,7 @@ def test_boot_preference_snapshot_wins_over_later_repository_edits(
         == active
     )
 
-    repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
+    repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_executable=None))
 
     assert (
         resolve_boot_ocr_preference(environ={OCR_BOOT_PREFERENCE_ENV: payload})
@@ -459,8 +461,8 @@ def test_worker_initialization_captures_required_snapshot_before_first_task(
     import app.celery_app as celery_module
 
     path = tmp_path / "config.json"
-    repository = OcrConfigRepository(path)
-    repository.write(GlmOcrPreference(provider="glmocr"))
+    repository = ApplicationPreferencesRepository(path)
+    repository.write_ocr(GlmOcrPreference(provider="glmocr"))
     monkeypatch.setenv("MATH_READER_CONFIG_PATH", str(path))
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
@@ -474,7 +476,9 @@ def test_worker_initialization_captures_required_snapshot_before_first_task(
     )
     try:
         celery_module.celery_app.Worker(pool="solo")
-        repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
+        repository.write_ocr(
+            MineruOcrPreference(provider="mineru", mineru_executable=None)
+        )
 
         assert get_process_boot_ocr_preference() == GlmOcrPreference(provider="glmocr")
     finally:
@@ -552,7 +556,7 @@ def test_worker_initialization_rejects_missing_or_invalid_boot_snapshot(
         monkeypatch.setenv(OCR_BOOT_PREFERENCE_ENV, payload)
     get_process_boot_ocr_preference.cache_clear()
 
-    with pytest.raises(OcrConfigurationError, match=message):
+    with pytest.raises(ApplicationPreferencesError, match=message):
         celery_app.Worker(pool="solo")
 
 
@@ -576,7 +580,7 @@ def test_boot_preference_requires_valid_environment_payload(
     environ: dict[str, str],
     message: str,
 ) -> None:
-    with pytest.raises(OcrConfigurationError, match=message):
+    with pytest.raises(ApplicationPreferencesError, match=message):
         resolve_boot_ocr_preference(environ=environ)
 
 
@@ -584,9 +588,11 @@ def test_boot_preference_missing_environment_never_reads_configured_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repository = OcrConfigRepository(tmp_path / "config.json")
-    repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
+    repository = ApplicationPreferencesRepository(tmp_path / "config.json")
+    repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_executable=None))
     monkeypatch.setenv("MATH_READER_CONFIG_PATH", str(repository.path))
 
-    with pytest.raises(OcrConfigurationError, match="required for process startup"):
+    with pytest.raises(
+        ApplicationPreferencesError, match="required for process startup"
+    ):
         resolve_boot_ocr_preference(environ={})

@@ -15,13 +15,11 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { Switch } from "@/components/ui/switch";
 import {
   useMathReaderChatRuntime,
   useMathReaderChatThreadPresentation,
@@ -42,29 +40,18 @@ import {
 } from "@/lib/chat/reasoning-control";
 
 interface ChatComposerProps {
-  hideToolCalls: boolean;
   isSubmissionBlocked?: boolean;
   workspaceCaptureReadiness: WorkspaceCaptureReadiness;
-  showReasoning: boolean;
   textareaRef?: Ref<HTMLTextAreaElement>;
   onBeforeSubmit: (event: { preventDefault: () => void }) => void;
-  onHideToolCallsChange: (value: boolean) => void;
-  onShowReasoningChange: (value: boolean) => void;
 }
 
 export function ChatComposer({
-  hideToolCalls,
   isSubmissionBlocked = false,
   workspaceCaptureReadiness,
-  showReasoning,
   textareaRef,
   onBeforeSubmit,
-  onHideToolCallsChange,
-  onShowReasoningChange,
 }: ChatComposerProps) {
-  const composerId = useId();
-  const hideToolCallsId = `${composerId}-render-tool-calls`;
-  const showReasoningId = `${composerId}-render-reasoning`;
   const parserIsRunning = useAuiState((state) => state.thread.isRunning);
   const composerText = useAuiState((state) => state.composer.text);
   const localThreadId = useAuiState((state) => state.threadListItem.id);
@@ -134,33 +121,6 @@ export function ChatComposer({
             <ChatModelPicker selection={presentation.modelSelection} />
             <ChatReasoningPicker selection={presentation.modelSelection} />
           </div>
-          <div className="flex min-w-0 items-center space-x-2">
-            <Switch
-              id={hideToolCallsId}
-              checked={hideToolCalls}
-              onCheckedChange={onHideToolCallsChange}
-            />
-            <Label
-              htmlFor={hideToolCallsId}
-              className="text-sm text-muted-foreground"
-            >
-              Hide Steps
-            </Label>
-          </div>
-          <div className="flex min-w-0 items-center space-x-2">
-            <Switch
-              id={showReasoningId}
-              checked={showReasoning}
-              onCheckedChange={onShowReasoningChange}
-            />
-            <Label
-              htmlFor={showReasoningId}
-              className="text-sm text-muted-foreground"
-            >
-              Show Reasoning
-            </Label>
-          </div>
-
           {isRunning ? (
             <Button
               type="button"

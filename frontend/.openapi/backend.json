@@ -335,6 +335,11 @@
             "$ref": "#/components/schemas/PublicCitationContext",
             "title": "Citation Context"
           },
+          "duration_seconds": {
+            "minimum": 0.0,
+            "title": "Duration Seconds",
+            "type": "integer"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",

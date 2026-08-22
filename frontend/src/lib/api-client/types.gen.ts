@@ -206,6 +206,10 @@ export type ChatAssistantHistoryMessageRead = {
      */
     citation_context?: PublicCitationContext;
     /**
+     * Duration Seconds
+     */
+    duration_seconds?: number;
+    /**
      * Id
      */
     id: string;

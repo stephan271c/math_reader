@@ -51,17 +51,13 @@ function assertSingleRespondingStatus(container: HTMLElement): void {
 function RuntimeHarness({
   initialMessages,
   initialRunning = false,
-  hideToolCalls = false,
   onControls,
   reloads,
-  showReasoning = true,
 }: {
   initialMessages: PdfChatMessage[];
   initialRunning?: boolean;
-  hideToolCalls?: boolean;
   onControls?: (controls: RuntimeHarnessControls) => void;
   reloads: Array<string | null>;
-  showReasoning?: boolean;
 }) {
   const [messages, setMessages] = useState(initialMessages);
   const [isRunning, setIsRunning] = useState(initialRunning);
@@ -115,8 +111,6 @@ function RuntimeHarness({
           <MessageList
             assistantRendering={{
               apiUrl: "http://api.test",
-              hideToolCalls,
-              showReasoning,
             }}
             chatStarted
             createEditRunContext={() => null}
@@ -170,7 +164,7 @@ test("running typed source-only assistant output remains visible", async () => {
   assert.ok(await view.findByTitle("Live source"));
 });
 
-test("running reasoning-only output respects visibility settings", async () => {
+test("running reasoning is nested and hidden until its thought is expanded", async () => {
   const message: PdfChatMessage = {
     id: "assistant-reasoning",
     role: "assistant",
@@ -178,27 +172,25 @@ test("running reasoning-only output respects visibility settings", async () => {
       { type: "reasoning", text: "Checking the source", state: "streaming" },
     ],
   };
-  const visible = render(
+  const view = render(
     <RuntimeHarness initialMessages={[message]} initialRunning reloads={[]} />,
   );
+  const user = userEvent.setup();
 
-  assert.ok(await visible.findByText("Checking the source"));
-  visible.unmount();
-
-  const hidden = render(
-    <RuntimeHarness
-      initialMessages={[message]}
-      initialRunning
-      reloads={[]}
-      showReasoning={false}
-    />,
-  );
-  assert.equal(hidden.queryByText("Checking the source"), null);
+  const workingSummary = await view.findByText("Working…");
+  const activity = workingSummary.closest("details");
+  assert.ok(activity instanceof HTMLElement);
+  assert.equal(activity.tagName, "DETAILS");
+  assert.equal((activity as HTMLDetailsElement).open, true);
+  assert.equal(view.queryByText("Checking the source"), null);
+  await user.click(view.getByText("Thinking"));
+  assert.ok(await view.findByText("Checking the source"));
 });
 
-test("completed reasoning toggles without mutating or reordering message parts", async () => {
+test("completed activity is collapsed with independently expandable thoughts", async () => {
   const message: PdfChatMessage = {
     id: "assistant-completed-reasoning",
+    metadata: { duration_seconds: 83 },
     role: "assistant",
     parts: [
       { type: "reasoning", text: "Plan first", state: "done" },
@@ -217,19 +209,26 @@ test("completed reasoning toggles without mutating or reordering message parts",
   };
   const originalParts = message.parts;
   const originalValue = structuredClone(message.parts);
-  const messages = [message];
-  const hiddenProps = {
-    initialMessages: messages,
-    reloads: [] as Array<string | null>,
-    showReasoning: false,
-  };
-  const view = render(<RuntimeHarness {...hiddenProps} />);
+  const view = render(
+    <RuntimeHarness initialMessages={[message]} reloads={[]} />,
+  );
+  const user = userEvent.setup();
 
   assert.equal(view.queryByText("Plan first"), null);
   assert.equal(view.queryByText("Check result"), null);
   assert.ok(await view.findByText("Final answer"));
+  const workedSummary = view.getByText("Worked for 1 minute 23 seconds");
+  const activity = workedSummary.closest("details");
+  assert.ok(activity instanceof HTMLElement);
+  assert.equal(activity.tagName, "DETAILS");
+  assert.equal((activity as HTMLDetailsElement).open, false);
 
-  view.rerender(<RuntimeHarness {...hiddenProps} showReasoning />);
+  await user.click(workedSummary);
+  assert.equal((activity as HTMLDetailsElement).open, true);
+  const thoughtSummaries = view.getAllByText("Thought");
+  assert.equal(thoughtSummaries.length, 2);
+  await user.click(thoughtSummaries[0]!);
+  await user.click(thoughtSummaries[1]!);
   assert.ok(await view.findByText("Plan first"));
   assert.ok(await view.findByText("Check result"));
   const rendered = view.container.textContent ?? "";
@@ -244,17 +243,11 @@ test("completed reasoning toggles without mutating or reordering message parts",
   );
   assert.equal(message.parts, originalParts);
   assert.deepEqual(message.parts, originalValue);
-
-  view.rerender(<RuntimeHarness {...hiddenProps} />);
-  assert.equal(view.queryByText("Plan first"), null);
-  assert.equal(view.queryByText("Check result"), null);
-  assert.equal(message.parts, originalParts);
-  assert.deepEqual(message.parts, originalValue);
 });
 
-test("hidden tools and a genuinely empty running assistant stay placeholders", async () => {
-  const hiddenTool: PdfChatMessage = {
-    id: "assistant-hidden-tool",
+test("running tools are shown while a genuinely empty response stays a placeholder", async () => {
+  const runningTool: PdfChatMessage = {
+    id: "assistant-running-tool",
     role: "assistant",
     parts: [
       {
@@ -262,19 +255,18 @@ test("hidden tools and a genuinely empty running assistant stay placeholders", a
         toolCallId: "list-hidden",
         state: "input-available",
         input: {},
-        title: "Hidden listing",
+        title: "Visible listing",
       },
     ],
   };
   const view = render(
     <RuntimeHarness
-      hideToolCalls
-      initialMessages={[hiddenTool]}
+      initialMessages={[runningTool]}
       initialRunning
       reloads={[]}
     />,
   );
-  assert.equal(view.queryByText("Hidden listing"), null);
+  assert.ok(await view.findByText("Visible listing"));
   assert.equal(view.queryByRole("button", { name: "Fork conversation" }), null);
   view.unmount();
 

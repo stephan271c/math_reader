@@ -61,6 +61,29 @@ function reasoningHistoryMessage(
   };
 }
 
+async function setLatestThoughtOpen(
+  panel: ReturnType<typeof within>,
+  user: ReturnType<typeof userEvent.setup>,
+  open: boolean,
+): Promise<void> {
+  const activityLabels = panel.getAllByText(
+    /^(?:Worked(?: for .+)?|Working…)$/,
+  );
+  const activityLabel = activityLabels.at(-1);
+  assert.ok(activityLabel);
+  const activity = activityLabel.closest(
+    "details",
+  ) as HTMLDetailsElement | null;
+  assert.ok(activity);
+  if (!activity.open) await user.click(activityLabel);
+  const thoughtLabels = panel.getAllByText(/^(?:Thought|Thinking)$/);
+  const thoughtLabel = thoughtLabels.at(-1);
+  assert.ok(thoughtLabel);
+  const thought = thoughtLabel.closest("details") as HTMLDetailsElement | null;
+  assert.ok(thought);
+  if (thought.open !== open) await user.click(thoughtLabel);
+}
+
 test("regeneration replaces the selected assistant reasoning transcript", async (t) => {
   const oldAnswer = "OLD ANSWER MARKER 1503";
   const oldTrace = "OLD TRACE MARKER 1503";
@@ -110,9 +133,7 @@ test("regeneration replaces the selected assistant reasoning transcript", async 
   );
   const initialHistoryRequestCount = harness.messageRequests.length;
   const initialModelRequestCount = harness.streamRequests.length;
-  await user.click(
-    await panel.findByRole("switch", { name: "Show Reasoning" }),
-  );
+  await setLatestThoughtOpen(panel, user, true);
   await waitFor(() => assert.ok(panel.getByText(oldTrace)), boundedWait);
   assert.equal(harness.messageRequests.length, initialHistoryRequestCount);
   assert.equal(harness.streamRequests.length, initialModelRequestCount);
@@ -163,12 +184,14 @@ test("regeneration replaces the selected assistant reasoning transcript", async 
         ],
       },
     ]);
-    assert.ok(panel.getByText(newTrace));
+    assert.equal(panel.queryByText(newTrace), null);
     assert.ok(panel.getByText(newAnswer));
     assert.equal(panel.queryByText(oldTrace), null);
     assert.equal(panel.queryByText(oldAnswer), null);
     assert.equal(panel.queryByText("EPHEMERAL ANSWER MARKER 1503"), null);
   }, boundedWait);
+  await setLatestThoughtOpen(panel, user, true);
+  await waitFor(() => assert.ok(panel.getByText(newTrace)), boundedWait);
 
   const replacementCache = structuredClone(harness.getCachedMessages(threadA));
   const replacementRepository = structuredClone(
@@ -176,17 +199,13 @@ test("regeneration replaces the selected assistant reasoning transcript", async 
   );
   const settledHistoryRequestCount = harness.messageRequests.length;
   const settledModelRequestCount = harness.streamRequests.length;
-  await user.click(
-    await panel.findByRole("switch", { name: "Show Reasoning" }),
-  );
+  await setLatestThoughtOpen(panel, user, false);
   await waitFor(
     () => assert.equal(panel.queryByText(newTrace), null),
     boundedWait,
   );
   assert.ok(panel.getByText(newAnswer));
-  await user.click(
-    await panel.findByRole("switch", { name: "Show Reasoning" }),
-  );
+  await setLatestThoughtOpen(panel, user, true);
   await waitFor(() => assert.ok(panel.getByText(newTrace)), boundedWait);
   assert.equal(harness.messageRequests.length, settledHistoryRequestCount);
   assert.equal(harness.streamRequests.length, settledModelRequestCount);
@@ -248,9 +267,7 @@ test("fork navigation hydrates only the copied assistant reasoning", async (t) =
   const sourceCache = structuredClone(harness.getCachedMessages(threadA));
   const initialHistoryRequestCount = harness.messageRequests.length;
   const initialModelRequestCount = harness.streamRequests.length;
-  await user.click(
-    await panel.findByRole("switch", { name: "Show Reasoning" }),
-  );
+  await setLatestThoughtOpen(panel, user, true);
   await waitFor(() => assert.ok(panel.getByText(sourceTrace)), boundedWait);
   assert.equal(harness.messageRequests.length, initialHistoryRequestCount);
   assert.equal(harness.streamRequests.length, initialModelRequestCount);
@@ -272,11 +289,13 @@ test("fork navigation hydrates only the copied assistant reasoning", async (t) =
         ],
       },
     ]);
-    assert.ok(panel.getByText(forkTrace));
+    assert.equal(panel.queryByText(forkTrace), null);
     assert.ok(panel.getByText(forkAnswer));
     assert.equal(panel.queryByText(sourceTrace), null);
     assert.equal(panel.queryByText(sourceAnswer), null);
   }, boundedWait);
+  await setLatestThoughtOpen(panel, user, true);
+  await waitFor(() => assert.ok(panel.getByText(forkTrace)), boundedWait);
 
   assert.deepEqual(harness.getCachedMessages(threadA), sourceCache);
   assert.deepEqual(harness.getCachedMessages(threadC)?.[1]?.parts, [
@@ -287,17 +306,13 @@ test("fork navigation hydrates only the copied assistant reasoning", async (t) =
   const forkRepository = structuredClone(selectedAssistantRepository(runtime));
   const forkHistoryRequestCount = harness.messageRequests.length;
   const forkModelRequestCount = harness.streamRequests.length;
-  await user.click(
-    await panel.findByRole("switch", { name: "Show Reasoning" }),
-  );
+  await setLatestThoughtOpen(panel, user, false);
   await waitFor(
     () => assert.equal(panel.queryByText(forkTrace), null),
     boundedWait,
   );
   assert.ok(panel.getByText(forkAnswer));
-  await user.click(
-    await panel.findByRole("switch", { name: "Show Reasoning" }),
-  );
+  await setLatestThoughtOpen(panel, user, true);
   await waitFor(() => assert.ok(panel.getByText(forkTrace)), boundedWait);
   assert.equal(harness.messageRequests.length, forkHistoryRequestCount);
   assert.equal(harness.streamRequests.length, forkModelRequestCount);
@@ -308,12 +323,7 @@ test("fork navigation hydrates only the copied assistant reasoning", async (t) =
 
   await selectHarnessRoute(harness, projectA, threadA);
   await waitForRemoteThread(harness, threadA);
-  const reasoningSwitch = (await panel.findByRole("switch", {
-    name: "Show Reasoning",
-  })) as HTMLButtonElement;
-  if (reasoningSwitch.getAttribute("aria-checked") !== "true") {
-    await user.click(reasoningSwitch);
-  }
+  await setLatestThoughtOpen(panel, user, true);
   await waitFor(() => {
     assert.deepEqual(selectedAssistantRepository(runtime), [
       {

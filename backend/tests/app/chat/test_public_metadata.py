@@ -153,6 +153,20 @@ def test_version_four_content_preserves_exact_whitespace() -> None:
     }
 
 
+def test_completed_run_duration_is_projected_without_private_metadata() -> None:
+    metadata = AssistantMessageMetadataV4(
+        message_schema_version=4,
+        ui_parts=(AssistantTextPart(type="text", text="Answer", state="done"),),
+        canonical_checkpoint=_checkpoint(),
+        duration_seconds=83,
+    )
+
+    assert _public_dump(metadata) == {
+        "ui_parts": [{"type": "text", "text": "Answer", "state": "done"}],
+        "duration_seconds": 83,
+    }
+
+
 def test_current_completed_tool_part_missing_summary_fails_with_context() -> None:
     message_id = uuid4()
     with pytest.raises(

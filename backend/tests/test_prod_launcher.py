@@ -32,6 +32,7 @@ def launcher(tmp_path: Path):
     config = root / "home" / ".config" / "math_reader" / "config.json"
     config.parent.mkdir(parents=True)
     events = root / "events.log"
+    rocm_records = root / "rocm-records.log"
     worker_records = root / "worker-records.jsonl"
 
     docker = fake_bin / "docker"
@@ -39,6 +40,12 @@ def launcher(tmp_path: Path):
         """#!/usr/bin/env bash
 set -euo pipefail
 printf 'docker profiles=%s %s\n' "${COMPOSE_PROFILES-}" "$*" >>"$FAKE_EVENTS_LOG"
+if [[ -n "${MATH_READER_KFD_GID:-}" ]]; then
+  printf '%s\t%s\t%s\t%s\n' \
+    "$MATH_READER_KFD_GID" "$MATH_READER_DRI_GID" \
+    "$MATH_READER_ROCM_KFD_PATH" "$MATH_READER_ROCM_DRI_PATH" \
+    >>"$FAKE_ROCM_RECORDS"
+fi
 
 if [[ "$1" == "build" ]]; then
   exit 0
@@ -46,8 +53,8 @@ fi
 
 if [[ "$1" == "run" ]]; then
   for argument in "$@"; do
-    if [[ "$argument" == "app.settings.ocr_launcher" ]]; then
-      PYTHONPATH="$REAL_BACKEND_ROOT" exec "$REAL_PYTHON" -m app.settings.ocr_launcher
+    if [[ "$argument" == "app.settings.application_preferences_launcher" ]]; then
+      PYTHONPATH="$REAL_BACKEND_ROOT" exec "$REAL_PYTHON" -m app.settings.application_preferences_launcher
     fi
   done
 fi
@@ -110,15 +117,40 @@ done
     )
     uv.chmod(0o755)
 
+    stat = fake_bin / "stat"
+    stat.write_text(
+        """#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$#" -eq 3 && "$1" == "-c" && "$2" == "%g" ]]; then
+  if [[ "$3" == "${FAKE_STAT_FAIL_PATH:-}" ]]; then
+    exit 1
+  fi
+  if [[ "$3" == "${MATH_READER_ROCM_KFD_PATH:-}" && -n "${FAKE_KFD_GID:-}" ]]; then
+    printf '%s\n' "$FAKE_KFD_GID"
+    exit 0
+  fi
+  if [[ "$3" == "${FAKE_DRI_DEVICE_PATH:-}" && -n "${FAKE_DRI_GID:-}" ]]; then
+    printf '%s\n' "$FAKE_DRI_GID"
+    exit 0
+  fi
+fi
+exec "$REAL_STAT" "$@"
+""",
+        encoding="utf-8",
+    )
+    stat.chmod(0o755)
+
     environment = {
         **os.environ,
         "FAKE_CONFIG_FILE": str(config),
         "FAKE_EVENTS_LOG": str(events),
         "FAKE_HF_CACHE_DIR": str(root / "home" / ".cache" / "huggingface"),
+        "FAKE_ROCM_RECORDS": str(rocm_records),
         "FAKE_WORKER_RECORDS": str(worker_records),
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "REAL_BACKEND_ROOT": str(BACKEND_ROOT),
         "REAL_PYTHON": sys.executable,
+        "REAL_STAT": shutil.which("stat", path=os.defpath) or "/usr/bin/stat",
         "HOME": str(root / "home"),
         "MATH_READER_PYTORCH_VARIANT": "cpu",
     }
@@ -172,6 +204,17 @@ def _events(path: Path) -> list[str]:
     if not path.exists():
         return []
     return path.read_text(encoding="utf-8").splitlines()
+
+
+def _rocm_records(root: Path) -> set[tuple[str, str, str, str]]:
+    path = root / "rocm-records.log"
+    if not path.exists():
+        return set()
+    records: set[tuple[str, str, str, str]] = set()
+    for line in path.read_text().splitlines():
+        kfd_gid, dri_gid, kfd_path, dri_path = line.split("\t")
+        records.add((kfd_gid, dri_gid, kfd_path, dri_path))
+    return records
 
 
 def _wait_for_path(path: Path) -> None:
@@ -345,7 +388,35 @@ def test_cpu_preference_keeps_detected_cuda_build_off_the_gpu(launcher) -> None:
     )
 
 
-def test_detected_rocm_profile_reaches_container_and_host_worker(launcher) -> None:
+@pytest.mark.parametrize(
+    ("requested", "kfd_gid", "dri_gid", "dri_node", "overlay"),
+    [
+        (None, "44", "109", "card0", "compose.embedding-rocm.yaml"),
+        ("rocm72", "44", "109", "renderD128", "compose.embedding-rocm.yaml"),
+        (
+            None,
+            "109",
+            "109",
+            "renderD128",
+            "compose.embedding-rocm-single-group.yaml",
+        ),
+        (
+            "rocm72",
+            "109",
+            "109",
+            "card0",
+            "compose.embedding-rocm-single-group.yaml",
+        ),
+    ],
+)
+def test_rocm_uses_actual_distinct_or_shared_device_groups(
+    launcher,
+    requested: str | None,
+    kfd_gid: str,
+    dri_gid: str,
+    dri_node: str,
+    overlay: str,
+) -> None:
     root, config, events, worker_records, environment = launcher
     _write_preference(config, {"provider": "mineru", "mineru_executable": None})
     nvidia_smi = root / "fake-bin" / "nvidia-smi"
@@ -355,10 +426,17 @@ def test_detected_rocm_profile_reaches_container_and_host_worker(launcher) -> No
     dri = root / "fake-dev" / "dri"
     dri.mkdir(parents=True)
     kfd.touch()
-    (dri / "card0").touch()
-    environment.pop("MATH_READER_PYTORCH_VARIANT")
+    selected_dri_device = dri / dri_node
+    selected_dri_device.touch()
+    if requested is None:
+        environment.pop("MATH_READER_PYTORCH_VARIANT")
+    else:
+        environment["MATH_READER_PYTORCH_VARIANT"] = requested
     environment["MATH_READER_ROCM_KFD_PATH"] = str(kfd)
     environment["MATH_READER_ROCM_DRI_PATH"] = str(dri)
+    environment["FAKE_KFD_GID"] = kfd_gid
+    environment["FAKE_DRI_GID"] = dri_gid
+    environment["FAKE_DRI_DEVICE_PATH"] = str(selected_dri_device)
 
     result = _run(root, environment, "up")
 
@@ -374,9 +452,105 @@ def test_detected_rocm_profile_reaches_container_and_host_worker(launcher) -> No
         "Vector embedding runtime: rocm72 (mode: gpu, device: cuda)." in result.stdout
     )
     assert any(
-        "compose.embedding-rocm.yaml" in event and event.endswith(" up --no-build -d")
+        overlay in event and event.endswith(" up --no-build -d")
         for event in _events(events)
     )
+    other_overlay = (
+        "compose.embedding-rocm-single-group.yaml"
+        if overlay == "compose.embedding-rocm.yaml"
+        else "compose.embedding-rocm.yaml"
+    )
+    assert not any(
+        other_overlay in event and event.endswith(" up --no-build -d")
+        for event in _events(events)
+    )
+    assert _rocm_records(root) == {
+        (kfd_gid, dri_gid, str(kfd), str(dri)),
+    }
+    assert {kfd_gid, dri_gid}.isdisjoint({"0", "1"})
+
+
+@pytest.mark.parametrize("requested", [None, "rocm72"])
+def test_missing_rocm_top_level_nodes_fall_back_to_cpu(
+    launcher,
+    requested: str | None,
+) -> None:
+    root, config, events, worker_records, environment = launcher
+    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    nvidia_smi = root / "fake-bin" / "nvidia-smi"
+    nvidia_smi.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    nvidia_smi.chmod(0o755)
+    if requested is None:
+        environment.pop("MATH_READER_PYTORCH_VARIANT")
+    else:
+        environment["MATH_READER_PYTORCH_VARIANT"] = requested
+    environment["MATH_READER_ROCM_KFD_PATH"] = str(root / "missing-kfd")
+    environment["MATH_READER_ROCM_DRI_PATH"] = str(root / "missing-dri")
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode == 0, result.stderr
+    _wait_for_path(worker_records)
+    [record] = [
+        json.loads(line)
+        for line in worker_records.read_text(encoding="utf-8").splitlines()
+    ]
+    assert record["environment"]["EMBEDDING_DEVICE"] == "cpu"
+    assert record["argv"][:4] == ["run", "--extra", "cpu", "celery"]
+    assert not any("compose.embedding-rocm" in event for event in _events(events))
+    assert not _rocm_records(root)
+
+
+def test_rocm_without_a_dri_device_fails_before_compose_up(launcher) -> None:
+    root, config, events, _worker_records, environment = launcher
+    _write_preference(config, {"provider": "glmocr"})
+    kfd = root / "fake-dev" / "kfd"
+    dri = root / "fake-dev" / "dri"
+    dri.mkdir(parents=True)
+    kfd.touch()
+    environment["MATH_READER_PYTORCH_VARIANT"] = "rocm72"
+    environment["MATH_READER_ROCM_KFD_PATH"] = str(kfd)
+    environment["MATH_READER_ROCM_DRI_PATH"] = str(dri)
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode != 0
+    assert "AMD ROCm device nodes could not be resolved." in result.stderr
+    assert not any(event.endswith(" up --no-build -d") for event in _events(events))
+
+
+@pytest.mark.parametrize("failed_device", ["kfd", "dri"])
+def test_rocm_group_resolution_failure_is_direct(
+    launcher,
+    failed_device: str,
+) -> None:
+    root, config, events, _worker_records, environment = launcher
+    _write_preference(config, {"provider": "glmocr"})
+    kfd = root / "fake-dev" / "kfd"
+    dri = root / "fake-dev" / "dri"
+    dri.mkdir(parents=True)
+    kfd.touch()
+    selected_dri_device = dri / "card0"
+    selected_dri_device.touch()
+    environment.update(
+        {
+            "MATH_READER_PYTORCH_VARIANT": "rocm72",
+            "MATH_READER_ROCM_KFD_PATH": str(kfd),
+            "MATH_READER_ROCM_DRI_PATH": str(dri),
+            "FAKE_KFD_GID": "44",
+            "FAKE_DRI_GID": "109",
+            "FAKE_DRI_DEVICE_PATH": str(selected_dri_device),
+            "FAKE_STAT_FAIL_PATH": str(
+                kfd if failed_device == "kfd" else selected_dri_device
+            ),
+        }
+    )
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode != 0
+    assert "AMD ROCm device groups could not be resolved." in result.stderr
+    assert not any(event.endswith(" up --no-build -d") for event in _events(events))
 
 
 def test_mineru_uv_preflight_does_not_stop_running_worker(launcher) -> None:

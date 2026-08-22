@@ -200,6 +200,54 @@ test(
   },
 );
 
+test(
+  "catalog refresh preserves pending reasoning intent for the next request",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      defaultReasoningEffort: "high",
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      modelReasoningControl: {
+        default: "high",
+        kind: "effort",
+        options: ["low", "high"],
+      },
+      renderChatPanel: true,
+    });
+
+    await waitForRemoteThread(harness, threadA);
+    await waitFor(() =>
+      assert.equal(
+        harness.snapshot().presentation.modelSelection.reasoningEffort,
+        "high",
+      ),
+    );
+
+    act(() =>
+      harness
+        .snapshot()
+        .presentation.modelSelection.selectReasoningEffort("low"),
+    );
+    assert.equal(
+      harness.snapshot().presentation.modelSelection.reasoningEffort,
+      "low",
+    );
+
+    await act(async () => {
+      await harness.snapshot().presentation.modelSelection.refetch();
+    });
+    assert.equal(
+      harness.snapshot().presentation.modelSelection.reasoningEffort,
+      "low",
+    );
+
+    await submitComposer(harness, "Keep my reasoning choice");
+    await waitFor(() => assert.equal(harness.streamBodies.length, 1));
+    assert.equal(harness.streamBodies[0]?.reasoningEffort, "low");
+  },
+);
+
 test("response-loss idle uses canonical revision to distinguish missed admission", () => {
   assert.equal(responseLostIdleSettlement(4, 4, 10, 10), null);
   assert.equal(responseLostIdleSettlement(4, 4, 10, 11), "retired");

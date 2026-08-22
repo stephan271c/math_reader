@@ -35,13 +35,13 @@ from app.ingestion.ocr_providers.mineru_runtime import (
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.models import ObservabilityEvent
 from app.observability.pipeline import PipelineTaskOutcome
-from app.settings.ocr import (
+from app.settings.application_preferences import (
     get_process_boot_ocr_preference,
     GlmOcrPreference,
     MineruOcrPreference,
     OCR_BOOT_PREFERENCE_ENV,
-    OcrConfigRepository,
-    resolve_process_ocr_config_path,
+    ApplicationPreferencesRepository,
+    resolve_process_application_preferences_path,
     serialize_ocr_boot_preference,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -250,14 +250,16 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
             mineru_executable="/opt/mineru/bin/mineru",
         ),
     )
-    repository = OcrConfigRepository(resolve_process_ocr_config_path())
+    repository = ApplicationPreferencesRepository(
+        resolve_process_application_preferences_path()
+    )
 
     try:
         for preference in preferences:
-            repository.write(preference)
+            repository.write_ocr(preference)
             monkeypatch.setenv(
                 OCR_BOOT_PREFERENCE_ENV,
-                serialize_ocr_boot_preference(repository.read()),
+                serialize_ocr_boot_preference(repository.read_ocr()),
             )
             get_process_boot_ocr_preference.cache_clear()
             process_state = MineruProcessState()

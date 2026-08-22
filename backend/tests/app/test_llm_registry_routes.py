@@ -2,16 +2,17 @@ from __future__ import annotations
 
 from uuid import UUID
 
+import httpx
 import pytest
 from sqlalchemy import select
-from sqlalchemy.orm import undefer
 
 from app.llm_registry.models import LlmProviderConnection, LlmProviderModel
+from app.llm_registry.service import LlmRegistryService
 
 
 @pytest.mark.asyncio
 async def test_singular_connection_routes_replace_without_returning_secrets(
-    client, session_factory
+    app, client, session_factory
 ) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
     openai = next(provider for provider in providers if provider["slug"] == "openai")
@@ -46,6 +47,16 @@ async def test_singular_connection_routes_replace_without_returning_secrets(
     assert replaced.status_code == 200
     assert replaced.json()["enabled"] is False
 
+    class RecordingRefresher:
+        def __init__(self) -> None:
+            self.provider_ids: list[UUID] = []
+
+        def request_refresh(self, provider_id: UUID) -> None:
+            self.provider_ids.append(provider_id)
+
+    refresher = RecordingRefresher()
+    app.state.llm_catalog_refresher = refresher
+
     url_updated = await client.patch(
         path,
         json={"base_url_override": "https://openai-proxy.example/v1"},
@@ -54,22 +65,46 @@ async def test_singular_connection_routes_replace_without_returning_secrets(
     assert url_updated.json()["base_url_override"] == "https://openai-proxy.example/v1"
     assert url_updated.json()["enabled"] is False
 
+    enabled = await client.patch(path, json={"enabled": True})
+    assert enabled.status_code == 200
+    assert enabled.json()["base_url_override"] == "https://openai-proxy.example/v1"
+    assert enabled.json()["enabled"] is True
+
+    reset = await client.patch(path, json={"base_url_override": None})
+    assert reset.status_code == 200
+    assert reset.json()["base_url_override"] is None
+    assert reset.json()["authentication_kind"] == "api_key"
+    assert reset.json()["enabled"] is True
+    assert reset.json()["configured"] is True
+
     status = await client.get(path)
     assert status.status_code == 200
+    assert status.json()["base_url_override"] is None
+    assert status.json()["enabled"] is True
     assert "replacement-secret" not in status.text
     assert "secret_json" not in status.text
 
+    discovery_requests: list[httpx.Request] = []
+
+    def discover(request: httpx.Request) -> httpx.Response:
+        discovery_requests.append(request)
+        return httpx.Response(200, json={"data": []})
+
     async with session_factory() as session:
-        rows = (
-            await session.scalars(
-                select(LlmProviderConnection)
-                .options(undefer(LlmProviderConnection.secret_json))
-                .where(LlmProviderConnection.provider_id == UUID(openai["id"]))
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(discover)
+        ) as http_client:
+            await LlmRegistryService(session, client=http_client).refresh_models(
+                UUID(openai["id"])
             )
-        ).all()
-        assert len(rows) == 1
-        assert rows[0].secret_json == {"api_key": "replacement-secret"}
-        assert rows[0].base_url_override == "https://openai-proxy.example/v1"
+
+    assert [str(request.url) for request in discovery_requests] == [
+        "https://api.openai.com/v1/models"
+    ]
+    assert discovery_requests[0].headers["Authorization"] == (
+        "Bearer replacement-secret"
+    )
+    assert refresher.provider_ids == [UUID(openai["id"]), UUID(openai["id"])]
 
     deleted = await client.delete(path)
     assert deleted.status_code == 204

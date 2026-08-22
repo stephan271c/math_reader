@@ -43,6 +43,7 @@ async def persist_assistant_message(
     replacement_plan: ChatReplacementPlan | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
     model_route: ModelRouteSummary | None = None,
+    duration_seconds: int | None = None,
 ) -> AssistantStatementMentionAnnotationsPart | None:
     """Persist the assembled assistant text and replayable UI parts atomically."""
 
@@ -85,6 +86,7 @@ async def persist_assistant_message(
                 citation_context=citation_context,
                 canonical_checkpoint=canonical_checkpoint,
                 model_route=model_route,
+                duration_seconds=duration_seconds,
             ),
             turn_id=turn_id,
         )
@@ -101,6 +103,7 @@ def _assistant_metadata(
     citation_context: AssistantCitationContext | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
     model_route: ModelRouteSummary | None = None,
+    duration_seconds: int | None = None,
 ) -> AssistantMessageMetadataV4:
     """Build canonical metadata before the repository detaches it for the ORM."""
 
@@ -110,6 +113,7 @@ def _assistant_metadata(
         empty_response=not emitted_text,
         canonical_checkpoint=canonical_checkpoint,
         model_route=model_route,
+        duration_seconds=duration_seconds,
     )
 
 

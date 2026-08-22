@@ -87,5 +87,6 @@ boundaries and should be imported directly rather than through a barrel.
   observation.
 - New drafts and forks go through workspace navigation. Forking requires a
   canonical thread and a workspace capture that still matches the source scope.
-- `hideToolCalls` and `showReasoning` are presentation preferences stored in
-  the URL; they do not alter message order or canonical chat content.
+- Assistant activity is expanded while a run is active and remounts collapsed
+  when the canonical response settles. Tool steps remain visible inside that
+  disclosure; each reasoning part has its own closed disclosure.

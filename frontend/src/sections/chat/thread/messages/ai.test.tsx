@@ -246,6 +246,66 @@ function assistantMessagesElement(
   );
 }
 
+test("activity opens while running, then collapses with the persisted duration", async () => {
+  const running: AssistantChatMessage = {
+    id: "assistant-activity",
+    role: "assistant",
+    parts: [
+      {
+        type: "reasoning",
+        text: "Inspect the source",
+        state: "streaming",
+      },
+      {
+        type: "tool-list_project_documents",
+        toolCallId: "list-activity",
+        state: "input-available",
+        input: { summary: "List available documents" },
+        title: "Listing documents",
+      },
+    ],
+  };
+  const highlightContext = {
+    clearTransientHighlightOwner: () => true,
+    highlightBackendDocumentRegions: async () => true,
+    reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+  };
+  const view = renderAssistantMessages(highlightContext, [
+    { isLoading: true, message: running },
+  ]);
+  const user = userEvent.setup();
+
+  const working = view.getByText("Working…").closest("details");
+  assert.ok(working instanceof HTMLElement);
+  assert.equal(working.tagName, "DETAILS");
+  assert.equal((working as HTMLDetailsElement).open, true);
+  assert.ok(view.getByText("Listing documents"));
+  assert.equal(view.queryByText("Inspect the source"), null);
+  await user.click(view.getByText("Thinking"));
+  assert.ok(await view.findByText("Inspect the source"));
+
+  const completed: AssistantChatMessage = {
+    ...running,
+    metadata: { duration_seconds: 83 },
+    parts: running.parts.map((part) =>
+      part.type === "reasoning" ? { ...part, state: "done" } : part,
+    ),
+  };
+  view.rerender(
+    assistantMessagesElement(highlightContext, [
+      { isLoading: false, message: completed },
+    ]),
+  );
+
+  const worked = view
+    .getByText("Worked for 1 minute 23 seconds")
+    .closest("details");
+  assert.ok(worked instanceof HTMLElement);
+  assert.equal(worked.tagName, "DETAILS");
+  assert.equal((worked as HTMLDetailsElement).open, false);
+  assert.equal(view.queryByText("Inspect the source"), null);
+});
+
 function expandableSummary(status: HTMLElement): HTMLElement {
   const summary = status.querySelector("summary");
   assert.ok(summary instanceof HTMLElement);

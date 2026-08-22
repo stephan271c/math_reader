@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass, replace
+import inspect
 from pathlib import Path
 import platform
 import signal
@@ -31,7 +32,7 @@ from app.local_dev import (
     resolve_launch_environment,
     resolve_vector_embedding_device,
 )
-from app.settings.ocr import (
+from app.settings.application_preferences import (
     DEFAULT_VECTOR_EMBEDDING_PREFERENCE,
     GlmOcrPreference,
     MineruOcrPreference,
@@ -226,6 +227,8 @@ def launcher_scenario(
             root=REPO_ROOT,
             platform_name="linux",
             environ={},
+            vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+            embedding_device="cpu",
             reload_enabled=reload_enabled,
         ),
         keep_compose=keep_compose,
@@ -322,6 +325,8 @@ def test_normal_compose_and_host_launch_plan_share_fixed_postgres_port() -> None
         root=REPO_ROOT,
         platform_name="linux",
         environ={},
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
     )
 
     assert '"5433:5432"' in compose
@@ -338,6 +343,13 @@ def test_normal_compose_and_host_launch_plan_share_fixed_postgres_port() -> None
         assert {name: command.env[name] for name in expected_urls} == expected_urls
 
 
+def test_launch_plan_requires_resolved_embedding_inputs() -> None:
+    parameters = inspect.signature(build_launch_plan).parameters
+
+    assert parameters["vector_embedding_preference"].default is inspect.Parameter.empty
+    assert parameters["embedding_device"].default is inspect.Parameter.empty
+
+
 def test_glm_plan_uses_profile_host_addresses_and_one_boot_snapshot(
     tmp_path: Path,
 ) -> None:
@@ -347,6 +359,8 @@ def test_glm_plan_uses_profile_host_addresses_and_one_boot_snapshot(
         root=root,
         platform_name="linux",
         environ={},
+        vector_embedding_preference=VectorEmbeddingPreference(device="gpu"),
+        embedding_device="cpu",
     )
 
     assert plan.stop_stale_glm is None
@@ -384,6 +398,8 @@ def test_mineru_plan_stops_glm_and_starts_only_shared_infrastructure() -> None:
         root=REPO_ROOT,
         platform_name="linux",
         environ={},
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
     )
 
     assert plan.stop_stale_glm is not None
@@ -404,6 +420,8 @@ def test_no_reload_plan_builds_and_starts_stable_servers() -> None:
         root=REPO_ROOT,
         platform_name="linux",
         environ={},
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
         reload_enabled=False,
     )
 
@@ -419,6 +437,8 @@ def test_default_plan_keeps_development_reload_servers() -> None:
         root=REPO_ROOT,
         platform_name="linux",
         environ={},
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
     )
 
     assert "--reload" in plan.backend.argv
@@ -435,6 +455,8 @@ def test_explicit_environment_overrides_translated_worker_default() -> None:
         root=REPO_ROOT,
         platform_name="linux",
         environ={"APP_EXTRACTION_CONCURRENCY": "7"},
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
     )
 
     assert plan.worker.env is not None
@@ -455,6 +477,8 @@ def test_dotenv_launch_configuration_drives_frontend_backend_and_worker(
         root=tmp_path,
         platform_name="linux",
         environ=environment,
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
     )
 
     assert plan.frontend.argv[-2:] == ("-p", "3123")
@@ -479,6 +503,8 @@ def test_process_environment_overrides_dotenv_for_both_frontend_and_backend(
         root=tmp_path,
         platform_name="linux",
         environ=environment,
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
     )
 
     assert plan.frontend.argv[-2:] == ("-p", "3210")
@@ -510,6 +536,8 @@ def test_launch_plan_parses_dev_keep_compose(
         root=REPO_ROOT,
         platform_name="linux",
         environ=environ,
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
     )
 
     assert plan.keep_compose is expected
@@ -522,6 +550,8 @@ def test_supported_platforms_build_posix_worker_plan(platform_name: str) -> None
         root=REPO_ROOT,
         platform_name=platform_name,
         environ={},
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
     )
 
     assert "--pool=solo" not in plan.worker.argv
@@ -537,6 +567,8 @@ def test_microsoft_linux_release_does_not_change_linux_plan(
         root=REPO_ROOT,
         platform_name="linux",
         environ={},
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
     )
     monkeypatch.setattr(platform, "release", lambda: "microsoft-standard-WSL2")
 
@@ -546,6 +578,8 @@ def test_microsoft_linux_release_does_not_change_linux_plan(
             root=REPO_ROOT,
             platform_name="linux",
             environ={},
+            vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+            embedding_device="cpu",
         )
         == expected
     )
@@ -559,6 +593,8 @@ def test_unsupported_platforms_fail_public_plan_boundary(platform_name: str) -> 
             root=REPO_ROOT,
             platform_name=platform_name,
             environ={},
+            vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+            embedding_device="cpu",
         )
 
 
@@ -569,6 +605,8 @@ def test_macos_rejects_glm_before_plan_execution() -> None:
             root=REPO_ROOT,
             platform_name="darwin",
             environ={},
+            vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+            embedding_device="cpu",
         )
 
 
@@ -867,7 +905,7 @@ def test_launcher_main_returns_failed_command_status(
         def __init__(self, _path: Path) -> None:
             pass
 
-        def read(self):
+        def read_ocr(self):
             return MineruOcrPreference(provider="mineru", mineru_executable=None)
 
         def read_vector_embeddings(self):
@@ -877,7 +915,9 @@ def test_launcher_main_returns_failed_command_status(
         def run(self) -> int:
             raise LaunchCommandError(plan.migrate, 23)
 
-    monkeypatch.setattr(local_dev_module, "OcrConfigRepository", Repository)
+    monkeypatch.setattr(
+        local_dev_module, "ApplicationPreferencesRepository", Repository
+    )
     monkeypatch.setattr(
         local_dev_module,
         "build_launch_plan",
@@ -918,7 +958,7 @@ def test_launcher_main_resolves_dotenv_precedence_and_disables_reload(
         def __init__(self, _path: Path) -> None:
             pass
 
-        def read(self):
+        def read_ocr(self):
             return MineruOcrPreference(provider="mineru", mineru_executable=None)
 
         def read_vector_embeddings(self):
@@ -947,7 +987,9 @@ def test_launcher_main_resolves_dotenv_precedence_and_disables_reload(
         assert embedding_device == "cpu"
         return plan
 
-    monkeypatch.setattr(local_dev_module, "OcrConfigRepository", Repository)
+    monkeypatch.setattr(
+        local_dev_module, "ApplicationPreferencesRepository", Repository
+    )
     monkeypatch.setattr(local_dev_module, "build_launch_plan", build_plan)
     monkeypatch.setattr(
         local_dev_module,

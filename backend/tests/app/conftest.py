@@ -42,7 +42,7 @@ def isolate_user_configuration(
 ) -> Iterator[None]:
     """Keep every app test away from the developer's real user configuration."""
 
-    from app.settings.ocr import (
+    from app.settings.application_preferences import (
         get_process_boot_ocr_preference,
         get_process_boot_vector_embedding_preference,
     )

@@ -35,7 +35,7 @@ from app.ingestion.ocr_providers.mineru_runtime import (
 )
 from app.observability.logging import configure_logging
 from app.rag.embeddings import EmbeddingModelCache
-from app.settings.ocr import get_process_boot_ocr_preference
+from app.settings.application_preferences import get_process_boot_ocr_preference
 
 
 settings = get_settings()

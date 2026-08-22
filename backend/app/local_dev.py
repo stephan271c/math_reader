@@ -25,15 +25,14 @@ from urllib.request import urlopen
 
 from dotenv import dotenv_values
 
-from app.settings.ocr import (
-    DEFAULT_VECTOR_EMBEDDING_PREFERENCE,
+from app.settings.application_preferences import (
     OCR_BOOT_PREFERENCE_ENV,
     VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV,
-    OcrConfigRepository,
-    OcrConfigurationError,
+    ApplicationPreferencesError,
+    ApplicationPreferencesRepository,
     OcrPreference,
     VectorEmbeddingPreference,
-    resolve_ocr_config_path,
+    resolve_application_preferences_path,
     serialize_ocr_boot_preference,
     serialize_vector_embedding_boot_preference,
 )
@@ -358,11 +357,9 @@ def build_launch_plan(
     root: Path,
     platform_name: str,
     environ: Mapping[str, str],
+    vector_embedding_preference: VectorEmbeddingPreference,
+    embedding_device: Literal["cpu", "cuda"],
     reload_enabled: bool = True,
-    vector_embedding_preference: VectorEmbeddingPreference = (
-        DEFAULT_VECTOR_EMBEDDING_PREFERENCE
-    ),
-    embedding_device: Literal["cpu", "cuda"] = "cpu",
 ) -> LaunchPlan:
     """Build commands without executing Docker, Celery, or application processes."""
 
@@ -1040,16 +1037,16 @@ def main(argv: Sequence[str] = ()) -> int:
         )
         home = Path.home()
         _require_supported_platform(platform_name)
-        repository = OcrConfigRepository(
+        repository = ApplicationPreferencesRepository(
             Path(
-                resolve_ocr_config_path(
+                resolve_application_preferences_path(
                     platform=platform_name,
                     environ=environment,
                     home=home,
                 )
             )
         )
-        preference = repository.read()
+        preference = repository.read_ocr()
         vector_embedding_preference = repository.read_vector_embeddings()
         embedding_device = resolve_vector_embedding_device(vector_embedding_preference)
         if vector_embedding_preference.device == "gpu" and embedding_device == "cpu":
@@ -1073,7 +1070,7 @@ def main(argv: Sequence[str] = ()) -> int:
         ).run()
     except LauncherInterrupted as exc:
         return exc.exit_code
-    except (LocalDevError, OcrConfigurationError) as exc:
+    except (LocalDevError, ApplicationPreferencesError) as exc:
         print(f"[dev] {exc}", file=sys.stderr)
         if isinstance(exc, LaunchCommandError):
             return exc.returncode

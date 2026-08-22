@@ -7,7 +7,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
-from doc_processing.llm_io.reasoning import ReasoningEffort
+from doc_processing.llm_io.reasoning import ReasoningControlKind, ReasoningEffort
 
 
 class LlmTaskKind(StrEnum):
@@ -33,6 +33,7 @@ class ResolvedLlmRoute:
     authentication_kind: str
     secret_json: dict[str, Any] = field(repr=False)
     reasoning_effort: ReasoningEffort | None = None
+    reasoning_control_kind: ReasoningControlKind | None = None
     source: str = "registry"
 
     @property

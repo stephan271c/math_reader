@@ -19,7 +19,7 @@ from app.ingestion.ocr_providers.mineru_runtime import (
     MineruRawRunner,
     UnavailableMineruRuntime,
 )
-from app.settings.ocr import (
+from app.settings.application_preferences import (
     get_process_boot_ocr_preference,
     MineruOcrPreference,
     OCR_BOOT_PREFERENCE_ENV,

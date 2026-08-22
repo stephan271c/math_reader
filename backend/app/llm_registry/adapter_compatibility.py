@@ -8,10 +8,14 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
-from doc_processing.llm_io.reasoning import validate_reasoning_effort
+from doc_processing.llm_io.reasoning import (
+    ReasoningControlKind,
+    normalize_reasoning_control,
+    validate_reasoning_effort,
+)
 
-_LITELLM_ADAPTER_COMPATIBILITY_VERSION = 1
-_OPENROUTER_ADAPTER_COMPATIBILITY_VERSION = 1
+_LITELLM_ADAPTER_COMPATIBILITY_VERSION = 2
+_OPENROUTER_ADAPTER_COMPATIBILITY_VERSION = 2
 _ZAI_ADAPTER_COMPATIBILITY_VERSION = 1
 
 
@@ -91,35 +95,40 @@ def normalize_model_adapter_request(
     *,
     adapter_family: str,
     reasoning_effort: str | None,
+    reasoning_control_kind: ReasoningControlKind | None = None,
     thinking_enabled: bool,
 ) -> NormalizedModelAdapterRequest:
     """Normalize only inputs that affect adapter-native continuation metadata."""
 
     family = _normalized_family(adapter_family)
     effort = validate_reasoning_effort(reasoning_effort)
+    reasoning = normalize_reasoning_control(
+        reasoning_effort=effort,
+        control_kind=reasoning_control_kind,
+        thinking_enabled=thinking_enabled,
+    )
 
     if family == "zai":
-        thinking_mode: Literal["enabled", "disabled"] = (
-            "disabled" if effort == "none" else "enabled"
-        )
+        if reasoning_control_kind == "toggle":
+            assert reasoning.thinking_mode is not None
+            thinking_mode = reasoning.thinking_mode
+            zai_reasoning_effort = None
+        elif reasoning_control_kind == "effort":
+            thinking_mode = "enabled"
+            zai_reasoning_effort = reasoning.reasoning_effort
+        else:
+            thinking_mode = "disabled" if effort == "none" else "enabled"
+            zai_reasoning_effort = (
+                effort if effort not in {None, "default", "none"} else None
+            )
         compatibility = ModelAdapterCompatibility(
             adapter_family=family,
             adapter_version=_ZAI_ADAPTER_COMPATIBILITY_VERSION,
-            reasoning_effort=(
-                effort if effort not in {None, "default", "none"} else None
-            ),
+            reasoning_effort=zai_reasoning_effort,
             thinking_mode=thinking_mode,
             preserve_thinking=thinking_mode == "enabled",
         )
     else:
-        effective_effort = effort if effort not in {None, "default"} else None
-        effective_thinking_enabled = (
-            True
-            if effort == "default"
-            else False
-            if effort == "none"
-            else thinking_enabled
-        )
         compatibility = ModelAdapterCompatibility(
             adapter_family=family,
             adapter_version=(
@@ -127,8 +136,8 @@ def normalize_model_adapter_request(
                 if family == "openrouter"
                 else _LITELLM_ADAPTER_COMPATIBILITY_VERSION
             ),
-            reasoning_effort=effective_effort,
-            thinking_mode="enabled" if effective_thinking_enabled else None,
+            reasoning_effort=reasoning.reasoning_effort,
+            thinking_mode=reasoning.thinking_mode,
             preserve_thinking=False,
         )
     return NormalizedModelAdapterRequest(compatibility=compatibility)

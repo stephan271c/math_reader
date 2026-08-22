@@ -226,6 +226,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
             text: "Question",
           },
           {
+            duration_seconds: 83,
             id: "assistant-1",
             parts: [
               { type: "reasoning", text: "Plan.", state: "done" },
@@ -302,6 +303,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
     },
   ]);
   assert.equal(page.messages[1].metadata?.citation_context, undefined);
+  assert.equal(page.messages[1].metadata?.duration_seconds, 83);
 });
 
 test("canonical reads reject an invalid server revision", async () => {

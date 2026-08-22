@@ -7,7 +7,7 @@ from app.ingestion.ocr_providers.contracts import (
     OcrProvider,
 )
 from app.ingestion.ocr_providers.mineru_runtime import MineruProcessState
-from app.settings.ocr import get_process_boot_ocr_preference
+from app.settings.application_preferences import get_process_boot_ocr_preference
 
 
 def build_boot_ocr_provider(

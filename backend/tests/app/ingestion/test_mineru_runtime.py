@@ -25,7 +25,7 @@ from app.ingestion.ocr_providers.mineru_runtime import (
     _run_process,
     _terminate_and_reap,
 )
-from app.settings.ocr import MineruOcrPreference
+from app.settings.application_preferences import MineruOcrPreference
 
 
 def _ready_runtime(executable: str = "/opt/MinerU Install/bin/mineru"):

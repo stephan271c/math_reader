@@ -208,7 +208,7 @@ export function usePerThreadChatRuntime(
   >(undefined);
   const [pendingReasoningEffort, setPendingReasoningEffort] =
     useState<ReasoningEffort | null>(null);
-  const hasLocalPendingModelChoiceRef = useRef(false);
+  const hasLocalPendingRuntimeSelectionRef = useRef(false);
   const resumableScope = (
     remoteCanonicalId
       ? { apiUrl: ownedApiUrl, threadId: remoteCanonicalId }
@@ -244,7 +244,7 @@ export function usePerThreadChatRuntime(
     const historyReady =
       observedCanonicalId === null || messagesQuery.isSuccess;
     const catalog = chatModelCatalogQuery.data;
-    if (!catalog || !historyReady || hasLocalPendingModelChoiceRef.current)
+    if (!catalog || !historyReady || hasLocalPendingRuntimeSelectionRef.current)
       return;
     const availableKeys = new Set(
       catalog.options
@@ -522,7 +522,7 @@ export function usePerThreadChatRuntime(
         (candidate) => candidate.key === key,
       );
       if (option) {
-        hasLocalPendingModelChoiceRef.current = true;
+        hasLocalPendingRuntimeSelectionRef.current = true;
         setPendingModelKey(option.key);
         setPendingReasoningEffort(
           supportedReasoningEffort(option.reasoningControl, null),
@@ -539,6 +539,7 @@ export function usePerThreadChatRuntime(
       ) {
         return;
       }
+      hasLocalPendingRuntimeSelectionRef.current = true;
       setPendingReasoningEffort(effort);
     },
     [modelPickerLocked, selectedModel],

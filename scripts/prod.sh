@@ -18,6 +18,7 @@ cd "$ROOT"
 COMPOSE_FILE="$ROOT/compose.prod.yaml"
 EMBEDDING_GPU_COMPOSE_FILE="$ROOT/compose.embedding-gpu.yaml"
 EMBEDDING_ROCM_COMPOSE_FILE="$ROOT/compose.embedding-rocm.yaml"
+EMBEDDING_ROCM_SINGLE_GROUP_COMPOSE_FILE="$ROOT/compose.embedding-rocm-single-group.yaml"
 BACKEND_IMAGE="math-reader-backend:local"
 RUNTIME_DIR="$ROOT/.runtime"
 WORKER_PID_FILE="$RUNTIME_DIR/prod-worker.pid"
@@ -37,7 +38,7 @@ export PYTORCH_VARIANT="cpu"
 
 configure_embedding_runtime() {
   local requested="${MATH_READER_PYTORCH_VARIANT:-auto}"
-  local platform architecture dri_device
+  local platform architecture dri_device kfd_gid dri_gid
   local rocm_kfd_path="${MATH_READER_ROCM_KFD_PATH:-/dev/kfd}"
   local rocm_dri_path="${MATH_READER_ROCM_DRI_PATH:-/dev/dri}"
 
@@ -95,7 +96,6 @@ configure_embedding_runtime() {
         gpu_embedding_device="cpu"
       else
         gpu_embedding_device="cuda"
-        gpu_embedding_compose_file="$EMBEDDING_ROCM_COMPOSE_FILE"
         dri_device=""
         for candidate in "$rocm_dri_path"/card* "$rocm_dri_path"/renderD*; do
           if [[ -e "$candidate" ]]; then
@@ -110,14 +110,19 @@ configure_embedding_runtime() {
         }
         export MATH_READER_ROCM_KFD_PATH="$rocm_kfd_path"
         export MATH_READER_ROCM_DRI_PATH="$rocm_dri_path"
-        export MATH_READER_KFD_GID="$(stat -c '%g' "$rocm_kfd_path")"
-        export MATH_READER_DRI_GID="$(stat -c '%g' "$dri_device")"
-        if [[ "$MATH_READER_DRI_GID" == "$MATH_READER_KFD_GID" ]]; then
-          if [[ "$MATH_READER_KFD_GID" == "0" ]]; then
-            export MATH_READER_DRI_GID="1"
-          else
-            export MATH_READER_DRI_GID="0"
-          fi
+        if ! kfd_gid="$(stat -c '%g' "$rocm_kfd_path")" \
+          || ! dri_gid="$(stat -c '%g' "$dri_device")" \
+          || [[ ! "$kfd_gid" =~ ^[0-9]+$ || ! "$dri_gid" =~ ^[0-9]+$ ]]; then
+          printf '%s AMD ROCm device groups could not be resolved.\n' \
+            "$PROD_PREFIX" >&2
+          return 1
+        fi
+        export MATH_READER_KFD_GID="$kfd_gid"
+        export MATH_READER_DRI_GID="$dri_gid"
+        if [[ "$dri_gid" == "$kfd_gid" ]]; then
+          gpu_embedding_compose_file="$EMBEDDING_ROCM_SINGLE_GROUP_COMPOSE_FILE"
+        else
+          gpu_embedding_compose_file="$EMBEDDING_ROCM_COMPOSE_FILE"
         fi
       fi
       ;;
@@ -167,7 +172,7 @@ configure_host_config() {
         fi
         ;;
       *)
-        printf '%s Unsupported platform for OCR configuration.\n' \
+        printf '%s Unsupported platform for application preferences.\n' \
           "$PROD_PREFIX" >&2
         return 1
         ;;
@@ -258,7 +263,7 @@ load_preferences() {
     # Use the application's parser instead of duplicating its JSON schema in
     # bash. up() builds this image exactly once before reading the preference.
     if ! parsed="$(printf '%s' "$config_raw" | docker run --rm --interactive \
-      "$BACKEND_IMAGE" python -m app.settings.ocr_launcher)"; then
+      "$BACKEND_IMAGE" python -m app.settings.application_preferences_launcher)"; then
       printf '%s The saved application settings are invalid.\n' "$PROD_PREFIX" >&2
       return 1
     fi

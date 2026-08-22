@@ -17,14 +17,14 @@ from app.core.config import Settings
 from app.core.daily_run import DailyRunGate
 import app.ingestion.ocr_providers.mineru_runtime as mineru_runtime_module
 import app.main as main_module
-from app.settings.ocr import (
+from app.settings.application_preferences import (
     get_process_boot_ocr_preference,
     GlmOcrPreference,
     MineruOcrPreference,
     OCR_BOOT_PREFERENCE_ENV,
-    OcrConfigRepository,
-    OcrConfigurationError,
-    resolve_process_ocr_config_path,
+    ApplicationPreferencesError,
+    ApplicationPreferencesRepository,
+    resolve_process_application_preferences_path,
     serialize_ocr_boot_preference,
 )
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
@@ -59,12 +59,14 @@ def test_create_app_does_not_compose_or_probe_an_ocr_provider() -> None:
 async def test_lifespan_captures_only_active_ocr_preference_without_mineru_probe(
     monkeypatch,
 ) -> None:
-    repository = OcrConfigRepository(resolve_process_ocr_config_path())
+    repository = ApplicationPreferencesRepository(
+        resolve_process_application_preferences_path()
+    )
     active = MineruOcrPreference(
         provider="mineru",
         mineru_executable="/opt/mineru/bin/mineru",
     )
-    repository.write(active)
+    repository.write_ocr(active)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(active),
@@ -96,7 +98,9 @@ async def test_lifespan_captures_only_active_ocr_preference_without_mineru_probe
         service = app.state.ocr_settings_service
         assert service.active == active
 
-        repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
+        repository.write_ocr(
+            MineruOcrPreference(provider="mineru", mineru_executable=None)
+        )
         status = service.status()
 
         assert status.active == active
@@ -115,7 +119,9 @@ async def test_lifespan_keeps_saved_mineru_pending_without_discovery_when_glm_ac
         provider="mineru",
         mineru_executable="/opt/mineru/bin/mineru",
     )
-    OcrConfigRepository(resolve_process_ocr_config_path()).write(configured)
+    ApplicationPreferencesRepository(
+        resolve_process_application_preferences_path()
+    ).write_ocr(configured)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(active),
@@ -170,7 +176,7 @@ async def test_lifespan_rejects_missing_or_invalid_boot_snapshot(
         monkeypatch.setenv(OCR_BOOT_PREFERENCE_ENV, payload)
     get_process_boot_ocr_preference.cache_clear()
 
-    with pytest.raises(OcrConfigurationError, match=message):
+    with pytest.raises(ApplicationPreferencesError, match=message):
         async with main_module._lifespan(FastAPI()):
             raise AssertionError("lifespan must not start")
 

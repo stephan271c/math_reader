@@ -23,8 +23,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { v4 as uuidv4 } from "uuid";
-import type { LlmRouteRefSchema } from "@/lib/api-client/types.gen";
-
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
   canonicalThreadId,
@@ -69,7 +67,7 @@ import {
   type SubmissionDraftRollback,
   type SubmissionSettlement,
 } from "./chat-runtime-coordinator";
-import type { ReasoningEffort } from "@/lib/chat/reasoning-control";
+import type { AgentRuntimeSelection } from "./chat-model-selection";
 
 export type { MathReaderRunContext } from "./stream-request";
 export type { ChatStopOutcome } from "./resumable-chat-session";
@@ -89,12 +87,9 @@ type ChatRuntimeContextValue = Readonly<{
   registerSubmissionSettlementHandler: (
     handler: (settlement: SubmissionSettlement) => void,
   ) => () => void;
-  readModelRoute: (
+  readAgentRuntimeSelection: (
     localThreadId: string,
-  ) => LlmRouteRefSchema | null | undefined;
-  readReasoningEffort: (
-    localThreadId: string,
-  ) => ReasoningEffort | null | undefined;
+  ) => AgentRuntimeSelection | undefined;
   startNewDraft: () => Promise<DraftTransitionOutcome>;
   stopRun: (localThreadId: string) => Promise<ChatStopOutcome>;
   submitToLocalThread: (
@@ -463,7 +458,7 @@ export function ChatRuntimeProviderImplementation({
     () => captureWorkspaceRef.current?.() ?? null,
     [captureWorkspaceRef],
   );
-  const readModelRoute = useCallback(
+  const readAgentRuntimeSelection = useCallback(
     (localThreadId: string) => {
       const selection = presentationStore.get(localThreadId).modelSelection;
       if (
@@ -473,21 +468,10 @@ export function ChatRuntimeProviderImplementation({
       ) {
         return undefined;
       }
-      return selection.selected.route;
-    },
-    [presentationStore],
-  );
-  const readReasoningEffort = useCallback(
-    (localThreadId: string) => {
-      const selection = presentationStore.get(localThreadId).modelSelection;
-      if (
-        selection.isLoading ||
-        selection.error ||
-        !selection.selected?.available
-      ) {
-        return undefined;
-      }
-      return selection.reasoningEffort;
+      return {
+        modelRoute: selection.selected.route,
+        reasoningEffort: selection.reasoningEffort,
+      };
     },
     [presentationStore],
   );
@@ -506,8 +490,7 @@ export function ChatRuntimeProviderImplementation({
       ownershipForCanonical: (canonicalId) =>
         ownershipForCanonical(readScope(), canonicalId),
       readNavigationIntent,
-      readModelRoute,
-      readReasoningEffort,
+      readAgentRuntimeSelection,
       readScope,
       readWorkspaceCapture,
       retainSubmissionDraft,
@@ -520,8 +503,7 @@ export function ChatRuntimeProviderImplementation({
     getCoordinatorRuntime,
     ownershipForCanonical,
     readNavigationIntent,
-    readModelRoute,
-    readReasoningEffort,
+    readAgentRuntimeSelection,
     readScope,
     readWorkspaceCapture,
     retainSubmissionDraft,
@@ -592,8 +574,7 @@ export function ChatRuntimeProviderImplementation({
     <ChatRuntimeContext.Provider
       value={{
         presentationStore,
-        readModelRoute,
-        readReasoningEffort,
+        readAgentRuntimeSelection,
         registerSubmissionSettlementHandler,
         startNewDraft,
         stopRun,

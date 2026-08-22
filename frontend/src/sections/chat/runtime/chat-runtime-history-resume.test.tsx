@@ -248,6 +248,29 @@ function assertTextMarkersInOrder(
   }
 }
 
+async function expandLatestActivityThoughts(
+  container: HTMLElement,
+): Promise<void> {
+  const panel = within(container);
+  const user = userEvent.setup();
+  const activityLabel = panel
+    .getAllByText(/^(?:Worked(?: for .+)?|Working…)$/)
+    .at(-1);
+  assert.ok(activityLabel);
+  const activity = activityLabel.closest(
+    "details",
+  ) as HTMLDetailsElement | null;
+  assert.ok(activity);
+  if (!activity.open) await user.click(activityLabel);
+  for (const thoughtLabel of panel.getAllByText(/^(?:Thought|Thinking)$/)) {
+    const thought = thoughtLabel.closest(
+      "details",
+    ) as HTMLDetailsElement | null;
+    assert.ok(thought);
+    if (!thought.open) await user.click(thoughtLabel);
+  }
+}
+
 function assembledAssistantMessage(
   runtime: RuntimeHarness["snapshot"] extends () => infer S
     ? S extends { controller: infer C }
@@ -341,11 +364,11 @@ test(
       resumeResponse: { body: liveStream.body, status: 200 },
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
-    await userEvent.setup().click(
-      await within(harness.container).findByRole("switch", {
-        name: "Show Reasoning",
-      }),
+    await waitFor(
+      () => assert.ok(within(harness.container).getByText("Working…")),
+      boundedWait,
     );
+    await expandLatestActivityThoughts(harness.container);
     const expectedPartMarkers = [
       "reasoning:Before tool",
       "tool-call:tool-lifecycle",
@@ -373,6 +396,11 @@ test(
         messages: canonicalMessages,
       });
     });
+    await waitFor(
+      () => assert.ok(within(harness.container).getByText(/^Worked/)),
+      boundedWait,
+    );
+    await expandLatestActivityThoughts(harness.container);
     await waitFor(() => {
       assert.deepEqual(assistantPartMarkers(runtime), expectedPartMarkers);
       assertTextMarkersInOrder(harness.container.textContent ?? "", [
@@ -493,11 +521,11 @@ test(
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await waitFor(() => assert.equal(canonicalMessages.length, 2), boundedWait);
     const canonicalSnapshot = structuredClone(canonicalMessages);
-    await userEvent.setup().click(
-      await within(harness.container).findByRole("switch", {
-        name: "Show Reasoning",
-      }),
+    await waitFor(
+      () => assert.ok(within(harness.container).getByText("Working…")),
+      boundedWait,
     );
+    await expandLatestActivityThoughts(harness.container);
 
     await waitFor(() => {
       assert.equal(runtime.observation.getThread(threadA).isRunning, true);
@@ -520,10 +548,12 @@ test(
         harness.container.textContent ?? "",
         /\[source:chunk-1\]/,
       );
-      assert.match(harness.container.textContent ?? "", /Checking/);
+      assert.doesNotMatch(harness.container.textContent ?? "", /Checking/);
       assert.match(harness.container.textContent ?? "", /Notes \(chunk-1\)/);
       assert.ok(within(harness.container).getByTitle("Lemma source"));
     }, boundedWait);
+    await expandLatestActivityThoughts(harness.container);
+    assert.match(harness.container.textContent ?? "", /Checking/);
     assert.deepEqual(canonicalMessages, canonicalSnapshot);
     assert.deepEqual(
       harness.getCachedMessages(threadA)?.[1]?.parts,

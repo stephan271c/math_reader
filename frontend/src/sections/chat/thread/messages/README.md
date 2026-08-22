@@ -42,9 +42,10 @@ pieces used by the assistant renderer and focused tests.
    allowed actions into the matching renderer.
 2. Human messages flatten their text parts and render any persisted selections
    as collapsible, non-editable cards.
-3. Assistant messages inspect parts in wire order: text becomes `MarkdownText`,
-   reasoning is shown only when enabled, and AI SDK tool parts become
-   `ToolResult` panels.
+3. Assistant messages group reasoning and AI SDK tool parts into an activity
+   disclosure that is open while streaming and closed after settlement. Each
+   reasoning part is independently expandable, while final text becomes
+   `MarkdownText` outside the activity block.
 4. The citation subsystem derives annotated markdown, source buttons, and PDF
    highlight targets. A citation click optionally hydrates the target and then
    asks the PDF-viewer highlight context to focus it.

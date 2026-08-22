@@ -100,6 +100,9 @@ function toMessage(message: ChatHistoryMessageWire): PdfChatMessage {
         ? { citation_context: assistantCitationContext }
         : {}),
       ...(message.modelRoute ? { model_route: message.modelRoute } : {}),
+      ...(message.duration_seconds === undefined
+        ? {}
+        : { duration_seconds: message.duration_seconds }),
     },
     parts: publicUiPartsToPdfChatParts(message.parts),
   };

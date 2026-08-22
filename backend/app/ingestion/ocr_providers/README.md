@@ -6,7 +6,8 @@ raw-output admission, and provider diagnostics for GLM-OCR and MinerU.
 
 It does not persist OCR artifacts, update document state, or build alignment
 pages; `app.ingestion.ocr.DocumentOcrService` owns that orchestration. User
-preference storage and boot-preference validation live in `app.settings.ocr`,
+preference storage and boot-preference validation live in
+`app.settings.application_preferences`,
 while canonical OCR block/content types live under `doc_processing.layout`.
 
 ## Structure

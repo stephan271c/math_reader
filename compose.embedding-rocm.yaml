@@ -1,4 +1,4 @@
-# Applied automatically when scripts/prod.sh detects a Linux AMD ROCm runtime.
+# Applied when scripts/prod.sh detects distinct KFD and DRI device groups.
 # PyTorch's ROCm build intentionally exposes HIP accelerators as `cuda` devices.
 services:
   backend:

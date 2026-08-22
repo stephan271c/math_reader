@@ -15,8 +15,7 @@ import {
 import { backendSelectionsForChat } from "@/lib/chat/scope";
 import type { PendingSelectionEntry } from "@/providers/selection";
 import type { MathReaderRunContext } from "./stream-request";
-import type { LlmRouteRefSchema } from "@/lib/api-client/types.gen";
-import type { ReasoningEffort } from "@/lib/chat/reasoning-control";
+import type { AgentRuntimeSelection } from "./chat-model-selection";
 import {
   beginThreadInitialization,
   sameThreadOwner,
@@ -126,12 +125,9 @@ type ChatRuntimeCoordinatorDependencies = Readonly<{
     canonicalThreadId: CanonicalThreadId,
   ) => ThreadOwnership | null;
   readNavigationIntent: () => ChatNavigationIntent;
-  readModelRoute?: (
+  readAgentRuntimeSelection: (
     localThreadId: string,
-  ) => LlmRouteRefSchema | null | undefined;
-  readReasoningEffort?: (
-    localThreadId: string,
-  ) => ReasoningEffort | null | undefined;
+  ) => AgentRuntimeSelection | undefined;
   readScope: () => VisibleWorkspaceScope;
   readWorkspaceCapture: () => ThreadWorkspaceCapture | null;
   retainSubmissionDraft: (rollback: SubmissionDraftRollback) => void;
@@ -235,10 +231,9 @@ export function createChatRuntimeCoordinator(
     let remoteThreadId: string | undefined;
     try {
       const initialThread = runtime.getThread(localThreadId);
-      if (
-        dependencies.readModelRoute?.(localThreadId) === undefined &&
-        dependencies.readModelRoute
-      ) {
+      let runtimeSelection =
+        dependencies.readAgentRuntimeSelection(localThreadId);
+      if (runtimeSelection === undefined) {
         return { type: "blocked", reason: "model-unavailable" };
       }
       const initialComposerState = initialThread.composer.getState();
@@ -285,6 +280,11 @@ export function createChatRuntimeCoordinator(
         ) {
           return { type: "ignored" };
         }
+        runtimeSelection =
+          dependencies.readAgentRuntimeSelection(localThreadId);
+        if (runtimeSelection === undefined) {
+          return { type: "blocked", reason: "model-unavailable" };
+        }
       }
 
       const liveWorkspaceCapture = dependencies.readWorkspaceCapture();
@@ -304,24 +304,13 @@ export function createChatRuntimeCoordinator(
         return { type: "blocked", reason: "workspace-not-ready" };
       }
 
-      const modelRoute = dependencies.readModelRoute
-        ? dependencies.readModelRoute(localThreadId)
-        : null;
-      if (modelRoute === undefined) {
-        return { type: "blocked", reason: "model-unavailable" };
-      }
-      const reasoningEffort = dependencies.readReasoningEffort
-        ? dependencies.readReasoningEffort(localThreadId)
-        : null;
-      if (reasoningEffort === undefined) {
-        return { type: "blocked", reason: "model-unavailable" };
-      }
-
       const submissionId = dependencies.createSubmissionId();
       const context: MathReaderRunContext = {
         localSubmissionId: submissionId,
-        modelRoute,
-        ...(reasoningEffort ? { reasoningEffort } : {}),
+        modelRoute: runtimeSelection.modelRoute,
+        ...(runtimeSelection.reasoningEffort
+          ? { reasoningEffort: runtimeSelection.reasoningEffort }
+          : {}),
         selections: backendSelectionsForChat(
           pending.map((entry) => entry.selection),
         ),

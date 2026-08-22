@@ -22,6 +22,7 @@ _DOCKER_EXECUTION_ENVIRONMENT = (
     "XDG_RUNTIME_DIR",
 )
 _DOCKER_BUILD_TIMEOUT_SECONDS = 480
+_EMBEDDING_CONSUMERS = ("backend", "worker", "external-source-worker")
 
 
 def _external_network_docker_environment() -> dict[str, str]:
@@ -36,7 +37,17 @@ def _external_network_docker_environment() -> dict[str, str]:
     }
 
 
-def _render_compose(**environment: str) -> dict[str, object]:
+def _render_compose(
+    *overlays: str | Path,
+    **environment: str,
+) -> dict[str, object]:
+    compose_files = [REPOSITORY_ROOT / "compose.prod.yaml"]
+    compose_files.extend(REPOSITORY_ROOT / overlay for overlay in overlays)
+    compose_file_arguments = [
+        argument
+        for compose_file in compose_files
+        for argument in ("--file", str(compose_file))
+    ]
     result = subprocess.run(
         [
             "docker",
@@ -45,8 +56,7 @@ def _render_compose(**environment: str) -> dict[str, object]:
             "/dev/null",
             "--profile",
             "glmocr",
-            "--file",
-            str(REPOSITORY_ROOT / "compose.prod.yaml"),
+            *compose_file_arguments,
             "config",
             "--format",
             "json",
@@ -134,6 +144,85 @@ def test_backend_build_selects_one_platform_specific_pytorch_profile() -> None:
 
     dockerfile = (backend_root / "Dockerfile").read_text(encoding="utf-8")
     assert dockerfile.count('--extra "$PYTORCH_VARIANT"') == 3
+
+
+@pytest.mark.toolchain
+def test_base_compose_keeps_all_embedding_consumers_on_cpu() -> None:
+    services = _render_compose()["services"]
+
+    for service_name in _EMBEDDING_CONSUMERS:
+        service = services[service_name]
+        assert service["environment"]["EMBEDDING_DEVICE"] == "cpu"
+        assert "devices" not in service
+        assert "group_add" not in service
+        assert "deploy" not in service
+
+
+@pytest.mark.toolchain
+def test_cuda_overlay_reserves_one_gpu_for_every_embedding_consumer() -> None:
+    services = _render_compose(
+        "compose.embedding-gpu.yaml",
+        EMBEDDING_DEVICE="cuda",
+        PYTORCH_VARIANT="cu128",
+    )["services"]
+    expected_reservation = [
+        {
+            "capabilities": ["gpu"],
+            "count": 1,
+            "driver": "nvidia",
+        }
+    ]
+
+    for service_name in _EMBEDDING_CONSUMERS:
+        service = services[service_name]
+        assert service["environment"]["EMBEDDING_DEVICE"] == "cuda"
+        assert service["deploy"]["resources"]["reservations"]["devices"] == (
+            expected_reservation
+        )
+
+
+@pytest.mark.toolchain
+@pytest.mark.parametrize(
+    ("overlay", "kfd_gid", "dri_gid", "expected_groups"),
+    [
+        ("compose.embedding-rocm.yaml", "44", "109", ["44", "109"]),
+        ("compose.embedding-rocm-single-group.yaml", "109", "109", ["109"]),
+    ],
+)
+def test_rocm_overlays_map_devices_and_only_actual_groups_for_every_consumer(
+    overlay: str,
+    kfd_gid: str,
+    dri_gid: str,
+    expected_groups: list[str],
+) -> None:
+    services = _render_compose(
+        overlay,
+        EMBEDDING_DEVICE="cuda",
+        PYTORCH_VARIANT="rocm72",
+        MATH_READER_ROCM_KFD_PATH="/contract/dev/kfd",
+        MATH_READER_ROCM_DRI_PATH="/contract/dev/dri",
+        MATH_READER_KFD_GID=kfd_gid,
+        MATH_READER_DRI_GID=dri_gid,
+    )["services"]
+    expected_devices = [
+        {
+            "source": "/contract/dev/kfd",
+            "target": "/dev/kfd",
+            "permissions": "rwm",
+        },
+        {
+            "source": "/contract/dev/dri",
+            "target": "/dev/dri",
+            "permissions": "rwm",
+        },
+    ]
+
+    for service_name in _EMBEDDING_CONSUMERS:
+        service = services[service_name]
+        assert service["environment"]["EMBEDDING_DEVICE"] == "cuda"
+        assert service["devices"] == expected_devices
+        assert service["group_add"] == expected_groups
+        assert set(service["group_add"]).isdisjoint({"0", "1"})
 
 
 @pytest.mark.toolchain

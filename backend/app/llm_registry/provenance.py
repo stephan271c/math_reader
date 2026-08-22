@@ -107,6 +107,7 @@ def model_execution_ref_from_route(
     compatibility = normalize_model_adapter_request(
         adapter_family=family,
         reasoning_effort=route.reasoning_effort,
+        reasoning_control_kind=route.reasoning_control_kind,
         thinking_enabled=thinking_enabled,
     ).compatibility
     provider_id = route.provider_id or uuid5(

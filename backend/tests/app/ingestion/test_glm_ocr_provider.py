@@ -18,12 +18,12 @@ from app.ingestion.ocr_providers.mineru_runtime import (
 )
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
 from app.ingestion.ocr_providers.glm_runtime import GlmOcrRuntimeManager
-from app.settings.ocr import (
+from app.settings.application_preferences import (
     GlmOcrPreference,
     get_process_boot_ocr_preference,
     MineruOcrPreference,
     OCR_BOOT_PREFERENCE_ENV,
-    OcrConfigRepository,
+    ApplicationPreferencesRepository,
     serialize_ocr_boot_preference,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -196,8 +196,8 @@ def test_worker_snapshot_remains_active_across_configured_file_edit(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repository = OcrConfigRepository(tmp_path / "config.json")
-    repository.write(GlmOcrPreference(provider="glmocr"))
+    repository = ApplicationPreferencesRepository(tmp_path / "config.json")
+    repository.write_ocr(GlmOcrPreference(provider="glmocr"))
     monkeypatch.setenv("MATH_READER_CONFIG_PATH", str(repository.path))
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
@@ -210,7 +210,9 @@ def test_worker_snapshot_remains_active_across_configured_file_edit(
             Settings(_env_file=None),
             mineru_process_state=MineruProcessState(),
         )
-        repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
+        repository.write_ocr(
+            MineruOcrPreference(provider="mineru", mineru_executable=None)
+        )
         second = build_boot_ocr_provider(
             Settings(_env_file=None),
             mineru_process_state=MineruProcessState(),

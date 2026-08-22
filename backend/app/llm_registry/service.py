@@ -419,6 +419,9 @@ class LlmRegistryService:
             authentication_kind=connection.authentication_kind,
             secret_json=connection.secret_json,
             reasoning_effort=reasoning_effort,
+            reasoning_control_kind=(
+                None if reasoning_control is None else reasoning_control.kind
+            ),
         )
 
     async def resolve_connection_api_key(self, *, provider_id: UUID) -> str:

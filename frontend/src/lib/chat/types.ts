@@ -32,6 +32,7 @@ export interface PdfChatMetadata {
     current_pdf_document_id?: string | null;
   };
   model_route?: LlmRouteRefSchema;
+  duration_seconds?: number;
 }
 
 export type CitationPreferredTarget =

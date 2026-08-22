@@ -127,6 +127,7 @@ def create_chat_model(
     normalized_request = normalize_model_adapter_request(
         adapter_family=adapter_family,
         reasoning_effort=reasoning_effort,
+        reasoning_control_kind=route.reasoning_control_kind,
         thinking_enabled=settings.llm_thinking_enabled,
     )
     raw_model_kwargs = _raw_model_kwargs(settings.llm_model_kwargs_json)

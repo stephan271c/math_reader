@@ -45,8 +45,6 @@ import {
 type MessageListContextValue = Readonly<{
   assistantRendering: Readonly<{
     apiUrl: string;
-    hideToolCalls: boolean;
-    showReasoning: boolean;
   }>;
   createEditRunContext: () => MathReaderRunContext | null;
   onFork: (assistantMessageId: string) => void;
@@ -222,8 +220,6 @@ function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
       message={message}
       isLoading={isLast && isRunning}
       onFork={context.onFork}
-      hideToolCalls={context.assistantRendering.hideToolCalls}
-      showReasoning={context.assistantRendering.showReasoning}
       hydrateCitationTarget={hydrateStatementCitationTarget}
     />
   );
@@ -279,21 +275,19 @@ export function runThreadActionIfIdle(
 
 function useCurrentRegenerationRunConfig() {
   const localThreadId = useAuiState((state) => state.threadListItem.id);
-  const { readModelRoute, readReasoningEffort } = useMathReaderChatRuntime();
+  const { readAgentRuntimeSelection } = useMathReaderChatRuntime();
   return (targetMessageId: string) => {
-    const modelRoute = readModelRoute(localThreadId);
-    if (modelRoute === undefined) {
+    const runtimeSelection = readAgentRuntimeSelection(localThreadId);
+    if (runtimeSelection === undefined) {
       toast.error("Choose an available model before retrying.", {
         description: "Refresh models or manage provider connections.",
       });
       return null;
     }
-    const reasoningEffort = readReasoningEffort(localThreadId);
-    if (reasoningEffort === undefined) return null;
     return regenerationRunConfig(
       targetMessageId,
-      modelRoute,
-      reasoningEffort ?? undefined,
+      runtimeSelection.modelRoute,
+      runtimeSelection.reasoningEffort ?? undefined,
     );
   };
 }

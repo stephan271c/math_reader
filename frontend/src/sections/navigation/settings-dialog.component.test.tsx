@@ -243,6 +243,9 @@ test("manual connections use manual models without remote refresh", async (t) =>
   });
   const originalFetch = globalThis.fetch;
   const requests: Array<{ method: string; url: string; body?: unknown }> = [];
+  const customUrlSave = deferred<Response>();
+  const defaultUrlSave = deferred<Response>();
+  let openaiPatchCount = 0;
   const providers = [
     {
       id: "provider-compatible",
@@ -263,7 +266,16 @@ test("manual connections use manual models without remote refresh", async (t) =>
       enabled: true,
     },
   ];
-  const connections = {
+  const connections: Record<
+    string,
+    {
+      provider_id: string;
+      base_url_override: string | null;
+      authentication_kind: "api_key";
+      enabled: boolean;
+      configured: boolean;
+    }
+  > = {
     "provider-compatible": {
       provider_id: "provider-compatible",
       base_url_override: "http://localhost:8000/v1",
@@ -273,12 +285,12 @@ test("manual connections use manual models without remote refresh", async (t) =>
     },
     "provider-openai": {
       provider_id: "provider-openai",
-      base_url_override: null,
+      base_url_override: "https://openai-existing.example/v1",
       authentication_kind: "api_key",
       enabled: true,
       configured: true,
     },
-  } as const;
+  };
   const manualModel = {
     id: "model-compatible",
     provider_id: "provider-compatible",
@@ -383,15 +395,29 @@ test("manual connections use manual models without remote refresh", async (t) =>
       if (request.method === "PUT") {
         return Response.json(connections[providerId]);
       }
+      if (request.method === "PATCH") {
+        const pending = [customUrlSave, defaultUrlSave][openaiPatchCount];
+        openaiPatchCount += 1;
+        if (!pending) throw new Error("Unexpected extra OpenAI URL update");
+        return pending.promise;
+      }
       return Response.json(connections[providerId]);
     }
     throw new Error(
       `Unexpected settings request: ${request.method} ${request.url}`,
     );
   };
-  t.after(() => {
-    client.clear();
-    globalThis.fetch = originalFetch;
+  t.after(async () => {
+    try {
+      await act(async () => {
+        customUrlSave.resolve(Response.json(connections["provider-openai"]));
+        defaultUrlSave.resolve(Response.json(connections["provider-openai"]));
+        await Promise.all([customUrlSave.promise, defaultUrlSave.promise]);
+        client.clear();
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   const user = userEvent.setup();
@@ -475,23 +501,78 @@ test("manual connections use manual models without remote refresh", async (t) =>
   assert.equal(view.queryByLabelText("Remote model ID"), null);
   assert.equal(
     (view.getByLabelText("API URL") as HTMLInputElement).value,
-    "https://api.openai.com/v1",
+    "https://openai-existing.example/v1",
   );
+  assert.equal((view.getByLabelText("API key") as HTMLInputElement).value, "");
+  const saveApiUrl = view.getByRole("button", { name: "Save API URL" });
+  assert.equal((saveApiUrl as HTMLButtonElement).disabled, true);
 
   await user.clear(view.getByLabelText("API URL"));
   await user.type(
     view.getByLabelText("API URL"),
     "https://openai-proxy.example/v1",
   );
-  await user.click(view.getByRole("button", { name: "Save API URL" }));
+  await user.click(saveApiUrl);
   await waitFor(() => {
-    const openaiPut = requests.find(
+    const openaiPatches = requests.filter(
       ({ method, url }) =>
         method === "PATCH" && url.endsWith("provider-openai/connection"),
     );
-    assert.deepEqual(openaiPut?.body, {
-      base_url_override: "https://openai-proxy.example/v1",
-    });
+    assert.deepEqual(
+      openaiPatches.map(({ body }) => body),
+      [{ base_url_override: "https://openai-proxy.example/v1" }],
+    );
+  });
+  connections["provider-openai"] = {
+    ...connections["provider-openai"],
+    base_url_override: "https://openai-proxy.example/v1",
+  };
+  await act(async () => {
+    customUrlSave.resolve(Response.json(connections["provider-openai"]));
+    await customUrlSave.promise;
+  });
+  await waitFor(() => {
+    assert.equal(
+      (view.getByLabelText("API URL") as HTMLInputElement).value,
+      "https://openai-proxy.example/v1",
+    );
+    assert.equal((saveApiUrl as HTMLButtonElement).disabled, true);
+  });
+
+  await user.clear(view.getByLabelText("API URL"));
+  await user.type(view.getByLabelText("API URL"), "https://api.openai.com/v1");
+  await user.click(saveApiUrl);
+  await waitFor(() => {
+    const openaiPatches = requests.filter(
+      ({ method, url }) =>
+        method === "PATCH" && url.endsWith("provider-openai/connection"),
+    );
+    assert.deepEqual(
+      openaiPatches.map(({ body }) => body),
+      [
+        { base_url_override: "https://openai-proxy.example/v1" },
+        { base_url_override: null },
+      ],
+    );
+  });
+  connections["provider-openai"] = {
+    ...connections["provider-openai"],
+    base_url_override: null,
+  };
+  await act(async () => {
+    defaultUrlSave.resolve(Response.json(connections["provider-openai"]));
+    await defaultUrlSave.promise;
+  });
+  await waitFor(() => {
+    assert.equal(
+      (view.getByLabelText("API URL") as HTMLInputElement).value,
+      "https://api.openai.com/v1",
+    );
+    assert.equal(
+      (view.getByLabelText("API key") as HTMLInputElement).value,
+      "",
+    );
+    assert.equal((saveApiUrl as HTMLButtonElement).disabled, true);
   });
   assert.equal(
     requests.some(
@@ -559,7 +640,7 @@ test("pending OCR save rejects every dialog dismissal and keeps a failure visibl
     Response.json(
       {
         error: {
-          code: "ocr_configuration_error",
+          code: "application_preferences_error",
           message: "Could not write OCR configuration.",
           request_id: "request-write",
         },
@@ -618,6 +699,164 @@ test("successful pending OCR save remains visible and closing resumes after sett
   await waitFor(() => {
     assert.equal(view.queryByRole("dialog"), null);
   });
+});
+
+test("vector settings save CPU and show the restart-required state", async (t) => {
+  const client = createQueryClient();
+  const submitted: unknown[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.url.endsWith("/settings/vector-embeddings")) {
+      if (request.method === "GET") {
+        return Response.json(vectorEmbeddingStatus());
+      }
+      assert.equal(
+        request.method,
+        "PUT",
+        `Unexpected vector settings method: ${request.method}`,
+      );
+      submitted.push(await request.clone().json());
+      return Response.json(vectorEmbeddingStatus("cpu"));
+    }
+    if (request.url.endsWith("/settings/ocr")) {
+      return Response.json(glmStatus());
+    }
+    if (request.url.endsWith("/settings/external-sources")) {
+      return Response.json(externalSourceSettings());
+    }
+    throw new Error(`Unexpected settings request: ${request.url}`);
+  };
+  t.after(async () => {
+    try {
+      await act(async () => {
+        client.clear();
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  await user.click(view.getByRole("button", { name: "Settings" }));
+  await user.click(view.getByRole("tab", { name: "Vector embeddings" }));
+  const cpu = await view.findByRole("radio", { name: /^CPU/ });
+  await user.click(cpu);
+  const save = view.getByRole("button", {
+    name: "Save vector-embedding settings",
+  });
+  await user.click(save);
+
+  await waitFor(() => assert.deepEqual(submitted, [{ device: "cpu" }]));
+  assert.ok(
+    view.getByText("Please restart the app for this change to take effect."),
+  );
+  assert.equal((cpu as HTMLInputElement).checked, true);
+  assert.equal((save as HTMLButtonElement).disabled, true);
+});
+
+test("pending vector save blocks close and a failure remains retryable", async (t) => {
+  const client = createQueryClient();
+  const pendingPuts = [deferred<Response>(), deferred<Response>()];
+  let putCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.url.endsWith("/settings/vector-embeddings")) {
+      if (request.method === "GET") {
+        return Response.json(vectorEmbeddingStatus());
+      }
+      assert.equal(
+        request.method,
+        "PUT",
+        `Unexpected vector settings method: ${request.method}`,
+      );
+      assert.deepEqual(await request.clone().json(), { device: "cpu" });
+      const pendingPut = pendingPuts[putCount];
+      putCount += 1;
+      if (!pendingPut) {
+        throw new Error("Unexpected extra vector settings update");
+      }
+      return pendingPut.promise;
+    }
+    if (request.url.endsWith("/settings/ocr")) {
+      return Response.json(glmStatus());
+    }
+    if (request.url.endsWith("/settings/external-sources")) {
+      return Response.json(externalSourceSettings());
+    }
+    throw new Error(`Unexpected settings request: ${request.url}`);
+  };
+  t.after(async () => {
+    try {
+      await act(async () => {
+        for (const pendingPut of pendingPuts) {
+          pendingPut.resolve(Response.json(vectorEmbeddingStatus("cpu")));
+        }
+        await Promise.all(pendingPuts.map(({ promise }) => promise));
+        client.clear();
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  await user.click(view.getByRole("button", { name: "Settings" }));
+  await user.click(view.getByRole("tab", { name: "Vector embeddings" }));
+  const cpu = await view.findByRole("radio", { name: /^CPU/ });
+  await user.click(cpu);
+  const save = view.getByRole("button", {
+    name: "Save vector-embedding settings",
+  });
+  await user.click(save);
+  await waitFor(() => assert.equal(putCount, 1));
+
+  const close = view.getByRole("button", { name: "Close" });
+  await user.click(close);
+  assert.ok(view.getByRole("dialog"));
+
+  await act(async () => {
+    pendingPuts[0].resolve(
+      Response.json(
+        {
+          error: {
+            code: "application_preferences_error",
+            message: "Could not write application preferences.",
+            request_id: "request-vector-write",
+          },
+        },
+        { status: 500 },
+      ),
+    );
+    await pendingPuts[0].promise;
+  });
+  assert.equal(
+    (await view.findByRole("alert")).textContent,
+    "Could not write application preferences.",
+  );
+  assert.equal((cpu as HTMLInputElement).checked, true);
+  assert.equal((save as HTMLButtonElement).disabled, false);
+
+  await user.click(save);
+  await waitFor(() => assert.equal(putCount, 2));
+  await act(async () => {
+    pendingPuts[1].resolve(Response.json(vectorEmbeddingStatus("cpu")));
+    await pendingPuts[1].promise;
+  });
+  await waitFor(() => {
+    assert.equal(view.queryByRole("alert"), null);
+    assert.ok(
+      view.getByText("Please restart the app for this change to take effect."),
+    );
+    assert.equal((cpu as HTMLInputElement).checked, true);
+    assert.equal((save as HTMLButtonElement).disabled, true);
+  });
+
+  await user.click(close);
+  await waitFor(() => assert.equal(view.queryByRole("dialog"), null));
 });
 
 test("external source mutation stays pending across settings tab navigation", async (t) => {

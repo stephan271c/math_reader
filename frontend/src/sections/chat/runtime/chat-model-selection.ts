@@ -43,6 +43,11 @@ export type ChatModelSelection = Readonly<{
   selected: ChatModelOption | null;
 }>;
 
+export type AgentRuntimeSelection = Readonly<{
+  modelRoute: LlmRouteRefSchema | null;
+  reasoningEffort: ReasoningEffort | null;
+}>;
+
 export function chatModelRouteKey(route: LlmRouteRefSchema | null): string {
   return route
     ? `${route.providerId}:${route.modelId}`

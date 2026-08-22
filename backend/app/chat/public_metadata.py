@@ -351,6 +351,7 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
     )
     citation_context: PublicCitationContext | MISSING = MISSING
     model_route: LlmRouteRefSchema | MISSING = MISSING
+    duration_seconds: NonNegativeInt | MISSING = MISSING
 
     @field_serializer("selections")
     def _serialize_projected_selections(
@@ -443,6 +444,8 @@ def project_public_assistant_metadata(
         route = project_public_model_route_ref(route_summary.requested)
         if route is not None:
             values["model_route"] = route
+    if metadata.duration_seconds is not None:
+        values["duration_seconds"] = metadata.duration_seconds
     if not values:
         return None
     return PublicChatMessageMetadata.model_construct(**cast(dict[str, Any], values))

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
-
 import litellm
 
-from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_effort
+from doc_processing.llm_io.reasoning import (
+    ReasoningControlKind,
+    ReasoningEffort,
+    validate_reasoning_effort,
+)
 
 
 _BASE_EFFORTS: tuple[ReasoningEffort, ...] = ("low", "medium", "high")
@@ -28,7 +30,7 @@ _LITELLM_PROVIDERS = {
 
 @dataclass(frozen=True, slots=True)
 class ModelReasoningControl:
-    kind: Literal["effort", "toggle"]
+    kind: ReasoningControlKind
     options: tuple[ReasoningEffort, ...]
     default: ReasoningEffort
 

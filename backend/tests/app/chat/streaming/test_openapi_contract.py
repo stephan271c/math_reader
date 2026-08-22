@@ -226,6 +226,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "parts",
         "citation_context",
         "modelRoute",
+        "duration_seconds",
     }
     assert set(assistant["required"]) == {"id", "role", "parts"}
     assert human["properties"]["role"]["const"] == "human"

@@ -28,7 +28,7 @@ async def test_put_changes_configured_mode_until_restart(client, app) -> None:
         changed.json()
     )
 
-    config_path = Path(app.state.ocr_settings_service.repository.path)
+    config_path = Path(app.state.vector_embedding_settings_service.repository.path)
     assert '"device": "cpu"' in config_path.read_text(encoding="utf-8")
 
 
@@ -61,3 +61,17 @@ async def test_invalid_vector_embedding_mode_preserves_setting(client) -> None:
     assert (await client.get("/api/v1/settings/vector-embeddings")).json() == (
         previous.json()
     )
+
+
+async def test_malformed_preferences_fail_with_neutral_error(client, app) -> None:
+    config_path = Path(app.state.vector_embedding_settings_service.repository.path)
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text("{invalid", encoding="utf-8")
+
+    response = await client.get("/api/v1/settings/vector-embeddings")
+
+    assert response.status_code == 500
+    error = response.json()["error"]
+    assert error["code"] == "application_preferences_error"
+    assert error["details"]["config_path"] == str(config_path)
+    assert error["details"]["operation"] == "validate"

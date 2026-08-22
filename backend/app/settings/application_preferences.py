@@ -1,4 +1,4 @@
-"""POSIX user configuration for the application-wide OCR provider."""
+"""POSIX file boundary for application-wide non-secret preferences."""
 
 from __future__ import annotations
 
@@ -25,17 +25,17 @@ from pydantic import (
 from app.core.exceptions import AppError
 
 
-OCR_CONFIG_SCHEMA_VERSION = 1
-OCR_CONFIG_PATH_ENV = "MATH_READER_CONFIG_PATH"
+APPLICATION_PREFERENCES_SCHEMA_VERSION = 1
+APPLICATION_PREFERENCES_PATH_ENV = "MATH_READER_CONFIG_PATH"
 OCR_BOOT_PREFERENCE_ENV = "MATH_READER_OCR_BOOT_PREFERENCE"
 VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV = "MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE"
 
 
-class OcrConfigurationError(AppError):
-    """A present OCR configuration could not be read, validated, or written."""
+class ApplicationPreferencesError(AppError):
+    """Application preferences could not be read, validated, or written."""
 
-    code = "ocr_configuration_error"
-    message = "OCR configuration could not be loaded."
+    code = "application_preferences_error"
+    message = "Application preferences could not be loaded."
 
 
 class _StrictFrozenModel(BaseModel):
@@ -89,7 +89,7 @@ DEFAULT_VECTOR_EMBEDDING_PREFERENCE = VectorEmbeddingPreference(device="gpu")
 _VECTOR_EMBEDDING_PREFERENCE_ADAPTER = TypeAdapter(VectorEmbeddingPreference)
 
 
-class OcrConfigFile(_StrictFrozenModel):
+class ApplicationPreferencesFile(_StrictFrozenModel):
     """Versioned on-disk envelope for non-secret user preferences."""
 
     schema_version: StrictInt
@@ -99,8 +99,10 @@ class OcrConfigFile(_StrictFrozenModel):
     @field_validator("schema_version", mode="after")
     @classmethod
     def validate_schema_version(cls, value: int) -> int:
-        if value != OCR_CONFIG_SCHEMA_VERSION:
-            raise ValueError(f"Unsupported OCR configuration schema version {value}.")
+        if value != APPLICATION_PREFERENCES_SCHEMA_VERSION:
+            raise ValueError(
+                f"Unsupported application preferences schema version {value}."
+            )
         return value
 
 
@@ -144,20 +146,20 @@ def resolve_boot_ocr_preference(
 
     payload = environ.get(OCR_BOOT_PREFERENCE_ENV)
     if payload is None:
-        raise OcrConfigurationError(
+        raise ApplicationPreferencesError(
             f"{OCR_BOOT_PREFERENCE_ENV} is required for process startup. "
             "Start Math Reader through the supported launcher.",
             details={"environment_variable": OCR_BOOT_PREFERENCE_ENV},
         )
     if not payload.strip():
-        raise OcrConfigurationError(
+        raise ApplicationPreferencesError(
             f"{OCR_BOOT_PREFERENCE_ENV} must be nonblank when present.",
             details={"environment_variable": OCR_BOOT_PREFERENCE_ENV},
         )
     try:
         return _OCR_PREFERENCE_ADAPTER.validate_json(payload)
     except ValidationError as exc:
-        raise OcrConfigurationError(
+        raise ApplicationPreferencesError(
             f"{OCR_BOOT_PREFERENCE_ENV} contains an invalid OCR preference.",
             details={
                 "environment_variable": OCR_BOOT_PREFERENCE_ENV,
@@ -182,20 +184,20 @@ def resolve_boot_vector_embedding_preference(
 
     payload = environ.get(VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV)
     if payload is None:
-        raise OcrConfigurationError(
+        raise ApplicationPreferencesError(
             f"{VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV} is required for process startup. "
             "Start Math Reader through the supported launcher.",
             details={"environment_variable": VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV},
         )
     if not payload.strip():
-        raise OcrConfigurationError(
+        raise ApplicationPreferencesError(
             f"{VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV} must be nonblank when present.",
             details={"environment_variable": VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV},
         )
     try:
         return _VECTOR_EMBEDDING_PREFERENCE_ADAPTER.validate_json(payload)
     except ValidationError as exc:
-        raise OcrConfigurationError(
+        raise ApplicationPreferencesError(
             f"{VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV} contains an invalid "
             "vector-embedding preference.",
             details={
@@ -213,7 +215,7 @@ def get_process_boot_vector_embedding_preference() -> VectorEmbeddingPreference:
     return resolve_boot_vector_embedding_preference(environ=dict(os.environ))
 
 
-def resolve_ocr_config_path(
+def resolve_application_preferences_path(
     *,
     platform: str,
     environ: Mapping[str, str],
@@ -222,17 +224,17 @@ def resolve_ocr_config_path(
     """Resolve the POSIX user configuration path without consulting ``.env``."""
 
     if platform != "darwin" and not platform.startswith("linux"):
-        raise OcrConfigurationError(
-            f"Unsupported platform for OCR configuration: {platform}.",
+        raise ApplicationPreferencesError(
+            f"Unsupported platform for application preferences: {platform}.",
             details={"platform": platform},
         )
 
-    override = environ.get(OCR_CONFIG_PATH_ENV)
+    override = environ.get(APPLICATION_PREFERENCES_PATH_ENV)
     if override is not None:
         if not override.strip():
-            raise OcrConfigurationError(
-                f"{OCR_CONFIG_PATH_ENV} must be nonblank when present.",
-                details={"environment_variable": OCR_CONFIG_PATH_ENV},
+            raise ApplicationPreferencesError(
+                f"{APPLICATION_PREFERENCES_PATH_ENV} must be nonblank when present.",
+                details={"environment_variable": APPLICATION_PREFERENCES_PATH_ENV},
             )
         return PurePosixPath(override)
 
@@ -254,14 +256,14 @@ def resolve_ocr_config_path(
             / "config.json"
         )
 
-    raise AssertionError("Supported OCR configuration platform was not resolved.")
+    raise AssertionError("Supported application preferences platform was not resolved.")
 
 
-def resolve_process_ocr_config_path() -> Path:
-    """Resolve the OCR config path from one process-boundary snapshot."""
+def resolve_process_application_preferences_path() -> Path:
+    """Resolve the preferences path from one process-boundary snapshot."""
 
     return Path(
-        resolve_ocr_config_path(
+        resolve_application_preferences_path(
             platform=sys.platform,
             environ=dict(os.environ),
             home=Path.home(),
@@ -269,33 +271,33 @@ def resolve_process_ocr_config_path() -> Path:
     )
 
 
-class OcrConfigRepository:
-    """Strict file boundary for the configured OCR preference."""
+class ApplicationPreferencesRepository:
+    """Strict file boundary for application-wide preferences."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = RLock()
 
-    def read(self) -> OcrPreference:
+    def read_ocr(self) -> OcrPreference:
         """Load a validated preference; only absence receives the GLM default."""
 
         with self._lock:
-            return self._read_config().ocr
+            return self._read_preferences().ocr
 
     def read_vector_embeddings(self) -> VectorEmbeddingPreference:
         """Load the saved embedding preference, defaulting to GPU."""
 
         with self._lock:
-            return self._read_config().vector_embeddings
+            return self._read_preferences().vector_embeddings
 
-    def _read_config(self) -> OcrConfigFile:
-        """Load the complete versioned application configuration."""
+    def _read_preferences(self) -> ApplicationPreferencesFile:
+        """Load the complete versioned application preferences."""
 
         try:
             payload = self.path.read_bytes()
         except FileNotFoundError:
-            return OcrConfigFile(
-                schema_version=OCR_CONFIG_SCHEMA_VERSION,
+            return ApplicationPreferencesFile(
+                schema_version=APPLICATION_PREFERENCES_SCHEMA_VERSION,
                 ocr=DEFAULT_OCR_PREFERENCE,
                 vector_embeddings=DEFAULT_VECTOR_EMBEDDING_PREFERENCE,
             )
@@ -303,10 +305,10 @@ class OcrConfigRepository:
             raise self._error("read", exc) from exc
 
         try:
-            config = OcrConfigFile.model_validate_json(payload)
+            config = ApplicationPreferencesFile.model_validate_json(payload)
         except ValidationError as exc:
-            raise OcrConfigurationError(
-                f"OCR configuration at {self.path} is invalid.",
+            raise ApplicationPreferencesError(
+                f"Application preferences at {self.path} are invalid.",
                 details={
                     "config_path": str(self.path),
                     "operation": "validate",
@@ -315,28 +317,28 @@ class OcrConfigRepository:
             ) from exc
         return config
 
-    def write(self, preference: OcrPreference) -> None:
+    def write_ocr(self, preference: OcrPreference) -> None:
         """Persist one canonical preference through an atomic same-directory write."""
 
         with self._lock:
-            config = self._read_config().model_copy(
+            config = self._read_preferences().model_copy(
                 update={"ocr": preference},
             )
-            self._write_config(config)
+            self._write_preferences(config)
 
     def write_vector_embeddings(
         self,
         preference: VectorEmbeddingPreference,
     ) -> None:
-        """Persist the embedding preference without changing OCR configuration."""
+        """Persist the embedding preference without changing the OCR preference."""
 
         with self._lock:
-            config = self._read_config().model_copy(
+            config = self._read_preferences().model_copy(
                 update={"vector_embeddings": preference},
             )
-            self._write_config(config)
+            self._write_preferences(config)
 
-    def _write_config(self, config: OcrConfigFile) -> None:
+    def _write_preferences(self, config: ApplicationPreferencesFile) -> None:
         payload = (config.model_dump_json(indent=2) + "\n").encode("utf-8")
         parent = self.path.parent
         parent_existed = parent.exists()
@@ -370,9 +372,9 @@ class OcrConfigRepository:
                     # Preserve the original write failure if cleanup also fails.
                     pass
 
-    def _error(self, operation: str, exc: OSError) -> OcrConfigurationError:
-        return OcrConfigurationError(
-            f"Could not {operation} OCR configuration at {self.path}: {exc}.",
+    def _error(self, operation: str, exc: OSError) -> ApplicationPreferencesError:
+        return ApplicationPreferencesError(
+            f"Could not {operation} application preferences at {self.path}: {exc}.",
             details={
                 "config_path": str(self.path),
                 "operation": operation,
@@ -385,14 +387,14 @@ class OcrConfigRepository:
 class OcrSettingsService:
     """Compare one immutable startup snapshot with the live configured value."""
 
-    repository: OcrConfigRepository
+    repository: ApplicationPreferencesRepository
     active: OcrPreference
 
     def status(self) -> OcrSettingsStatus:
-        return self._status(self.repository.read())
+        return self._status(self.repository.read_ocr())
 
     def update(self, preference: OcrPreference) -> OcrSettingsStatus:
-        self.repository.write(preference)
+        self.repository.write_ocr(preference)
         return self._status(preference)
 
     def _status(self, configured: OcrPreference) -> OcrSettingsStatus:
@@ -406,7 +408,7 @@ class OcrSettingsService:
 class VectorEmbeddingSettingsService:
     """Compare the startup embedding mode with the live configured value."""
 
-    repository: OcrConfigRepository
+    repository: ApplicationPreferencesRepository
     active: VectorEmbeddingPreference
 
     def status(self) -> VectorEmbeddingSettingsStatus:

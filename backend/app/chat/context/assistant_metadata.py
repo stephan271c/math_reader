@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Annotated, Literal, cast
 from uuid import UUID
 
-from pydantic import Field, StrictStr, ValidationError, model_validator
+from pydantic import Field, StrictInt, StrictStr, ValidationError, model_validator
 
 from app.chat.assistant_payloads import (
     AssistantCitationLineTarget,
@@ -178,6 +178,7 @@ class AssistantMessageMetadataV4(_CanonicalAssistantValue):
     citation_context: AssistantCitationContext | None = None
     canonical_checkpoint: AssistantCheckpointRef | None = None
     model_route: ModelRouteSummary | None = None
+    duration_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -188,6 +189,7 @@ class AssistantMessageMetadataV4(_CanonicalAssistantValue):
                 "citation_context",
                 "canonical_checkpoint",
                 "model_route",
+                "duration_seconds",
             ):
                 if name in value and value[name] is None:
                     raise ValueError(f"{name} must be omitted rather than null")
@@ -387,6 +389,7 @@ def assistant_metadata_v4(
     empty_response: bool,
     canonical_checkpoint: AssistantCheckpointRef,
     model_route: ModelRouteSummary | None = None,
+    duration_seconds: int | None = None,
 ) -> AssistantMessageMetadataV4:
     """Construct current canonical assistant metadata once before persistence."""
 
@@ -415,6 +418,8 @@ def assistant_metadata_v4(
         fields_set.add("empty_response")
     if model_route is not None:
         fields_set.add("model_route")
+    if duration_seconds is not None:
+        fields_set.add("duration_seconds")
     return AssistantMessageMetadataV4.model_construct(
         _fields_set=fields_set,
         message_schema_version=CURRENT_ASSISTANT_MESSAGE_METADATA_SCHEMA_VERSION,
@@ -423,4 +428,5 @@ def assistant_metadata_v4(
         empty_response=True if empty_response else None,
         canonical_checkpoint=canonical_checkpoint,
         model_route=model_route,
+        duration_seconds=duration_seconds,
     )

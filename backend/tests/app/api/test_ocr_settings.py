@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from app.settings.ocr import (
+from app.settings.application_preferences import (
     MineruOcrPreference,
     OcrSettingsService,
 )
@@ -79,7 +79,7 @@ async def test_get_and_put_do_not_probe_or_report_active_mineru_readiness(
         provider="mineru",
         mineru_executable="/opt/MinerU Install/bin/mineru",
     )
-    existing_service.repository.write(active)
+    existing_service.repository.write_ocr(active)
     app.state.ocr_settings_service = OcrSettingsService(
         existing_service.repository,
         active=active,
@@ -141,7 +141,7 @@ async def test_invalid_put_preserves_existing_config_bytes_and_status(
         provider="mineru",
         mineru_executable="/opt/Existing MinerU/bin/mineru",
     )
-    service.repository.write(existing)
+    service.repository.write_ocr(existing)
     config_path = Path(service.repository.path)
     previous_bytes = config_path.read_bytes()
     previous_response = await client.get("/api/v1/settings/ocr")
@@ -169,6 +169,6 @@ async def test_present_malformed_config_fails_explicitly(client, app) -> None:
 
     assert response.status_code == 500
     error = response.json()["error"]
-    assert error["code"] == "ocr_configuration_error"
+    assert error["code"] == "application_preferences_error"
     assert error["details"]["config_path"] == str(config_path)
     assert error["details"]["operation"] == "validate"

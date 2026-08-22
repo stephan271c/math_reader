@@ -28,6 +28,7 @@ import type {
   LlmRouteRefSchema,
   ProjectDocumentSummaryPageRead,
   ProjectDocumentSummaryRead,
+  ReasoningControlRead,
 } from "@/lib/api-client/types.gen";
 import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -458,6 +459,8 @@ export function renderRuntimeHarness(
       | LlmRouteRefSchema
       | null
       | ((threadId: string) => LlmRouteRefSchema | null);
+    defaultReasoningEffort?: ReasoningControlRead["default"];
+    modelReasoningControl?: ReasoningControlRead;
     initialRunningThreadIds?: readonly string[];
     initialDocumentAnchors?: readonly Readonly<{
       anchors: ChatAnchorOverlayRead[];
@@ -927,7 +930,7 @@ export function renderRuntimeHarness(
           {
             available: true,
             capability_hints: {},
-            reasoning_control: null,
+            reasoning_control: options.modelReasoningControl ?? null,
             context_limit: null,
             discovered_at: null,
             discovery_source: "test",
@@ -966,7 +969,7 @@ export function renderRuntimeHarness(
           configured: true,
           modelDisplayName: "Test Model",
           providerDisplayName: "Test Provider",
-          reasoningEffort: null,
+          reasoningEffort: options.defaultReasoningEffort ?? null,
           remoteModelId: "model-test-remote",
           route: {
             modelId: "model-test",
@@ -1484,8 +1487,6 @@ export function renderRuntimeHarness(
                     ? createElement(MessageList, {
                         assistantRendering: {
                           apiUrl,
-                          hideToolCalls: false,
-                          showReasoning: true,
                         },
                         chatStarted: true,
                         createEditRunContext: () => runConfig.custom.mathReader,

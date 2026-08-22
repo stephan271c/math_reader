@@ -20,8 +20,8 @@ from app.ingestion.ocr_providers.mineru_runtime import (
 from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
 from app.ingestion.ocr_providers.mineru import MineruProvider
 from app.ingestion.ocr_providers.mineru_runtime import MineruProcessState
-from app.settings.ocr import MineruOcrPreference
-from app.settings.ocr import (
+from app.settings.application_preferences import MineruOcrPreference
+from app.settings.application_preferences import (
     get_process_boot_ocr_preference,
     OCR_BOOT_PREFERENCE_ENV,
     serialize_ocr_boot_preference,

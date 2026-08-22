@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -116,6 +117,62 @@ def test_compatibility_tracks_reasoning_and_thinking_independently() -> None:
     assert thinking_on.compatibility.reasoning_effort == "high"
     assert thinking_on.compatibility.thinking_mode == "enabled"
     assert not model_routes_are_compatible(thinking_off, thinking_on)
+
+
+def test_compatibility_distinguishes_toggle_modes_and_graded_none() -> None:
+    route = ResolvedLlmRoute(
+        provider_id=uuid4(),
+        model_id=uuid4(),
+        provider_slug="openrouter",
+        adapter_family="openrouter",
+        remote_model_id="thinking-model",
+        base_url="https://openrouter.ai/api/v1",
+        authentication_kind="api_key",
+        secret_json={"api_key": "secret"},
+        reasoning_effort="none",
+        reasoning_control_kind="toggle",
+    )
+
+    toggle_off = model_execution_ref_from_route(route)
+    toggle_on = model_execution_ref_from_route(
+        replace(route, reasoning_effort="default")
+    )
+    graded_none = model_execution_ref_from_route(
+        replace(route, reasoning_control_kind="effort")
+    )
+
+    assert toggle_off.compatibility is not None
+    assert toggle_on.compatibility is not None
+    assert graded_none.compatibility is not None
+    assert toggle_off.compatibility.reasoning_effort is None
+    assert toggle_off.compatibility.thinking_mode == "disabled"
+    assert toggle_on.compatibility.reasoning_effort is None
+    assert toggle_on.compatibility.thinking_mode == "enabled"
+    assert graded_none.compatibility.reasoning_effort == "none"
+    assert graded_none.compatibility.thinking_mode is None
+    assert not model_routes_are_compatible(toggle_off, toggle_on)
+    assert not model_routes_are_compatible(toggle_off, graded_none)
+
+
+def test_current_normalization_rejects_buggy_version_one_native_reuse() -> None:
+    current = normalize_model_adapter_request(
+        adapter_family="openrouter",
+        reasoning_effort="none",
+        reasoning_control_kind="effort",
+        thinking_enabled=False,
+    ).compatibility
+    historical = current.model_copy(update={"adapter_version": 1})
+    current_ref = ModelExecutionRef(
+        provider_id=uuid4(),
+        model_id=uuid4(),
+        remote_model_id="reasoning-model",
+        adapter_family="openrouter",
+        compatibility=current,
+    )
+    historical_ref = current_ref.model_copy(update={"compatibility": historical})
+
+    assert current.adapter_version == 2
+    assert not model_routes_are_compatible(historical_ref, current_ref)
 
 
 def test_environment_and_registry_routes_share_effective_adapter_semantics() -> None:

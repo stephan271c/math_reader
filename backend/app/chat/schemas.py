@@ -122,6 +122,7 @@ class ChatAssistantHistoryMessageRead(BaseModel):
     model_route: LlmRouteRefSchema | MISSING = Field(
         default=MISSING, alias="modelRoute"
     )
+    duration_seconds: Annotated[int, Field(ge=0)] | MISSING = MISSING
 
 
 ChatHistoryMessageRead = Annotated[

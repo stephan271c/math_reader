@@ -320,6 +320,7 @@ async def stream_chat_run(
                 replacement_plan=prepared.replacement_plan,
                 canonical_checkpoint=canonical_checkpoint,
                 model_route=route_summary,
+                duration_seconds=max(0, round(perf_counter() - started_at)),
             )
             execution.record_durable_commit_success()
 

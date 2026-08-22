@@ -22,6 +22,7 @@ from app.chat.agent.provider_retry import PROVIDER_MODEL_CALL_MAX_ATTEMPTS
 from app.chat.agent.zai_chat_model import ZaiChatModel
 from app.core.config import Settings
 from app.llm_registry.task_routing import ResolvedLlmRoute
+from doc_processing.llm_io.reasoning import ReasoningControlKind
 
 
 def _resolved_route(
@@ -31,6 +32,7 @@ def _resolved_route(
     provider: str = "openai",
     base_url: str = "https://api.openai.com/v1",
     reasoning_effort: str | None = None,
+    reasoning_control_kind: ReasoningControlKind | None = None,
     adapter_family: str | None = None,
 ) -> ResolvedLlmRoute:
     return ResolvedLlmRoute(
@@ -43,6 +45,7 @@ def _resolved_route(
         authentication_kind="api_key",
         secret_json={} if api_key is None else {"api_key": api_key},
         reasoning_effort=reasoning_effort,
+        reasoning_control_kind=reasoning_control_kind,
         source="environment",
     )
 
@@ -411,6 +414,7 @@ def test_create_chat_model_builds_openai_chat_model() -> None:
                     "provider": "zai",
                     "base_url": "https://api.z.ai/api/paas/v4/",
                     "reasoning_effort": "max",
+                    "reasoning_control_kind": "effort",
                 },
                 "expected_class": ZaiChatModel,
                 "expected_model": "glm-5.3",
@@ -628,8 +632,26 @@ def test_create_chat_model_preserves_explicit_none_reasoning_effort() -> None:
             provider="openai",
             base_url="https://api.openai.com/v1",
             reasoning_effort="none",
+            reasoning_control_kind="effort",
         ),
         settings=Settings(_env_file=None),
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model_kwargs == {
+        "reasoning_effort": "none",
+        "drop_params": True,
+    }
+
+
+def test_environment_none_reasoning_overrides_legacy_thinking_flag() -> None:
+    model = create_chat_model(
+        route=_resolved_route(
+            model="environment-model",
+            provider="openai",
+            reasoning_effort="none",
+        ),
+        settings=Settings(_env_file=None, llm_thinking_enabled=True),
     )
 
     assert isinstance(model, ChatLiteLLM)
@@ -646,6 +668,7 @@ def test_create_chat_model_maps_thinking_toggle_on_to_litellm() -> None:
             provider="openrouter",
             base_url="https://openrouter.ai/api/v1",
             reasoning_effort="default",
+            reasoning_control_kind="toggle",
         ),
         settings=Settings(_env_file=None),
     )
@@ -654,6 +677,74 @@ def test_create_chat_model_maps_thinking_toggle_on_to_litellm() -> None:
     assert model.model_kwargs == {
         "thinking": {"type": "enabled"},
         "drop_params": True,
+    }
+
+
+def test_create_chat_model_maps_thinking_toggle_off_to_litellm() -> None:
+    model = create_chat_model(
+        route=_resolved_route(
+            model="thinking-model",
+            provider="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            reasoning_effort="none",
+            reasoning_control_kind="toggle",
+        ),
+        settings=Settings(_env_file=None),
+    )
+
+    assert isinstance(model, OpenRouterChatLiteLLM)
+    assert model.model_kwargs == {
+        "thinking": {"type": "disabled"},
+        "drop_params": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("reasoning_effort", "expected_body"),
+    [
+        ("none", {"thinking": {"type": "disabled"}}),
+        (
+            "default",
+            {"thinking": {"type": "enabled", "clear_thinking": False}},
+        ),
+    ],
+    ids=("off", "on"),
+)
+def test_create_zai_chat_model_maps_thinking_toggle(
+    reasoning_effort: str,
+    expected_body: dict[str, object],
+) -> None:
+    model = create_chat_model(
+        route=_resolved_route(
+            model="glm-thinking-model",
+            provider="zai",
+            base_url="https://api.z.ai/api/paas/v4",
+            reasoning_effort=reasoning_effort,
+            reasoning_control_kind="toggle",
+        ),
+        settings=Settings(_env_file=None),
+    )
+
+    assert isinstance(model, ZaiChatModel)
+    assert model.extra_body == expected_body
+
+
+def test_create_zai_chat_model_preserves_graded_none_reasoning() -> None:
+    model = create_chat_model(
+        route=_resolved_route(
+            model="glm-graded-model",
+            provider="zai",
+            base_url="https://api.z.ai/api/paas/v4",
+            reasoning_effort="none",
+            reasoning_control_kind="effort",
+        ),
+        settings=Settings(_env_file=None),
+    )
+
+    assert isinstance(model, ZaiChatModel)
+    assert model.extra_body == {
+        "thinking": {"type": "enabled", "clear_thinking": False},
+        "reasoning_effort": "none",
     }
 
 

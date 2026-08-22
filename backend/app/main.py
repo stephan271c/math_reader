@@ -44,12 +44,12 @@ from app.observability.maintenance import (
 from app.observability.middleware import request_timing_middleware
 from app.observability.diagnostics import DiagnosticRecorder
 from app.rag.embeddings import EmbeddingModelCache
-from app.settings.ocr import (
+from app.settings.application_preferences import (
     get_process_boot_ocr_preference,
     get_process_boot_vector_embedding_preference,
-    OcrConfigRepository,
+    ApplicationPreferencesRepository,
     OcrSettingsService,
-    resolve_process_ocr_config_path,
+    resolve_process_application_preferences_path,
     VectorEmbeddingSettingsService,
 )
 
@@ -95,14 +95,16 @@ async def _run_startup_maintenance_step(
 async def _lifespan(app: FastAPI):
     """Start process-scoped services and tear them down with the ASGI lifespan."""
 
-    ocr_config_repository = OcrConfigRepository(resolve_process_ocr_config_path())
+    application_preferences_repository = ApplicationPreferencesRepository(
+        resolve_process_application_preferences_path()
+    )
     active_ocr_preference = get_process_boot_ocr_preference()
     app.state.ocr_settings_service = OcrSettingsService(
-        ocr_config_repository,
+        application_preferences_repository,
         active=active_ocr_preference,
     )
     app.state.vector_embedding_settings_service = VectorEmbeddingSettingsService(
-        ocr_config_repository,
+        application_preferences_repository,
         active=get_process_boot_vector_embedding_preference(),
     )
     # One client can serve imports and research: the process gate owns legacy

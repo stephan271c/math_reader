@@ -154,6 +154,7 @@ async def test_resolve_route_normalizes_environment_fallback(
     assert route.base_url == expected["base_url"]
     assert route.api_key == expected["api_key"]
     assert route.reasoning_effort == expected["reasoning_effort"]
+    assert route.reasoning_control_kind is None
     assert expected["api_key"] not in repr(route)
 
 
@@ -207,7 +208,10 @@ async def test_task_selection_enforces_known_model_reasoning_capability(
         session_factory() as session,
         httpx.AsyncClient(
             transport=httpx.MockTransport(
-                lambda _request: httpx.Response(200, json={"data": [{"id": "glm-5.3"}]})
+                lambda _request: httpx.Response(
+                    200,
+                    json={"data": [{"id": "glm-5.3"}, {"id": "glm-5-turbo"}]},
+                )
             )
         ) as discovery_client,
     ):
@@ -219,7 +223,8 @@ async def test_task_selection_enforces_known_model_reasoning_capability(
             provider.id,
             ConnectionUpsert(secret_json={"api_key": "secret"}),
         )
-        model = (await service.refresh_models(provider.id)).models[0]
+        models = (await service.refresh_models(provider.id)).models
+        model = next(model for model in models if model.remote_model_id == "glm-5.3")
         assert model.reasoning_control is not None
         assert model.reasoning_control.options == ["low", "high", "max"]
 
@@ -240,6 +245,7 @@ async def test_task_selection_enforces_known_model_reasoning_capability(
             route_ref=LlmRouteRef(provider_id=provider.id, model_id=model.id),
         )
         assert defaulted.reasoning_effort == "max"
+        assert defaulted.reasoning_control_kind == "effort"
 
         resolved = await service.resolve_route(
             LlmTaskKind.AGENT_CHAT,
@@ -248,6 +254,7 @@ async def test_task_selection_enforces_known_model_reasoning_capability(
             reasoning_effort="max",
         )
         assert resolved.reasoning_effort == "max"
+        assert resolved.reasoning_control_kind == "effort"
 
         stored_selection = await session.get(
             LlmTaskSelection,
@@ -281,3 +288,29 @@ async def test_task_selection_enforces_known_model_reasoning_capability(
                 ),
                 settings=Settings(_env_file=None),
             )
+
+        toggle_model = next(
+            model for model in models if model.remote_model_id == "glm-5-turbo"
+        )
+        toggle_defaulted = await service.resolve_route(
+            LlmTaskKind.AGENT_CHAT,
+            settings=Settings(_env_file=None),
+            route_ref=LlmRouteRef(
+                provider_id=provider.id,
+                model_id=toggle_model.id,
+            ),
+        )
+        assert toggle_defaulted.reasoning_control_kind == "toggle"
+        assert toggle_defaulted.reasoning_effort == "default"
+
+        toggle_disabled = await service.resolve_route(
+            LlmTaskKind.AGENT_CHAT,
+            settings=Settings(_env_file=None),
+            route_ref=LlmRouteRef(
+                provider_id=provider.id,
+                model_id=toggle_model.id,
+            ),
+            reasoning_effort="none",
+        )
+        assert toggle_disabled.reasoning_control_kind == "toggle"
+        assert toggle_disabled.reasoning_effort == "none"

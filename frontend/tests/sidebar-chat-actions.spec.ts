@@ -13,7 +13,7 @@ import {
   THREAD_FIRST_ID,
 } from "./fixtures/sidebar-workflow";
 
-test("chat composition workflows preserve commands, edit, regeneration, toggles, and citation clicks", async ({
+test("chat composition workflows preserve commands, edit, regeneration, activity, and citation clicks", async ({
   page,
 }) => {
   let releaseSlowResponse!: () => void;
@@ -32,10 +32,9 @@ test("chat composition workflows preserve commands, edit, regeneration, toggles,
   await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
   await expect(page.getByText("Existing answer cites")).toBeVisible();
 
-  await page.getByLabel("Hide Steps").click();
-  await expect(page).toHaveURL(/hideToolCalls=true/);
-  await page.getByLabel("Show Reasoning").click();
-  await expect(page).toHaveURL(/showReasoning=true/);
+  await expect(page.getByText("Worked for 5 seconds")).toBeVisible();
+  await expect(page.getByLabel("Hide Steps")).toHaveCount(0);
+  await expect(page.getByLabel("Show Reasoning")).toHaveCount(0);
 
   await page
     .getByRole("button", { name: "Alpha Project", exact: true })

@@ -19,6 +19,7 @@ import {
   type SubmissionDraftRollback,
   type SubmissionSettlement,
 } from "./chat-runtime-coordinator";
+import type { AgentRuntimeSelection } from "./chat-model-selection";
 
 const apiUrl = "http://api.test";
 const projectId = "project-1";
@@ -119,6 +120,7 @@ function coordinatorFixture(
     runtime?: ChatRuntimeCoordinatorRuntimePort | null;
     onSwitchToNewThread?: () => void;
     onSwitchToThread?: (threadId: string) => void;
+    readAgentRuntimeSelection?: () => AgentRuntimeSelection | undefined;
     switchToNewThread?: () => Promise<void>;
     thread?: ThreadFixture;
     workspaceReady?: boolean;
@@ -227,6 +229,9 @@ function coordinatorFixture(
           ownership.lifecycle.canonicalThreadId === canonicalId,
       ) ?? null,
     readNavigationIntent,
+    readAgentRuntimeSelection:
+      options.readAgentRuntimeSelection ??
+      (() => ({ modelRoute: null, reasoningEffort: null })),
     readScope: () => scope,
     readWorkspaceCapture: () =>
       options.workspaceReady === false
@@ -329,6 +334,19 @@ test("submission preserves admission failures without appending", async (t) => {
         readPendingSelections: () => [],
       }),
       { type: "blocked", reason: "missing-project" },
+    );
+    assert.equal(fixture.thread.readText(), "Question");
+  });
+  await t.test("unavailable runtime selection", async () => {
+    const fixture = coordinatorFixture({
+      readAgentRuntimeSelection: () => undefined,
+    });
+    assert.deepEqual(
+      await fixture.coordinator.submitToLocalThread({
+        localThreadId,
+        readPendingSelections: () => [],
+      }),
+      { type: "blocked", reason: "model-unavailable" },
     );
     assert.equal(fixture.thread.readText(), "Question");
   });
@@ -443,6 +461,39 @@ test("submission reacquires the initiating local thread after initialization", a
   assert.equal(initialThread.readText(), "Initial question");
   assert.equal(finalThread.appended[0]?.content[0].text, "Final question");
   assert.equal(finalThread.readText(), "");
+});
+
+test("draft promotion recaptures one atomic runtime selection after initialization", async () => {
+  const selections: AgentRuntimeSelection[] = [
+    {
+      modelRoute: { modelId: "model-before", providerId: "provider-before" },
+      reasoningEffort: "high",
+    },
+    {
+      modelRoute: { modelId: "model-after", providerId: "provider-after" },
+      reasoningEffort: "low",
+    },
+  ];
+  let reads = 0;
+  const fixture = coordinatorFixture({
+    readAgentRuntimeSelection: () => selections[reads++],
+  });
+
+  const result = await fixture.coordinator.submitToLocalThread({
+    localThreadId,
+    readPendingSelections: () => [],
+  });
+
+  assert.equal(result.type, "submitted");
+  assert.equal(reads, 2);
+  assert.deepEqual(
+    fixture.thread.appended[0]?.runConfig.custom.mathReader.modelRoute,
+    selections[1]?.modelRoute,
+  );
+  assert.equal(
+    fixture.thread.appended[0]?.runConfig.custom.mathReader.reasoningEffort,
+    "low",
+  );
 });
 
 test("submission revalidates admission after initialization", async (t) => {

@@ -725,4 +725,6 @@ def _serialize_public_message(
         values["citation_context"] = metadata.citation_context
     if metadata is not None and "model_route" in metadata.model_fields_set:
         values["model_route"] = metadata.model_route
+    if metadata is not None and "duration_seconds" in metadata.model_fields_set:
+        values["duration_seconds"] = metadata.duration_seconds
     return ChatAssistantHistoryMessageRead.model_construct(**values)

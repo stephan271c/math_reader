@@ -14,7 +14,7 @@ from app.settings.external_sources import (
     ExternalSourceSettingUpdate,
     ExternalSourceSettingsService,
 )
-from app.settings.ocr import (
+from app.settings.application_preferences import (
     OcrPreference,
     OcrSettingsService,
     OcrSettingsStatus,

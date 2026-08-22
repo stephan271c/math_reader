@@ -96,6 +96,7 @@ function initialThreadMessages(_threadId: string): HistoryMessage[] {
     },
     {
       citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
+      duration_seconds: 5,
       id: MESSAGE_ASSISTANT_ID,
       parts: [
         {
