@@ -11,6 +11,7 @@ from langchain.tools import ToolRuntime
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import Runnable
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.runtime import Runtime
 
 from app.chat.agent.checkpointer import create_memory_checkpointer
@@ -150,6 +151,47 @@ async def test_model_request_tools_follow_current_preferences(
         assert label not in local_descriptions
 
 
+@pytest.mark.parametrize(
+    "enabled",
+    [
+        pytest.param((), id="none"),
+        pytest.param(("nlab",), id="nlab"),
+        pytest.param(("stacks",), id="stacks"),
+        pytest.param(("wikipedia",), id="wikipedia"),
+        pytest.param(("nlab", "stacks"), id="nlab-stacks"),
+        pytest.param(("nlab", "wikipedia"), id="nlab-wikipedia"),
+        pytest.param(("stacks", "wikipedia"), id="stacks-wikipedia"),
+        pytest.param(("nlab", "stacks", "wikipedia"), id="all"),
+    ],
+)
+async def test_model_tool_schemas_expose_only_enabled_local_sources(
+    session_factory,
+    enabled: tuple[str, ...],
+) -> None:
+    await _set_enabled(session_factory, *enabled)
+
+    visible = await _visible_tools(session_factory)
+    local_tools = {
+        tool.name: tool
+        for tool in visible
+        if tool.name in {"external_source_search", "external_source_fetch"}
+    }
+
+    if not enabled:
+        assert local_tools == {}
+        return
+
+    assert set(local_tools) == {"external_source_search", "external_source_fetch"}
+    search_parameters = convert_to_openai_tool(local_tools["external_source_search"])[
+        "function"
+    ]["parameters"]
+    fetch_parameters = convert_to_openai_tool(local_tools["external_source_fetch"])[
+        "function"
+    ]["parameters"]
+    assert search_parameters["properties"]["sources"]["items"]["enum"] == list(enabled)
+    assert fetch_parameters["properties"]["source"]["enum"] == list(enabled)
+
+
 async def test_provider_native_dict_tools_are_filtered_and_rewritten(
     session_factory,
 ) -> None:
@@ -167,6 +209,35 @@ async def test_provider_native_dict_tools_are_filtered_and_rewritten(
                 "function": {
                     "name": "external_source_search",
                     "description": "Search nLab, Stacks Project, and Wikipedia.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string"},
+                            "sources": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                    "enum": ["nlab", "stacks", "wikipedia"],
+                                },
+                            },
+                        },
+                        "required": ["query"],
+                    },
+                },
+            },
+            {
+                "name": "external_source_fetch",
+                "description": "Read nLab, Stacks Project, or Wikipedia.",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "source": {
+                            "type": "string",
+                            "enum": ["nlab", "stacks", "wikipedia"],
+                        },
+                        "article": {"type": "string"},
+                    },
+                    "required": ["source", "article"],
                 },
             },
             {
@@ -186,12 +257,18 @@ async def test_provider_native_dict_tools_are_filtered_and_rewritten(
 
     assert [
         tool.get("name") or tool.get("function", {}).get("name") for tool in captured
-    ] == ["external_source_search", "read_file"]
+    ] == ["external_source_search", "external_source_fetch", "read_file"]
     function = captured[0]["function"]
     assert isinstance(function, dict)
     assert "nLab" in function["description"]
     assert "Stacks Project" not in function["description"]
     assert "Wikipedia" not in function["description"]
+    assert function["parameters"]["properties"]["sources"]["items"]["enum"] == ["nlab"]
+    fetch = captured[1]
+    assert "nLab" in fetch["description"]
+    assert "Stacks Project" not in fetch["description"]
+    assert "Wikipedia" not in fetch["description"]
+    assert fetch["input_schema"]["properties"]["source"]["enum"] == ["nlab"]
 
 
 async def test_same_agent_reloads_preferences_without_losing_checkpoint(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -111,7 +112,7 @@ def _authorized_model_tools(
         if name in LOCAL_EXTERNAL_SOURCE_TOOL_NAMES:
             if not enabled_local_sources:
                 continue
-            tool = _with_local_description(tool, name, enabled_local_sources)
+            tool = _with_local_model_contract(tool, name, enabled_local_sources)
         visible.append(tool)
     return visible
 
@@ -164,18 +165,85 @@ def _tool_name(tool: BaseTool | dict[str, Any]) -> str | None:
     return None
 
 
-def _with_local_description(
+def _with_local_model_contract(
     tool: BaseTool | dict[str, Any],
     name: str | None,
     enabled_sources: tuple[ExternalSourceSearchSourceName, ...],
 ) -> BaseTool | dict[str, Any]:
     description = _local_tool_description(name, enabled_sources)
     if isinstance(tool, BaseTool):
-        return tool.model_copy(update={"description": description})
+        schema = tool.tool_call_schema
+        if not isinstance(schema, dict):
+            schema = schema.model_json_schema()
+        return tool.model_copy(
+            update={
+                "args_schema": _local_tool_input_schema(
+                    name,
+                    schema,
+                    enabled_sources,
+                ),
+                "description": description,
+            }
+        )
     function = tool.get("function")
     if isinstance(function, dict):
-        return {**tool, "function": {**function, "description": description}}
-    return {**tool, "description": description}
+        return {
+            **tool,
+            "function": _with_provider_local_contract(
+                function,
+                name,
+                description,
+                enabled_sources,
+            ),
+        }
+    return _with_provider_local_contract(
+        tool,
+        name,
+        description,
+        enabled_sources,
+    )
+
+
+def _with_provider_local_contract(
+    tool: dict[str, Any],
+    name: str | None,
+    description: str,
+    enabled_sources: tuple[ExternalSourceSearchSourceName, ...],
+) -> dict[str, Any]:
+    updated = {**tool, "description": description}
+    for schema_key in ("parameters", "input_schema"):
+        schema = tool.get(schema_key)
+        if isinstance(schema, dict):
+            updated[schema_key] = _local_tool_input_schema(
+                name,
+                schema,
+                enabled_sources,
+            )
+    return updated
+
+
+def _local_tool_input_schema(
+    tool_name: str | None,
+    schema: dict[str, Any],
+    enabled_sources: tuple[ExternalSourceSearchSourceName, ...],
+) -> dict[str, Any]:
+    narrowed = deepcopy(schema)
+    properties = narrowed.get("properties")
+    if not isinstance(properties, dict):
+        raise TypeError(f"{tool_name} input schema must define object properties.")
+
+    source_schema = properties.get("source")
+    if tool_name == "external_source_search":
+        sources_schema = properties.get("sources")
+        if not isinstance(sources_schema, dict):
+            raise TypeError("external_source_search input schema must define sources.")
+        source_schema = sources_schema.get("items")
+    if not isinstance(source_schema, dict):
+        raise TypeError(f"{tool_name} input schema must define a source enum.")
+
+    source_schema.pop("const", None)
+    source_schema["enum"] = list(enabled_sources)
+    return narrowed
 
 
 def _local_tool_description(
