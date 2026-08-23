@@ -20,51 +20,29 @@ def test_retrieval_result_mechanically_hydrates_canonical_fields_exactly() -> No
         [1.0, 0.0],
         markdown_start_offset=10,
         markdown_end_offset=40,
-        markdown_start_line=3,
-        markdown_end_line=5,
-        page_indices_json=[2, 1, 2],
-        pdf_regions_json=[
-            {"page_index": 1, "bbox_2d": [1, 2, 3, 4]},
-            {"page_index": 1, "bbox_2d": [1, 2, 3, 4]},
-        ],
-        line_regions_json=[
-            {
-                "page_index": 1,
-                "bbox_2d": [5, 6, 7, 8],
-                "global_line_index": 9,
-            },
-            {
-                "page_index": 1,
-                "bbox_2d": None,
-                "block_index": 2,
-                "line_index": 3,
-            },
-        ],
-        statement_indices_json=[7, 3, 7],
         statement_part_memberships_json=[
             {"statement_index": 3, "parts": ["proof"]},
             {"statement_index": 7, "parts": ["statement", "proof"]},
         ],
-        math_spans_json=["inline_math", "inline_math"],
     )
 
     result = retrieval_result_from_persisted_chunk(chunk, score=1.0)
 
     assert result.markdown_start_offset == 10
     assert result.markdown_end_offset == 40
-    assert result.markdown_start_line == 3
-    assert result.markdown_end_line == 5
+    assert result.markdown_start_line is None
+    assert result.markdown_end_line is None
     assert result.page_indices == []
     assert result.pdf_regions == []
     assert result.line_regions == []
-    assert result.statement_indices == [7, 3, 7]
+    assert result.statement_indices == [3, 7]
     assert [
         membership.model_dump(mode="json") for membership in result.statement_parts
     ] == [
         {"statement_index": 3, "parts": ["proof"]},
         {"statement_index": 7, "parts": ["statement", "proof"]},
     ]
-    assert result.math_spans == ["inline_math", "inline_math"]
+    assert result.math_spans == []
 
 
 def test_retrieval_result_uses_established_null_collection_semantics() -> None:
@@ -72,12 +50,7 @@ def test_retrieval_result_uses_established_null_collection_semantics() -> None:
         uuid4(),
         "chunk-null-collections",
         [1.0, 0.0],
-        page_indices_json=None,
-        pdf_regions_json=None,
-        line_regions_json=None,
-        statement_indices_json=None,
-        statement_part_memberships_json=None,
-        math_spans_json=None,
+        statement_part_memberships_json=[],
     )
 
     result = retrieval_result_from_persisted_chunk(chunk, score=1.0)
@@ -90,14 +63,11 @@ def test_retrieval_result_uses_established_null_collection_semantics() -> None:
     assert result.math_spans == []
 
 
-def test_retrieval_result_ignores_undecodable_legacy_region() -> None:
-    document_id = uuid4()
-    chunk_id = "chunk-bad-region"
+def test_retrieval_result_has_no_chunk_owned_geometry_input() -> None:
     chunk = persisted_chunk(
-        document_id,
-        chunk_id,
+        uuid4(),
+        "chunk-with-current-geometry",
         [1.0, 0.0],
-        pdf_regions_json=[{"page_index": 1, "bbox_2d": [1, 2, 3]}],
     )
 
     result = retrieval_result_from_persisted_chunk(chunk, score=1.0)

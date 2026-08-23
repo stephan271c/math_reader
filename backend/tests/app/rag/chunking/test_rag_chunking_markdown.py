@@ -12,11 +12,22 @@ from tests.app.rag.chunking.rag_chunking_scenarios import (
 
 def assert_span_is_atomic(chunks: list[dict], start: int, end: int) -> None:
     for chunk in chunks:
-        chunk_start = chunk["source_offsets"]["start"]
-        chunk_end = chunk["source_offsets"]["end"]
+        chunk_start = chunk["markdown_start_offset"]
+        chunk_end = chunk["markdown_end_offset"]
         if chunk_start < end and chunk_end > start:
             assert chunk_start <= start
             assert chunk_end >= end
+
+
+def _statement_parts(chunk: dict, statement_index: int) -> list[str] | None:
+    return next(
+        (
+            membership["parts"]
+            for membership in chunk["statement_part_memberships"]
+            if membership["statement_index"] == statement_index
+        ),
+        None,
+    )
 
 
 class TestRagMarkdownChunking(unittest.TestCase):
@@ -53,11 +64,11 @@ class TestRagMarkdownChunking(unittest.TestCase):
                 with self.assertRaisesRegex(TypeError, expected_message):
                     RAGChunkingConfig(**kwargs)
 
-    def test_rag_chunking_config_serializes_manifest_config(self) -> None:
+    def test_rag_chunking_config_serializes_plan_config(self) -> None:
         config = RAGChunkingConfig(max_chars=250, min_chunk_chars=25)
 
         self.assertEqual(
-            config.to_manifest_config(),
+            config.to_plan_config(),
             {"max_chars": 250, "min_chunk_chars": 25},
         )
 
@@ -136,7 +147,7 @@ class TestRagMarkdownChunking(unittest.TestCase):
             markdown.index(display_math) + len(display_math),
         )
 
-    def test_build_rag_chunks_marks_oversized_atomic_statement_and_math(self) -> None:
+    def test_build_rag_chunks_keeps_oversized_atomic_statement_and_math(self) -> None:
         statement = (
             "Theorem. "
             "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu "
@@ -162,15 +173,13 @@ class TestRagMarkdownChunking(unittest.TestCase):
         )
 
         statement_chunk = next(
-            chunk for chunk in chunks if 42 in chunk["statement_indices"]
+            chunk for chunk in chunks if _statement_parts(chunk, 42) is not None
         )
-        self.assertTrue(statement_chunk["oversized"])
+        self.assertGreater(len(statement_chunk["text"]), 40)
         self.assertEqual(statement_chunk["text"], statement)
 
-        math_chunk = next(
-            chunk for chunk in chunks if "display_math" in chunk["math_spans"]
-        )
-        self.assertTrue(math_chunk["oversized"])
+        math_chunk = next(chunk for chunk in chunks if display_math in chunk["text"])
+        self.assertGreater(len(math_chunk["text"]), 40)
         self.assertEqual(math_chunk["text"], display_math)
 
     def test_build_rag_chunks_prefers_heading_boundaries_before_lower_level_splits(
@@ -204,7 +213,7 @@ class TestRagMarkdownChunking(unittest.TestCase):
         self.assertGreaterEqual(len(chunks), 2)
         self.assertTrue(any(chunk["text"].startswith("## Second") for chunk in chunks))
 
-    def test_build_rag_chunks_emits_markdown_offsets_and_one_based_lines(self) -> None:
+    def test_build_rag_chunks_emits_only_minimal_location_fields(self) -> None:
         markdown = "alpha\nbeta gamma\nthird"
 
         chunks = build_rag_chunks(
@@ -221,11 +230,17 @@ class TestRagMarkdownChunking(unittest.TestCase):
         self.assertIn("alpha", chunks[0]["search_text"])
         self.assertEqual(chunks[0]["markdown_start_offset"], 0)
         self.assertEqual(chunks[0]["markdown_end_offset"], len(markdown))
-        self.assertEqual(chunks[0]["markdown_start_line"], 1)
-        self.assertEqual(chunks[0]["markdown_end_line"], 3)
-        self.assertEqual(chunks[0]["page_indices"], [])
-        self.assertEqual(chunks[0]["pdf_regions"], [])
-        self.assertEqual(chunks[0]["line_regions"], [])
+        self.assertEqual(
+            set(chunks[0]),
+            {
+                "chunk_id",
+                "text",
+                "search_text",
+                "markdown_start_offset",
+                "markdown_end_offset",
+                "statement_part_memberships",
+            },
+        )
 
     def test_build_rag_chunks_emits_lines_for_aligned_multiline_statement(
         self,
@@ -250,13 +265,12 @@ class TestRagMarkdownChunking(unittest.TestCase):
         )
 
         statement_chunk = next(
-            chunk for chunk in chunks if 21 in chunk["statement_indices"]
+            chunk for chunk in chunks if _statement_parts(chunk, 21) is not None
         )
         self.assertEqual(markdown[statement_end], "\n")
         self.assertEqual(statement_chunk["markdown_start_offset"], statement_start)
         self.assertEqual(statement_chunk["markdown_end_offset"], statement_end)
-        self.assertEqual(statement_chunk["markdown_start_line"], 3)
-        self.assertEqual(statement_chunk["markdown_end_line"], 4)
+        self.assertEqual(_statement_parts(statement_chunk, 21), ["statement"])
 
     def test_build_rag_chunks_emits_lines_for_separate_statement_and_proof_atoms(
         self,
@@ -286,17 +300,17 @@ class TestRagMarkdownChunking(unittest.TestCase):
             min_chunk_chars=0,
         )
 
-        owner_chunks = [chunk for chunk in chunks if 22 in chunk["statement_indices"]]
+        owner_chunks = [
+            chunk for chunk in chunks if _statement_parts(chunk, 22) is not None
+        ]
         self.assertEqual(len(owner_chunks), 2)
         statement_chunk, proof_chunk = owner_chunks
         self.assertEqual(statement_chunk["markdown_start_offset"], statement_start)
         self.assertEqual(statement_chunk["markdown_end_offset"], statement_end)
-        self.assertEqual(statement_chunk["markdown_start_line"], 3)
-        self.assertEqual(statement_chunk["markdown_end_line"], 4)
+        self.assertEqual(_statement_parts(statement_chunk, 22), ["statement"])
         self.assertEqual(proof_chunk["markdown_start_offset"], proof_start)
         self.assertGreaterEqual(proof_chunk["markdown_end_offset"], proof_end)
-        self.assertEqual(proof_chunk["markdown_start_line"], 5)
-        self.assertEqual(proof_chunk["markdown_end_line"], 6)
+        self.assertEqual(_statement_parts(proof_chunk, 22), ["proof"])
 
     def test_statement_record_order_does_not_change_rag_output(self) -> None:
         statements = [

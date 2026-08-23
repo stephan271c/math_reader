@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, InstanceOf, field_validator
 
 @dataclass(slots=True, frozen=True)
 class RAGChunkingConfig:
-    """Validated chunking limits recorded in the RAG chunking manifest."""
+    """Validated chunking limits that identify one deterministic chunking plan."""
 
     max_chars: int = 4_000
     min_chunk_chars: int = 1_000
@@ -26,8 +26,8 @@ class RAGChunkingConfig:
         if type(value) is not int:
             raise TypeError(f"{field_name} must be an int")
 
-    def to_manifest_config(self) -> dict[str, int]:
-        """Return the stable config payload stored with generated chunks."""
+    def to_plan_config(self) -> dict[str, int]:
+        """Return the stable config payload used by tests and plan identity."""
 
         return {
             "max_chars": self.max_chars,
@@ -63,7 +63,7 @@ class RagStatementSpanMatchCounts(BaseModel):
 
 
 class RagSkippedStatementSpanExample(BaseModel):
-    """One rejected statement span retained for manifest diagnostics."""
+    """One rejected statement span retained for transient diagnostics."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -113,8 +113,8 @@ class RagStatementSpanValidationSnapshot(BaseModel):
         counts = self.match_kind_counts
         return counts.partial + counts.mismatch + counts.invalid_offsets
 
-    def to_manifest_metadata(self) -> dict[str, Any]:
-        """Project canonical diagnostics into the persisted manifest shape."""
+    def to_observability_fields(self) -> dict[str, Any]:
+        """Project canonical diagnostics into transient observability fields."""
 
         return {
             "accepted_count": self.accepted_count,
@@ -155,8 +155,8 @@ class RagLocationDiagnosticsSnapshot(BaseModel):
 
         return cls()
 
-    def to_manifest_metadata(self) -> dict[str, Any]:
-        """Project coarse diagnostics into the persisted manifest shape."""
+    def to_observability_fields(self) -> dict[str, Any]:
+        """Project coarse diagnostics into transient observability fields."""
 
         return self.model_dump(mode="json")
 

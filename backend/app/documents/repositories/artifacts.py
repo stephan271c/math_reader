@@ -207,7 +207,6 @@ class DocumentArtifactRepository:
         source_pdf: bytes | None = None,
         ocr_markdown: str | None = None,
         ocr_blocks_json: OcrBlocksPayload | None = None,
-        rag_manifest_json: dict[str, Any] | None = None,
     ) -> DocumentArtifact:
         """Create the artifact row for a document."""
 
@@ -216,7 +215,6 @@ class DocumentArtifactRepository:
             source_pdf=source_pdf,
             ocr_markdown=ocr_markdown,
             ocr_blocks_json=ocr_blocks_json,
-            rag_manifest_json=rag_manifest_json,
         )
         self.session.add(artifact)
         await self.session.flush()
@@ -285,7 +283,6 @@ class DocumentArtifactRepository:
                 pdf_line_index_json=pdf_line_index.to_payload(),
                 pdf_line_index_version=PDF_LINE_INDEX_VERSION,
                 ocr_revision=DocumentArtifact.ocr_revision + 1,
-                rag_manifest_json=None,
             )
         )
         if dml_rowcount(result) != 1:

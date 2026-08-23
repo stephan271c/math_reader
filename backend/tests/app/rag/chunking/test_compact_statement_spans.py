@@ -30,7 +30,14 @@ def test_every_published_statement_and_proof_span_is_atomic() -> None:
         min_chunk_chars=0,
     )
 
-    owner_chunks = [chunk for chunk in chunks if 4 in chunk["statement_indices"]]
+    owner_chunks = [
+        chunk
+        for chunk in chunks
+        if any(
+            membership["statement_index"] == 4
+            for membership in chunk["statement_part_memberships"]
+        )
+    ]
     assert len(owner_chunks) == 2
     assert [item["statement_part_memberships"] for item in owner_chunks] == [
         [{"statement_index": 4, "parts": ["statement"]}],

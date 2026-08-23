@@ -83,11 +83,29 @@ def _location_evidence(
 
 def assert_span_is_atomic(chunks: list[dict], start: int, end: int) -> None:
     for chunk in chunks:
-        chunk_start = chunk["source_offsets"]["start"]
-        chunk_end = chunk["source_offsets"]["end"]
+        chunk_start = chunk["markdown_start_offset"]
+        chunk_end = chunk["markdown_end_offset"]
         if chunk_start < end and chunk_end > start:
             assert chunk_start <= start
             assert chunk_end >= end
+
+
+def _statement_indices(chunk: dict) -> list[int]:
+    return [
+        membership["statement_index"]
+        for membership in chunk["statement_part_memberships"]
+    ]
+
+
+def _statement_parts(chunk: dict, statement_index: int) -> list[str] | None:
+    return next(
+        (
+            membership["parts"]
+            for membership in chunk["statement_part_memberships"]
+            if membership["statement_index"] == statement_index
+        ),
+        None,
+    )
 
 
 def build_single_statement_chunks(
@@ -121,7 +139,7 @@ class TestRagStatementChunking(unittest.TestCase):
         )
 
         self.assertEqual([chunk["text"] for chunk in result.chunks], [markdown])
-        self.assertEqual(result.chunks[0]["statement_indices"], [])
+        self.assertEqual(result.chunks[0]["statement_part_memberships"], [])
 
     def test_build_rag_chunks_keeps_statement_atomic(self) -> None:
         statement = (
@@ -188,8 +206,6 @@ class TestRagStatementChunking(unittest.TestCase):
                 )
             ],
         ]
-        expected_pdf_bbox = statement_line.bbox_2d.to_list()
-
         chunks = build_rag_chunks(
             markdown,
             [statement_record],
@@ -205,35 +221,16 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertGreater(len(chunks), 1)
         assert_span_is_atomic(chunks, start, start + len(statement))
         self.assertEqual(
-            sum(1 for chunk in chunks if 7 in chunk["statement_indices"]), 1
+            sum(1 for chunk in chunks if 7 in _statement_indices(chunk)), 1
         )
         statement_chunk = next(
-            chunk for chunk in chunks if 7 in chunk["statement_indices"]
+            chunk for chunk in chunks if 7 in _statement_indices(chunk)
         )
         self.assertNotIn("statements", statement_chunk)
-        self.assertEqual(statement_chunk["page_indices"], [2])
-        self.assertEqual(statement_chunk["page_start_index"], 2)
-        self.assertEqual(statement_chunk["page_end_index"], 2)
-        self.assertEqual(len(statement_chunk["pdf_regions"]), 1)
-        self.assertEqual(statement_chunk["pdf_regions"][0]["page_index"], 2)
-        self.assertEqual(statement_chunk["pdf_regions"][0]["page_number"], 3)
-        for actual, expected in zip(
-            statement_chunk["pdf_regions"][0]["bbox_2d"],
-            expected_pdf_bbox,
-            strict=True,
-        ):
-            self.assertAlmostEqual(actual, expected, delta=1.0)
-        self.assertEqual(statement_chunk["pdf_regions"][0]["source"], "ocr_block")
-        self.assertEqual(len(statement_chunk["line_regions"]), 1)
-        self.assertEqual(
-            statement_chunk["line_regions"][0]["global_line_index"],
-            statement_line.global_line_index,
-        )
-        self.assertEqual(statement_chunk["line_regions"][0]["page_number"], 3)
-        self.assertEqual(statement_chunk["line_regions"][0]["source"], "alignment")
-        self.assertEqual(
-            statement_chunk["line_regions"][0]["geometry_relation"], "contained"
-        )
+        self.assertEqual(_statement_parts(statement_chunk, 7), ["statement"])
+        self.assertNotIn("page_indices", statement_chunk)
+        self.assertNotIn("pdf_regions", statement_chunk)
+        self.assertNotIn("line_regions", statement_chunk)
 
     def test_build_rag_chunks_ignores_statement_geometry_snapshots(
         self,
@@ -269,12 +266,15 @@ class TestRagStatementChunking(unittest.TestCase):
         )
 
         statement_chunk = next(
-            chunk for chunk in chunks if 4 in chunk["statement_indices"]
+            chunk for chunk in chunks if 4 in _statement_indices(chunk)
         )
-        self.assertEqual(statement_chunk["pdf_regions"], [])
-        self.assertEqual(statement_chunk["line_regions"], [])
+        self.assertEqual(_statement_parts(statement_chunk, 4), ["statement"])
+        self.assertNotIn("pdf_regions", statement_chunk)
+        self.assertNotIn("line_regions", statement_chunk)
 
-    def test_build_rag_chunks_uses_persisted_alignment_line_boxes(self) -> None:
+    def test_build_rag_chunks_does_not_copy_persisted_alignment_line_boxes(
+        self,
+    ) -> None:
         statement = "Theorem 4.2. Persisted line geometry is authoritative."
         pdf_bytes, line_index = build_pdf([[statement]])
         line = line_index.lines[0]
@@ -321,16 +321,9 @@ class TestRagStatementChunking(unittest.TestCase):
         )
 
         self.assertEqual(len(chunks), 1)
-        self.assertEqual(chunks[0]["pdf_regions"][0]["source"], "alignment")
-        self.assertEqual(chunks[0]["pdf_regions"][0]["bbox_2d"], line.bbox_2d.to_list())
-        self.assertNotIn("global_block_index", chunks[0]["pdf_regions"][0])
-        self.assertEqual(
-            chunks[0]["line_regions"][0]["global_line_index"],
-            line.global_line_index,
-        )
-        self.assertEqual(
-            chunks[0]["line_regions"][0]["bbox_2d"], line.bbox_2d.to_list()
-        )
+        self.assertEqual(_statement_parts(chunks[0], 42), ["statement"])
+        self.assertNotIn("pdf_regions", chunks[0])
+        self.assertNotIn("line_regions", chunks[0])
 
     def test_build_rag_chunks_keeps_statement_and_proof_atomic(self) -> None:
         statement = "Theorem 2.1. Every compact operator has a spectral radius."
@@ -406,7 +399,7 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertGreater(len(chunks), 1)
         assert_span_is_atomic(chunks, proof_start, proof_start + len(proof))
         assert_span_is_atomic(chunks, statement_start, statement_start + len(statement))
-        owner_chunks = [chunk for chunk in chunks if 12 in chunk["statement_indices"]]
+        owner_chunks = [chunk for chunk in chunks if 12 in _statement_indices(chunk)]
         self.assertEqual(len(owner_chunks), 2)
         self.assertFalse(
             any(
@@ -414,11 +407,12 @@ class TestRagStatementChunking(unittest.TestCase):
                 for chunk in chunks
             )
         )
-        self.assertTrue(any(chunk["statement_indices"] == [] for chunk in chunks))
+        self.assertTrue(any(_statement_indices(chunk) == [] for chunk in chunks))
         self.assertEqual(
-            {tuple(chunk["page_indices"]) for chunk in owner_chunks},
-            {()},
+            {_statement_parts(chunk, 12)[0] for chunk in owner_chunks},
+            {"statement", "proof"},
         )
+        self.assertTrue(all("page_indices" not in chunk for chunk in owner_chunks))
 
     def test_build_rag_chunks_emits_oversized_contiguous_proof_atom(
         self,
@@ -450,8 +444,8 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertEqual(len(chunks), 2)
         proof_chunk = next(chunk for chunk in chunks if proof in chunk["text"])
         self.assertEqual(proof_chunk["text"], proof)
-        self.assertEqual(proof_chunk["statement_indices"], [5])
-        self.assertTrue(proof_chunk["oversized"])
+        self.assertEqual(_statement_parts(proof_chunk, 5), ["proof"])
+        self.assertGreater(len(proof_chunk["text"]), 40)
         assert_span_is_atomic(chunks, proof_start, proof_start + len(proof))
 
     def test_chunk_overlapping_both_parts_records_stable_part_order(self) -> None:
@@ -530,14 +524,14 @@ class TestRagStatementChunking(unittest.TestCase):
         chunks = list(result.chunks)
 
         theorem_owner_chunks = [
-            chunk for chunk in chunks if 45 in chunk["statement_indices"]
+            chunk for chunk in chunks if 45 in _statement_indices(chunk)
         ]
         self.assertEqual(len(theorem_owner_chunks), 2)
         self.assertTrue(any(theorem in chunk["text"] for chunk in theorem_owner_chunks))
         self.assertTrue(any(proof in chunk["text"] for chunk in theorem_owner_chunks))
         for lemma in lemmas:
             lemma_chunk = next(chunk for chunk in chunks if lemma in chunk["text"])
-            self.assertNotIn(45, lemma_chunk["statement_indices"])
+            self.assertNotIn(45, _statement_indices(lemma_chunk))
         self.assertEqual(
             result.location_diagnostics.canonical_location_count,
             6,
@@ -567,7 +561,7 @@ class TestRagStatementChunking(unittest.TestCase):
             min_chunk_chars=0,
         )
 
-        self.assertTrue(all(chunk["statement_indices"] == [] for chunk in chunks))
+        self.assertTrue(all(_statement_indices(chunk) == [] for chunk in chunks))
 
     def test_canonical_span_ignores_its_partial_geometry_snapshot(self) -> None:
         markdown = "Canonical statement with partial geometry."
@@ -675,9 +669,9 @@ class TestRagStatementChunking(unittest.TestCase):
         )
 
         statement_chunk = next(
-            chunk for chunk in chunks if 34 in chunk["statement_indices"]
+            chunk for chunk in chunks if 34 in _statement_indices(chunk)
         )
-        self.assertEqual(statement_chunk["statement_indices"], [34])
+        self.assertEqual(_statement_indices(statement_chunk), [34])
         self.assertNotIn("statements", statement_chunk)
 
     def test_build_rag_chunks_defaults_missing_statement_metadata_lists(
@@ -695,9 +689,9 @@ class TestRagStatementChunking(unittest.TestCase):
         )
 
         statement_chunk = next(
-            chunk for chunk in chunks if 6 in chunk["statement_indices"]
+            chunk for chunk in chunks if 6 in _statement_indices(chunk)
         )
-        self.assertEqual(statement_chunk["statement_indices"], [6])
+        self.assertEqual(_statement_indices(statement_chunk), [6])
         self.assertNotIn("statements", statement_chunk)
 
     def test_build_rag_chunks_ignores_unconsumed_statement_hints(self) -> None:
@@ -754,7 +748,7 @@ class TestRagStatementChunking(unittest.TestCase):
         )
 
         self.assertEqual(len(chunks), 1)
-        self.assertEqual(chunks[0]["statement_indices"], [1])
+        self.assertEqual(_statement_indices(chunks[0]), [1])
         self.assertEqual(chunks[0]["text"], ocr_statement)
 
     def test_accepted_near_equivalent_statement_remains_atomic(self) -> None:
@@ -782,8 +776,8 @@ class TestRagStatementChunking(unittest.TestCase):
         )
 
         self.assertEqual(len(chunks), 1)
-        self.assertEqual(chunks[0]["statement_indices"], [5215])
-        self.assertTrue(chunks[0]["oversized"])
+        self.assertEqual(_statement_indices(chunks[0]), [5215])
+        self.assertGreater(len(chunks[0]["text"]), 20)
 
     def test_build_rag_chunks_trusts_accepted_ocr_spaced_latex_range(self) -> None:
         ocr_statement = "Lemma 1. The invariant is \\mathrm{p d i m}_{R}."
@@ -804,7 +798,7 @@ class TestRagStatementChunking(unittest.TestCase):
         )
 
         self.assertEqual(len(chunks), 1)
-        self.assertEqual(chunks[0]["statement_indices"], [1])
+        self.assertEqual(_statement_indices(chunks[0]), [1])
 
     def test_build_rag_chunks_skips_statement_offsets_when_markdown_blank(
         self,
@@ -828,7 +822,9 @@ class TestRagStatementChunking(unittest.TestCase):
             [],
         )
 
-    def test_run_rag_chunking_reports_statement_span_validation_manifest(self) -> None:
+    def test_run_rag_chunking_reports_statement_span_validation_diagnostics(
+        self,
+    ) -> None:
         exact = "Lemma 1. Exact statement."
         compact_ocr = "Lemma 2. Compact\n\nwhitespace statement."
         compact_statement = "Lemma 2. Compact\nwhitespace statement."
@@ -895,11 +891,11 @@ class TestRagStatementChunking(unittest.TestCase):
             config=config,
         )
 
-        manifest = result.statement_span_validation.to_manifest_metadata()
-        self.assertEqual(manifest["accepted_count"], 3)
-        self.assertEqual(manifest["skipped_count"], 2)
+        diagnostics = result.statement_span_validation.to_observability_fields()
+        self.assertEqual(diagnostics["accepted_count"], 3)
+        self.assertEqual(diagnostics["skipped_count"], 2)
         self.assertEqual(
-            manifest["match_kind_counts"],
+            diagnostics["match_kind_counts"],
             {
                 "exact": 1,
                 "compact_whitespace": 1,
@@ -912,15 +908,15 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertEqual(
             [
                 (item["statement_index"], item["kind"])
-                for item in manifest["skipped_examples"]
+                for item in diagnostics["skipped_examples"]
             ],
             [(4, "partial"), (5, "mismatch")],
         )
-        self.assertEqual(result.chunks[0]["statement_indices"], [1, 2, 3, 4, 5])
-        self.assertEqual(result.chunker.version, "5")
+        self.assertEqual(_statement_indices(result.chunks[0]), [1, 2, 3, 4, 5])
+        self.assertEqual(result.chunker.version, "6")
         self.assertEqual(result.chunker.config, config)
         self.assertEqual(
-            result.chunker.config.to_manifest_config(),
+            result.chunker.config.to_plan_config(),
             {"max_chars": 500, "min_chunk_chars": 0},
         )
         self.assertFalse(
@@ -981,16 +977,16 @@ class TestRagStatementChunking(unittest.TestCase):
         layout_context = build_layout_context(markdown)
         config = RAGChunkingConfig(max_chars=500, min_chunk_chars=0)
 
-        def manifest_for(records: list[StatementIndexRecord]) -> dict:
+        def diagnostics_for(records: list[StatementIndexRecord]) -> dict:
             return run_rag_chunking(
                 markdown_text=markdown,
                 statement_records=records,
                 layout_context=layout_context,
                 config=config,
-            ).statement_span_validation.to_manifest_metadata()
+            ).statement_span_validation.to_observability_fields()
 
-        forward = manifest_for([accepted_record, *rejected_records])
-        reordered = manifest_for([*reversed(rejected_records), accepted_record])
+        forward = diagnostics_for([accepted_record, *rejected_records])
+        reordered = diagnostics_for([*reversed(rejected_records), accepted_record])
 
         self.assertEqual(
             json.dumps(reordered, separators=(",", ":")),

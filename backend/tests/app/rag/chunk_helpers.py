@@ -16,8 +16,9 @@ def persisted_chunk(
 ) -> DocumentChunk:
     chunk_text = text or f"Text for {chunk_id}."
     kwargs.setdefault("search_text", normalize_search_text(chunk_text))
-    kwargs.setdefault("pdf_regions_json", [])
-    kwargs.setdefault("line_regions_json", [])
+    kwargs.setdefault("markdown_start_offset", 0)
+    kwargs.setdefault("markdown_end_offset", len(chunk_text))
+    kwargs.setdefault("statement_part_memberships_json", [])
     return DocumentChunk(
         document_id=document_id,
         chunk_id=chunk_id,

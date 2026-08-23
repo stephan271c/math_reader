@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import delete, select
@@ -30,7 +30,6 @@ from app.rag.ownership import (
 )
 from app.rag.repository import (
     RAGCheckpointRepository,
-    RAGIndexingSourceStaleError,
     RAGRepository,
     _document_chunk_from_draft,
 )
@@ -128,22 +127,8 @@ def _rag_result(document_id: UUID, *, ocr_revision: int):
                 chunk_id="stale",
                 text="Stale text.",
                 search_text="stale text",
-                source_offsets={"start": 10, "end": 40},
-                markdown_start_offset=10,
-                markdown_end_offset=40,
-                markdown_start_line=3,
-                markdown_end_line=5,
-                page_start_index=1,
-                page_end_index=2,
-                page_indices=[2, 1, 2],
-                pdf_regions=({"page_index": 2, "bbox_2d": (5, 6, 7, 8)},),
-                line_regions=(
-                    {"page_index": 2, "bbox_2d": (1, 2, 3, 4)},
-                    {"page_index": 2, "block_index": 4, "line_index": 5},
-                ),
-                statement_indices=[7, 3, 7],
-                math_spans=("inline_math", "display_math"),
-                oversized=True,
+                markdown_start_offset=0,
+                markdown_end_offset=1,
             ),
         ),
     )
@@ -152,28 +137,6 @@ def _rag_result(document_id: UUID, *, ocr_revision: int):
         [[0.1] * dimensions],
         expected_dimensions=dimensions,
     )
-
-
-async def _wait_for_event_or_task_failure(
-    event: asyncio.Event,
-    task: asyncio.Task[None],
-) -> None:
-    """Reach a task pause point or surface an earlier task failure."""
-
-    event_waiter = asyncio.create_task(event.wait())
-    try:
-        done, _pending = await asyncio.wait(
-            (event_waiter, task),
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        if task in done:
-            await task
-            raise AssertionError("Background task completed before its pause point.")
-        await event_waiter
-    finally:
-        if not event_waiter.done():
-            event_waiter.cancel()
-        await asyncio.gather(event_waiter, return_exceptions=True)
 
 
 async def test_postgres_concurrent_statement_retries_both_publish_repair_work(
@@ -345,8 +308,8 @@ async def test_postgres_checkpoint_hydrates_pgvector_as_builtin_floats(
                 chunk_id="checkpoint",
                 text="Checkpoint vector.",
                 search_text="checkpoint vector",
-                pdf_regions=(),
-                line_regions=(),
+                markdown_start_offset=0,
+                markdown_end_offset=1,
             ),
         ),
     )
@@ -372,7 +335,7 @@ async def test_postgres_checkpoint_hydrates_pgvector_as_builtin_floats(
             pipeline_generation_id=admission.pipeline_generation_id,
             run_token=admission.run_token,
         )
-        await ownership.claim_embedding_plan(
+        checkpoint_fence = await ownership.claim_embedding_plan(
             fence=fence,
             plan_key=rag_embedding_plan_key(
                 result,
@@ -384,11 +347,11 @@ async def test_postgres_checkpoint_hydrates_pgvector_as_builtin_floats(
         checkpoint = RAGCheckpointRepository(session)
         assert await checkpoint.load_or_create_chunk_embeddings(
             result=result,
-            fence=fence,
+            fence=checkpoint_fence,
         ) == {"checkpoint": None}
         await checkpoint.store_chunk_embeddings(
             embeddings={"checkpoint": expected_embedding},
-            fence=fence,
+            fence=checkpoint_fence,
             completed=1,
             total=1,
             expected_dimensions=dimensions,
@@ -400,7 +363,7 @@ async def test_postgres_checkpoint_hydrates_pgvector_as_builtin_floats(
             session
         ).load_or_create_chunk_embeddings(
             result=result,
-            fence=fence,
+            fence=checkpoint_fence,
         )
 
     embedding = hydrated["checkpoint"]
@@ -412,6 +375,122 @@ async def test_postgres_checkpoint_hydrates_pgvector_as_builtin_floats(
         expected_dimensions=dimensions,
     )
     assert embedded.chunks[0].embedding == tuple(expected_embedding)
+
+
+async def test_postgres_same_plan_overlapping_batches_adopt_committed_vector(
+    postgres_database,
+) -> None:
+    factory = _factory(postgres_database)
+    app_factory = AppTestFactory(factory)
+    document_id = await app_factory.create_statement_ready_document()
+    dimensions = get_settings().pgvector_dimensions
+    result = RagIndexingResult(
+        document_id=document_id,
+        ocr_revision=1,
+        chunker=RagChunkerSnapshot(
+            version="postgres-overlap",
+            config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
+        ),
+        statement_span_validation=RagStatementSpanValidationSnapshot(
+            match_kind_counts=RagStatementSpanMatchCounts(
+                exact=0,
+                compact_whitespace=0,
+                fuzzy=0,
+                partial=0,
+                mismatch=0,
+                invalid_offsets=0,
+            ),
+            skipped_examples=(),
+        ),
+        chunks=(
+            RagChunkDraft(
+                chunk_id="checkpoint",
+                text="Checkpoint vector.",
+                search_text="checkpoint vector",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+            ),
+        ),
+    )
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        ownership = RAGWorkRepository(session)
+        admission = await ownership.admit_prepared_handoff(
+            document_id,
+            expected_generation_id=document.pipeline_generation_id,
+        )
+        assert admission is not None
+        assert await ownership.claim(
+            document_id,
+            run_token=admission.run_token,
+            expected_generation_id=admission.pipeline_generation_id,
+        )
+        fence = RAGExecutionFence(
+            document_id=document_id,
+            pipeline_generation_id=admission.pipeline_generation_id,
+            run_token=admission.run_token,
+        )
+        checkpoint_fence = await ownership.claim_embedding_plan(
+            fence=fence,
+            plan_key=rag_embedding_plan_key(
+                result,
+                model_name=get_settings().embedding_model_name,
+                backend=get_settings().embedding_backend,
+                dimensions=dimensions,
+            ),
+        )
+        await RAGCheckpointRepository(session).load_or_create_chunk_embeddings(
+            result=result,
+            fence=checkpoint_fence,
+        )
+        await session.commit()
+
+    first_vector = [0.25] * dimensions
+    second_vector = [0.75] * dimensions
+
+    async def write_second() -> dict[str, list[float]]:
+        async with factory() as session:
+            authoritative = await RAGCheckpointRepository(
+                session
+            ).store_chunk_embeddings(
+                embeddings={"checkpoint": second_vector},
+                fence=checkpoint_fence,
+                completed=1,
+                total=1,
+                expected_dimensions=dimensions,
+            )
+            await session.commit()
+            return authoritative
+
+    async with factory() as first_session:
+        first_authoritative = await RAGCheckpointRepository(
+            first_session
+        ).store_chunk_embeddings(
+            embeddings={"checkpoint": first_vector},
+            fence=checkpoint_fence,
+            completed=1,
+            total=1,
+            expected_dimensions=dimensions,
+        )
+        second_task = asyncio.create_task(write_second())
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(second_task), timeout=0.1)
+        await first_session.commit()
+
+    second_authoritative = await asyncio.wait_for(second_task, timeout=10)
+    assert first_authoritative == {"checkpoint": first_vector}
+    assert second_authoritative == first_authoritative
+
+    async with factory() as session:
+        checkpoint = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        document = await session.get(Document, document_id)
+    assert checkpoint is not None
+    assert list(checkpoint.embedding) == first_vector
+    assert document is not None
+    assert document.rag_indexing_state == RAGIndexingState.active
 
 
 async def test_postgres_resume_fences_waiting_stale_batch_without_deadlock(
@@ -444,8 +523,8 @@ async def test_postgres_resume_fences_waiting_stale_batch_without_deadlock(
                 chunk_id="checkpoint",
                 text="Checkpoint vector.",
                 search_text="checkpoint vector",
-                pdf_regions=(),
-                line_regions=(),
+                markdown_start_offset=0,
+                markdown_end_offset=1,
             ),
         ),
     )
@@ -468,7 +547,7 @@ async def test_postgres_resume_fences_waiting_stale_batch_without_deadlock(
             pipeline_generation_id=admission.pipeline_generation_id,
             run_token=admission.run_token,
         )
-        await ownership.claim_embedding_plan(
+        checkpoint_fence = await ownership.claim_embedding_plan(
             fence=fence,
             plan_key=rag_embedding_plan_key(
                 result,
@@ -479,7 +558,7 @@ async def test_postgres_resume_fences_waiting_stale_batch_without_deadlock(
         )
         await RAGCheckpointRepository(session).load_or_create_chunk_embeddings(
             result=result,
-            fence=fence,
+            fence=checkpoint_fence,
         )
         await session.commit()
 
@@ -499,7 +578,7 @@ async def test_postgres_resume_fences_waiting_stale_batch_without_deadlock(
         async with factory() as session:
             await RAGCheckpointRepository(session).store_chunk_embeddings(
                 embeddings={"checkpoint": [0.5] * dimensions},
-                fence=fence,
+                fence=checkpoint_fence,
                 completed=1,
                 total=1,
                 expected_dimensions=dimensions,
@@ -583,7 +662,6 @@ async def test_postgres_stale_ocr_publication_preserves_newer_source(
             source_pdf=newer_pdf,
             ocr_markdown="# Newer OCR",
             ocr_blocks_json=newer_blocks,
-            rag_manifest_json={"revision": "newer"},
         )
 
         provider.resume.set()
@@ -606,12 +684,10 @@ async def test_postgres_stale_ocr_publication_preserves_newer_source(
     assert artifact.source_pdf == newer_pdf
     assert artifact.ocr_markdown == "# Newer OCR"
     assert artifact.ocr_blocks_json == newer_blocks
-    assert artifact.rag_manifest_json == {"revision": "newer"}
 
 
 async def test_postgres_stale_rag_publication_preserves_newer_graph(
     postgres_database,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     factory = _factory(postgres_database)
     app_factory = AppTestFactory(factory)
@@ -621,10 +697,35 @@ async def test_postgres_stale_rag_publication_preserves_newer_graph(
         artifact = await session.get(DocumentArtifact, document_id)
         assert document is not None
         assert artifact is not None
-        document.status = DocumentStatus.indexing_pending
+        document.status = DocumentStatus.statements_ready
+        ownership = RAGWorkRepository(session)
+        admission = await ownership.admit_prepared_handoff(
+            document_id,
+            expected_generation_id=document.pipeline_generation_id,
+        )
+        assert admission is not None
+        assert await ownership.claim(
+            document_id,
+            run_token=admission.run_token,
+            expected_generation_id=admission.pipeline_generation_id,
+        )
+        execution_fence = RAGExecutionFence(
+            document_id=document_id,
+            pipeline_generation_id=admission.pipeline_generation_id,
+            run_token=admission.run_token,
+        )
         stale_result = _rag_result(
             document_id,
             ocr_revision=artifact.ocr_revision,
+        )
+        checkpoint_fence = await ownership.claim_embedding_plan(
+            fence=execution_fence,
+            plan_key=rag_embedding_plan_key(
+                stale_result,
+                model_name=get_settings().embedding_model_name,
+                backend=get_settings().embedding_backend,
+                dimensions=get_settings().pgvector_dimensions,
+            ),
         )
         stale_chunk = stale_result.chunks[0]
         session.add(
@@ -632,83 +733,79 @@ async def test_postgres_stale_rag_publication_preserves_newer_graph(
                 document_id=document_id,
                 chunk=stale_chunk,
                 embedding=list(stale_chunk.embedding),
+                fence=checkpoint_fence,
             )
         )
         await session.commit()
 
-    claim_reached = asyncio.Event()
-    resume_claim = asyncio.Event()
-    original_claim = RAGRepository._store_manifest_for_current_ocr_revision
-
-    async def paused_claim(self, *, result):
-        claim_reached.set()
-        await asyncio.wait_for(resume_claim.wait(), timeout=10)
-        return await original_claim(self, result=result)
-
-    monkeypatch.setattr(
-        RAGRepository,
-        "_store_manifest_for_current_ocr_revision",
-        paused_claim,
-    )
-
     async def publish_stale() -> None:
         async with factory() as session:
-            with pytest.raises(RAGIndexingSourceStaleError):
-                await RAGRepository(session).store_rag_result(result=stale_result)
+            await RAGRepository(session).store_rag_result(
+                result=stale_result,
+                fence=checkpoint_fence,
+            )
 
-    stale_task = asyncio.create_task(publish_stale())
-    try:
-        async with asyncio.timeout(10):
-            await _wait_for_event_or_task_failure(claim_reached, stale_task)
-            async with factory() as session:
-                document = await session.get(Document, document_id)
-                artifact = await session.get(DocumentArtifact, document_id)
-                assert document is not None
-                assert artifact is not None
-                artifact.ocr_markdown = "# Newer source"
-                artifact.ocr_blocks_json = canonical_ocr_payload(
-                    "Newer source", index=7
-                )
-                artifact.rag_manifest_json = {"revision": "newer"}
-                artifact.ocr_revision += 1
-                document.status = DocumentStatus.indexed
-                await session.execute(
-                    delete(DocumentChunk).where(
-                        DocumentChunk.document_id == document_id
-                    )
-                )
-                session.add(
-                    DocumentChunk(
-                        document_id=document_id,
-                        chunk_id="newer",
-                        text="Newer text.",
-                        search_text="newer text",
-                    )
-                )
-                await session.commit()
-            resume_claim.set()
-            await stale_task
-    finally:
-        resume_claim.set()
-        if not stale_task.done():
-            stale_task.cancel()
-        await asyncio.gather(stale_task, return_exceptions=True)
+    newer_run_token = uuid4()
+    newer_plan_key = "b" * 64
+    async with factory() as replacement_session:
+        document = await replacement_session.scalar(
+            select(Document).where(Document.id == document_id).with_for_update()
+        )
+        artifact = await replacement_session.get(DocumentArtifact, document_id)
+        assert document is not None
+        assert artifact is not None
+        artifact.ocr_markdown = "# Newer source"
+        artifact.ocr_blocks_json = canonical_ocr_payload("Newer source", index=7)
+        artifact.ocr_revision += 1
+        newer_ocr_revision = artifact.ocr_revision
+        document.status = DocumentStatus.indexed
+        document.rag_indexing_state = RAGIndexingState.completed
+        document.rag_indexing_run_token = newer_run_token
+        document.rag_embedding_plan_key = newer_plan_key
+        await replacement_session.execute(
+            delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        replacement_session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="newer",
+                text="Newer text.",
+                search_text="newer text",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[],
+                embedding=[0.2] * get_settings().pgvector_dimensions,
+            )
+        )
+        await replacement_session.flush()
+
+        stale_task = asyncio.create_task(publish_stale())
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(stale_task), timeout=0.1)
+        await replacement_session.commit()
+
+    with pytest.raises(RAGOwnershipLostError):
+        await asyncio.wait_for(stale_task, timeout=10)
 
     async with factory() as session:
         document = await session.get(Document, document_id)
         artifact = await session.get(DocumentArtifact, document_id)
-        chunk_ids = list(
+        chunks = list(
             await session.scalars(
-                select(DocumentChunk.chunk_id).where(
-                    DocumentChunk.document_id == document_id
-                )
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
             )
         )
     assert document is not None
     assert artifact is not None
     assert document.status == DocumentStatus.indexed
-    assert artifact.rag_manifest_json == {"revision": "newer"}
-    assert chunk_ids == ["newer"]
+    assert document.rag_indexing_state == RAGIndexingState.completed
+    assert document.rag_indexing_run_token == newer_run_token
+    assert document.rag_embedding_plan_key == newer_plan_key
+    assert artifact.ocr_revision == newer_ocr_revision
+    assert artifact.ocr_markdown == "# Newer source"
+    assert [chunk.chunk_id for chunk in chunks] == ["newer"]
+    assert chunks[0].statement_part_memberships_json == []
+    assert chunks[0].embedding is not None
 
 
 async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
@@ -730,7 +827,6 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
         assert artifact is not None
         expected_generation_id = document.pipeline_generation_id
         document.status = DocumentStatus.ocr_pending
-        artifact.rag_manifest_json = {"revision": "old"}
         session.add_all(
             [
                 DocumentStatement(
@@ -747,6 +843,9 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
                     chunk_id="old",
                     text="Old chunk.",
                     search_text="old chunk",
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
+                    statement_part_memberships_json=[],
                 ),
                 DocumentAlignmentPage(
                     document_id=document_id,
@@ -810,7 +909,8 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
     assert artifact is not None
     assert document.status == DocumentStatus.failed
     assert artifact.ocr_markdown == "# Old OCR"
-    assert artifact.rag_manifest_json == {"revision": "old"}
+    assert artifact.ocr_blocks_json == canonical_ocr_payload("Old OCR", index=1)
+    assert artifact.source_pdf == replacement.source_pdf
     assert statement is not None and statement.statement_text == "Old statement."
     assert chunk is not None and chunk.chunk_id == "old"
     assert alignment is not None and alignment.alignment_json == {"owner": "old"}

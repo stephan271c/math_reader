@@ -87,7 +87,6 @@ class AppTestFactory:
         annotations_json: dict[str, Any] | _Unset = _UNSET,
         ocr_markdown: str | None | _Unset = _UNSET,
         ocr_blocks_json: OcrBlocksPayload | None | _Unset = _UNSET,
-        rag_manifest_json: dict[str, Any] | None | _Unset = _UNSET,
     ) -> None:
         artifact = await DocumentArtifactRepository(session).get_or_create_artifact(
             document_id
@@ -104,11 +103,6 @@ class AppTestFactory:
             artifact.ocr_blocks_json = cast(OcrBlocksPayload | None, ocr_blocks_json)
         if ocr_changed:
             artifact.ocr_revision += 1
-        if rag_manifest_json is not _UNSET:
-            artifact.rag_manifest_json = cast(
-                dict[str, Any] | None,
-                rag_manifest_json,
-            )
         if (
             artifact.source_pdf is not None
             and artifact.ocr_markdown is not None
@@ -174,7 +168,6 @@ class AppTestFactory:
         source_pdf: bytes | None = _PARTIAL_NON_ALIGNMENT_OCR_SOURCE_PDF,
         ocr_markdown: str = "# Parsed OCR",
         ocr_blocks_json: OcrBlocksPayload | None = None,
-        rag_manifest_json: dict[str, Any] | None | _Unset = _UNSET,
     ) -> UUID:
         """Create OCR-ready state with partial defaults for non-alignment tests."""
         async with self._session_factory() as session:
@@ -194,7 +187,6 @@ class AppTestFactory:
                     if ocr_blocks_json is None
                     else ocr_blocks_json
                 ),
-                rag_manifest_json=rag_manifest_json,
             )
             await session.commit()
             return document_id
@@ -205,7 +197,6 @@ class AppTestFactory:
         title: str = "Alignment document",
         original_filename: str = "alignment.pdf",
         markdown_text: str = "Mapped markdown.",
-        rag_manifest_json: dict[str, Any] | None | _Unset = _UNSET,
     ) -> UUID:
         source_fixture = alignment_source_fixture(markdown_text)
         return await self.create_ocr_ready_document(
@@ -214,7 +205,6 @@ class AppTestFactory:
             source_pdf=source_fixture.source_pdf,
             ocr_markdown=source_fixture.markdown_text,
             ocr_blocks_json=source_fixture.ocr_blocks,
-            rag_manifest_json=rag_manifest_json,
         )
 
     async def create_statement_ready_document(
@@ -372,7 +362,6 @@ class AppTestFactory:
         annotations_json: dict[str, Any] | _Unset = _UNSET,
         ocr_markdown: str | None | _Unset = _UNSET,
         ocr_blocks_json: OcrBlocksPayload | None | _Unset = _UNSET,
-        rag_manifest_json: dict[str, Any] | None | _Unset = _UNSET,
     ) -> None:
         async with self._session_factory() as session:
             await self._update_artifact_in_session(
@@ -382,7 +371,6 @@ class AppTestFactory:
                 annotations_json=annotations_json,
                 ocr_markdown=ocr_markdown,
                 ocr_blocks_json=ocr_blocks_json,
-                rag_manifest_json=rag_manifest_json,
             )
             await session.commit()
 

@@ -1,7 +1,8 @@
 """Canonical RAG indexing results exchanged from chunking through persistence.
 
-The immutable result owns run provenance and diagnostics. Its chunks own only
-chunk-specific content, citation locations, and (after embedding) vectors.
+The immutable result owns source identity and transient diagnostics. Its chunks
+own only retrieval content, Markdown citation spans, statement membership, and
+(after embedding) vectors.
 """
 
 from __future__ import annotations
@@ -10,7 +11,6 @@ from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 import math
-from typing import Any
 from typing import Self
 from uuid import UUID
 
@@ -26,111 +26,11 @@ from app.core.config import get_settings
 from app.rag.chunk_contracts import (
     RagStatementPartMembership,
     RagStatementPartMembershipPayload,
-    RagSourceOffsetsPayload,
     require_non_blank_search_text,
-    strict_int as _contract_strict_int,
     strict_nonnegative_int as _contract_strict_nonnegative_int,
-    strict_optional_nonnegative_int as _contract_strict_optional_nonnegative_int,
-    strict_optional_nonnegative_int_list as _contract_strict_optional_nonnegative_int_list,
-    strict_optional_positive_int as _contract_strict_optional_positive_int,
-    validate_half_open_range as _contract_validate_half_open_range,
-    validate_chunk_location_spans,
     validate_statement_part_memberships,
 )
-from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 from app.rag.chunking import contracts as rag_contracts
-
-
-class RagSourceOffsets(BaseModel):
-    """Zero-based half-open source offsets attached to a chunk."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    start: int | None = None
-    end: int | None = None
-
-    @field_validator("start", "end", mode="before")
-    @classmethod
-    def _validate_strict_optional_offset(cls, value: object) -> object:
-        return _strict_optional_nonnegative_int(value)
-
-    @model_validator(mode="after")
-    def _validate_offset_ordering(self) -> Self:
-        _contract_validate_half_open_range(
-            self.start,
-            self.end,
-            start_field="start",
-            end_field="end",
-        )
-        return self
-
-
-class RagPdfRegionDraft(BaseModel):
-    """PDF-space citation geometry for a zero-based page index."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    page_index: int = Field(ge=0)
-    bbox_2d: tuple[float, float, float, float] = Field(min_length=4, max_length=4)
-
-    @field_validator("page_index", mode="before")
-    @classmethod
-    def _validate_strict_page_index(cls, value: object) -> object:
-        return _strict_int(value)
-
-    @field_validator("bbox_2d", mode="before")
-    @classmethod
-    def _validate_bbox_2d(cls, value: object) -> object:
-        return _bbox_2d(value)
-
-
-class RagLineRegionDraft(BaseModel):
-    """Line-level citation signal from OCR layout or statement alignment."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    page_index: int = Field(ge=0)
-    bbox_2d: tuple[float, float, float, float] | None = Field(
-        default=None,
-        min_length=4,
-        max_length=4,
-    )
-    global_line_index: int | None = Field(default=None, ge=0)
-    block_index: int | None = Field(default=None, ge=0)
-    line_index: int | None = Field(default=None, ge=0)
-
-    @field_validator("page_index", mode="before")
-    @classmethod
-    def _validate_strict_page_index(cls, value: object) -> object:
-        return _strict_int(value)
-
-    @field_validator("global_line_index", "block_index", "line_index", mode="before")
-    @classmethod
-    def _validate_strict_optional_index(cls, value: object) -> object:
-        if value is None:
-            return value
-        return _strict_int(value)
-
-    @field_validator("bbox_2d", mode="before")
-    @classmethod
-    def _validate_optional_bbox_2d(cls, value: object) -> object:
-        if value is None:
-            return value
-        return _bbox_2d(value)
-
-    @model_validator(mode="after")
-    def _validate_has_region_signal(self) -> Self:
-        has_bbox = self.bbox_2d is not None
-        has_global_line_index = self.global_line_index is not None
-        has_block_line_key = (
-            self.block_index is not None and self.line_index is not None
-        )
-        if not has_bbox and not has_global_line_index and not has_block_line_key:
-            raise ValueError(
-                "Line regions require bbox_2d, global_line_index, "
-                "or both block_index and line_index."
-            )
-        return self
 
 
 class RagChunkDraft(BaseModel):
@@ -140,65 +40,37 @@ class RagChunkDraft(BaseModel):
 
     chunk_id: str
     text: str
-    search_text: str | None = None
-    source_offsets: RagSourceOffsets | None = None
-    markdown_start_offset: int | None = None
-    markdown_end_offset: int | None = None
-    markdown_start_line: int | None = None
-    markdown_end_line: int | None = None
-    page_start_index: int | None = None
-    page_end_index: int | None = None
-    page_indices: tuple[int, ...] | None = None
-    pdf_regions: tuple[RagPdfRegionDraft, ...]
-    line_regions: tuple[RagLineRegionDraft, ...]
-    statement_indices: tuple[int, ...] | None = None
-    statement_part_memberships: tuple[RagStatementPartMembership, ...] | None = None
-    math_spans: tuple[str, ...] | None = None
-    oversized: bool = False
+    search_text: str = Field(default="", validate_default=True)
+    markdown_start_offset: int
+    markdown_end_offset: int
+    statement_part_memberships: tuple[RagStatementPartMembership, ...] = ()
 
-    @field_validator(
-        "markdown_start_offset",
-        "markdown_end_offset",
-        "page_start_index",
-        "page_end_index",
-        mode="before",
-    )
+    @field_validator("search_text")
     @classmethod
-    def _validate_strict_optional_nonnegative_int(cls, value: object) -> object:
-        return _strict_optional_nonnegative_int(value)
+    def _validate_search_text(cls, value: object, info) -> str:
+        return require_non_blank_search_text(
+            value,
+            chunk_id=info.data.get("chunk_id", "<unknown>"),
+            owner=cls.__name__,
+        )
 
-    @field_validator("markdown_start_line", "markdown_end_line", mode="before")
+    @field_validator("markdown_start_offset", "markdown_end_offset", mode="before")
     @classmethod
-    def _validate_strict_optional_positive_line(cls, value: object) -> object:
-        return _strict_optional_positive_int(value)
-
-    @field_validator("page_indices", "statement_indices", mode="before")
-    @classmethod
-    def _validate_strict_optional_index_list(cls, value: object) -> object:
-        return _strict_optional_nonnegative_int_list(value)
+    def _validate_strict_nonnegative_offset(cls, value: object) -> object:
+        return _strict_nonnegative_int(value)
 
     @field_validator("statement_part_memberships", mode="before")
     @classmethod
     def _validate_statement_part_memberships(cls, value: object) -> object:
-        return validate_statement_part_memberships(value)
-
-    @field_validator("oversized", mode="before")
-    @classmethod
-    def _validate_strict_oversized(cls, value: object) -> object:
-        return _strict_bool(value)
+        memberships = validate_statement_part_memberships(value)
+        return memberships or ()
 
     @model_validator(mode="after")
     def _validate_chunk_span_ordering(self) -> Self:
-        validate_chunk_location_spans(
-            chunk_id=self.chunk_id,
-            owner="RagChunkDraft",
-            markdown_start_offset=self.markdown_start_offset,
-            markdown_end_offset=self.markdown_end_offset,
-            markdown_start_line=self.markdown_start_line,
-            markdown_end_line=self.markdown_end_line,
-            page_start_index=self.page_start_index,
-            page_end_index=self.page_end_index,
-        )
+        if self.markdown_start_offset >= self.markdown_end_offset:
+            raise ValueError(
+                "markdown_start_offset must be less than markdown_end_offset."
+            )
         return self
 
     @classmethod
@@ -211,18 +83,7 @@ class RagChunkDraft(BaseModel):
 class RagEmbeddedChunk(RagChunkDraft):
     """Persistable chunk payload with its embedding vector."""
 
-    search_text: str = Field(default="", validate_default=True)
     embedding: tuple[float, ...]
-
-    @field_validator("search_text")
-    @classmethod
-    def _validate_persisted_search_text(cls, value: str, info) -> str:
-        chunk_id = info.data.get("chunk_id", "<unknown>")
-        return require_non_blank_search_text(
-            value,
-            chunk_id=chunk_id,
-            owner=cls.__name__,
-        )
 
     @field_validator("embedding", mode="before")
     @classmethod
@@ -308,26 +169,6 @@ class RagIndexingResult(BaseModel):
     def chunk_count(self) -> int:
         return len(self.chunks)
 
-    @property
-    def oversized_chunk_count(self) -> int:
-        return sum(1 for chunk in self.chunks if chunk.oversized)
-
-    def to_manifest_metadata(self) -> dict[str, Any]:
-        """Project the canonical result into the persisted artifact manifest."""
-
-        return {
-            "document_id": str(self.document_id),
-            "ocr_revision": self.ocr_revision,
-            "chunker_version": self.chunker.version,
-            "chunker_config": self.chunker.config.to_manifest_config(),
-            "chunk_count": self.chunk_count,
-            "oversized_chunk_count": self.oversized_chunk_count,
-            "statement_span_validation": (
-                self.statement_span_validation.to_manifest_metadata()
-            ),
-            "location_diagnostics": self.location_diagnostics.to_manifest_metadata(),
-        }
-
     def with_embeddings(
         self,
         embeddings: Sequence[Sequence[float]],
@@ -355,49 +196,6 @@ class RagEmbeddedIndexingResult(RagIndexingResult):
     chunks: tuple[RagEmbeddedChunk, ...]
 
 
-def rag_pdf_regions_to_payload(
-    regions: Iterable[RagPdfRegionDraft],
-) -> list[AppPdfRegionPayload]:
-    """Serialize validated PDF regions into the JSON shape stored on chunks."""
-
-    return [
-        {
-            "page_index": region.page_index,
-            "bbox_2d": list(region.bbox_2d),
-        }
-        for region in regions
-    ]
-
-
-def rag_line_regions_to_payload(
-    regions: Iterable[RagLineRegionDraft],
-) -> list[AppLineRegionPayload]:
-    """Serialize validated line regions into the JSON shape stored on chunks."""
-
-    payloads: list[AppLineRegionPayload] = []
-    for region in regions:
-        payload: AppLineRegionPayload = {
-            "page_index": region.page_index,
-            "bbox_2d": list(region.bbox_2d) if region.bbox_2d is not None else None,
-        }
-        if region.global_line_index is not None:
-            payload["global_line_index"] = region.global_line_index
-        if region.block_index is not None:
-            payload["block_index"] = region.block_index
-        if region.line_index is not None:
-            payload["line_index"] = region.line_index
-        payloads.append(payload)
-    return payloads
-
-
-def rag_source_offsets_to_payload(
-    offsets: RagSourceOffsets,
-) -> RagSourceOffsetsPayload:
-    """Serialize canonical source offsets for the repository mapping."""
-
-    return {"start": offsets.start, "end": offsets.end}
-
-
 def rag_statement_part_memberships_to_payload(
     memberships: Iterable[RagStatementPartMembership],
 ) -> list[RagStatementPartMembershipPayload]:
@@ -413,99 +211,14 @@ def _canonical_chunk_payload(value: object) -> object:
         "chunk_id": value.get("chunk_id"),
         "text": value.get("text"),
         "search_text": value.get("search_text"),
-        "source_offsets": _source_offsets_payload(value.get("source_offsets")),
         "markdown_start_offset": value.get("markdown_start_offset"),
         "markdown_end_offset": value.get("markdown_end_offset"),
-        "markdown_start_line": value.get("markdown_start_line"),
-        "markdown_end_line": value.get("markdown_end_line"),
-        "page_start_index": value.get("page_start_index"),
-        "page_end_index": value.get("page_end_index"),
-        "page_indices": value.get("page_indices"),
-        "pdf_regions": _required_region_payloads(
-            value,
-            field_name="pdf_regions",
-            keys=("page_index", "bbox_2d"),
-        ),
-        "line_regions": _required_region_payloads(
-            value,
-            field_name="line_regions",
-            keys=(
-                "page_index",
-                "bbox_2d",
-                "global_line_index",
-                "block_index",
-                "line_index",
-            ),
-        ),
-        "statement_indices": value.get("statement_indices"),
         "statement_part_memberships": value.get("statement_part_memberships"),
-        "math_spans": value.get("math_spans"),
-        "oversized": value.get("oversized", False),
     }
-
-
-def _required_region_payloads(
-    value: Mapping[str, object],
-    *,
-    field_name: str,
-    keys: tuple[str, ...],
-) -> object:
-    if field_name not in value:
-        raise ValueError(f"{field_name} is required.")
-    return _region_payloads(value[field_name], keys=keys)
-
-
-def _source_offsets_payload(value: object) -> object:
-    if value is None or not isinstance(value, Mapping):
-        return value
-    return {
-        "start": value.get("start"),
-        "end": value.get("end"),
-    }
-
-
-def _region_payloads(value: object, *, keys: tuple[str, ...]) -> object:
-    if not isinstance(value, list):
-        return value
-    return [
-        {key: item.get(key) for key in keys} if isinstance(item, Mapping) else item
-        for item in value
-    ]
-
-
-def _strict_int(value: object) -> int:
-    return _contract_strict_int(value)
 
 
 def _strict_nonnegative_int(value: object) -> int:
     return _contract_strict_nonnegative_int(value)
-
-
-def _strict_optional_nonnegative_int(value: object) -> int | None:
-    return _contract_strict_optional_nonnegative_int(value)
-
-
-def _strict_optional_positive_int(value: object) -> int | None:
-    return _contract_strict_optional_positive_int(value)
-
-
-def _strict_optional_nonnegative_int_list(value: object) -> tuple[int, ...] | None:
-    return _contract_strict_optional_nonnegative_int_list(value)
-
-
-def _strict_bool(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    raise ValueError("Value must be a strict boolean.")
-
-
-def _bbox_2d(value: object) -> object:
-    if not isinstance(value, (list, tuple)) or len(value) != 4:
-        raise ValueError("bbox_2d must contain exactly four numeric values.")
-    for item in value:
-        if not isinstance(item, (int, float)) or isinstance(item, bool):
-            raise ValueError("bbox_2d must contain exactly four numeric values.")
-    return tuple(value)
 
 
 def _validated_embedding(

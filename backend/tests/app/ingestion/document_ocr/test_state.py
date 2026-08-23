@@ -47,13 +47,15 @@ async def test_document_ocr_service_clears_stale_statement_index(
         assert artifact is not None
         assert document is not None
         generation_id = document.pipeline_generation_id
-        artifact.rag_manifest_json = {"chunk_count": 1}
         session.add(
             DocumentChunk(
                 document_id=document_id,
                 chunk_id="chunk_001",
                 text="Stale chunk.",
                 search_text="stale chunk",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[],
             )
         )
         await StatementIndexRepository(session).replace_for_document(
@@ -83,7 +85,6 @@ async def test_document_ocr_service_clears_stale_statement_index(
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
-        assert artifact.rag_manifest_json is None
         statement = await session.scalar(
             select(DocumentStatement).where(
                 DocumentStatement.document_id == document_id
@@ -138,7 +139,6 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
         source_pdf=replacement_pdf,
         ocr_markdown="# Newer OCR",
         ocr_blocks_json=replacement_blocks,
-        rag_manifest_json={"revision": "newer"},
     )
     provider.resume_parse.set()
 
@@ -162,7 +162,6 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
     assert artifact.source_pdf == replacement_pdf
     assert artifact.ocr_markdown == "# Newer OCR"
     assert artifact.ocr_blocks_json == replacement_blocks
-    assert artifact.rag_manifest_json == {"revision": "newer"}
     assert alignment_pages == []
 
 
@@ -203,7 +202,6 @@ async def test_document_ocr_service_suppresses_publication_after_source_removal(
         artifact.source_pdf = None
         artifact.ocr_markdown = None
         artifact.ocr_blocks_json = None
-        artifact.rag_manifest_json = None
         document.status = DocumentStatus.uploaded
         await session.commit()
 

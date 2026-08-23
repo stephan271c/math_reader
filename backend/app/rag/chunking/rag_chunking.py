@@ -32,19 +32,11 @@ from app.rag.chunking.parsed_statement_metadata import (
     statement_record_proof_source_offsets,
     statement_record_source_offsets,
 )
-from app.rag.chunking.region_normalization import (
-    normalize_regions,
-    page_indices_from_regions,
-)
 from doc_processing.retrieval.search_normalization import normalize_search_text
 from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
-from doc_processing.text_spans import (
-    SupportsSpanBounds,
-    half_open_span_line_numbers,
-    line_start_offsets,
-)
+from doc_processing.text_spans import SupportsSpanBounds
 
-CHUNKER_VERSION = "5"
+CHUNKER_VERSION = "6"
 _BOUNDARY_PRIORITY = DEFAULT_BOUNDARY_PRIORITY
 _SKIPPED_EXAMPLE_LIMIT = 10
 _IntervalT = TypeVar("_IntervalT")
@@ -62,7 +54,7 @@ class RAGChunkBuildResult:
     )
 
 
-def _statement_span_validation_manifest(
+def _statement_span_validation_snapshot(
     statement_metadata: Sequence[ParsedStatementMetadata],
 ) -> RagStatementSpanValidationSnapshot:
     match_kind_counts = {kind: 0 for kind in STATEMENT_SPAN_MATCH_KINDS}
@@ -198,13 +190,14 @@ def run_rag_chunking(
 ) -> RAGChunkBuildResult:
     """Build one focused processing result from validated chunker inputs."""
 
+    del layout_context
     text = markdown_text
     chunker = RagChunkerSnapshot(version=CHUNKER_VERSION, config=config)
     if not text.strip():
         return RAGChunkBuildResult(
             chunker=chunker,
             chunks=(),
-            statement_span_validation=_statement_span_validation_manifest(()),
+            statement_span_validation=_statement_span_validation_snapshot(()),
             location_diagnostics=RagLocationDiagnosticsSnapshot.empty(),
         )
     statement_metadata = parse_statement_metadata_from_records(
@@ -216,7 +209,7 @@ def run_rag_chunking(
         statement_records,
         statement_atoms,
     )
-    statement_span_validation = _statement_span_validation_manifest(statement_metadata)
+    statement_span_validation = _statement_span_validation_snapshot(statement_metadata)
     statement_protected_spans = [
         ProtectedSpan(
             atom.span.start,
@@ -238,39 +231,18 @@ def run_rag_chunking(
         extra_protected_spans=statement_protected_spans,
     )
     spans = chunk_plan.spans
-    math_intervals = [
-        interval
-        for interval in chunk_plan.protected_spans
-        if interval.kind in {"inline_math", "display_math"}
-    ]
-    line_starts = line_start_offsets(text)
     statement_overlaps_by_chunk = _sweep_overlaps(
         spans,
         statement_atoms,
         span_for_interval=lambda atom: atom.span,
     )
-    math_overlaps_by_chunk = _sweep_overlaps(
-        spans,
-        math_intervals,
-        span_for_interval=lambda interval: interval,
-    )
 
     chunks: list[dict[str, Any]] = []
-    for idx, (
-        span,
-        overlapping_statement_atoms,
-        overlapping_math_intervals,
-    ) in enumerate(
-        zip(spans, statement_overlaps_by_chunk, math_overlaps_by_chunk, strict=True),
+    for idx, (span, overlapping_statement_atoms) in enumerate(
+        zip(spans, statement_overlaps_by_chunk, strict=True),
         start=1,
     ):
         chunk_text = text[span.start : span.end]
-        markdown_start_line, markdown_end_line = half_open_span_line_numbers(
-            line_starts,
-            start=span.start,
-            end=span.end,
-        )
-        overlapping_math = [interval.kind for interval in overlapping_math_intervals]
         statement_indices = sorted(
             {atom.owner_statement_index for atom in overlapping_statement_atoms}
         )
@@ -290,41 +262,14 @@ def run_rag_chunking(
             }
             for statement_index in statement_indices
         ]
-        resolved_regions = layout_context.region_resolver.resolve_regions_for_span(
-            span.start,
-            span.end,
-            fallback_text=chunk_text,
-            max_block_span=max(1, len(statement_indices) or 1),
-            topk=1,
-            fallback_pdf_regions=(),
-            fallback_line_regions=(),
-        )
-        pdf_regions_for_chunk = list(resolved_regions.pdf_regions)
-        line_regions = list(resolved_regions.line_regions)
-        pdf_region_source = resolved_regions.pdf_region_source or "ocr_block"
-        pdf_regions = normalize_regions(pdf_regions_for_chunk, source=pdf_region_source)
-        normalized_line_regions = normalize_regions(line_regions, source="alignment")
-        page_indices = page_indices_from_regions(pdf_regions, normalized_line_regions)
-        oversized = span.oversized or (span.end - span.start) > config.max_chars
         chunks.append(
             {
                 "chunk_id": f"chunk_{idx:03d}",
-                "source_offsets": {"start": span.start, "end": span.end},
                 "text": chunk_text,
                 "search_text": normalize_search_text(chunk_text),
                 "markdown_start_offset": span.start,
                 "markdown_end_offset": span.end,
-                "markdown_start_line": markdown_start_line,
-                "markdown_end_line": markdown_end_line,
-                "page_start_index": page_indices[0] if page_indices else None,
-                "page_end_index": page_indices[-1] if page_indices else None,
-                "page_indices": page_indices,
-                "pdf_regions": pdf_regions,
-                "line_regions": normalized_line_regions,
-                "statement_indices": statement_indices,
                 "statement_part_memberships": statement_part_memberships,
-                "math_spans": overlapping_math,
-                "oversized": oversized,
             }
         )
     return RAGChunkBuildResult(
@@ -343,7 +288,7 @@ def build_rag_chunks(
     max_chars: int,
     min_chunk_chars: int = 0,
 ) -> list[dict[str, Any]]:
-    """Build chunk payloads without the run manifest or persistence identity.
+    """Build chunk payloads without transient diagnostics or persistence identity.
 
     This is the lightweight contract used by callers that do not persist a
     chunking run. Ranking is intentionally absent; database search and fallback

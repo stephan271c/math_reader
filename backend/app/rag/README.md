@@ -16,15 +16,14 @@ their shared facts.
   inputs, invoking the application chunker, embedding batches, recording stage
   diagnostics, and atomically publishing the completed result.
 - `chunking/`: statement-aware chunk orchestration, configuration and diagnostics,
-  citation-region normalization, and statement-record interpretation.
-- `drafts.py` and `chunk_contracts.py`: immutable source, chunk, region,
-  embedding, and manifest contracts between chunking and storage. They enforce
-  coordinate domains, required region shapes, search text, and vector validity.
+  and statement-record interpretation.
+- `drafts.py` and `chunk_contracts.py`: immutable minimal chunk, membership, and
+  embedding contracts between chunking and storage.
 - `ownership.py` and `dispatch.py`: durable admission, queue publication,
   pipeline-generation and run-token fences, plan identity, completion, failure,
   and safe resumption.
-- `repository.py`: checkpoint-row/vector persistence and source-fenced publication
-  of one document's completed artifact manifest.
+- `repository.py`: checkpoint-row/vector persistence and source-fenced validation
+  before one document's completed rows are published in place.
 - `models.py`: the `DocumentChunk` ORM model and PostgreSQL HNSW/pg_textsearch
   indexes used by production retrieval.
 - `embeddings.py`: the injectable embedding runtime and a process-local,
@@ -42,13 +41,13 @@ prepared document -> durable admission/reservation -> worker claims generation
 
 project query -> query embedding + normalized BM25 terms
     -> authorized semantic and keyword candidates -> reciprocal-rank fusion
-    -> RetrievalResult rows with canonical citation geometry
+    -> alignment-resolved RetrievalResult citation geometry
 ```
 
 `RAGIndexingService` records input-load, chunking, embedding, and vector-write
 stages separately. It checkpoints chunk rows and vectors between embedding
-batches; final publication validates those checkpoint rows in place, writes the
-manifest, and marks the owning run complete in one transaction.
+batches; final publication validates those checkpoint rows and the current OCR
+source in place, then marks the owning run complete in one transaction.
 
 ## Usage
 
@@ -67,22 +66,20 @@ package-level facade.
 ## Key invariants
 
 - A document has at most one live RAG run. Mutations are fenced by document ID,
-  pipeline generation, run token, and active indexing state; delayed or duplicate
-  workers cannot mutate a newer run.
+  pipeline generation, run token, embedding plan, and active indexing state;
+  delayed or duplicate workers cannot mutate a newer run or plan.
 - Checkpoints belong to one deterministic chunk and embedding plan. A changed plan
   discards checkpoint rows. Final publication requires every stored chunk ID,
-  canonical text/search text, location field, oversized flag, and embedding to
-  equal the final immutable result; same-ID stale rows are rejected rather than
-  paired with a different manifest.
-- Final manifest publication is accepted only while the result's OCR revision is
-  still current and the required OCR Markdown, OCR blocks, and source PDF remain
-  available.
-- Markdown offsets are zero-based half-open spans, Markdown line numbers are
-  one-based citation metadata, and PDF page indices are zero-based. Typed drafts
-  reject incomplete, inverted, coerced, or malformed coordinates and regions.
+  canonical text/search text, Markdown span, statement-part membership, and
+  embedding to equal the final immutable result; same-ID stale rows are rejected.
+- Final publication is accepted only while the result's OCR revision is current
+  and the required OCR Markdown, OCR blocks, and source PDF remain available.
+- Markdown offsets are required zero-based half-open spans. Citation page and line
+  geometry is resolved from the current alignment after retrieval and is never
+  copied into chunk rows.
 - `text` remains canonical display/citation and embedding input;
   `search_text` is a required normalized lexical representation. Retrieval
-  hydrates persisted canonical metadata without silently repairing malformed rows.
+  hydrates minimal persisted metadata without silently repairing malformed rows.
 - Production retrieval requires a PostgreSQL-bound `AsyncSession`. Both semantic
   and BM25 candidate branches enforce project scope before deterministic RRF.
 - Embedding vectors must have the configured positive dimension and finite

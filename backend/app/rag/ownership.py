@@ -20,7 +20,7 @@ from app.rag.models import DocumentChunk
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 
 
-RAG_EMBEDDING_CACHE_VERSION = 1
+RAG_EMBEDDING_CACHE_VERSION = 2
 
 
 class RAGAdmissionOutcome(StrEnum):
@@ -61,6 +61,24 @@ class RAGExecutionFence:
     run_token: UUID
 
 
+@dataclass(frozen=True, slots=True)
+class RAGCheckpointFence:
+    """Exact generation, run, and embedding plan owning checkpoint rows."""
+
+    document_id: UUID
+    pipeline_generation_id: UUID
+    run_token: UUID
+    embedding_plan_key: str
+
+    @property
+    def execution(self) -> RAGExecutionFence:
+        return RAGExecutionFence(
+            document_id=self.document_id,
+            pipeline_generation_id=self.pipeline_generation_id,
+            run_token=self.run_token,
+        )
+
+
 def rag_embedding_plan_key(
     result: RagIndexingResult,
     *,
@@ -70,9 +88,6 @@ def rag_embedding_plan_key(
 ) -> str:
     """Identify deterministic chunks and the embedding contract they require."""
 
-    payload = result.model_dump(mode="json")
-    for chunk in payload["chunks"]:
-        chunk.pop("embedding", None)
     encoded = json.dumps(
         {
             "cache_version": RAG_EMBEDDING_CACHE_VERSION,
@@ -81,7 +96,31 @@ def rag_embedding_plan_key(
                 "dimensions": dimensions,
                 "model_name": model_name,
             },
-            "result": payload,
+            "source": {
+                "document_id": str(result.document_id),
+                "ocr_revision": result.ocr_revision,
+            },
+            "chunker": {
+                "version": result.chunker.version,
+                "config": {
+                    "max_chars": result.chunker.config.max_chars,
+                    "min_chunk_chars": result.chunker.config.min_chunk_chars,
+                },
+            },
+            "chunks": [
+                {
+                    "chunk_id": chunk.chunk_id,
+                    "text": chunk.text,
+                    "search_text": chunk.search_text,
+                    "markdown_start_offset": chunk.markdown_start_offset,
+                    "markdown_end_offset": chunk.markdown_end_offset,
+                    "statement_part_memberships": [
+                        membership.model_dump(mode="json")
+                        for membership in chunk.statement_part_memberships
+                    ],
+                }
+                for chunk in result.chunks
+            ],
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -241,7 +280,7 @@ class RAGWorkRepository:
         *,
         fence: RAGExecutionFence,
         plan_key: str,
-    ) -> None:
+    ) -> RAGCheckpointFence:
         document = await self.lock_active(fence=fence)
         current_key = document.rag_embedding_plan_key
         document.rag_embedding_plan_key = plan_key
@@ -252,7 +291,14 @@ class RAGWorkRepository:
                 )
             )
             document.processing_progress_json = None
+        checkpoint_fence = RAGCheckpointFence(
+            document_id=fence.document_id,
+            pipeline_generation_id=fence.pipeline_generation_id,
+            run_token=fence.run_token,
+            embedding_plan_key=plan_key,
+        )
         await self.session.flush()
+        return checkpoint_fence
 
     async def complete(self, *, fence: RAGExecutionFence) -> None:
         document = await self.lock_active(fence=fence)
@@ -284,6 +330,14 @@ class RAGWorkRepository:
             )
         await self.session.flush()
         return True
+
+    async def lock_checkpoint(self, *, fence: RAGCheckpointFence) -> Document:
+        document = await self.lock_active(fence=fence.execution)
+        if document.rag_embedding_plan_key != fence.embedding_plan_key:
+            raise RAGOwnershipLostError(
+                f"RAG embedding plan {fence.embedding_plan_key} is no longer current."
+            )
+        return document
 
 
 def _admission(document: Document, outcome: RAGAdmissionOutcome) -> RAGWorkAdmission:

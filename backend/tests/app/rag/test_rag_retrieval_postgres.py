@@ -64,8 +64,9 @@ def _chunk(
         text=f"Canonical text for {chunk_id}.",
         search_text=search_text,
         embedding=_vector(embedding),
-        pdf_regions_json=[],
-        line_regions_json=[],
+        markdown_start_offset=0,
+        markdown_end_offset=1,
+        statement_part_memberships_json=[],
     )
 
 
@@ -210,8 +211,10 @@ async def test_production_retrieval_query_ranks_and_scopes_real_pgvector_rows(
                     chunk_id,
                     text,
                     search_text,
-                    embedding,
-                    is_oversized
+                    markdown_start_offset,
+                    markdown_end_offset,
+                    statement_part_memberships_json,
+                    embedding
                 )
                 SELECT
                     (
@@ -223,11 +226,13 @@ async def test_production_retrieval_query_ranks_and_scopes_real_pgvector_rows(
                     'semantic-distractor-' || series,
                     'Canonical semantic distractor ' || series,
                     'geometry topology distractor ' || series,
+                    0,
+                    1,
+                    '[]'::json,
                     array_prepend(
                         0.8::real,
                         array_fill(0.0::real, ARRAY[1023])
-                    )::vector,
-                    false
+                    )::vector
                 FROM generate_series(1, 81) AS series
                 """
             ),
@@ -668,8 +673,10 @@ async def test_production_shaped_keyword_plans_use_bm25_index_at_both_scopes(
                     chunk_id,
                     text,
                     search_text,
-                    embedding,
-                    is_oversized
+                    markdown_start_offset,
+                    markdown_end_offset,
+                    statement_part_memberships_json,
+                    embedding
                 )
                 SELECT
                     (
@@ -684,8 +691,10 @@ async def test_production_shaped_keyword_plans_use_bm25_index_at_both_scopes(
                         WHEN series % 10 = 0 THEN 'indexable filler ' || series
                         ELSE 'unrelated filler ' || series
                     END,
-                    array_fill(0.0::real, ARRAY[1024])::vector,
-                    false
+                    0,
+                    1,
+                    '[]'::json,
+                    array_fill(0.0::real, ARRAY[1024])::vector
                 FROM generate_series(10, 1009) AS series
                 """
             ),

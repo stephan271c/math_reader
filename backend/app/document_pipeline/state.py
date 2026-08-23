@@ -548,8 +548,8 @@ class DocumentPipelineStateService:
     ) -> Document:
         """Store statements only if they match the current OCR artifact.
 
-        On success, stale RAG manifest/chunks are removed because chunking depends
-        on the statement index. The source claim and destructive writes share the
+        On success, stale chunks are removed because chunking depends on the
+        statement index. The source claim and destructive writes share the
         caller's transaction.
         """
 
@@ -644,7 +644,6 @@ class DocumentPipelineStateService:
             artifact.pdf_line_index_json = None
             artifact.pdf_line_index_version = None
             artifact.ocr_revision = 0
-            artifact.rag_manifest_json = None
 
         await self.session.execute(
             delete(DocumentAlignmentPage).where(
@@ -728,10 +727,10 @@ class DocumentPipelineStateService:
         document_id: UUID,
         expected_ocr_revision: int,
     ) -> bool:
-        """Claim the exact OCR revision and invalidate its RAG manifest."""
+        """Lock and validate the exact OCR revision used by statement output."""
 
-        claim = await self.session.execute(
-            update(DocumentArtifact)
+        claimed_document_id = await self.session.scalar(
+            select(DocumentArtifact.document_id)
             .where(
                 DocumentArtifact.document_id == document_id,
                 DocumentArtifact.ocr_revision == expected_ocr_revision,
@@ -740,9 +739,9 @@ class DocumentPipelineStateService:
                 DocumentArtifact.ocr_blocks_json.is_not(None),
                 DocumentArtifact.ocr_blocks_json != JSON.NULL,
             )
-            .values(rag_manifest_json=None)
+            .with_for_update()
         )
-        return dml_rowcount(claim) == 1
+        return claimed_document_id is not None
 
     async def _raise_statement_source_claim_failure(self, document_id: UUID) -> None:
         """Diagnose a failed claim without hydrating large artifact payloads."""

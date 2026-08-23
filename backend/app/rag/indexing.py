@@ -38,6 +38,7 @@ from app.rag.repository import (
 )
 from app.rag.ownership import (
     RAGAuthorityInvariantError,
+    RAGCheckpointFence,
     RAGExecutionFence,
     RAGWorkRepository,
     rag_embedding_plan_key,
@@ -95,7 +96,7 @@ class RAGIndexingService:
                 f"fence document {fence.document_id}."
             )
         async with self.session_factory() as session:
-            await RAGWorkRepository(session).claim_embedding_plan(
+            checkpoint_fence = await RAGWorkRepository(session).claim_embedding_plan(
                 fence=fence,
                 plan_key=rag_embedding_plan_key(
                     result,
@@ -109,11 +110,13 @@ class RAGIndexingService:
             result=result,
             recorder=recorder,
             fence=fence,
+            checkpoint_fence=checkpoint_fence,
         )
         await self._publish_index_observed(
             result=embedded_result,
             recorder=recorder,
             fence=fence,
+            checkpoint_fence=checkpoint_fence,
         )
         return result
 
@@ -209,6 +212,7 @@ class RAGIndexingService:
         result: RagIndexingResult,
         recorder: PipelineStageRecorder,
         fence: RAGExecutionFence,
+        checkpoint_fence: RAGCheckpointFence,
     ) -> RagEmbeddedIndexingResult:
         """Embed every draft chunk with the configured embedding model."""
 
@@ -256,6 +260,7 @@ class RAGIndexingService:
                 collect_diagnostics=collect_diagnostics,
                 fence=fence,
                 recorder=recorder,
+                checkpoint_fence=checkpoint_fence,
             ),
             started_fields=started_fields,
             completed_fields=lambda embedded_result: {
@@ -272,6 +277,7 @@ class RAGIndexingService:
         result: RagEmbeddedIndexingResult,
         recorder: PipelineStageRecorder,
         fence: RAGExecutionFence,
+        checkpoint_fence: RAGCheckpointFence,
     ) -> None:
         """Write vectors and mark the document indexed in one observed commit."""
 
@@ -294,6 +300,7 @@ class RAGIndexingService:
             operation=lambda: self._publish_index(
                 result=result,
                 fence=fence,
+                checkpoint_fence=checkpoint_fence,
             ),
             started_fields=fields,
             completed_fields=fields,
@@ -330,6 +337,7 @@ class RAGIndexingService:
         embedding_batch_size: int,
         collect_diagnostics: bool,
         fence: RAGExecutionFence,
+        checkpoint_fence: RAGCheckpointFence,
         recorder: PipelineStageRecorder | None = None,
     ) -> RagEmbeddedIndexingResult:
         """Attach embeddings without changing chunk ordering or metadata."""
@@ -339,7 +347,7 @@ class RAGIndexingService:
         async with self.session_factory() as checkpoint_session:
             stored_embeddings = await RAGCheckpointRepository(
                 checkpoint_session
-            ).load_or_create_chunk_embeddings(result=result, fence=fence)
+            ).load_or_create_chunk_embeddings(result=result, fence=checkpoint_fence)
             await checkpoint_session.commit()
 
         embeddings: list[list[float] | None] = [
@@ -378,11 +386,11 @@ class RAGIndexingService:
                 )
             }
             async with self.session_factory() as checkpoint_session:
-                await RAGCheckpointRepository(
+                authoritative_checkpoint = await RAGCheckpointRepository(
                     checkpoint_session
                 ).store_chunk_embeddings(
                     embeddings=checkpoint,
-                    fence=fence,
+                    fence=checkpoint_fence,
                     completed=completed + len(batch_embeddings),
                     total=total,
                     expected_dimensions=self.settings.pgvector_dimensions,
@@ -393,7 +401,9 @@ class RAGIndexingService:
                 batch_embeddings,
                 strict=True,
             ):
-                embeddings[index] = embedding
+                embeddings[index] = authoritative_checkpoint[
+                    result.chunks[index].chunk_id
+                ]
             completed += len(batch_embeddings)
             if recorder is not None:
                 await recorder.record_progress(completed=completed, total=total)
@@ -412,20 +422,18 @@ class RAGIndexingService:
         *,
         result: RagEmbeddedIndexingResult,
         fence: RAGExecutionFence,
+        checkpoint_fence: RAGCheckpointFence,
     ) -> None:
         """Publish the completed checkpoint rows and indexed status atomically."""
 
         async with self.session_factory() as session:
-            ownership = RAGWorkRepository(session)
-            await ownership.complete(fence=fence)
             await RAGRepository(session).store_rag_result(
                 result=result,
+                fence=checkpoint_fence,
             )
+            await RAGWorkRepository(session).complete(fence=fence)
             await session.commit()
 
 
 def _chunk_fields(result: RagIndexingResult) -> dict[str, int]:
-    return {
-        "chunk_count": result.chunk_count,
-        "oversized_chunk_count": result.oversized_chunk_count,
-    }
+    return {"chunk_count": result.chunk_count}

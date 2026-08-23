@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TypeVar
 from uuid import UUID
 
 from app.documents.regions import AppLineRegion, AppPdfRegion
@@ -46,17 +45,9 @@ def retrieval_result_from_persisted_chunk(
     """Hydrate one selected app-written chunk without semantic revalidation."""
 
     try:
-        statement_indices = _canonical_list_or_empty(
-            chunk.statement_indices_json,
-            field_name="statement_indices_json",
-        )
         statement_parts = list(
             validate_statement_part_memberships(chunk.statement_part_memberships_json)
             or ()
-        )
-        math_spans = _canonical_list_or_empty(
-            chunk.math_spans_json,
-            field_name="math_spans_json",
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise CanonicalRagChunkHydrationError(
@@ -71,29 +62,12 @@ def retrieval_result_from_persisted_chunk(
         text=chunk.text,
         markdown_start_offset=chunk.markdown_start_offset,
         markdown_end_offset=chunk.markdown_end_offset,
-        markdown_start_line=chunk.markdown_start_line,
-        markdown_end_line=chunk.markdown_end_line,
+        markdown_start_line=None,
+        markdown_end_line=None,
         page_indices=[],
         pdf_regions=[],
         line_regions=[],
-        statement_indices=statement_indices,
+        statement_indices=[item.statement_index for item in statement_parts],
         statement_parts=statement_parts,
-        math_spans=math_spans,
+        math_spans=[],
     )
-
-
-_T = TypeVar("_T")
-
-
-def _canonical_list_or_empty(
-    value: list[_T] | None,
-    *,
-    field_name: str,
-) -> list[_T]:
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise TypeError(
-            f"Canonical {field_name} must decode to a list; got {type(value).__name__}."
-        )
-    return list(value)

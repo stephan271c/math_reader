@@ -364,13 +364,14 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
     assert result.statement_span_validation.skipped_count == 0
 
     associated_indices = {
-        index for chunk in result.chunks for index in (chunk.statement_indices or ())
+        membership.statement_index
+        for chunk in result.chunks
+        for membership in chunk.statement_part_memberships
     }
     assert associated_indices == {0, 1, 2}
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
-        artifact = await session.get(DocumentArtifact, document_id)
         persisted_chunks = list(
             (
                 await session.scalars(
@@ -382,12 +383,12 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
         )
 
     assert document is not None
-    assert artifact is not None
     assert document.status == DocumentStatus.indexed
     assert document.rag_indexing_state == RAGIndexingState.completed
     assert persisted_chunks
     assert all(chunk.embedding is not None for chunk in persisted_chunks)
-    assert artifact.rag_manifest_json is not None
-    assert artifact.rag_manifest_json["location_diagnostics"] == (
-        result.location_diagnostics.to_manifest_metadata()
-    )
+    assert {
+        membership["statement_index"]
+        for chunk in persisted_chunks
+        for membership in chunk.statement_part_memberships_json
+    } == {0, 1, 2}

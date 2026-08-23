@@ -935,6 +935,9 @@ async def test_project_document_listing_uses_persisted_embedding_progress_withou
                     chunk_id="chunk-1",
                     text="Embedded chunk",
                     search_text="embedded chunk",
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
+                    statement_part_memberships_json=[],
                     embedding=[0.1],
                 ),
                 DocumentChunk(
@@ -942,6 +945,9 @@ async def test_project_document_listing_uses_persisted_embedding_progress_withou
                     chunk_id="chunk-2",
                     text="Pending chunk",
                     search_text="pending chunk",
+                    markdown_start_offset=1,
+                    markdown_end_offset=2,
+                    statement_part_memberships_json=[],
                     embedding=[0.2],
                 ),
             ]

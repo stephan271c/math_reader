@@ -14,8 +14,16 @@ from app.chat.agent.tool.read_file import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
-from app.documents.regions import MAX_CITATION_TARGET_REGIONS
+from app.documents.regions import AppLineRegion, MAX_CITATION_TARGET_REGIONS
 from app.rag.models import DocumentChunk
+
+
+def _line_span(markdown: str, start_line: int, end_line: int) -> tuple[int, int]:
+    lines = markdown.splitlines(keepends=True)
+    return (
+        sum(len(line) for line in lines[: start_line - 1]),
+        sum(len(line) for line in lines[:end_line]),
+    )
 
 
 async def test_read_file_reads_default_window(
@@ -75,11 +83,15 @@ async def test_read_file_allows_project_document(
 async def test_read_file_exposes_overlapping_chunks_as_citation_sources(
     app_factory,
     session_factory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     markdown = "\n".join(f"Line {index}" for index in range(1, 13))
     project_id, document_id = await app_factory.create_project_with_ocr_document(
         title="paper.pdf", ocr_markdown=markdown
     )
+    spans = [
+        _line_span(markdown, start, end) for start, end in ((1, 4), (5, 8), (9, 12))
+    ]
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
@@ -91,37 +103,41 @@ async def test_read_file_exposes_overlapping_chunks_as_citation_sources(
                     chunk_id="chunk_001",
                     text="Lines one through four",
                     search_text="lines one through four",
-                    markdown_start_line=1,
-                    markdown_end_line=4,
-                    page_indices_json=[0],
-                    line_regions_json=[],
-                    pdf_regions_json=[],
+                    markdown_start_offset=spans[0][0],
+                    markdown_end_offset=spans[0][1],
+                    statement_part_memberships_json=[],
                 ),
                 DocumentChunk(
                     document_id=document_id,
                     chunk_id="chunk_002",
                     text="Lines five through eight",
                     search_text="lines five through eight",
-                    markdown_start_line=5,
-                    markdown_end_line=8,
-                    page_indices_json=[1],
-                    line_regions_json=[],
-                    pdf_regions_json=[],
+                    markdown_start_offset=spans[1][0],
+                    markdown_end_offset=spans[1][1],
+                    statement_part_memberships_json=[],
                 ),
                 DocumentChunk(
                     document_id=document_id,
                     chunk_id="chunk_003",
                     text="Lines nine through twelve",
                     search_text="lines nine through twelve",
-                    markdown_start_line=9,
-                    markdown_end_line=12,
-                    page_indices_json=[2],
-                    line_regions_json=[],
-                    pdf_regions_json=[],
+                    markdown_start_offset=spans[2][0],
+                    markdown_end_offset=spans[2][1],
+                    statement_part_memberships_json=[],
                 ),
             ]
         )
         await session.commit()
+
+    async def resolve_pages(results, *, session) -> None:
+        del session
+        for result in results:
+            result.page_indices = [int(result.chunk_id.rsplit("_", 1)[1]) - 1]
+
+    monkeypatch.setattr(
+        "app.chat.agent.tool.read_file.resolve_current_retrieval_geometry",
+        resolve_pages,
+    )
 
     result, artifact = await read_file_with_sources_impl(
         session_factory=session_factory,
@@ -155,19 +171,12 @@ async def test_read_file_exposes_overlapping_chunks_as_citation_sources(
 async def test_read_file_bounds_overlapping_source_count_and_serialized_size(
     app_factory,
     session_factory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_ocr_document(
         title="large-source-set.pdf",
         ocr_markdown="Only line",
     )
-    regions = [
-        {
-            "page_index": index,
-            "bbox_2d": [1.0, 2.0, 3.0, 4.0],
-            "global_line_index": index,
-        }
-        for index in range(MAX_CITATION_TARGET_REGIONS + 16)
-    ]
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
@@ -179,16 +188,32 @@ async def test_read_file_bounds_overlapping_source_count_and_serialized_size(
                     chunk_id=f"chunk_{index:03d}",
                     text=f"Chunk {index}",
                     search_text=f"chunk {index}",
-                    markdown_start_line=1,
-                    markdown_end_line=1,
-                    page_indices_json=list(range(MAX_CITATION_TARGET_REGIONS + 16)),
-                    line_regions_json=regions,
-                    pdf_regions_json=[],
+                    markdown_start_offset=0,
+                    markdown_end_offset=len("Only line"),
+                    statement_part_memberships_json=[],
                 )
                 for index in range(MAX_READ_FILE_SOURCE_COUNT + 5)
             ]
         )
         await session.commit()
+
+    async def resolve_large_geometry(results, *, session) -> None:
+        del session
+        for result in results:
+            result.line_regions = [
+                AppLineRegion(
+                    page_index=index,
+                    bbox_2d=(1.0, 2.0, 3.0, 4.0),
+                    global_line_index=index,
+                )
+                for index in range(MAX_CITATION_TARGET_REGIONS + 16)
+            ]
+            result.page_indices = list(range(MAX_CITATION_TARGET_REGIONS + 16))
+
+    monkeypatch.setattr(
+        "app.chat.agent.tool.read_file.resolve_current_retrieval_geometry",
+        resolve_large_geometry,
+    )
 
     _, artifact = await read_file_with_sources_impl(
         session_factory=session_factory,
@@ -229,11 +254,9 @@ async def test_read_file_hides_embedding_checkpoints_until_rag_is_published(
                     chunk_id="embedded",
                     text="Alpha",
                     search_text="alpha",
-                    markdown_start_line=1,
-                    markdown_end_line=1,
-                    page_indices_json=[0],
-                    line_regions_json=[],
-                    pdf_regions_json=[],
+                    markdown_start_offset=0,
+                    markdown_end_offset=5,
+                    statement_part_memberships_json=[],
                     embedding=[0.1] * 1024,
                 ),
                 DocumentChunk(
@@ -241,11 +264,9 @@ async def test_read_file_hides_embedding_checkpoints_until_rag_is_published(
                     chunk_id="pending",
                     text="Beta",
                     search_text="beta",
-                    markdown_start_line=2,
-                    markdown_end_line=2,
-                    page_indices_json=[0],
-                    line_regions_json=[],
-                    pdf_regions_json=[],
+                    markdown_start_offset=6,
+                    markdown_end_offset=10,
+                    statement_part_memberships_json=[],
                     embedding=None,
                 ),
             ]

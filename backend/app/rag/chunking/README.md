@@ -7,7 +7,6 @@ payloads admitted by `RagChunkDraft`.
 - `rag_chunking.py` orchestrates Markdown and standalone TeX chunk production.
 - `parsed_statement_metadata.py` interprets app-owned statement read models.
 - `contracts.py` defines chunking configuration and diagnostic snapshots.
-- `region_normalization.py` validates and flattens citation geometry.
 
 `app.rag.indexing.RAGIndexingService` is the production composition root. It
 loads current application records, invokes `run_rag_chunking`, validates each

@@ -25,6 +25,7 @@ from app.chat.context.read_file_limits import (
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
+from app.documents.models import DocumentArtifact
 from app.line_window import (
     MAX_LINE_WINDOW_LINE_CHARS,
     MAX_LINE_WINDOW_TOTAL_CHARS,
@@ -116,6 +117,18 @@ async def read_file_with_sources_impl(
     )
     resolved_document_id = UUID(result["document_id"])
     async with session_factory() as session:
+        markdown = await session.scalar(
+            select(DocumentArtifact.ocr_markdown).where(
+                DocumentArtifact.document_id == resolved_document_id
+            )
+        )
+        if not markdown:
+            raise ValueError("Requested document does not have OCR markdown available.")
+        window_start, window_end = _markdown_line_window_offsets(
+            markdown,
+            start_line=result["start_line"],
+            end_line=result["end_line"],
+        )
         chunks = list(
             (
                 await session.scalars(
@@ -124,11 +137,11 @@ async def read_file_with_sources_impl(
                     .where(
                         DocumentChunk.document_id == resolved_document_id,
                         Document.status == DocumentStatus.indexed,
-                        DocumentChunk.markdown_start_line <= result["end_line"],
-                        DocumentChunk.markdown_end_line >= result["start_line"],
+                        DocumentChunk.markdown_start_offset < window_end,
+                        DocumentChunk.markdown_end_offset > window_start,
                     )
                     .order_by(
-                        DocumentChunk.markdown_start_line,
+                        DocumentChunk.markdown_start_offset,
                         DocumentChunk.chunk_id,
                     )
                     .limit(MAX_READ_FILE_SOURCE_COUNT)
@@ -148,3 +161,17 @@ async def read_file_with_sources_impl(
         max_sources=MAX_READ_FILE_SOURCE_COUNT,
         max_serialized_bytes=MAX_READ_FILE_SOURCE_ARTIFACT_BYTES,
     )
+
+
+def _markdown_line_window_offsets(
+    markdown: str,
+    *,
+    start_line: int,
+    end_line: int,
+) -> tuple[int, int]:
+    """Translate an inclusive one-based line window to a character span."""
+
+    source_lines = markdown.splitlines(keepends=True)
+    start = sum(len(line) for line in source_lines[: start_line - 1])
+    end = sum(len(line) for line in source_lines[:end_line])
+    return start, end

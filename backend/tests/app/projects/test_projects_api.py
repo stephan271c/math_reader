@@ -999,7 +999,6 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
             },
             ocr_markdown="Theorem 1. Metadata survives.",
             ocr_blocks_json=[],
-            rag_manifest_json={"chunk_count": 1},
         )
     )
     session.add(
@@ -1044,7 +1043,11 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
             chunk_id="chunk-0",
             text="Theorem 1. Metadata survives.",
             search_text="theorem 1 metadata survives",
-            statement_indices_json=[0],
+            markdown_start_offset=0,
+            markdown_end_offset=1,
+            statement_part_memberships_json=[
+                {"statement_index": 0, "parts": ["statement"]}
+            ],
         )
     )
 

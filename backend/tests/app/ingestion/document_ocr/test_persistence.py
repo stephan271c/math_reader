@@ -426,12 +426,10 @@ async def test_glm_provider_service_preserves_artifacts_and_alignment_fixture(
             "source_pdf": artifact.source_pdf,
             "ocr_markdown": artifact.ocr_markdown,
             "ocr_blocks_json": artifact.ocr_blocks_json,
-            "rag_manifest_json": artifact.rag_manifest_json,
         } == {
             "source_pdf": b"%PDF-1.4 fake",
             "ocr_markdown": expected_markdown,
             "ocr_blocks_json": expected_blocks,
-            "rag_manifest_json": None,
         }
 
     assert runtime_manager.calls == 1

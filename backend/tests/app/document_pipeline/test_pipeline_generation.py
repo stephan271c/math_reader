@@ -133,9 +133,7 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
     session_factory,
     app_factory,
 ) -> None:
-    document_id = await app_factory.create_ocr_ready_document(
-        rag_manifest_json={"chunk_count": 1}
-    )
+    document_id = await app_factory.create_ocr_ready_document()
     await app_factory.add_artifact(
         document_id,
         annotations_json={
@@ -185,6 +183,9 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
                     chunk_id="chunk",
                     text="chunk",
                     search_text="chunk",
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
+                    statement_part_memberships_json=[],
                     embedding=[0.1, 0.2],
                 ),
             ]
@@ -232,7 +233,6 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
         assert artifact.ocr_blocks_json is None
         assert artifact.pdf_line_index_json is None
         assert artifact.pdf_line_index_version is None
-        assert artifact.rag_manifest_json is None
         for model in (
             DocumentAlignmentPage,
             DocumentStatementExtractionPart,

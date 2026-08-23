@@ -30,7 +30,7 @@ from app.documents.alignment.resolver import (
     MarkdownGeometrySpan,
     resolve_geometry_for_markdown_spans,
 )
-from app.documents.models import Document
+from app.documents.models import Document, DocumentArtifact
 from app.projects.models import ProjectDocument
 from app.rag import retrieval_results
 from app.rag.embeddings import EmbeddingRuntime
@@ -43,6 +43,7 @@ from app.rag.retrieval_results import (
     retrieval_result_from_persisted_chunk,
 )
 from doc_processing.retrieval.search_normalization import normalize_bm25_query
+from doc_processing.text_spans import half_open_span_line_numbers, line_start_offsets
 
 RRF_K = 60
 RRF_CANDIDATE_MULTIPLIER = 10
@@ -62,10 +63,22 @@ async def resolve_current_retrieval_geometry(
         result.page_indices = []
         result.pdf_regions = []
         result.line_regions = []
+        result.markdown_start_line = None
+        result.markdown_end_line = None
         if result.markdown_start_offset is None or result.markdown_end_offset is None:
             continue
         positions_by_document.setdefault(result.document_id, []).append(position)
     for document_id, positions in positions_by_document.items():
+        markdown = await session.scalar(
+            select(DocumentArtifact.ocr_markdown).where(
+                DocumentArtifact.document_id == document_id
+            )
+        )
+        if not isinstance(markdown, str):
+            raise ValueError(
+                f"Document {document_id} does not have current OCR Markdown."
+            )
+        line_starts = line_start_offsets(markdown)
         spans: list[MarkdownGeometrySpan] = []
         for position in positions:
             start = results[position].markdown_start_offset
@@ -79,6 +92,14 @@ async def resolve_current_retrieval_geometry(
         )
         for position, resolved in zip(positions, geometry, strict=True):
             result = results[position]
+            (
+                result.markdown_start_line,
+                result.markdown_end_line,
+            ) = half_open_span_line_numbers(
+                line_starts,
+                start=resolved.span.start,
+                end=resolved.span.end,
+            )
             result.pdf_regions = list(resolved.pdf_regions)
             result.line_regions = list(resolved.line_regions)
             result.page_indices = sorted(

@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from app.documents.enums import DocumentStatus
+from app.documents.alignment.rebuild import AlignmentIndexRebuilder
 from app.documents.models import Document, DocumentArtifact
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
@@ -21,6 +22,7 @@ async def seed_ocr_ready_document(
     blocks: object,
     resolved_statements: dict | None = None,
     source_pdf: bytes | None = None,
+    alignment_ready: bool = False,
 ) -> None:
     source_pdf = source_pdf if source_pdf is not None else default_ocr_source_pdf()
     async with session_factory() as session:
@@ -48,5 +50,10 @@ async def seed_ocr_ready_document(
                     resolved_statements
                 ),
                 ocr_markdown=markdown,
+            )
+        if alignment_ready:
+            await AlignmentIndexRebuilder().rebuild_document_alignment(
+                document_id=document_id,
+                session=session,
             )
         await session.commit()

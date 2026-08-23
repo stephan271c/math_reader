@@ -69,8 +69,9 @@ alignment contracts from `doc_processing`.
   under the current pipeline generation and advance the artifact's OCR revision.
 - A persisted PDF line index is usable only when its payload and version are both
   present, the version matches the current format, and the payload validates.
-- OCR replacement clears the RAG manifest derived from the prior text; structured
-  annotation snapshot writes do not alter immutable source PDF bytes or provenance.
+- OCR replacement clears RAG chunks and their run/embedding-plan authority;
+  structured annotation snapshot writes do not alter immutable source PDF bytes or
+  provenance.
 - Alignment scalar columns and JSON are copied from a validated `AlignmentPageShard`;
   repositories do not reinterpret the shard contract.
 - Summary and identity projections intentionally omit large JSON or binary payloads.

@@ -107,7 +107,7 @@ authority and should not be called independently.
   transaction as the authoritative artifact write.
 - Replacing OCR invalidates statements, alignment-dependent data, chunks, and
   every RAG generation fence. Replacing statements invalidates chunks and the
-  current RAG manifest/generation.
+  current RAG run/embedding-plan authority.
 - Statement output must match the current pipeline generation and OCR revision.
   RAG writes must match the current pipeline generation, admitted run token,
   active state, OCR source revision, and deterministic embedding plan.

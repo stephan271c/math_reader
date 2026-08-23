@@ -290,26 +290,9 @@ async def _seed_ready_document(
                 chunk_id="chunk-1",
                 text="This theorem statement is stored for retrieval.",
                 search_text="this theorem statement is stored for retrieval",
-                source_offsets={"start": 0, "end": 41},
                 markdown_start_offset=0,
                 markdown_end_offset=41,
-                markdown_start_line=1,
-                markdown_end_line=2,
-                page_indices_json=[0],
-                pdf_regions_json=[
-                    {
-                        "page_index": 0,
-                        "page_number": 1,
-                        "bbox_2d": [0, 0, 50, 10],
-                        "x0": 0,
-                        "y0": 0,
-                        "x1": 50,
-                        "y1": 10,
-                        "source": "ocr_block",
-                        "confidence": None,
-                    }
-                ],
-                line_regions_json=[],
+                statement_part_memberships_json=[],
                 embedding=[1.0, 0.0],
             )
         )

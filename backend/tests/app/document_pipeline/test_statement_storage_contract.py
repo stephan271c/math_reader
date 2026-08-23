@@ -13,7 +13,7 @@ from app.document_pipeline.state import (
     StatementPublicationSourceStaleError,
 )
 from app.documents.enums import DocumentStatus, RAGIndexingState
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.sanitization import AppResolvedStatements
@@ -72,9 +72,33 @@ def _app_resolved(payload: dict[str, Any]) -> AppResolvedStatements:
 def _pending_document(document_id):
     return Document(
         id=document_id,
+        pipeline_generation_id=uuid4(),
         title="Doc",
         original_filename="doc.pdf",
         status=DocumentStatus.statements_pending,
+    )
+
+
+def _current_alignment_page(document: Document, *, ocr_revision: int):
+    return DocumentAlignmentPage(
+        document_id=document.id,
+        page_index=0,
+        alignment_version=10,
+        pipeline_generation_id=document.pipeline_generation_id,
+        ocr_revision=ocr_revision,
+        alignment_build_id=uuid4(),
+        alignment_json={
+            "version": 6,
+            "mappings": [
+                {
+                    "markdown_start": 0,
+                    "markdown_end": len(OCR_MARKDOWN),
+                    "global_pdf_line_index": None,
+                    "page_index": 0,
+                    "inferred_bbox": [1.0, 2.0, 90.0, 20.0],
+                }
+            ],
+        },
     )
 
 
@@ -117,6 +141,9 @@ async def test_statement_state_storage_requires_ocr_artifact_before_writes(
                 chunk_id="stale_chunk",
                 text="Stale chunk.",
                 search_text="stale chunk",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[],
             )
         )
         await session.flush()
@@ -149,7 +176,6 @@ async def test_statement_state_storage_requires_ocr_artifact_before_writes(
     assert artifact is not None
     assert document.status == DocumentStatus.statements_pending
     assert document.processing_progress_json == {"phase": "statement_extraction"}
-    assert artifact.rag_manifest_json is None
     assert statements == []
     assert [chunk.chunk_id for chunk in chunks] == ["stale_chunk"]
 
@@ -167,7 +193,6 @@ async def test_statement_state_storage_rejects_stale_ocr_revision_before_writes(
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[],
             ocr_revision=2,
-            rag_manifest_json={"chunk_count": 1},
         )
         session.add(artifact)
         session.add(
@@ -176,6 +201,9 @@ async def test_statement_state_storage_rejects_stale_ocr_revision_before_writes(
                 chunk_id="stale_chunk",
                 text="Stale chunk.",
                 search_text="stale chunk",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[],
             )
         )
         await session.flush()
@@ -210,7 +238,6 @@ async def test_statement_state_storage_rejects_stale_ocr_revision_before_writes(
     assert document is not None
     assert artifact is not None
     assert document.status == DocumentStatus.statements_pending
-    assert artifact.rag_manifest_json == {"chunk_count": 1}
     assert statements == []
     assert [chunk.chunk_id for chunk in chunks] == ["stale_chunk"]
 
@@ -228,7 +255,6 @@ async def test_statement_state_storage_rejects_older_revision_with_same_text(
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[],
             ocr_revision=3,
-            rag_manifest_json={"chunk_count": 1},
         )
         session.add(artifact)
         session.add(
@@ -237,6 +263,9 @@ async def test_statement_state_storage_rejects_older_revision_with_same_text(
                 chunk_id="current_chunk",
                 text="Current chunk.",
                 search_text="current chunk",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[],
             )
         )
         await session.flush()
@@ -258,7 +287,6 @@ async def test_statement_state_storage_rejects_older_revision_with_same_text(
             )
         )
 
-    assert artifact.rag_manifest_json == {"chunk_count": 1}
     assert chunk_ids == ["current_chunk"]
 
 
@@ -275,17 +303,25 @@ async def test_statement_state_storage_claims_matching_source_and_replaces_outpu
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[],
             ocr_revision=1,
-            rag_manifest_json={"chunk_count": 1},
+            pdf_line_index_version=2,
+            pdf_line_index_json={
+                "pages": [{"page_index": 0, "width": 100.0, "height": 100.0}],
+                "lines": [],
+            },
         )
         session.add_all(
             [
                 document,
                 artifact,
+                _current_alignment_page(document, ocr_revision=1),
                 DocumentChunk(
                     document_id=document_id,
                     chunk_id="stale_chunk",
                     text="Stale chunk.",
                     search_text="stale chunk",
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
+                    statement_part_memberships_json=[],
                 ),
             ]
         )
@@ -317,7 +353,6 @@ async def test_statement_state_storage_claims_matching_source_and_replaces_outpu
         "Theorem 2. By Lemma 1, B.",
     ]
     assert chunks == []
-    assert artifact.rag_manifest_json is None
     assert document.status == DocumentStatus.chunks_pending
     assert document.processing_progress_json is None
 
@@ -334,8 +369,15 @@ async def test_late_same_generation_statement_delivery_preserves_current_rag_wor
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[],
             ocr_revision=1,
+            pdf_line_index_version=2,
+            pdf_line_index_json={
+                "pages": [{"page_index": 0, "width": 100.0, "height": 100.0}],
+                "lines": [],
+            },
         )
-        session.add_all([document, artifact])
+        session.add_all(
+            [document, artifact, _current_alignment_page(document, ocr_revision=1)]
+        )
         await session.flush()
         generation_id = document.pipeline_generation_id
         await session.commit()
@@ -383,13 +425,15 @@ async def test_late_same_generation_statement_delivery_preserves_current_rag_wor
         document.rag_indexing_state = RAGIndexingState.active
         document.rag_indexing_run_token = run_token
         document.rag_embedding_plan_key = "p" * 64
-        artifact.rag_manifest_json = {"chunk_count": 1}
         session.add(
             DocumentChunk(
                 document_id=document_id,
                 chunk_id="current-checkpoint",
                 text="Current chunk.",
                 search_text="current chunk",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[],
                 embedding=[1.0, 0.0],
             )
         )
@@ -420,7 +464,6 @@ async def test_late_same_generation_statement_delivery_preserves_current_rag_wor
     assert statement_indices == [0, 1]
     assert [chunk.chunk_id for chunk in chunks] == ["current-checkpoint"]
     assert chunks[0].embedding is not None
-    assert artifact.rag_manifest_json == {"chunk_count": 1}
     assert document.status == DocumentStatus.indexing_pending
     assert document.processing_progress_json == progress
     assert document.rag_indexing_state == RAGIndexingState.active
@@ -487,7 +530,6 @@ async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
         assert current_artifact is not None
         current_artifact.ocr_blocks_json = [{"type": "new_geometry"}]
         current_artifact.ocr_revision += 1
-        current_artifact.rag_manifest_json = {"revision": "new"}
         current_document.status = DocumentStatus.indexed
         replacement_session.add(
             DocumentStatement(
@@ -506,6 +548,9 @@ async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
                 chunk_id="newer_chunk",
                 text="Newer chunk.",
                 search_text="newer chunk",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[],
             )
         )
         await replacement_session.commit()
@@ -535,7 +580,6 @@ async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
     assert current_artifact is not None
     assert current_artifact.ocr_markdown == OCR_MARKDOWN
     assert current_artifact.ocr_revision == stale_ocr_revision + 1
-    assert current_artifact.rag_manifest_json == {"revision": "new"}
     assert current_document.status == DocumentStatus.indexed
     assert statement_indices == [99]
     assert chunk_ids == ["newer_chunk"]

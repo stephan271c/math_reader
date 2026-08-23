@@ -47,14 +47,12 @@ async def test_app_factory_add_artifact_preserves_updates_and_clears_fields(
 ) -> None:
     document_id = await app_factory.create_document()
     ocr_blocks = _ocr_blocks_payload("old")
-    rag_manifest = {"chunk_count": 1}
     source_pdf = one_page_pdf_with_text("old")
     await app_factory.add_artifact(
         document_id,
         source_pdf=source_pdf,
         ocr_markdown="old",
         ocr_blocks_json=ocr_blocks,
-        rag_manifest_json=rag_manifest,
     )
 
     async with session_factory() as session:
@@ -64,7 +62,6 @@ async def test_app_factory_add_artifact_preserves_updates_and_clears_fields(
     assert artifact.source_pdf == source_pdf
     assert artifact.ocr_markdown == "old"
     assert artifact.ocr_blocks_json == ocr_blocks
-    assert artifact.rag_manifest_json == rag_manifest
 
     await app_factory.add_artifact(document_id, ocr_markdown="new")
 
@@ -75,7 +72,6 @@ async def test_app_factory_add_artifact_preserves_updates_and_clears_fields(
     assert artifact.source_pdf == source_pdf
     assert artifact.ocr_markdown == "new"
     assert artifact.ocr_blocks_json == ocr_blocks
-    assert artifact.rag_manifest_json == rag_manifest
 
     await app_factory.add_artifact(document_id, source_pdf=None)
 
@@ -86,7 +82,6 @@ async def test_app_factory_add_artifact_preserves_updates_and_clears_fields(
     assert artifact.source_pdf is None
     assert artifact.ocr_markdown == "new"
     assert artifact.ocr_blocks_json == ocr_blocks
-    assert artifact.rag_manifest_json == rag_manifest
 
 
 async def test_app_factory_project_linked_ocr_helpers_create_partial_artifacts(

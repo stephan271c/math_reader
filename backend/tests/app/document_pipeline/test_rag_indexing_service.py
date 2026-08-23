@@ -10,6 +10,7 @@ from app.core.config import Settings, get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
+from app.documents.alignment.reader import AlignmentUnavailableError
 from app.rag.drafts import (
     RagChunkDraft,
     RagIndexingResult,
@@ -18,6 +19,7 @@ from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.ownership import (
     RAGAuthorityInvariantError,
+    RAGCheckpointFence,
     RAGExecutionFence,
     RAGOwnershipLostError,
     RAGWorkRepository,
@@ -110,8 +112,8 @@ def _checkpoint_result(document_id, *, chunk_count: int = 5) -> RagIndexingResul
                 chunk_id=f"chunk_{index:03d}",
                 text=f"Chunk {index}",
                 search_text=f"chunk {index}",
-                pdf_regions=(),
-                line_regions=(),
+                markdown_start_offset=index * 8,
+                markdown_end_offset=index * 8 + 7,
             )
             for index in range(chunk_count)
         ),
@@ -147,9 +149,9 @@ async def _claim_plan(
     session_factory,
     fence: RAGExecutionFence,
     result: RagIndexingResult,
-) -> None:
+) -> RAGCheckpointFence:
     async with session_factory() as session:
-        await _work_repository(session).claim_embedding_plan(
+        checkpoint_fence = await _work_repository(session).claim_embedding_plan(
             fence=fence,
             plan_key=rag_embedding_plan_key(
                 result,
@@ -159,6 +161,7 @@ async def _claim_plan(
             ),
         )
         await session.commit()
+    return checkpoint_fence
 
 
 async def test_document_pipeline_service_stores_rag_chunks(
@@ -173,6 +176,7 @@ async def test_document_pipeline_service_stores_rag_chunks(
         blocks=source_fixture.ocr_blocks,
         resolved_statements=source_fixture.resolved_statements,
         source_pdf=source_fixture.source_pdf,
+        alignment_ready=True,
     )
 
     service = _rag_service(session_factory)
@@ -185,7 +189,6 @@ async def test_document_pipeline_service_stores_rag_chunks(
 
     assert result.chunk_count == 2
     assert result.chunker.config is config
-    assert result.to_manifest_metadata()["chunk_count"] == 2
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -204,39 +207,17 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert document is not None
         assert artifact is not None
         assert document.status == DocumentStatus.indexed
-        expected_chunker_config = {
-            "max_chars": 120,
-            "min_chunk_chars": 20,
+        assert set(DocumentChunk.__table__.columns.keys()) == {
+            "id",
+            "document_id",
+            "chunk_id",
+            "text",
+            "search_text",
+            "markdown_start_offset",
+            "markdown_end_offset",
+            "statement_part_memberships_json",
+            "embedding",
         }
-        expected_manifest = {
-            "document_id": str(document_id),
-            "ocr_revision": artifact.ocr_revision,
-            "chunker_version": "5",
-            "chunker_config": expected_chunker_config,
-            "chunk_count": 2,
-            "oversized_chunk_count": 0,
-            "statement_span_validation": {
-                "accepted_count": 1,
-                "skipped_count": 0,
-                "match_kind_counts": {
-                    "exact": 1,
-                    "compact_whitespace": 0,
-                    "fuzzy": 0,
-                    "partial": 0,
-                    "mismatch": 0,
-                    "invalid_offsets": 0,
-                },
-                "skipped_examples": [],
-            },
-            "location_diagnostics": {
-                "canonical_location_count": 1,
-                "best_effort_location_count": 0,
-                "geometry_slice_count": 0,
-                "protected_span_count": 1,
-                "unlocated_row_count": 0,
-            },
-        }
-        assert artifact.rag_manifest_json == expected_manifest
         assert [row.chunk_id for row in chunk_rows] == ["chunk_001", "chunk_002"]
         assert [row.text for row in chunk_rows] == [
             "# Section\n\nIntroductory text before the theorem statement.",
@@ -253,21 +234,13 @@ async def test_document_pipeline_service_stores_rag_chunks(
             ),
         ]
         intro_chunk, statement_chunk = chunk_rows
-        assert intro_chunk.statement_indices_json == []
-        assert intro_chunk.pdf_regions_json == []
-        assert intro_chunk.line_regions_json == []
+        assert intro_chunk.statement_part_memberships_json == []
 
-        assert statement_chunk.statement_indices_json == [3]
-        assert statement_chunk.markdown_start_line == 5
-        assert statement_chunk.markdown_end_line == 7
+        assert statement_chunk.statement_part_memberships_json == [
+            {"statement_index": 3, "parts": ["statement"]}
+        ]
         assert statement_chunk.markdown_start_offset == 60
         assert statement_chunk.markdown_end_offset == 156
-        assert statement_chunk.source_offsets == {"start": 60, "end": 156}
-        assert statement_chunk.page_indices_json == []
-        assert statement_chunk.page_start_index is None
-        assert statement_chunk.page_end_index is None
-        assert statement_chunk.pdf_regions_json == []
-        assert statement_chunk.line_regions_json == []
 
     input_load_event = next(
         event
@@ -276,10 +249,8 @@ async def test_document_pipeline_service_stores_rag_chunks(
         and event.event_name == "document_pipeline.rag.input_load.completed"
     )
     assert input_load_event.fields is not None
-    assert input_load_event.fields["alignment_mode"] == "dynamic"
-    assert (
-        input_load_event.fields["alignment_fallback_reason"] == "alignment_unavailable"
-    )
+    assert input_load_event.fields["alignment_mode"] == "persisted"
+    assert input_load_event.fields["alignment_fallback_reason"] is None
     assert input_load_event.fields["ocr_layout_cache_hit"] is False
     for field_name in (
         "ocr_layout_database_hydration_ms",
@@ -292,14 +263,48 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert field_name not in input_load_event.fields
 
 
+async def test_dynamic_alignment_input_cannot_publish_final_chunks(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    source_fixture = rag_chunking_source_fixture()
+    await seed_ocr_ready_document(
+        session_factory,
+        document_id=document_id,
+        markdown=source_fixture.markdown,
+        blocks=source_fixture.ocr_blocks,
+        resolved_statements=source_fixture.resolved_statements,
+        source_pdf=source_fixture.source_pdf,
+    )
+    fence = await _claim_fence(session_factory, document_id)
+
+    with pytest.raises(AlignmentUnavailableError):
+        await _rag_service(session_factory).run_rag_chunking(
+            config=RAGChunkingConfig(max_chars=120, min_chunk_chars=20),
+            fence=fence,
+        )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        chunks = list(
+            await session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+        )
+    assert document is not None
+    assert document.status == DocumentStatus.indexing_pending
+    assert document.rag_indexing_state == RAGIndexingState.active
+    assert chunks
+    assert all(chunk.embedding is not None for chunk in chunks)
+
+
 async def test_rag_chunking_allows_empty_statement_rows(
     session_factory, app_factory, monkeypatch
 ) -> None:
     """Empty statement indexes catch result-only RAG success without persisted rows."""
     statement = "Text with no extracted statements."
-    document_id = await app_factory.create_ocr_ready_document(
-        ocr_markdown=statement,
-        ocr_blocks_json=canonical_ocr_payload(statement),
+    document_id = await app_factory.create_alignment_ready_document(
+        markdown_text=statement,
     )
 
     def fake_run_rag_chunking(**kwargs):
@@ -312,9 +317,9 @@ async def test_rag_chunking_allows_empty_statement_rows(
                     "chunk_id": "chunk_001",
                     "text": "Chunk without statement attachments.",
                     "search_text": "chunk without statement attachments",
-                    "pdf_regions": [],
-                    "line_regions": [],
-                    "statement_indices": [],
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                    "statement_part_memberships": [],
                 }
             ],
         )
@@ -354,10 +359,9 @@ async def test_rag_chunking_allows_empty_statement_rows(
     assert document is not None
     assert artifact is not None
     assert document.status == DocumentStatus.indexed
-    assert artifact.rag_manifest_json["chunk_count"] == 1
     assert len(chunk_rows) == 1
     assert chunk_rows[0].text == "Chunk without statement attachments."
-    assert chunk_rows[0].statement_indices_json == []
+    assert chunk_rows[0].statement_part_memberships_json == []
     assert statement_rows == []
 
 
@@ -432,6 +436,7 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
         blocks=ocr_blocks,
         resolved_statements=resolved,
         source_pdf=default_ocr_source_pdf(),
+        alignment_ready=True,
     )
 
     class _TrackedSessionContext:
@@ -478,8 +483,8 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
                     "chunk_id": "chunk_001",
                     "text": "Persisted chunk text.",
                     "search_text": "persisted chunk text",
-                    "pdf_regions": [],
-                    "line_regions": [],
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
                 }
             ],
         )
@@ -515,7 +520,6 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
     assert artifact is not None
     assert chunk is not None
     assert document.status == DocumentStatus.indexed
-    assert artifact.rag_manifest_json == result.to_manifest_metadata()
     assert chunk.text == "Persisted chunk text."
 
 
@@ -528,7 +532,7 @@ async def test_rag_embedding_persists_progress_after_each_batch(
     )
     fence = await _claim_fence(session_factory, document_id)
     result = _checkpoint_result(document_id)
-    await _claim_plan(session_factory, fence, result)
+    checkpoint_fence = await _claim_plan(session_factory, fence, result)
     embedded_batches: list[list[str]] = []
 
     def fake_embed_texts(texts, **kwargs):
@@ -554,6 +558,7 @@ async def test_rag_embedding_persists_progress_after_each_batch(
         embedding_batch_size=2,
         collect_diagnostics=False,
         fence=fence,
+        checkpoint_fence=checkpoint_fence,
     )
 
     assert embedded_batches == [
@@ -582,7 +587,7 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
     )
     fence = await _claim_fence(session_factory, document_id)
     result = _checkpoint_result(document_id)
-    await _claim_plan(session_factory, fence, result)
+    checkpoint_fence = await _claim_plan(session_factory, fence, result)
     settings = Settings(
         _env_file=None,
         embedding_batch_size=2,
@@ -609,6 +614,7 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
             embedding_batch_size=2,
             collect_diagnostics=False,
             fence=fence,
+            checkpoint_fence=checkpoint_fence,
         )
 
     async with session_factory() as session:
@@ -643,7 +649,7 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
         resumed_batches.append(texts)
         return [[0.0, 1.0] for _text in texts]
 
-    await _claim_plan(session_factory, fence, result)
+    checkpoint_fence = await _claim_plan(session_factory, fence, result)
     embedded_result = await RAGIndexingService(
         session_factory,
         settings=settings,
@@ -656,6 +662,7 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
         embedding_batch_size=2,
         collect_diagnostics=False,
         fence=fence,
+        checkpoint_fence=checkpoint_fence,
     )
 
     assert resumed_batches == [["Chunk 2", "Chunk 3"], ["Chunk 4"]]
@@ -673,7 +680,7 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
         )
     assert remaining == []
 
-    await _claim_plan(session_factory, fence, result)
+    checkpoint_fence = await _claim_plan(session_factory, fence, result)
     complete_result = await RAGIndexingService(
         session_factory,
         settings=settings,
@@ -690,6 +697,7 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
         embedding_batch_size=2,
         collect_diagnostics=False,
         fence=fence,
+        checkpoint_fence=checkpoint_fence,
     )
     assert len(complete_result.chunks) == 5
 
@@ -705,11 +713,11 @@ async def test_checkpoint_chunk_identity_mismatch_is_rejected(
     )
     fence = await _claim_fence(session_factory, document_id)
     result = _checkpoint_result(document_id, chunk_count=2)
-    await _claim_plan(session_factory, fence, result)
+    checkpoint_fence = await _claim_plan(session_factory, fence, result)
     async with session_factory() as session:
         await _checkpoint_repository(session).load_or_create_chunk_embeddings(
             result=result,
-            fence=fence,
+            fence=checkpoint_fence,
         )
         await session.commit()
 
@@ -728,12 +736,15 @@ async def test_checkpoint_chunk_identity_mismatch_is_rejected(
                     chunk_id="unexpected",
                     text="Unexpected checkpoint",
                     search_text="unexpected checkpoint",
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
+                    statement_part_memberships_json=[],
                 )
             )
         await session.commit()
 
     async with session_factory() as session:
-        await _work_repository(session).claim_embedding_plan(
+        checkpoint_fence = await _work_repository(session).claim_embedding_plan(
             fence=fence,
             plan_key=rag_embedding_plan_key(
                 result,
@@ -748,7 +759,7 @@ async def test_checkpoint_chunk_identity_mismatch_is_rejected(
         ):
             await _checkpoint_repository(session).load_or_create_chunk_embeddings(
                 result=result,
-                fence=fence,
+                fence=checkpoint_fence,
             )
 
 
@@ -761,11 +772,11 @@ async def test_checkpoint_resume_selects_only_identity_and_embedding(
     )
     fence = await _claim_fence(session_factory, document_id)
     result = _checkpoint_result(document_id, chunk_count=2)
-    await _claim_plan(session_factory, fence, result)
+    checkpoint_fence = await _claim_plan(session_factory, fence, result)
     async with session_factory() as session:
         await _checkpoint_repository(session).load_or_create_chunk_embeddings(
             result=result,
-            fence=fence,
+            fence=checkpoint_fence,
         )
         await session.commit()
 
@@ -786,7 +797,7 @@ async def test_checkpoint_resume_selects_only_identity_and_embedding(
             session.bind.sync_engine, "before_cursor_execute", capture_statement
         )
         try:
-            await _work_repository(session).claim_embedding_plan(
+            checkpoint_fence = await _work_repository(session).claim_embedding_plan(
                 fence=fence,
                 plan_key=rag_embedding_plan_key(
                     result,
@@ -799,7 +810,7 @@ async def test_checkpoint_resume_selects_only_identity_and_embedding(
                 session
             ).load_or_create_chunk_embeddings(
                 result=result,
-                fence=fence,
+                fence=checkpoint_fence,
             )
         finally:
             event.remove(
@@ -842,7 +853,7 @@ async def test_existing_checkpoint_hydration_preserves_committed_progress_until_
     )
     fence = await _claim_fence(session_factory, document_id)
     result = _checkpoint_result(document_id, chunk_count=2)
-    await _claim_plan(session_factory, fence, result)
+    checkpoint_fence = await _claim_plan(session_factory, fence, result)
     persisted_progress = {
         "phase": "embedding",
         "completed": 0,
@@ -850,7 +861,9 @@ async def test_existing_checkpoint_hydration_preserves_committed_progress_until_
     }
     async with session_factory() as session:
         repository = _checkpoint_repository(session)
-        await repository.load_or_create_chunk_embeddings(result=result, fence=fence)
+        await repository.load_or_create_chunk_embeddings(
+            result=result, fence=checkpoint_fence
+        )
         chunk = await session.scalar(
             select(DocumentChunk).where(DocumentChunk.chunk_id == "chunk_000")
         )
@@ -864,7 +877,7 @@ async def test_existing_checkpoint_hydration_preserves_committed_progress_until_
     async with session_factory() as session:
         embeddings = await _checkpoint_repository(
             session
-        ).load_or_create_chunk_embeddings(result=result, fence=fence)
+        ).load_or_create_chunk_embeddings(result=result, fence=checkpoint_fence)
         document = await session.get(Document, document_id)
         assert document is not None
         assert embeddings["chunk_000"] is not None
@@ -877,7 +890,7 @@ async def test_existing_checkpoint_hydration_preserves_committed_progress_until_
             embeddings={
                 "chunk_001": [2.0] * get_settings().pgvector_dimensions,
             },
-            fence=fence,
+            fence=checkpoint_fence,
             completed=2,
             total=2,
             expected_dimensions=get_settings().pgvector_dimensions,
@@ -894,7 +907,7 @@ async def test_existing_checkpoint_hydration_preserves_committed_progress_until_
         }
 
 
-async def test_duplicate_embedding_batch_accepts_already_committed_checkpoints(
+async def test_duplicate_embedding_batch_adopts_authoritative_committed_vectors(
     session_factory,
     app_factory,
 ) -> None:
@@ -903,7 +916,7 @@ async def test_duplicate_embedding_batch_accepts_already_committed_checkpoints(
     )
     fence = await _claim_fence(session_factory, document_id)
     result = _checkpoint_result(document_id, chunk_count=2)
-    await _claim_plan(session_factory, fence, result)
+    checkpoint_fence = await _claim_plan(session_factory, fence, result)
 
     embeddings = {
         "chunk_000": [1.0] * get_settings().pgvector_dimensions,
@@ -911,10 +924,12 @@ async def test_duplicate_embedding_batch_accepts_already_committed_checkpoints(
     }
     async with session_factory() as session:
         repository = _checkpoint_repository(session)
-        await repository.load_or_create_chunk_embeddings(result=result, fence=fence)
+        await repository.load_or_create_chunk_embeddings(
+            result=result, fence=checkpoint_fence
+        )
         await repository.store_chunk_embeddings(
             embeddings=embeddings,
-            fence=fence,
+            fence=checkpoint_fence,
             completed=2,
             total=2,
             expected_dimensions=get_settings().pgvector_dimensions,
@@ -922,23 +937,35 @@ async def test_duplicate_embedding_batch_accepts_already_committed_checkpoints(
         await session.commit()
 
     async with session_factory() as session:
-        await _checkpoint_repository(session).store_chunk_embeddings(
-            embeddings=embeddings,
-            fence=fence,
+        authoritative = await _checkpoint_repository(session).store_chunk_embeddings(
+            embeddings={
+                "chunk_000": [9.0] * get_settings().pgvector_dimensions,
+                "chunk_001": [8.0] * get_settings().pgvector_dimensions,
+            },
+            fence=checkpoint_fence,
             completed=2,
             total=2,
             expected_dimensions=get_settings().pgvector_dimensions,
         )
         await session.commit()
+    assert authoritative == embeddings
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
+        stored = {
+            row.chunk_id: list(row.embedding)
+            for row in await session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+        }
         assert document is not None
         assert document.processing_progress_json == {
             "phase": "embedding",
             "completed": 2,
             "total": 2,
         }
+        assert document.rag_indexing_state == RAGIndexingState.active
+        assert stored == embeddings
 
 
 async def test_rag_statement_source_query_selects_only_consumed_columns(
@@ -1057,8 +1084,8 @@ async def test_source_replacement_rejects_stale_fence_before_rag_write(
                 chunk_id="stale_chunk",
                 text="Stale chunk text.",
                 search_text="stale chunk text",
-                pdf_regions=[],
-                line_regions=[],
+                markdown_start_offset=0,
+                markdown_end_offset=len("Old OCR source."),
             )
         ],
     )
@@ -1066,6 +1093,7 @@ async def test_source_replacement_rejects_stale_fence_before_rag_write(
         [[0.1] * 1024],
         expected_dimensions=1024,
     )
+    checkpoint_fence = await _claim_plan(session_factory, fence, result)
     async with session_factory() as checkpoint_session:
         checkpoint_session.add(
             DocumentChunk(
@@ -1073,6 +1101,9 @@ async def test_source_replacement_rejects_stale_fence_before_rag_write(
                 chunk_id="stale_chunk",
                 text="Stale chunk text.",
                 search_text="stale chunk text",
+                markdown_start_offset=0,
+                markdown_end_offset=len("Old OCR source."),
+                statement_part_memberships_json=[],
                 embedding=[0.1] * 1024,
             )
         )
@@ -1101,6 +1132,7 @@ async def test_source_replacement_rejects_stale_fence_before_rag_write(
             service._publish_index(
                 result=stale_result,
                 fence=fence,
+                checkpoint_fence=checkpoint_fence,
             )
         )
         with pytest.raises(TimeoutError):
@@ -1127,6 +1159,5 @@ async def test_source_replacement_rejects_stale_fence_before_rag_write(
     assert document is not None
     assert artifact is not None
     assert document.status == DocumentStatus.ocr_ready
-    assert artifact.rag_manifest_json is None
     assert artifact.ocr_markdown == replacement_source.content.markdown
     assert chunks == []

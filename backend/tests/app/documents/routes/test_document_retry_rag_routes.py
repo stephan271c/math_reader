@@ -340,6 +340,9 @@ async def test_retry_document_rag_rejects_status_only_document(
                 chunk_id="preserved",
                 text="Preserved",
                 search_text="preserved",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[],
                 embedding=[1.0] * 1024,
             )
         )

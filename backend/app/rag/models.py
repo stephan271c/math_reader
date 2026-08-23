@@ -5,18 +5,23 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, UniqueConstraint, text
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Integer,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.base import Base, UUIDPrimaryKeyMixin
 from app.db.types import (
     NulStrippingJSON,
     NulStrippingString,
     NulStrippingText,
     embedding_vector_type,
 )
-from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
-from app.rag.chunk_contracts import RagSourceOffsetsPayload
 from app.rag.chunk_contracts import RagStatementPartMembershipPayload
 
 if TYPE_CHECKING:
@@ -28,12 +33,17 @@ DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME = (
 )
 
 
-class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """Persisted chunk, citation metadata, search text, and embedding vector."""
+class DocumentChunk(UUIDPrimaryKeyMixin, Base):
+    """Minimal final chunk and resumable embedding checkpoint row."""
 
     __tablename__ = "document_chunks"
     __table_args__ = (
         UniqueConstraint("document_id", "chunk_id", name="uq_document_chunk_id"),
+        CheckConstraint(
+            "markdown_start_offset >= 0 AND "
+            "markdown_start_offset < markdown_end_offset",
+            name="ck_document_chunks_markdown_offsets",
+        ),
         # PostgreSQL owns production semantic and BM25 keyword search. Other
         # dialects keep the table shape but intentionally skip these indexes.
         Index(
@@ -59,46 +69,13 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     chunk_id: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
     text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     search_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
-    source_offsets: Mapped[RagSourceOffsetsPayload | None] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
-    )
-    markdown_start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    markdown_end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    markdown_start_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    markdown_end_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    page_start_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    page_end_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    page_indices_json: Mapped[list[int] | None] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
-    )
-    pdf_regions_json: Mapped[list[AppPdfRegionPayload] | None] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
-    )
-    line_regions_json: Mapped[list[AppLineRegionPayload] | None] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
-    )
-    statement_indices_json: Mapped[list[int] | None] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
-    )
-    statement_part_memberships_json: Mapped[
-        list[RagStatementPartMembershipPayload] | None
-    ] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
-    )
-    math_spans_json: Mapped[list[str] | None] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
-    )
-    is_oversized: Mapped[bool] = mapped_column(
-        Boolean,
-        default=False,
-        nullable=False,
+    markdown_start_offset: Mapped[int] = mapped_column(Integer, nullable=False)
+    markdown_end_offset: Mapped[int] = mapped_column(Integer, nullable=False)
+    statement_part_memberships_json: Mapped[list[RagStatementPartMembershipPayload]] = (
+        mapped_column(
+            NulStrippingJSON(),
+            nullable=False,
+        )
     )
     embedding: Mapped[object | None] = mapped_column(
         embedding_vector_type(), nullable=True

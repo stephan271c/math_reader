@@ -171,7 +171,7 @@ class Document(UUIDPrimaryKeyMixin, Base):
 
 
 class DocumentArtifact(TimestampMixin, Base):
-    """One-to-one artifact row for PDFs, OCR outputs, and RAG data."""
+    """One-to-one artifact row for PDFs, OCR outputs, and annotations."""
 
     __tablename__ = "document_artifacts"
 
@@ -203,10 +203,6 @@ class DocumentArtifact(TimestampMixin, Base):
         nullable=True,
     )
     ocr_revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    rag_manifest_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
-    )
     annotation_revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     document: Mapped["Document"] = relationship(back_populates="artifact")

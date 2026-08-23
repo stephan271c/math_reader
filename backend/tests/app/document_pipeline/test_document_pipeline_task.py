@@ -1141,7 +1141,7 @@ async def test_run_document_rag_task_uses_task_scoped_session_factory(
                 document = await session.get(Document, document_id)
                 assert document is not None
                 captured["status_when_service_called"] = document.status
-            return {"rag_manifest": {"chunk_count": 0}, "chunks": []}
+            return None
 
     monkeypatch.setattr(
         "app.document_pipeline.tasks.task_session_factory_context", fake_context
@@ -1412,16 +1412,17 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
         session_factory, document_id, status=DocumentStatus.statements_ready
     )
     async with session_factory() as session:
-        artifact = await session.get(DocumentArtifact, document_id)
-        assert artifact is not None
-        artifact.rag_manifest_json = {"chunk_count": 1, "source": "old"}
         session.add(
             DocumentChunk(
                 document_id=document_id,
                 chunk_id="chunk_001",
                 text="Old chunk text.",
                 search_text="old chunk text",
-                statement_indices_json=[0],
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[
+                    {"statement_index": 0, "parts": ["statement"]}
+                ],
                 embedding=[1.0, 0.0],
             )
         )
@@ -1442,7 +1443,7 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
                 captured["config_max_chars"] = config.max_chars
                 captured["config_min_chunk_chars"] = config.min_chunk_chars
                 captured["status_when_service_called"] = document.status
-            return {"rag_manifest": {"chunk_count": 0}, "chunks": []}
+            return None
 
     captured: dict[str, object] = {}
     monkeypatch.setattr("app.document_pipeline.tasks.RAGIndexingService", _FakeService)
@@ -1468,16 +1469,15 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
     }
     async with session_factory() as session:
         document = await session.get(Document, document_id)
-        artifact = await session.get(DocumentArtifact, document_id)
         chunk = await session.scalar(
             select(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
         assert document is not None
-        assert artifact is not None
         assert document.status == DocumentStatus.indexing_pending
         assert document.rag_indexing_state == RAGIndexingState.active
         assert document.rag_indexing_run_token is not None
-        assert artifact.rag_manifest_json == {"chunk_count": 1, "source": "old"}
+        assert document.rag_embedding_plan_key is None
+        assert document.processing_progress_json is None
         assert chunk is None
 
 
@@ -1604,6 +1604,9 @@ async def test_checkpoint_mismatch_discards_plan_chunks_and_progress(
                 chunk_id="incompatible",
                 text="Incompatible",
                 search_text="incompatible",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[],
                 embedding=[1.0, 0.0],
             )
         )

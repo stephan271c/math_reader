@@ -10,6 +10,7 @@ from app.core.config import PipelineDiagnosticDetail, Settings
 from app.document_pipeline.tasks import _process_document_rag
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.enums import DocumentStatus, RAGIndexingState
+from app.documents.alignment.rebuild import AlignmentIndexRebuilder
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.artifacts import DocumentPdfLineIndexUnavailableError
 from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
@@ -152,7 +153,6 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
     assert chunking_completed.fields["stage"] == "chunking"
     assert chunking_completed.status == "completed"
     assert chunking_completed.fields["chunk_count"] == 2
-    assert chunking_completed.fields["oversized_chunk_count"] == 1
 
     embedding_started = event_by_type["document_pipeline.rag.embedding.started"]
     embedding_completed = event_by_type["document_pipeline.rag.embedding.completed"]
@@ -396,7 +396,6 @@ async def test_mid_batch_embedding_failure_resumes_missing_chunks_and_publishes_
     assert failed_document.rag_indexing_state is RAGIndexingState.interrupted
     assert failed_document.rag_indexing_run_token == fence.run_token
     assert artifact is not None
-    assert artifact.rag_manifest_json is None
     assert [chunk.embedding is not None for chunk in first_attempt_chunks] == [
         True,
         False,
@@ -442,10 +441,6 @@ async def test_mid_batch_embedding_failure_resumes_missing_chunks_and_publishes_
     assert document.rag_indexing_run_token == replacement.run_token
     assert document.processing_progress_json is None
     assert artifact is not None
-    assert artifact.rag_manifest_json is not None
-    assert artifact.rag_manifest_json["document_id"] == str(document_id)
-    assert artifact.rag_manifest_json["ocr_revision"] == 1
-    assert artifact.rag_manifest_json["chunk_count"] == 2
     assert [chunk.chunk_id for chunk in completed_chunks] == [
         "chunk_001",
         "chunk_002",
@@ -658,7 +653,9 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
             self,
             *,
             result,
+            fence,
         ) -> None:
+            del fence
             raise DocumentPipelineDocumentMissing(
                 f"Document {result.document_id} was not found."
             )
@@ -711,7 +708,9 @@ async def test_rag_vector_write_stale_source_records_skipped_not_failed(
             self,
             *,
             result,
+            fence,
         ) -> None:
+            del result, fence
             raise RAGIndexingSourceStaleError("older source snapshot")
 
     monkeypatch.setattr("app.rag.indexing.RAGRepository", _StaleSourceRepository)
@@ -762,7 +761,9 @@ async def test_rag_vector_write_failure_records_stage_error(
             self,
             *,
             result,
+            fence,
         ) -> None:
+            del result, fence
             raise RuntimeError("vector write failed")
 
     monkeypatch.setattr("app.rag.indexing.RAGRepository", _FailingRepository)
@@ -850,6 +851,10 @@ async def _seed_document(
                 ),
                 ocr_markdown=markdown or "Theorem 1.",
             )
+        await AlignmentIndexRebuilder().rebuild_document_alignment(
+            document_id=document_id,
+            session=session,
+        )
         repository = _work_repository(session)
         document = await session.get(Document, document_id)
         assert document is not None
@@ -912,16 +917,15 @@ def _rag_chunking_result(
                 "chunk_id": "chunk_001",
                 "text": "First persisted chunk.",
                 "search_text": "first persisted chunk",
-                "pdf_regions": [],
-                "line_regions": [],
+                "markdown_start_offset": 0,
+                "markdown_end_offset": 1,
             },
             {
                 "chunk_id": "chunk_002",
                 "text": "Second persisted chunk.",
                 "search_text": "second persisted chunk",
-                "pdf_regions": [],
-                "line_regions": [],
-                "oversized": True,
+                "markdown_start_offset": 1,
+                "markdown_end_offset": 2,
             },
         ),
     )

@@ -16,7 +16,7 @@ import app.document_pipeline.tasks as pipeline_tasks
 from app.document_pipeline.dispatch import CeleryDocumentPipelinePublisher
 from app.document_pipeline.flow import PipelinePhase
 from app.document_pipeline.tasks import process_document_statements
-from app.documents.enums import DocumentStatus
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import (
     Document,
     DocumentArtifact,
@@ -682,16 +682,17 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
 ) -> None:
     document_id = await app_factory.create_ocr_ready_document()
     async with session_factory() as session:
-        artifact = await session.get(DocumentArtifact, document_id)
-        assert artifact is not None
-        artifact.rag_manifest_json = {"chunk_count": 1, "source": "old"}
         session.add(
             DocumentChunk(
                 document_id=document_id,
                 chunk_id="chunk_001",
                 text="Old chunk text.",
                 search_text="old chunk text",
-                statement_indices_json=[0],
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[
+                    {"statement_index": 0, "parts": ["statement"]}
+                ],
             )
         )
         await session.commit()
@@ -781,12 +782,12 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
-        artifact = await session.get(DocumentArtifact, document_id)
         chunk = await session.scalar(
             select(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
         assert document is not None
-        assert artifact is not None
         assert document.status == DocumentStatus.indexing_failed
-        assert artifact.rag_manifest_json is None
+        assert document.rag_indexing_state == RAGIndexingState.interrupted
+        assert document.rag_embedding_plan_key is None
+        assert document.processing_progress_json is None
         assert chunk is None

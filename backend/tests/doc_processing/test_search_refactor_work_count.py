@@ -452,7 +452,7 @@ def _semantic_snapshot(run: dict[str, Any]) -> dict[str, object]:
             "rag_statement_span_validation": {
                 key: value
                 for key, value in (
-                    rag.statement_span_validation.to_manifest_metadata()
+                    rag.statement_span_validation.to_observability_fields()
                 ).items()
                 if key != "skipped_examples"
             },

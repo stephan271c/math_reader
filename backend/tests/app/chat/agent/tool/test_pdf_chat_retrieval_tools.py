@@ -169,8 +169,9 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     chunk_id="first-chunk",
                     text="First document context.",
                     search_text="first document context",
-                    pdf_regions_json=[],
-                    line_regions_json=[],
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
+                    statement_part_memberships_json=[],
                     embedding=[0.5, 0.0],
                 ),
                 DocumentChunk(
@@ -180,35 +181,9 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     search_text="second document context",
                     markdown_start_offset=5,
                     markdown_end_offset=28,
-                    markdown_start_line=2,
-                    markdown_end_line=3,
-                    page_indices_json=[0],
-                    pdf_regions_json=[
-                        {
-                            "page_index": 0,
-                            "page_number": 1,
-                            "bbox_2d": [1, 2, 3, 4],
-                            "x0": 1,
-                            "y0": 2,
-                            "x1": 3,
-                            "y1": 4,
-                            "source": "ocr_block",
-                        }
+                    statement_part_memberships_json=[
+                        {"statement_index": 9, "parts": ["statement"]}
                     ],
-                    line_regions_json=[
-                        {
-                            "page_index": 0,
-                            "page_number": 1,
-                            "bbox_2d": [2, 3, 4, 5],
-                            "x0": 2,
-                            "y0": 3,
-                            "x1": 4,
-                            "y1": 5,
-                            "source": "alignment",
-                        }
-                    ],
-                    statement_indices_json=[9],
-                    math_spans_json=["inline_math"],
                     embedding=[2.0, 0.0],
                 ),
                 DocumentStatement(
@@ -381,9 +356,11 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
                     chunk_id="relationship-chunk",
                     text="Lemma 4.5 depends on two earlier statements.",
                     search_text="lemma 4 5 depends on two earlier statements",
-                    pdf_regions_json=[],
-                    line_regions_json=[],
-                    statement_indices_json=[3],
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
+                    statement_part_memberships_json=[
+                        {"statement_index": 3, "parts": ["statement"]}
+                    ],
                     embedding=[1.0, 0.0],
                 ),
                 DocumentStatement(
@@ -535,12 +512,6 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
                     search_text="theorem 4 5 canonical selected statement",
                     markdown_start_offset=10,
                     markdown_end_offset=40,
-                    markdown_start_line=2,
-                    markdown_end_line=3,
-                    page_indices_json=[1],
-                    pdf_regions_json=[],
-                    line_regions_json=[{"page_index": 1, "bbox_2d": [1, 2, 3, 4]}],
-                    statement_indices_json=[7],
                     statement_part_memberships_json=[
                         {"statement_index": 7, "parts": ["statement"]}
                     ],
@@ -553,12 +524,6 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
                     search_text="proof canonical selected delayed proof",
                     markdown_start_offset=200,
                     markdown_end_offset=240,
-                    markdown_start_line=20,
-                    markdown_end_line=22,
-                    page_indices_json=[5],
-                    pdf_regions_json=[],
-                    line_regions_json=[{"page_index": 5, "bbox_2d": [5, 6, 7, 8]}],
-                    statement_indices_json=[7],
                     statement_part_memberships_json=[
                         {"statement_index": 7, "parts": ["proof"]}
                     ],
@@ -569,12 +534,11 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
                     chunk_id="not-selected",
                     text="An unselected lower-ranked chunk.",
                     search_text="unselected lower ranked chunk",
-                    statement_indices_json=[8],
+                    markdown_start_offset=300,
+                    markdown_end_offset=330,
                     statement_part_memberships_json=[
                         {"statement_index": 8, "parts": ["statement"]}
                     ],
-                    pdf_regions_json=[],
-                    line_regions_json=[],
                     embedding=[0.1, 0.0],
                 ),
                 DocumentStatement(

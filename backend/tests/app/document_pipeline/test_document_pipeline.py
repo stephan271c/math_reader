@@ -30,7 +30,7 @@ from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index import repository as statement_index_repository
 from app.statement_index.contracts import StatementIndexContractError
-from app.documents.enums import DocumentStatus
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.ingestion.statements import StatementExtractionService
 from app.projects.models import Project, ProjectDocument
 from app.statement_index.repository import StatementIndexRepository
@@ -48,6 +48,7 @@ from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
+from tests.app.documents.alignment.factories import current_alignment_page
 from tests.app.factories import default_ocr_source_pdf
 from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -906,6 +907,8 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
                 "author_label": "1",
                 "system_number": "1",
                 "statement": "Old statement.",
+                "markdown_start_offset": 0,
+                "markdown_end_offset": len("Old statement."),
             }
         ],
         "summary": {},
@@ -913,7 +916,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
     await seed_ocr_ready_document(
         session_factory,
         document_id=document_id,
-        markdown="old markdown",
+        markdown="Old statement.",
         blocks=canonical_ocr_payload("old", index=1),
         resolved_statements=resolved_statements,
     )
@@ -923,22 +926,29 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         assert current_document is not None
         assert artifact is not None
         old_ocr_revision = artifact.ocr_revision
-        artifact.rag_manifest_json = {"chunk_count": 1, "source": "old"}
+        current_document.rag_indexing_state = RAGIndexingState.completed
+        current_document.rag_indexing_run_token = uuid4()
+        current_document.rag_embedding_plan_key = "a" * 64
         session.add(
             DocumentChunk(
                 document_id=document_id,
                 chunk_id="chunk_001",
                 text="Old chunk text.",
                 search_text="old chunk text",
-                statement_indices_json=[0],
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[
+                    {"statement_index": 0, "parts": ["statement"]}
+                ],
             )
         )
         session.add(
-            DocumentAlignmentPage(
+            current_alignment_page(
                 document_id=document_id,
                 page_index=0,
                 alignment_version=1,
                 pipeline_generation_id=(current_document.pipeline_generation_id),
+                ocr_revision=artifact.ocr_revision,
                 alignment_json={"source_alignment_version": 1},
             )
         )
@@ -999,8 +1009,10 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         assert artifact is not None
         assert document.status == DocumentStatus.ocr_ready
         assert document.processing_progress_json is None
+        assert document.rag_indexing_state is None
+        assert document.rag_indexing_run_token is None
+        assert document.rag_embedding_plan_key is None
         assert artifact.ocr_markdown == "new markdown"
-        assert artifact.rag_manifest_json is None
         assert artifact.ocr_revision == old_ocr_revision + 1
         assert artifact.source_pdf == source_pdf
         assert statements == []
@@ -1064,7 +1076,9 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
                 "type": "Theorem",
                 "author_label": "1",
                 "system_number": "1",
-                "statement": "Old statement.",
+                "statement": "New statement.",
+                "markdown_start_offset": len("# Doc\n\n"),
+                "markdown_end_offset": len("# Doc\n\nNew statement."),
             }
         ],
         "summary": {},
@@ -1075,11 +1089,16 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
         markdown="# Doc\n\nNew statement.",
         blocks=canonical_ocr_payload("New statement.", index=1),
         resolved_statements=old_payload,
+        alignment_ready=True,
     )
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
-        artifact.rag_manifest_json = {"chunk_count": 1, "source": "old"}
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.rag_indexing_state = RAGIndexingState.completed
+        document.rag_indexing_run_token = uuid4()
+        document.rag_embedding_plan_key = "a" * 64
         session.add(Project(id=project_id, name="Project"))
         session.add(ProjectDocument(project_id=project_id, document_id=document_id))
         session.add(
@@ -1088,7 +1107,11 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
                 chunk_id="chunk_001",
                 text="Old chunk text.",
                 search_text="old chunk text",
-                statement_indices_json=[0],
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[
+                    {"statement_index": 0, "parts": ["statement"]}
+                ],
                 embedding=[1.0, 0.0],
             )
         )
@@ -1111,6 +1134,8 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
                             "author_label": "1",
                             "system_number": "1",
                             "statement": "New statement.",
+                            "markdown_start_offset": len("# Doc\n\n"),
+                            "markdown_end_offset": len("# Doc\n\nNew statement."),
                         }
                     ],
                     "summary": {},
@@ -1158,7 +1183,10 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
         assert document is not None
         assert artifact is not None
         assert document.status == DocumentStatus.chunks_pending
-        assert artifact.rag_manifest_json is None
+        assert document.processing_progress_json is None
+        assert document.rag_indexing_state is None
+        assert document.rag_indexing_run_token is None
+        assert document.rag_embedding_plan_key is None
         assert [statement.statement_text for statement in statements] == [
             "New statement."
         ]

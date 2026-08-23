@@ -13,6 +13,7 @@ from app.rag.drafts import RagChunkDraft, RagIndexingResult
 from app.rag.models import DocumentChunk
 from app.rag.ownership import (
     RAGAdmissionOutcome,
+    RAGCheckpointFence,
     RAGExecutionFence,
     RAGOwnershipLostError,
     RAGWorkRepository,
@@ -54,8 +55,8 @@ def _result(document_id, *, chunk_count: int = 2) -> RagIndexingResult:
                 chunk_id=f"chunk_{index}",
                 text=f"Chunk {index}",
                 search_text=f"chunk {index}",
-                pdf_regions=(),
-                line_regions=(),
+                markdown_start_offset=index * 10,
+                markdown_end_offset=index * 10 + 7,
             )
             for index in range(chunk_count)
         ),
@@ -84,6 +85,18 @@ def _fence(admission) -> RAGExecutionFence:
         document_id=admission.document.id,
         pipeline_generation_id=admission.pipeline_generation_id,
         run_token=admission.run_token,
+    )
+
+
+def _checkpoint_fence(
+    fence: RAGExecutionFence,
+    plan_key: str = "a" * 64,
+) -> RAGCheckpointFence:
+    return RAGCheckpointFence(
+        document_id=fence.document_id,
+        pipeline_generation_id=fence.pipeline_generation_id,
+        run_token=fence.run_token,
+        embedding_plan_key=plan_key,
     )
 
 
@@ -122,6 +135,32 @@ def test_embedding_plan_key_covers_embedding_contract() -> None:
         backend="torch",
         dimensions=2,
     )
+    assert baseline != rag_embedding_plan_key(
+        result.model_copy(
+            update={
+                "chunker": RagChunkerSnapshot(
+                    version="new-chunker",
+                    config=result.chunker.config,
+                )
+            }
+        ),
+        model_name="model-a",
+        backend="torch",
+        dimensions=2,
+    )
+    assert baseline != rag_embedding_plan_key(
+        result.model_copy(
+            update={
+                "chunker": RagChunkerSnapshot(
+                    version=result.chunker.version,
+                    config=RAGChunkingConfig(max_chars=121, min_chunk_chars=0),
+                )
+            }
+        ),
+        model_name="model-a",
+        backend="torch",
+        dimensions=2,
+    )
 
 
 async def test_automatic_handoff_joins_and_explicit_resume_replaces(
@@ -148,6 +187,9 @@ async def test_automatic_handoff_joins_and_explicit_resume_replaces(
                 chunk_id="checkpoint",
                 text="Checkpoint",
                 search_text="checkpoint",
+                markdown_start_offset=0,
+                markdown_end_offset=10,
+                statement_part_memberships_json=[],
                 embedding=[1.0, 0.0],
             )
         )
@@ -205,6 +247,9 @@ async def test_explicit_resume_replaces_every_recoverable_state_and_keeps_checkp
                 chunk_id="paid",
                 text="Paid checkpoint",
                 search_text="paid checkpoint",
+                markdown_start_offset=0,
+                markdown_end_offset=15,
+                statement_part_memberships_json=[],
                 embedding=[1.0, 0.0],
             )
         )
@@ -278,6 +323,9 @@ async def test_explicit_resume_rejects_status_without_rag_authority(
                 chunk_id="preserved",
                 text="Preserved",
                 search_text="preserved",
+                markdown_start_offset=0,
+                markdown_end_offset=9,
+                statement_part_memberships_json=[],
                 embedding=[1.0, 0.0],
             )
         )
@@ -474,10 +522,12 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
             run_token=admission.run_token,
             expected_generation_id=admission.pipeline_generation_id,
         )
-        await repository.claim_embedding_plan(fence=fence, plan_key=plan_key)
+        checkpoint_fence = await repository.claim_embedding_plan(
+            fence=fence, plan_key=plan_key
+        )
         await RAGCheckpointRepository(session).load_or_create_chunk_embeddings(
             result=result,
-            fence=fence,
+            fence=checkpoint_fence,
         )
         await session.commit()
 
@@ -485,7 +535,7 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
         with pytest.raises(ValueError, match="non-finite"):
             await RAGCheckpointRepository(session).store_chunk_embeddings(
                 embeddings={"chunk_0": [float("nan"), 0.0]},
-                fence=fence,
+                fence=_checkpoint_fence(fence, plan_key),
                 completed=1,
                 total=2,
                 expected_dimensions=2,
@@ -502,7 +552,7 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
             with pytest.raises(RuntimeError, match="progress write failed"):
                 await RAGCheckpointRepository(session).store_chunk_embeddings(
                     embeddings={"chunk_0": [1.0, 0.0]},
-                    fence=fence,
+                    fence=_checkpoint_fence(fence, plan_key),
                     completed=1,
                     total=2,
                     expected_dimensions=2,
@@ -525,7 +575,7 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
     async with session_factory() as session:
         await RAGCheckpointRepository(session).store_chunk_embeddings(
             embeddings={"chunk_0": [1.0, 0.0]},
-            fence=fence,
+            fence=_checkpoint_fence(fence, plan_key),
             completed=1,
             total=2,
             expected_dimensions=2,
@@ -571,7 +621,7 @@ async def test_replaced_token_cannot_mutate_the_resumed_run(
         with pytest.raises(RAGOwnershipLostError):
             await RAGCheckpointRepository(session).store_chunk_embeddings(
                 embeddings={"chunk_0": [1.0, 0.0]},
-                fence=old_fence,
+                fence=_checkpoint_fence(old_fence),
                 completed=1,
                 total=1,
                 expected_dimensions=2,
@@ -618,6 +668,9 @@ async def test_checkpoint_discard_rolls_back_plan_chunks_and_progress_together(
                 chunk_id="checkpoint",
                 text="Checkpoint",
                 search_text="checkpoint",
+                markdown_start_offset=0,
+                markdown_end_offset=10,
+                statement_part_memberships_json=[],
                 embedding=[1.0, 0.0],
             )
         )
@@ -677,7 +730,7 @@ async def test_stale_generation_cannot_checkpoint_progress(
         with pytest.raises(RAGOwnershipLostError):
             await RAGCheckpointRepository(session).store_chunk_embeddings(
                 embeddings={"missing": [1.0, 0.0]},
-                fence=fence,
+                fence=_checkpoint_fence(fence),
                 completed=0,
                 total=1,
                 expected_dimensions=2,

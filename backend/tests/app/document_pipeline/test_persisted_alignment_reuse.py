@@ -17,6 +17,8 @@ from app.rag.ownership import (
     RAGExecutionFence,
     RAGWorkRepository,
 )
+from app.rag.retrieval import resolve_current_retrieval_geometry
+from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 from app.statement_index.models import DocumentStatement
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
@@ -153,15 +155,20 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
                 .order_by(DocumentChunk.chunk_id)
             )
         )
+        retrieval_results = [
+            retrieval_result_from_persisted_chunk(chunk, score=1.0) for chunk in chunks
+        ]
+        await resolve_current_retrieval_geometry(retrieval_results, session=session)
 
     assert statement_count == 1
     assert len(transport_calls) == 1
     assert statement_row is not None
-    assert statement_row.line_regions_json
-    assert statement_row.proof_line_regions_json
     assert rag_result.chunk_count == 1
     assert len(chunks) == 1
-    assert {region["global_line_index"] for region in chunks[0].line_regions_json} == {
+    assert not hasattr(chunks[0], "line_regions_json")
+    assert {
+        region.global_line_index for region in retrieval_results[0].line_regions
+    } == {
         0,
         1,
     }
