@@ -237,9 +237,6 @@ export function usePerThreadChatRuntime(
     retryDelay: 0,
     staleTime: Infinity,
   });
-  const lastAdmittedModelKey = messagesQuery.data?.lastAdmittedModelRoute
-    ? chatModelRouteKey(messagesQuery.data.lastAdmittedModelRoute)
-    : null;
   useEffect(() => {
     const historyReady =
       observedCanonicalId === null || messagesQuery.isSuccess;
@@ -252,12 +249,9 @@ export function usePerThreadChatRuntime(
         .map((option) => option.key),
     );
     const nextModelKey =
-      (lastAdmittedModelKey && availableKeys.has(lastAdmittedModelKey)
-        ? lastAdmittedModelKey
-        : null) ??
-      (catalog.defaultOptionKey && availableKeys.has(catalog.defaultOptionKey)
+      catalog.defaultOptionKey && availableKeys.has(catalog.defaultOptionKey)
         ? catalog.defaultOptionKey
-        : null);
+        : null;
     setPendingModelKey(nextModelKey);
     const option = catalog.options.find(
       (candidate) => candidate.key === nextModelKey,
@@ -272,7 +266,6 @@ export function usePerThreadChatRuntime(
     );
   }, [
     chatModelCatalogQuery.data,
-    lastAdmittedModelKey,
     messagesQuery.isSuccess,
     observedCanonicalId,
   ]);

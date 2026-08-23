@@ -24,7 +24,6 @@ from app.chat.runs.service import PreparedChatRun
 from app.chat.routes import delete_project_chat_thread
 from app.chat.streaming.protocol import StartChunk
 from app.documents.models import DocumentChatAnchor
-from app.llm_registry.provenance import ModelExecutionRef
 from app.projects.models import Project, ProjectDocument
 from tests.app.factories import AppTestFactory
 
@@ -39,7 +38,8 @@ def _route_request(app) -> Request:
     return Request({"type": "http", "app": app, "headers": []})
 
 
-def _turn_snapshot(route: ModelExecutionRef | None) -> dict[str, object]:
+def _turn_snapshot(route: object | None) -> dict[str, object]:
+    del route
     return TurnContextSnapshot(
         frozen_model_context="",
         selections=(),
@@ -48,7 +48,6 @@ def _turn_snapshot(route: ModelExecutionRef | None) -> dict[str, object]:
         mentioned_statements=None,
         emitted_reading_position=None,
         last_announced_reading_position=None,
-        requested_model_route=route,
     ).to_metadata()
 
 
@@ -266,7 +265,7 @@ async def test_public_history_is_bounded_and_paginates_older_rows(
     assert all("chat_history_revisions" not in statement for statement in statements)
 
 
-async def test_public_history_projects_latest_admitted_route_on_every_page(
+async def test_public_history_does_not_duplicate_checkpoint_model_route(
     client,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -275,21 +274,8 @@ async def test_public_history_projects_latest_admitted_route_on_every_page(
     ).json()
     thread = await _create_chat_thread(client, project["id"], title="Admitted route")
     thread_id = UUID(thread["id"])
-    first_route = ModelExecutionRef(
-        schema_version=1,
-        provider_id=uuid4(),
-        model_id=uuid4(),
-        remote_model_id="private-model-a",
-        adapter_family="openai_compatible",
-    )
-    latest_route = ModelExecutionRef(
-        schema_version=1,
-        provider_id=uuid4(),
-        model_id=uuid4(),
-        remote_model_id="private-model-b",
-        adapter_family="anthropic",
-        reasoning_mode="high",
-    )
+    first_route = {"model_id": str(uuid4()), "private_model": "private-model-a"}
+    latest_route = {"model_id": str(uuid4()), "private_model": "private-model-b"}
     first_human_id = uuid4()
     assistant_id = uuid4()
     unanswered_human_id = uuid4()
@@ -334,16 +320,12 @@ async def test_public_history_projects_latest_admitted_route_on_every_page(
     )
     older = older_response.json()
 
-    expected = {
-        "providerId": str(latest_route.provider_id),
-        "modelId": str(latest_route.model_id),
-    }
     assert newest_response.status_code == older_response.status_code == 200
     assert newest["messages"] == [
         {"id": str(unanswered_human_id), "role": "human", "text": "unanswered"}
     ]
-    assert newest["last_admitted_model_route"] == expected
-    assert older["last_admitted_model_route"] == expected
+    assert "last_admitted_model_route" not in newest
+    assert "last_admitted_model_route" not in older
     assert "private-model-b" not in newest_response.text
     assert "anthropic" not in newest_response.text
     assert "reasoning_mode" not in newest_response.text
@@ -359,7 +341,6 @@ async def test_public_history_distinguishes_empty_and_missing_threads(
     assert empty.status_code == 200
     assert empty.json() == {
         "canonical_revision": 0,
-        "last_admitted_model_route": None,
         "has_more": False,
         "messages": [],
         "next_cursor": None,

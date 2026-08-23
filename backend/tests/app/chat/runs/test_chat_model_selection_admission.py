@@ -11,13 +11,16 @@ from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatRunActiveError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.core.config import get_settings
 from app.core.exceptions import ConflictError, NotFoundError
+from app.llm_registry.contracts import ApiKeySecret
 from app.llm_registry.models import (
     LlmProvider,
     LlmProviderConnection,
     LlmProviderModel,
 )
 from app.llm_registry.task_routing import LlmRouteRef
+from app.llm_registry.secret_store import LlmApiKeySecretStore
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat_streaming_helpers import (
     _GatedStreamingChatModel,
@@ -51,7 +54,6 @@ async def _seed_registry_routes(
                     adapter_family="openai",
                     default_base_url="https://primary.test/v1",
                     discovery_capability="remote",
-                    enabled=True,
                 ),
                 LlmProvider(
                     id=other_provider_id,
@@ -60,22 +62,24 @@ async def _seed_registry_routes(
                     adapter_family="openrouter",
                     default_base_url="https://other.test/v1",
                     discovery_capability="remote",
-                    enabled=True,
                 ),
             ]
         )
+        secrets = LlmApiKeySecretStore(get_settings().llm_secret_encryption_key)
         session.add_all(
             [
                 LlmProviderConnection(
                     provider_id=primary_provider_id,
-                    authentication_kind="api_key",
-                    secret_json={"api_key": "primary-secret"},
+                    api_key_ciphertext=secrets.seal(
+                        ApiKeySecret("primary-secret")
+                    ).storage_value(),
                     enabled=True,
                 ),
                 LlmProviderConnection(
                     provider_id=other_provider_id,
-                    authentication_kind="api_key",
-                    secret_json={"api_key": "other-secret"},
+                    api_key_ciphertext=secrets.seal(
+                        ApiKeySecret("other-secret")
+                    ).storage_value(),
                     enabled=True,
                 ),
             ]
@@ -88,41 +92,38 @@ async def _seed_registry_routes(
                     id=primary_model_id,
                     provider_id=primary_provider_id,
                     remote_model_id="chat-primary-model",
+                    provider_slug=f"admission-primary-{primary_provider_id}",
+                    adapter_family="openai",
+                    base_url="https://primary.test/v1",
                     display_name="Chat Primary Model",
                     capability_hints={},
                     discovery_source="remote",
                     available=primary_available,
-                    enabled=True,
                 ),
                 LlmProviderModel(
                     id=other_model_id,
                     provider_id=other_provider_id,
                     remote_model_id="chat-other-model",
+                    provider_slug=f"admission-other-{other_provider_id}",
+                    adapter_family="openrouter",
+                    base_url="https://other.test/v1",
                     display_name="Chat Other Model",
                     capability_hints={},
                     discovery_source="remote",
                     available=True,
-                    enabled=True,
                 ),
             ]
         )
         await session.commit()
 
     return _RegistryRoutes(
-        primary=LlmRouteRef(
-            provider_id=primary_provider_id,
-            model_id=primary_model_id,
-        ),
-        other_provider=LlmRouteRef(
-            provider_id=other_provider_id,
-            model_id=other_model_id,
-        ),
+        primary=LlmRouteRef(model_id=primary_model_id),
+        other_provider=LlmRouteRef(model_id=other_model_id),
     )
 
 
 def _model_route_payload(route: LlmRouteRef) -> dict[str, str]:
     return {
-        "providerId": str(route.provider_id),
         "modelId": str(route.model_id),
     }
 
@@ -180,7 +181,6 @@ async def test_valid_idle_model_route_is_resolved_with_canonical_action_admissio
     [
         ("disabled", ConflictError),
         ("missing", NotFoundError),
-        ("cross_provider", NotFoundError),
     ],
 )
 async def test_invalid_model_route_is_rejected_before_canonical_mutation(
@@ -207,15 +207,7 @@ async def test_invalid_model_route_is_rejected_before_canonical_mutation(
         await session.commit()
 
     if route_case == "missing":
-        rejected_route = LlmRouteRef(
-            provider_id=routes.primary.provider_id,
-            model_id=uuid4(),
-        )
-    elif route_case == "cross_provider":
-        rejected_route = LlmRouteRef(
-            provider_id=routes.primary.provider_id,
-            model_id=routes.other_provider.model_id,
-        )
+        rejected_route = LlmRouteRef(model_id=uuid4())
     else:
         rejected_route = routes.primary
 

@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DOCUMENT_PIPELINE_QUEUE_NAME = "math_reader.ocr"
@@ -53,12 +53,12 @@ class Settings(BaseSettings):
     embedding_batch_size: int = Field(default=32, ge=1)
     llm_model: str | None = None
     llm_api_key: str | None = None
+    llm_secret_encryption_key: SecretStr | None = None
     llm_provider: str | None = None
     llm_base_url: str | None = None
     llm_timeout_seconds: float = 1200.0
     llm_reasoning_effort: str | None = None
     llm_thinking_enabled: bool = False
-    llm_model_kwargs_json: str | None = None
     app_extraction_chunk_max_chars: int = Field(default=30_000, ge=1)
     app_extraction_concurrency: int = Field(default=1, ge=1)
     app_extraction_delay_seconds: float = Field(default=0.0, ge=0.0)
@@ -92,6 +92,7 @@ class Settings(BaseSettings):
     app_extraction_llm_provider: str | None = "openai"
     app_extraction_llm_base_url: str | None = None
     app_extraction_llm_reasoning_effort: str | None = None
+    app_extraction_legacy_handoff_disposition: Literal["drained"] | None = None
     processing_checkpoint_retention_hours: int = Field(default=24, ge=1)
     app_rag_chunk_max_chars: int = Field(default=4_000, ge=1)
     app_rag_min_chunk_chars: int = Field(default=1_000, ge=0)

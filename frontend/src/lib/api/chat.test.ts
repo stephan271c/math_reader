@@ -230,7 +230,6 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
             id: "assistant-1",
             parts: [
               { type: "reasoning", text: "Plan.", state: "done" },
-              { type: "step-start" },
               compactCompletedToolPart,
               { type: "reasoning", text: "Checked.", state: "done" },
               { type: "text", text: "Answer", state: "done" },
@@ -240,7 +239,6 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
           {
             id: "assistant-legacy",
             parts: [
-              { type: "step-start" },
               { type: "text", text: "Legacy answer", state: "done" },
             ],
             role: "ai",
@@ -273,7 +271,6 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
   );
   assert.deepEqual(page.messages[1].parts, [
     { type: "reasoning", text: "Plan.", state: "done" },
-    { type: "step-start" },
     {
       type: "tool-list_project_documents",
       toolCallId: "list-1",
@@ -286,7 +283,6 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
     { type: "text", text: "Answer", state: "done" },
   ]);
   assert.deepEqual(page.messages[2].parts, [
-    { type: "step-start" },
     { type: "text", text: "Legacy answer", state: "done" },
   ]);
   assert.deepEqual(page.messages[0].metadata?.selections, [

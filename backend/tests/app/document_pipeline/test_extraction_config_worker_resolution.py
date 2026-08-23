@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 import json
 from uuid import UUID, uuid4
 
@@ -23,11 +22,14 @@ from app.documents.models import (
     DocumentStatementExtractionPart,
 )
 from app.ingestion.extraction_config_handoff import ModelExtractionConfigReference
+from app.core.config import get_settings
+from app.llm_registry.contracts import ApiKeySecret
 from app.llm_registry.models import (
     LlmProvider,
     LlmProviderConnection,
     LlmProviderModel,
 )
+from app.llm_registry.secret_store import LlmApiKeySecretStore
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
@@ -62,20 +64,21 @@ async def _model_reference(
             select(LlmProvider).where(LlmProvider.slug == provider)
         )
         assert provider_row is not None
+        secrets = LlmApiKeySecretStore(get_settings().llm_secret_encryption_key)
         connection = await session.get(LlmProviderConnection, provider_row.id)
         if connection is None:
             connection = LlmProviderConnection(
                 provider_id=provider_row.id,
                 base_url_override=base_url,
-                authentication_kind="api_key",
-                secret_json={"api_key": api_key},
+                api_key_ciphertext=secrets.seal(ApiKeySecret(api_key)).storage_value(),
                 enabled=True,
             )
             session.add(connection)
         else:
             connection.base_url_override = base_url
-            connection.authentication_kind = "api_key"
-            connection.secret_json = {"api_key": api_key}
+            connection.api_key_ciphertext = secrets.seal(
+                ApiKeySecret(api_key)
+            ).storage_value()
             connection.enabled = True
         model_row = await session.scalar(
             select(LlmProviderModel).where(
@@ -88,15 +91,15 @@ async def _model_reference(
                 id=uuid4(),
                 provider_id=provider_row.id,
                 remote_model_id=model,
+                provider_slug=provider_row.slug,
+                adapter_family=provider_row.adapter_family,
+                base_url=base_url,
                 display_name=model,
                 capability_hints={},
                 context_limit=None,
                 output_limit=None,
                 discovery_source="manual",
-                discovered_at=None,
                 available=True,
-                last_seen_at=datetime.now(UTC),
-                enabled=True,
             )
             session.add(model_row)
         await session.commit()

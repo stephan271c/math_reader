@@ -3,7 +3,6 @@ import type {
   ChatThreadDetailRead,
   ChatThreadRenameRead,
   ChatThreadSummaryRead,
-  LlmRouteRefSchema,
   PublicProjectDocumentsDisplayData,
   PublicReadFileDisplayData,
   PublicChatSelection,
@@ -31,7 +30,6 @@ export interface PdfChatMetadata {
   citation_context?: {
     current_pdf_document_id?: string | null;
   };
-  model_route?: LlmRouteRefSchema;
   duration_seconds?: number;
 }
 

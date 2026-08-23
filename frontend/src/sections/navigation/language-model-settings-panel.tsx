@@ -35,6 +35,7 @@ import {
 } from "@/lib/api/llm-registry";
 import {
   listLlmTaskSelections,
+  updateLlmTaskAuthority,
   updateLlmTaskSelection,
   type LlmTaskKind,
 } from "@/lib/api/llm-task-selections";
@@ -81,10 +82,8 @@ async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
   return catalogs.flatMap(({ provider, connection, catalog }) =>
     catalog.models.map((model) => ({
       enabled:
-        provider.enabled &&
         connection?.enabled === true &&
         connection.configured &&
-        model.enabled &&
         model.available,
       label: `${provider.display_name} / ${model.display_name}`,
       modelId: model.id,
@@ -116,7 +115,6 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
       reasoningEffort?: ReasoningEffort;
     }) =>
       updateLlmTaskSelection(apiUrl, taskKind, {
-        providerId: route.providerId,
         modelId: route.modelId,
         ...(reasoningEffort ? { reasoningEffort } : {}),
       }),
@@ -126,6 +124,22 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
       ]);
     },
     onError: () => toast.error("Unable to update the model selection."),
+  });
+  const updateAuthority = useMutation({
+    mutationKey: mutationKeys.llmTaskSelection(apiUrl),
+    mutationFn: ({
+      taskKind,
+      mode,
+    }: {
+      taskKind: LlmTaskKind;
+      mode: "environment" | "registry";
+    }) => updateLlmTaskAuthority(apiUrl, taskKind, { mode }),
+    onSuccess: async () => {
+      await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
+        queryKeys.llmTaskSelections(apiUrl),
+      ]);
+    },
+    onError: () => toast.error("Unable to update the model authority."),
   });
 
   if (selections.isPending || routes.isPending) {
@@ -150,11 +164,9 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
   const selection = selections.data.find(
     (candidate) => candidate.taskKind === taskKind,
   );
-  const selected = selection?.route
-    ? `${selection.route.providerId}:${selection.route.modelId}`
-    : "";
+  const selected = selection?.modelId ?? "";
   const selectedRoute = routeOptions.find(
-    (candidate) => `${candidate.providerId}:${candidate.modelId}` === selected,
+    (candidate) => candidate.modelId === selected,
   );
   const reasoningControl = selectedRoute?.reasoningControl;
   const storedReasoning = selection?.reasoningEffort;
@@ -174,9 +186,7 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
         disabled={updateSelection.isPending || routeOptions.length === 0}
         onChange={(event) => {
           const route = routeOptions.find(
-            (candidate) =>
-              `${candidate.providerId}:${candidate.modelId}` ===
-              event.currentTarget.value,
+            (candidate) => candidate.modelId === event.currentTarget.value,
           );
           if (route) {
             updateSelection.mutate({
@@ -189,13 +199,13 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
       >
         <option value="" disabled>
           {selection?.source === "environment"
-            ? `${selection.modelDisplayName} (environment fallback)`
+            ? `${selection.modelDisplayName} (explicit environment mode)`
             : "Choose a connected model"}
         </option>
         {routeOptions.map((route) => (
           <option
             key={`${taskKind}:${route.providerId}:${route.modelId}`}
-            value={`${route.providerId}:${route.modelId}`}
+            value={route.modelId}
             disabled={!route.enabled}
           >
             {route.label}
@@ -203,6 +213,28 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
           </option>
         ))}
       </select>
+      {selection?.source !== "environment" ||
+      selection.registrySelectionPresent ? (
+        <Button
+          type="button"
+          variant="outline"
+          className="justify-self-start"
+          disabled={updateAuthority.isPending || updateSelection.isPending}
+          onClick={() =>
+            updateAuthority.mutate({
+              taskKind,
+              mode:
+                selection?.source === "environment"
+                  ? "registry"
+                  : "environment",
+            })
+          }
+        >
+          {selection?.source === "environment"
+            ? "Leave environment mode"
+            : "Use environment mode"}
+        </Button>
+      ) : null}
       {selection?.configured && !selection.available ? (
         <p className="text-xs text-destructive">
           The selected route is unavailable. Choose another connected model.
@@ -483,9 +515,7 @@ function ManualModelManager({
   });
   const remoteModelIdInput = `llm-model-id-${provider.id}`;
   const displayNameInput = `llm-model-display-name-${provider.id}`;
-  const manualModels = models.filter(
-    (model) => model.discovery_source === "manual",
-  );
+  const manualModels = models.filter((model) => model.editable);
 
   return (
     <div className="mt-3 space-y-3 border-t pt-3">
@@ -565,7 +595,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
     queryFn: () => listLlmProviders(apiUrl),
   });
   const enabledProviders = useMemo(
-    () => providers.data?.filter((provider) => provider.enabled) ?? [],
+    () => providers.data ?? [],
     [providers.data],
   );
   const [providerId, setProviderId] = useState("");
@@ -637,8 +667,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
         });
       } else {
         await putLlmProviderConnection(apiUrl, selectedProvider.id, {
-          authentication_kind: "api_key",
-          secret_json: { api_key: apiKey },
+          api_key: apiKey,
           enabled: true,
           base_url_override: baseUrlOverride,
         });

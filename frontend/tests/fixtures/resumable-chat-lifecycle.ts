@@ -168,7 +168,6 @@ function canonicalAssistant(
     citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
     id: run.assistantId,
     parts: [
-      { type: "step-start" },
       {
         type: "tool-retrieve_project_context",
         toolCallId: `tool-${run.streamId}`,

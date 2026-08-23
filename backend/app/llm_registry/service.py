@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
-from typing import cast
+from typing import Literal, cast
 from uuid import UUID
 
 import httpx
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.exceptions import (
     ConflictError,
     NotFoundError,
@@ -19,6 +21,7 @@ from app.core.exceptions import (
     UnprocessableEntityError,
 )
 from app.llm_registry.contracts import (
+    ApiKeySecret,
     admit_http_base_url,
     DiscoveryCredential,
     ModelDiscoveryAdapter,
@@ -28,6 +31,7 @@ from app.llm_registry.models import (
     LlmProvider,
     LlmProviderConnection,
     LlmProviderModel,
+    LlmTaskAuthority,
     LlmTaskSelection,
 )
 from app.llm_registry.reasoning_capabilities import reasoning_control_for_model
@@ -36,13 +40,17 @@ from app.llm_registry.schemas import (
     ConnectionStatusRead,
     ConnectionUpdate,
     ConnectionUpsert,
-    LlmRouteRefSchema,
     ManualModelCreate,
     ManualModelUpdate,
     ModelRead,
     ReasoningControlRead,
     TaskSelectionRead,
     TaskSelectionUpdate,
+)
+from app.llm_registry.secret_store import (
+    EncryptedApiKey,
+    LlmApiKeySecretStore,
+    LlmSecretStoreError,
 )
 from app.llm_registry.task_routing import (
     LlmRouteRef,
@@ -54,10 +62,15 @@ from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_
 
 class LlmRegistryService:
     def __init__(
-        self, session: AsyncSession, *, client: httpx.AsyncClient | None = None
+        self,
+        session: AsyncSession,
+        *,
+        client: httpx.AsyncClient | None = None,
+        secret_store: LlmApiKeySecretStore | None = None,
     ) -> None:
         self.session = session
         self.client = client
+        self._secret_store = secret_store
 
     async def list_providers(self) -> list[LlmProvider]:
         return list(
@@ -95,44 +108,52 @@ class LlmRegistryService:
     async def put_connection(
         self, provider_id: UUID, payload: ConnectionUpsert
     ) -> ConnectionStatusRead:
+        await self._lock_provider_revision(provider_id)
         provider = await self._provider(provider_id)
-        secret = {
-            key: value.get_secret_value() for key, value in payload.secret_json.items()
-        }
-        if not _is_supported_connection(payload.authentication_kind, secret):
-            raise UnprocessableEntityError(
-                "Connection authentication material is incomplete."
-            )
+        api_key = ApiKeySecret(payload.api_key.get_secret_value())
         connection = await self._connection_or_none(provider_id, with_secret=True)
+        previous_base_url = (
+            None if connection is None else _effective_base_url(provider, connection)
+        )
         if connection is None:
             connection = LlmProviderConnection(provider_id=provider_id)
             self.session.add(connection)
         connection.base_url_override = payload.base_url_override
-        connection.authentication_kind = payload.authentication_kind
-        connection.secret_json = secret
+        connection.api_key_ciphertext = self._secrets().seal(api_key).storage_value()
         connection.enabled = payload.enabled
+        if previous_base_url is not None and previous_base_url != _effective_base_url(
+            provider, connection
+        ):
+            await self._retire_provider_models(provider)
         await self.session.commit()
         return self._connection_status(provider, connection)
 
     async def update_connection(
         self, provider_id: UUID, payload: ConnectionUpdate
     ) -> ConnectionStatusRead:
+        await self._lock_provider_revision(provider_id)
         provider = await self._provider(provider_id)
         connection = await self.get_connection(provider_id, with_secret=True)
+        previous_base_url = _effective_base_url(provider, connection)
         if "base_url_override" in payload.model_fields_set:
             connection.base_url_override = payload.base_url_override
+            if previous_base_url != _effective_base_url(provider, connection):
+                await self._retire_provider_models(provider)
         if payload.enabled is not None:
             connection.enabled = payload.enabled
         await self.session.commit()
         return self._connection_status(provider, connection)
 
     async def delete_connection(self, provider_id: UUID) -> None:
+        await self._lock_provider_revision(provider_id)
         connection = await self.get_connection(provider_id)
+        provider = await self._provider(provider_id)
+        await self._retire_provider_models(provider)
         await self.session.delete(connection)
         await self.session.commit()
 
     async def list_models(self, provider_id: UUID) -> CatalogRead:
-        provider = await self._provider(provider_id)
+        await self._provider(provider_id)
         rows = (
             await self.session.scalars(
                 select(LlmProviderModel)
@@ -142,7 +163,7 @@ class LlmRegistryService:
         ).all()
         return CatalogRead(
             provider_id=provider_id,
-            models=[self._model_read(model, provider) for model in rows],
+            models=[self._model_read(model) for model in rows],
         )
 
     async def create_manual_model(
@@ -150,42 +171,69 @@ class LlmRegistryService:
         provider_id: UUID,
         payload: ManualModelCreate,
     ) -> ModelRead:
+        await self._lock_provider_revision(provider_id)
         provider = await self._provider(provider_id)
         connection = await self.get_connection(provider_id)
         self._require_manual_catalog(provider, connection)
-        model = await self.session.scalar(
-            select(LlmProviderModel).where(
-                LlmProviderModel.provider_id == provider_id,
-                LlmProviderModel.remote_model_id == payload.remote_model_id,
-            )
+        base_url = _effective_base_url(provider, connection)
+        if base_url is None:
+            raise ConflictError("The provider connection does not have a base URL.")
+        existing = list(
+            (
+                await self.session.scalars(
+                    select(LlmProviderModel).where(
+                        LlmProviderModel.provider_id == provider_id,
+                        LlmProviderModel.remote_model_id == payload.remote_model_id,
+                        LlmProviderModel.discovery_source == "manual",
+                    )
+                )
+            ).all()
         )
-        now = datetime.now(UTC)
-        if model is None:
-            model = LlmProviderModel(
-                provider_id=provider_id,
-                remote_model_id=payload.remote_model_id,
-                display_name=payload.display_name or payload.remote_model_id,
-                capability_hints={},
-                context_limit=None,
-                output_limit=None,
-                discovery_source="manual",
-                discovered_at=None,
-                available=True,
-                last_seen_at=now,
-                enabled=True,
-            )
-            self.session.add(model)
-        elif model.available:
-            raise ConflictError("This model already exists for the provider.")
-        else:
-            model.display_name = payload.display_name or model.display_name
-            model.discovery_source = "manual"
-            model.discovered_at = None
-            model.available = True
-            model.last_seen_at = now
-            model.enabled = True
-        await self.session.commit()
-        return self._model_read(model, provider)
+        same_revision = next(
+            (
+                candidate
+                for candidate in existing
+                if _same_immutable_endpoint(
+                    candidate,
+                    provider_slug=provider.slug,
+                    adapter_family=provider.adapter_family,
+                    base_url=base_url,
+                    remote_model_id=payload.remote_model_id,
+                )
+            ),
+            None,
+        )
+        if same_revision is not None:
+            if same_revision.available:
+                raise ConflictError("This model already exists for the provider.")
+            same_revision.available = True
+            same_revision.display_name = payload.display_name or payload.remote_model_id
+            await self.session.commit()
+            return self._model_read(same_revision)
+        for candidate in existing:
+            candidate.available = False
+        model = LlmProviderModel(
+            provider_id=provider_id,
+            remote_model_id=payload.remote_model_id,
+            provider_slug=provider.slug,
+            adapter_family=provider.adapter_family,
+            base_url=base_url,
+            display_name=payload.display_name or payload.remote_model_id,
+            capability_hints={},
+            context_limit=None,
+            output_limit=None,
+            discovery_source="manual",
+            available=True,
+        )
+        self.session.add(model)
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError(
+                "This immutable model revision was admitted concurrently."
+            ) from exc
+        return self._model_read(model)
 
     async def update_manual_model(
         self,
@@ -207,7 +255,7 @@ class LlmRegistryService:
             raise NotFoundError("Manual LLM model was not found for this provider.")
         model.display_name = payload.display_name
         await self.session.commit()
-        return self._model_read(model, provider)
+        return self._model_read(model)
 
     async def refresh_models(self, provider_id: UUID) -> CatalogRead:
         return await self._discover_models(provider_id, allow_openai_compatible=False)
@@ -221,16 +269,14 @@ class LlmRegistryService:
         *,
         allow_openai_compatible: bool,
     ) -> CatalogRead:
+        await self._lock_provider_revision(provider_id)
         provider = await self._provider(provider_id)
         connection = await self.get_connection(provider_id, with_secret=True)
-        if not provider.enabled or not connection.enabled:
+        if not connection.enabled:
             raise ConflictError(
                 "Disabled providers or connections cannot be refreshed."
             )
-        if not _is_supported_connection(
-            connection.authentication_kind, connection.secret_json
-        ):
-            raise ConflictError("The provider connection is malformed or unsupported.")
+        api_key = self._open_connection_secret(connection)
         compatible_attempt = (
             allow_openai_compatible and provider.slug == "openai-compatible"
         )
@@ -251,8 +297,7 @@ class LlmRegistryService:
                 DiscoveryCredential(
                     provider.slug,
                     base_url,
-                    connection.authentication_kind,
-                    connection.secret_json,
+                    api_key,
                 ),
                 client=client,
             )
@@ -287,25 +332,38 @@ class LlmRegistryService:
     async def get_task_selection(
         self, task_kind: LlmTaskKind, *, settings: Settings
     ) -> TaskSelectionRead:
+        authority = await self.session.get(LlmTaskAuthority, task_kind.value)
+        if authority is None:
+            return self._unconfigured_selection(task_kind)
+        if authority.mode == "environment":
+            selection = await self.session.get(LlmTaskSelection, task_kind.value)
+            return self._environment_selection(
+                task_kind,
+                settings=settings,
+                registry_selection_present=selection is not None,
+            )
         selection = await self.session.get(LlmTaskSelection, task_kind.value)
         if selection is None:
-            return self._environment_selection(task_kind, settings=settings)
-        provider, connection, model = await self._route_records(
-            LlmRouteRef(
-                provider_id=selection.provider_id,
-                model_id=selection.model_id,
-            ),
+            return TaskSelectionRead(
+                taskKind=task_kind.value,
+                source="registry",
+                configured=False,
+                available=False,
+                registrySelectionPresent=False,
+                modelId=None,
+                providerDisplayName=None,
+                modelDisplayName=None,
+                remoteModelId=None,
+                reasoningEffort=None,
+            )
+        provider, connection, model = await self._model_records(
+            selection.model_id,
             require_available=False,
         )
         available = bool(
-            provider.enabled
-            and connection is not None
+            connection is not None
             and connection.enabled
-            and _is_supported_connection(
-                connection.authentication_kind, connection.secret_json
-            )
-            and _effective_base_url(provider, connection) is not None
-            and model.enabled
+            and self._has_valid_secret(connection)
             and model.available
         )
         return TaskSelectionRead(
@@ -313,16 +371,12 @@ class LlmRegistryService:
             source="registry",
             configured=True,
             available=available,
-            route=LlmRouteRefSchema(
-                providerId=provider.id,
-                modelId=model.id,
-            ),
+            registrySelectionPresent=True,
+            modelId=model.id,
             providerDisplayName=provider.display_name,
             modelDisplayName=model.display_name,
             remoteModelId=model.remote_model_id,
-            reasoningEffort=validate_reasoning_effort(
-                selection.options_json.get("reasoning_effort")
-            ),
+            reasoningEffort=validate_reasoning_effort(selection.reasoning_effort),
         )
 
     async def update_task_selection(
@@ -332,20 +386,16 @@ class LlmRegistryService:
         *,
         settings: Settings,
     ) -> TaskSelectionRead:
-        route_ref = LlmRouteRef(
-            provider_id=payload.provider_id,
-            model_id=payload.model_id,
-        )
-        provider, _, model = await self._route_records(
-            route_ref, require_available=True
+        _, _, model = await self._model_records(
+            payload.model_id, require_available=True
         )
         reasoning_control = reasoning_control_for_model(
-            provider_slug=provider.slug,
+            provider_slug=model.provider_slug,
             remote_model_id=model.remote_model_id,
             capability_hints=model.capability_hints,
         )
         if (
-            payload.reasoning_effort is not None
+            payload.reasoning_effort not in {None, "default"}
             and reasoning_control is not None
             and payload.reasoning_effort not in reasoning_control.options
         ):
@@ -356,9 +406,26 @@ class LlmRegistryService:
         if selection is None:
             selection = LlmTaskSelection(task_kind=task_kind.value)
             self.session.add(selection)
-        selection.provider_id = route_ref.provider_id
-        selection.model_id = route_ref.model_id
-        selection.options_json = {"reasoning_effort": payload.reasoning_effort}
+        selection.model_id = payload.model_id
+        selection.reasoning_effort = payload.reasoning_effort
+        await self._set_task_authority(task_kind, mode="registry")
+        await self.session.commit()
+        return await self.get_task_selection(task_kind, settings=settings)
+
+    async def update_task_authority(
+        self,
+        task_kind: LlmTaskKind,
+        *,
+        mode: Literal["registry", "environment"],
+        settings: Settings,
+    ) -> TaskSelectionRead:
+        if mode == "registry":
+            selection = await self.session.get(LlmTaskSelection, task_kind.value)
+            if selection is None:
+                raise ConflictError(
+                    f"No registry model is selected for {task_kind.value}."
+                )
+        await self._set_task_authority(task_kind, mode=mode)
         await self.session.commit()
         return await self.get_task_selection(task_kind, settings=settings)
 
@@ -370,126 +437,156 @@ class LlmRegistryService:
         route_ref: LlmRouteRef | None = None,
         reasoning_effort: ReasoningEffort | None = None,
     ) -> ResolvedLlmRoute:
-        reasoning_from_stored_selection = False
         if route_ref is None:
             selection = await self.session.get(LlmTaskSelection, task_kind.value)
             if selection is None:
-                return self._environment_route(task_kind, settings=settings)
-            route_ref = LlmRouteRef(
-                provider_id=selection.provider_id,
-                model_id=selection.model_id,
-            )
-            if reasoning_effort is None:
-                reasoning_effort = validate_reasoning_effort(
-                    selection.options_json.get("reasoning_effort")
+                raise ConflictError(
+                    f"No registry model is selected for {task_kind.value}."
                 )
-                reasoning_from_stored_selection = reasoning_effort is not None
-        provider, connection, model = await self._route_records(
-            route_ref, require_available=True
+            route_ref = LlmRouteRef(model_id=selection.model_id)
+            if reasoning_effort is None:
+                reasoning_effort = validate_reasoning_effort(selection.reasoning_effort)
+        provider, connection, model = await self._model_records(
+            route_ref.model_id, require_available=True
         )
         reasoning_control = reasoning_control_for_model(
-            provider_slug=provider.slug,
+            provider_slug=model.provider_slug,
             remote_model_id=model.remote_model_id,
             capability_hints=model.capability_hints,
         )
-        if reasoning_effort is None and reasoning_control is not None:
+        if reasoning_effort in {None, "default"} and reasoning_control is not None:
             reasoning_effort = reasoning_control.default
         if (
             reasoning_effort is not None
             and reasoning_control is not None
             and reasoning_effort not in reasoning_control.options
         ):
-            if reasoning_from_stored_selection:
-                reasoning_effort = reasoning_control.default
-            else:
-                raise UnprocessableEntityError(
-                    "Selected reasoning effort is not supported by this model."
-                )
+            raise UnprocessableEntityError(
+                "Selected reasoning effort is not supported by this model."
+            )
         assert connection is not None
-        base_url = _effective_base_url(provider, connection)
-        if not base_url:
-            raise ConflictError("Selected LLM route does not have a base URL.")
         return ResolvedLlmRoute(
-            provider_id=provider.id,
             model_id=model.id,
-            provider_slug=provider.slug,
-            adapter_family=provider.adapter_family,
+            provider_slug=model.provider_slug,
+            adapter_family=model.adapter_family,
             remote_model_id=model.remote_model_id,
-            base_url=base_url,
-            authentication_kind=connection.authentication_kind,
-            secret_json=connection.secret_json,
+            base_url=model.base_url,
+            api_key_secret=self._open_connection_secret(connection),
             reasoning_effort=reasoning_effort,
             reasoning_control_kind=(
                 None if reasoning_control is None else reasoning_control.kind
             ),
         )
 
-    async def resolve_connection_api_key(self, *, provider_id: UUID) -> str:
+    async def resolve_admitted_model(
+        self,
+        *,
+        model_id: UUID,
+        reasoning_effort: ReasoningEffort | None = None,
+    ) -> ResolvedLlmRoute:
+        """Resolve immutable route facts and the connection's current API key."""
+
+        provider, connection, model = await self._model_records(
+            model_id, require_available=False
+        )
+        if connection is None or not connection.enabled:
+            raise ConflictError("Referenced LLM model connection is unavailable.")
+        reasoning_control = reasoning_control_for_model(
+            provider_slug=model.provider_slug,
+            remote_model_id=model.remote_model_id,
+            capability_hints=model.capability_hints,
+        )
+        if reasoning_effort in {None, "default"} and reasoning_control is not None:
+            reasoning_effort = reasoning_control.default
+        if (
+            reasoning_effort is not None
+            and reasoning_control is not None
+            and reasoning_effort not in reasoning_control.options
+        ):
+            raise UnprocessableEntityError(
+                "Selected reasoning effort is not supported by this model."
+            )
+        del provider
+        return ResolvedLlmRoute(
+            model_id=model.id,
+            provider_slug=model.provider_slug,
+            adapter_family=model.adapter_family,
+            remote_model_id=model.remote_model_id,
+            base_url=model.base_url,
+            api_key_secret=self._open_connection_secret(connection),
+            reasoning_effort=reasoning_effort,
+            reasoning_control_kind=(
+                None if reasoning_control is None else reasoning_control.kind
+            ),
+        )
+
+    async def resolve_connection_api_key(self, *, model_id: UUID) -> str:
         """Resolve the current connection secret for previously admitted work."""
 
-        connection = await self._connection_or_none(provider_id, with_secret=True)
+        model = await self.session.get(LlmProviderModel, model_id)
+        if model is None:
+            raise ConflictError("Referenced LLM model was deleted.")
+        connection = await self._connection_or_none(model.provider_id, with_secret=True)
         if connection is None:
             raise ConflictError("Referenced LLM provider connection was deleted.")
         if not connection.enabled:
             raise ConflictError("Referenced LLM provider connection is disabled.")
-        if connection.authentication_kind != "api_key":
-            raise ConflictError(
-                "Referenced LLM provider connection authentication kind is unsupported."
-            )
-        if not _is_supported_connection(
-            connection.authentication_kind, connection.secret_json
-        ):
-            raise ConflictError(
-                "Referenced LLM provider connection API key is unavailable."
-            )
-        return cast(dict[str, str], connection.secret_json)["api_key"]
+        return self._open_connection_secret(connection).get_secret_value()
 
-    async def _route_records(
+    async def _model_records(
         self,
-        route_ref: LlmRouteRef,
+        model_id: UUID,
         *,
         require_available: bool,
     ) -> tuple[LlmProvider, LlmProviderConnection | None, LlmProviderModel]:
-        provider = await self._provider(route_ref.provider_id)
-        connection = await self._connection_or_none(
-            route_ref.provider_id, with_secret=True
-        )
-        model = await self.session.scalar(
-            select(LlmProviderModel).where(
-                LlmProviderModel.provider_id == route_ref.provider_id,
-                LlmProviderModel.id == route_ref.model_id,
-            )
-        )
+        model = await self.session.get(LlmProviderModel, model_id)
         if model is None:
-            raise NotFoundError("LLM model was not found for this provider.")
+            raise NotFoundError("LLM model was not found.")
+        provider = await self._provider(model.provider_id)
+        connection = await self._connection_or_none(model.provider_id, with_secret=True)
         if require_available and not (
-            provider.enabled
-            and connection is not None
+            connection is not None
             and connection.enabled
-            and _is_supported_connection(
-                connection.authentication_kind, connection.secret_json
-            )
-            and _effective_base_url(provider, connection) is not None
-            and model.enabled
+            and self._has_valid_secret(connection)
             and model.available
         ):
             raise ConflictError("Selected LLM route is disabled or unavailable.")
         return provider, connection, model
 
     def _environment_selection(
-        self, task_kind: LlmTaskKind, *, settings: Settings
+        self,
+        task_kind: LlmTaskKind,
+        *,
+        settings: Settings,
+        registry_selection_present: bool,
     ) -> TaskSelectionRead:
         route = self._environment_route_or_none(task_kind, settings=settings)
         return TaskSelectionRead(
             taskKind=task_kind.value,
-            source="environment" if route is not None else "unconfigured",
+            source="environment",
             configured=route is not None,
             available=route is not None,
-            route=None,
+            registrySelectionPresent=registry_selection_present,
+            modelId=None,
             providerDisplayName=None if route is None else route.provider_slug,
             modelDisplayName=None if route is None else route.remote_model_id,
             remoteModelId=None if route is None else route.remote_model_id,
             reasoningEffort=None if route is None else route.reasoning_effort,
+        )
+
+    @staticmethod
+    def _unconfigured_selection(task_kind: LlmTaskKind) -> TaskSelectionRead:
+        return TaskSelectionRead(
+            taskKind=task_kind.value,
+            source="unconfigured",
+            configured=False,
+            available=False,
+            registrySelectionPresent=False,
+            modelId=None,
+            providerDisplayName=None,
+            modelDisplayName=None,
+            remoteModelId=None,
+            reasoningEffort=None,
         )
 
     def _environment_route_or_none(
@@ -510,77 +607,140 @@ class LlmRegistryService:
         if not all((api_key, model, provider, base_url)):
             return None
         return ResolvedLlmRoute(
-            provider_id=None,
             model_id=None,
             provider_slug=str(provider),
             adapter_family=str(provider),
             remote_model_id=str(model),
             base_url=str(base_url),
-            authentication_kind="api_key",
-            secret_json={"api_key": str(api_key)},
+            api_key_secret=ApiKeySecret(str(api_key)),
             reasoning_effort=validate_reasoning_effort(reasoning),
             source="environment",
         )
 
-    def _environment_route(
-        self, task_kind: LlmTaskKind, *, settings: Settings
+    def resolve_environment_route(
+        self,
+        task_kind: LlmTaskKind,
+        *,
+        settings: Settings,
+        reasoning_effort: ReasoningEffort | None = None,
     ) -> ResolvedLlmRoute:
         route = self._environment_route_or_none(task_kind, settings=settings)
         if route is None:
             raise ConflictError(f"No LLM route is configured for {task_kind.value}.")
-        return route
+        return (
+            route
+            if reasoning_effort is None
+            else replace(route, reasoning_effort=reasoning_effort)
+        )
 
     async def _replace_catalog(self, provider_id: UUID, discovered: tuple) -> None:
         now = datetime.now(UTC)
+        provider = await self._provider(provider_id)
+        connection = await self.get_connection(provider_id)
+        base_url = _effective_base_url(provider, connection)
+        if base_url is None:
+            raise UnprocessableEntityError(
+                "Connection requires a base URL for model admission."
+            )
+        existing = list(
+            (
+                await self.session.scalars(
+                    select(LlmProviderModel).where(
+                        LlmProviderModel.provider_id == provider_id
+                    )
+                )
+            ).all()
+        )
         await self.session.execute(
             update(LlmProviderModel)
             .where(
                 LlmProviderModel.provider_id == provider_id,
                 LlmProviderModel.discovery_source == "remote",
             )
-            .values(available=False, discovered_at=now)
+            .values(available=False)
         )
         for item in discovered:
-            model = await self.session.scalar(
-                select(LlmProviderModel).where(
-                    LlmProviderModel.provider_id == provider_id,
-                    LlmProviderModel.remote_model_id == item.remote_model_id,
-                )
+            manual = next(
+                (
+                    candidate
+                    for candidate in existing
+                    if candidate.discovery_source == "manual"
+                    and _same_immutable_endpoint(
+                        candidate,
+                        provider_slug=provider.slug,
+                        adapter_family=provider.adapter_family,
+                        base_url=base_url,
+                        remote_model_id=item.remote_model_id,
+                    )
+                ),
+                None,
+            )
+            if manual is not None:
+                manual.available = True
+                continue
+            model = next(
+                (
+                    candidate
+                    for candidate in existing
+                    if candidate.discovery_source == "remote"
+                    and _same_immutable_model_route(
+                        candidate,
+                        provider_slug=provider.slug,
+                        adapter_family=provider.adapter_family,
+                        base_url=base_url,
+                        remote_model_id=item.remote_model_id,
+                        capability_hints=item.capability_hints,
+                        context_limit=item.context_limit,
+                        output_limit=item.output_limit,
+                    )
+                ),
+                None,
             )
             if model is None:
                 model = LlmProviderModel(
                     provider_id=provider_id,
                     remote_model_id=item.remote_model_id,
+                    provider_slug=provider.slug,
+                    adapter_family=provider.adapter_family,
+                    base_url=base_url,
                     display_name=item.display_name,
                     capability_hints=item.capability_hints,
                     context_limit=item.context_limit,
                     output_limit=item.output_limit,
                     discovery_source="remote",
-                    discovered_at=now,
                     available=True,
-                    last_seen_at=now,
-                    enabled=True,
                 )
                 self.session.add(model)
-            elif model.discovery_source == "remote":
+                existing.append(model)
+            else:
                 model.display_name = item.display_name
-                model.capability_hints = item.capability_hints
-                model.context_limit = item.context_limit
-                model.output_limit = item.output_limit
-                model.discovery_source = "remote"
-                model.discovered_at = now
                 model.available = True
-                model.last_seen_at = now
-                model.enabled = True
-        provider = await self._provider(provider_id)
         provider.catalog_refreshed_at = now
-        await self.session.commit()
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError(
+                "This immutable model revision was admitted concurrently; retry refresh."
+            ) from exc
 
     async def _provider(self, provider_id: UUID) -> LlmProvider:
         provider = await self.session.get(LlmProvider, provider_id)
         if provider is None:
             raise NotFoundError("LLM provider was not found.")
         return provider
+
+    async def _lock_provider_revision(self, provider_id: UUID) -> None:
+        """Serialize connection rotation with immutable model admission."""
+
+        locked_provider_id = await self.session.scalar(
+            update(LlmProvider)
+            .where(LlmProvider.id == provider_id)
+            .values(id=LlmProvider.id)
+            .returning(LlmProvider.id)
+        )
+        if locked_provider_id is None:
+            raise NotFoundError("LLM provider was not found.")
 
     async def _connection_or_none(
         self, provider_id: UUID, *, with_secret: bool
@@ -589,24 +749,65 @@ class LlmRegistryService:
             LlmProviderConnection.provider_id == provider_id
         )
         if with_secret:
-            query = query.options(undefer(LlmProviderConnection.secret_json))
+            query = query.options(undefer(LlmProviderConnection.api_key_ciphertext))
         return await self.session.scalar(query)
 
-    @staticmethod
+    async def _set_task_authority(
+        self,
+        task_kind: LlmTaskKind,
+        *,
+        mode: Literal["registry", "environment"],
+    ) -> None:
+        authority = await self.session.get(LlmTaskAuthority, task_kind.value)
+        if authority is None:
+            self.session.add(LlmTaskAuthority(task_kind=task_kind.value, mode=mode))
+        else:
+            authority.mode = mode
+
+    async def _retire_provider_models(self, provider: LlmProvider) -> None:
+        await self.session.execute(
+            update(LlmProviderModel)
+            .where(
+                LlmProviderModel.provider_id == provider.id,
+                LlmProviderModel.available.is_(True),
+            )
+            .values(available=False)
+        )
+        provider.catalog_refreshed_at = None
+
     def _connection_status(
+        self,
         provider: LlmProvider,
         connection: LlmProviderConnection,
     ) -> ConnectionStatusRead:
         return ConnectionStatusRead(
             provider_id=connection.provider_id,
             base_url_override=_valid_base_url_or_none(connection.base_url_override),
-            authentication_kind=connection.authentication_kind,
             enabled=connection.enabled,
-            configured=_is_supported_connection(
-                connection.authentication_kind, connection.secret_json
-            )
+            configured=self._has_valid_secret(connection)
             and _effective_base_url(provider, connection) is not None,
         )
+
+    def _secrets(self) -> LlmApiKeySecretStore:
+        if self._secret_store is None:
+            self._secret_store = LlmApiKeySecretStore(
+                get_settings().llm_secret_encryption_key
+            )
+        return self._secret_store
+
+    def _open_connection_secret(
+        self, connection: LlmProviderConnection
+    ) -> ApiKeySecret:
+        try:
+            return self._secrets().open(EncryptedApiKey(connection.api_key_ciphertext))
+        except LlmSecretStoreError as exc:
+            raise ConflictError(
+                "The provider connection API key is unavailable."
+            ) from exc
+
+    def _has_valid_secret(self, connection: LlmProviderConnection) -> bool:
+        self._open_connection_secret(connection)
+        return True
 
     @staticmethod
     def _require_manual_catalog(
@@ -616,15 +817,15 @@ class LlmRegistryService:
             raise UnprocessableEntityError(
                 "This provider does not accept manual model entries."
             )
-        if not provider.enabled or not connection.enabled:
+        if not connection.enabled:
             raise ConflictError(
                 "Disabled providers or connections cannot add manual models."
             )
 
     @staticmethod
-    def _model_read(model: LlmProviderModel, provider: LlmProvider) -> ModelRead:
+    def _model_read(model: LlmProviderModel) -> ModelRead:
         reasoning_control = reasoning_control_for_model(
-            provider_slug=provider.slug,
+            provider_slug=model.provider_slug,
             remote_model_id=model.remote_model_id,
             capability_hints=model.capability_hints,
         )
@@ -633,12 +834,7 @@ class LlmRegistryService:
             provider_id=model.provider_id,
             remote_model_id=model.remote_model_id,
             display_name=model.display_name,
-            capability_hints=model.capability_hints,
-            context_limit=model.context_limit,
-            output_limit=model.output_limit,
-            discovery_source=model.discovery_source,
-            discovered_at=model.discovered_at,
-            enabled=model.enabled,
+            editable=model.discovery_source == "manual",
             available=model.available,
             reasoning_control=(
                 None
@@ -652,13 +848,44 @@ class LlmRegistryService:
         )
 
 
-def _is_supported_connection(authentication_kind: str, secret_json: object) -> bool:
+def _same_immutable_model_route(
+    model: LlmProviderModel,
+    *,
+    provider_slug: str,
+    adapter_family: str,
+    base_url: str,
+    remote_model_id: str,
+    capability_hints: object,
+    context_limit: int | None,
+    output_limit: int | None,
+) -> bool:
     return (
-        authentication_kind == "api_key"
-        and isinstance(secret_json, dict)
-        and set(secret_json) == {"api_key"}
-        and isinstance(secret_json.get("api_key"), str)
-        and bool(secret_json["api_key"].strip())
+        _same_immutable_endpoint(
+            model,
+            provider_slug=provider_slug,
+            adapter_family=adapter_family,
+            base_url=base_url,
+            remote_model_id=remote_model_id,
+        )
+        and model.capability_hints == capability_hints
+        and model.context_limit == context_limit
+        and model.output_limit == output_limit
+    )
+
+
+def _same_immutable_endpoint(
+    model: LlmProviderModel,
+    *,
+    provider_slug: str,
+    adapter_family: str,
+    base_url: str,
+    remote_model_id: str,
+) -> bool:
+    return (
+        model.provider_slug == provider_slug
+        and model.adapter_family == adapter_family
+        and model.base_url == base_url
+        and model.remote_model_id == remote_model_id
     )
 
 

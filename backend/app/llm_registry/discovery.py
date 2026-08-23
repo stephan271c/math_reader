@@ -33,8 +33,7 @@ class OpenAICompatibleDiscoveryAdapter:
     async def discover(
         self, credential: DiscoveryCredential, *, client: httpx.AsyncClient
     ) -> tuple[DiscoveredModel, ...]:
-        _require_api_key_authentication(credential)
-        api_key = _required_secret(credential.secret_json, "api_key")
+        api_key = credential.api_key.get_secret_value()
         response = await client.get(
             f"{credential.base_url.rstrip('/')}/models",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -47,8 +46,7 @@ class AnthropicDiscoveryAdapter:
     async def discover(
         self, credential: DiscoveryCredential, *, client: httpx.AsyncClient
     ) -> tuple[DiscoveredModel, ...]:
-        _require_api_key_authentication(credential)
-        api_key = _required_secret(credential.secret_json, "api_key")
+        api_key = credential.api_key.get_secret_value()
         response = await client.get(
             f"{credential.base_url.rstrip('/')}/models",
             headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
@@ -66,18 +64,6 @@ def adapters() -> dict[str, object]:
         "openrouter": openai,
         "anthropic": AnthropicDiscoveryAdapter(),
     }
-
-
-def _required_secret(secret_json: Mapping[str, Any], key: str) -> str:
-    value = secret_json.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError("Credential authentication material is incomplete.")
-    return value
-
-
-def _require_api_key_authentication(credential: DiscoveryCredential) -> None:
-    if credential.authentication_kind != "api_key":
-        raise ValueError("Credential authentication material is incomplete.")
 
 
 def _normalize_models_payload(payload: object) -> tuple[DiscoveredModel, ...]:

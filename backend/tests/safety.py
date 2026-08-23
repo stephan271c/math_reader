@@ -67,7 +67,9 @@ def install_hermetic_environment(environ: MutableMapping[str, str]) -> None:
     environ["SYNC_DATABASE_URL"] = HERMETIC_SYNC_DATABASE_URL
     environ["REDIS_URL"] = "redis://127.0.0.1:1/15"
     environ["CELERY_BROKER_URL"] = "redis://127.0.0.1:1/15"
-    environ["LLM_MODEL_KWARGS_JSON"] = ""
+    environ["LLM_SECRET_ENCRYPTION_KEY"] = (
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    )
     environ["MATH_READER_CONFIG_PATH"] = (
         f"/tmp/math-reader-test-config-{os.getpid()}/config.json"
     )

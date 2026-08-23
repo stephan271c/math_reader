@@ -214,13 +214,9 @@ export type ChatAssistantHistoryMessageRead = {
      */
     id: string;
     /**
-     * Modelroute
-     */
-    modelRoute?: LlmRouteRefSchema;
-    /**
      * Parts
      */
-    parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicToolPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicExternalSourceToolResultPart | PublicStatementMentionAnnotationsPart>;
+    parts: Array<PublicTextPart | PublicReasoningPart | PublicToolPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicExternalSourceToolResultPart | PublicStatementMentionAnnotationsPart>;
     /**
      * Role
      */
@@ -248,7 +244,6 @@ export type ChatHistoryPageRead = {
      * Has More
      */
     has_more: boolean;
-    last_admitted_model_route: LlmRouteRefSchema | null;
     /**
      * Messages
      */
@@ -293,7 +288,7 @@ export type ChatStreamEditRequest = {
      * Command
      */
     command: 'edit';
-    modelRoute?: LlmRouteRefSchema | null;
+    modelRoute?: LlmModelRefSchema | null;
     /**
      * Reasoningeffort
      */
@@ -319,7 +314,7 @@ export type ChatStreamRegenerateRequest = {
      * Command
      */
     command: 'regenerate';
-    modelRoute?: LlmRouteRefSchema | null;
+    modelRoute?: LlmModelRefSchema | null;
     /**
      * Reasoningeffort
      */
@@ -353,7 +348,7 @@ export type ChatStreamSubmitRequest = {
      * Command
      */
     command: 'submit';
-    modelRoute?: LlmRouteRefSchema | null;
+    modelRoute?: LlmModelRefSchema | null;
     /**
      * Reasoningeffort
      */
@@ -516,10 +511,6 @@ export type ChatThreadWorkspaceStateUpdate = {
  */
 export type ConnectionStatusRead = {
     /**
-     * Authentication Kind
-     */
-    authentication_kind: string;
-    /**
      * Base Url Override
      */
     base_url_override: string | null;
@@ -555,10 +546,6 @@ export type ConnectionUpdate = {
  * ConnectionUpsert
  */
 export type ConnectionUpsert = {
-    /**
-     * Authentication Kind
-     */
-    authentication_kind?: 'api_key';
     /**
      * Base Url Override
      */
@@ -852,17 +839,13 @@ export type LineRegion = {
 };
 
 /**
- * LlmRouteRefSchema
+ * LlmModelRefSchema
  */
-export type LlmRouteRefSchema = {
+export type LlmModelRefSchema = {
     /**
      * Modelid
      */
     modelId: string;
-    /**
-     * Providerid
-     */
-    providerId: string;
 };
 
 /**
@@ -919,39 +902,17 @@ export type ModelRead = {
      */
     available: boolean;
     /**
-     * Capability Hints
-     */
-    capability_hints: {
-        [key: string]: unknown;
-    };
-    /**
-     * Context Limit
-     */
-    context_limit: number | null;
-    /**
-     * Discovered At
-     */
-    discovered_at: string | null;
-    /**
-     * Discovery Source
-     */
-    discovery_source: string;
-    /**
      * Display Name
      */
     display_name: string;
     /**
-     * Enabled
+     * Editable
      */
-    enabled: boolean;
+    editable: boolean;
     /**
      * Id
      */
     id: string;
-    /**
-     * Output Limit
-     */
-    output_limit: number | null;
     /**
      * Provider Id
      */
@@ -1165,10 +1126,6 @@ export type ProjectUpdate = {
  */
 export type ProviderRead = {
     /**
-     * Adapter Family
-     */
-    adapter_family: string;
-    /**
      * Default Base Url
      */
     default_base_url: string | null;
@@ -1180,10 +1137,6 @@ export type ProviderRead = {
      * Display Name
      */
     display_name: string;
-    /**
-     * Enabled
-     */
-    enabled: boolean;
     /**
      * Id
      */
@@ -1735,16 +1688,6 @@ export type PublicStatementSearchSourcePart = {
 };
 
 /**
- * PublicStepStartPart
- */
-export type PublicStepStartPart = {
-    /**
-     * Type
-     */
-    type: 'step-start';
-};
-
-/**
  * PublicTextPart
  */
 export type PublicTextPart = {
@@ -1996,6 +1939,16 @@ export type StrictSelectionRect = {
 };
 
 /**
+ * TaskAuthorityUpdate
+ */
+export type TaskAuthorityUpdate = {
+    /**
+     * Mode
+     */
+    mode: 'registry' | 'environment';
+};
+
+/**
  * TaskSelectionRead
  */
 export type TaskSelectionRead = {
@@ -2012,6 +1965,10 @@ export type TaskSelectionRead = {
      */
     modelDisplayName: string | null;
     /**
+     * Modelid
+     */
+    modelId: string | null;
+    /**
      * Providerdisplayname
      */
     providerDisplayName: string | null;
@@ -2020,14 +1977,17 @@ export type TaskSelectionRead = {
      */
     reasoningEffort: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null;
     /**
+     * Registryselectionpresent
+     */
+    registrySelectionPresent: boolean;
+    /**
      * Remotemodelid
      */
     remoteModelId: string | null;
-    route: LlmRouteRefSchema | null;
     /**
      * Source
      */
-    source: string;
+    source: 'registry' | 'environment' | 'unconfigured';
     /**
      * Taskkind
      */
@@ -2042,10 +2002,6 @@ export type TaskSelectionUpdate = {
      * Modelid
      */
     modelId: string;
-    /**
-     * Providerid
-     */
-    providerId: string;
     /**
      * Reasoningeffort
      */
@@ -2108,9 +2064,9 @@ export type VectorEmbeddingSettingsStatus = {
  */
 export type ConnectionUpsertWritable = {
     /**
-     * Authentication Kind
+     * Api Key
      */
-    authentication_kind?: 'api_key';
+    api_key: string;
     /**
      * Base Url Override
      */
@@ -2119,12 +2075,6 @@ export type ConnectionUpsertWritable = {
      * Enabled
      */
     enabled?: boolean;
-    /**
-     * Secret Json
-     */
-    secret_json: {
-        [key: string]: string;
-    };
 };
 
 export type GetChatThreadData = {
@@ -3711,6 +3661,57 @@ export type UpdateManualLlmModelResponses = {
 };
 
 export type UpdateManualLlmModelResponse = UpdateManualLlmModelResponses[keyof UpdateManualLlmModelResponses];
+
+export type UpdateLlmTaskAuthorityData = {
+    body: TaskAuthorityUpdate;
+    path: {
+        task_kind: LlmTaskKind;
+    };
+    query?: never;
+    url: '/api/v1/llm/task-authorities/{task_kind}';
+};
+
+export type UpdateLlmTaskAuthorityErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type UpdateLlmTaskAuthorityError = UpdateLlmTaskAuthorityErrors[keyof UpdateLlmTaskAuthorityErrors];
+
+export type UpdateLlmTaskAuthorityResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskSelectionRead;
+};
+
+export type UpdateLlmTaskAuthorityResponse = UpdateLlmTaskAuthorityResponses[keyof UpdateLlmTaskAuthorityResponses];
 
 export type ListLlmTaskSelectionsData = {
     body?: never;

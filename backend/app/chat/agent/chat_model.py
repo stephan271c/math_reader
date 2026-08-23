@@ -6,7 +6,6 @@ adapters normalize the small API differences the agent relies on.
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -34,7 +33,6 @@ from app.llm_registry.task_routing import ResolvedLlmRoute
 
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
-_CONTINUATION_SENSITIVE_RAW_MODEL_KWARGS = frozenset({"reasoning_effort", "thinking"})
 
 
 class ProviderRetryChatLiteLLM(ChatLiteLLM):
@@ -115,9 +113,6 @@ def create_chat_model(
     api_key = route.api_key
     reasoning_effort = route.reasoning_effort
     configured_adapter_family = route.adapter_family
-    if not api_key:
-        raise ValueError("The admitted backend LLM route has no API key.")
-
     adapter_family = effective_adapter_family(
         adapter_family=configured_adapter_family,
         provider=custom_llm_provider,
@@ -130,12 +125,8 @@ def create_chat_model(
         reasoning_control_kind=route.reasoning_control_kind,
         thinking_enabled=settings.llm_thinking_enabled,
     )
-    raw_model_kwargs = _raw_model_kwargs(settings.llm_model_kwargs_json)
-    _reject_continuation_sensitive_raw_model_kwargs(raw_model_kwargs)
-
     if adapter_family == "zai":
         extra_body = normalized_request.zai_extra_body()
-        extra_body.update(raw_model_kwargs)
         return ZaiChatModel(
             model=resolved_model_name,
             api_key=str(api_key),
@@ -163,7 +154,6 @@ def create_chat_model(
         custom_llm_provider=custom_llm_provider,
         model_kwargs={
             **normalized_request.litellm_model_kwargs(),
-            **raw_model_kwargs,
             "drop_params": True,
         },
     )
@@ -202,18 +192,6 @@ def _normalize_provider(provider: str) -> str:
     return normalized
 
 
-def _raw_model_kwargs(raw_model_kwargs_json: str | None) -> dict[str, Any]:
-    if not raw_model_kwargs_json:
-        return {}
-    try:
-        parsed = json.loads(raw_model_kwargs_json)
-    except json.JSONDecodeError as exc:
-        raise ValueError("LLM_MODEL_KWARGS_JSON must be valid JSON.") from exc
-    if not isinstance(parsed, dict):
-        raise ValueError("LLM_MODEL_KWARGS_JSON must decode to a JSON object.")
-    return parsed
-
-
 def _is_zai_route(provider: str, base_url: str) -> bool:
     return (
         effective_adapter_family(
@@ -235,17 +213,3 @@ def _is_openrouter_route(provider: str, base_url: str, model: str) -> bool:
         )
         == "openrouter"
     )
-
-
-def _reject_continuation_sensitive_raw_model_kwargs(
-    raw_model_kwargs: dict[str, Any],
-) -> None:
-    protected = sorted(
-        _CONTINUATION_SENSITIVE_RAW_MODEL_KWARGS.intersection(raw_model_kwargs)
-    )
-    if protected:
-        names = ", ".join(protected)
-        raise ValueError(
-            "LLM_MODEL_KWARGS_JSON cannot override continuation-sensitive "
-            f"option(s): {names}. Use the normalized LLM reasoning/thinking settings."
-        )

@@ -11,10 +11,10 @@ import app.document_pipeline.publication as publication
 from app.document_pipeline.publication import EnqueuedPipelineTask
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
-from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 import app.document_pipeline.tasks as pipeline_tasks
 import app.observability.pipeline as pipeline_observability
 from tests.app.apply_async_capture import ApplyAsyncCapture
+from tests.app.extraction_reference_fixtures import emergency_extraction_reference
 
 
 def _publisher(session_factory):
@@ -246,7 +246,7 @@ async def test_statement_dispatch_records_live_task_ownership(
 
     dispatch = await _publisher(session_factory).dispatch_statements(
         document_id,
-        ExtractionConfigReference.environment().to_task_arg(),
+        emergency_extraction_reference().to_task_arg(),
         expected_generation_id=generation_id,
         parent_request_id=None,
     )

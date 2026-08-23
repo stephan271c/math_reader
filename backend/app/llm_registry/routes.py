@@ -18,6 +18,7 @@ from app.llm_registry.schemas import (
     ManualModelUpdate,
     ModelRead,
     ProviderRead,
+    TaskAuthorityUpdate,
     TaskSelectionRead,
     TaskSelectionUpdate,
 )
@@ -178,4 +179,22 @@ async def update_task_selection(
 ) -> TaskSelectionRead:
     return await LlmRegistryService(session).update_task_selection(
         task_kind, payload, settings=request.app.state.settings
+    )
+
+
+@router.put(
+    "/task-authorities/{task_kind}",
+    response_model=TaskSelectionRead,
+    operation_id="updateLlmTaskAuthority",
+)
+async def update_task_authority(
+    task_kind: LlmTaskKind,
+    payload: TaskAuthorityUpdate,
+    request: Request,
+    session: Session,
+) -> TaskSelectionRead:
+    return await LlmRegistryService(session).update_task_authority(
+        task_kind,
+        mode=payload.mode,
+        settings=request.app.state.settings,
     )

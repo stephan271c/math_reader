@@ -51,7 +51,6 @@ from app.chat.context.selection_types import (
     ChatSelection,
     compact_chat_selections_to_storage,
 )
-from app.llm_registry.provenance import ModelExecutionRef
 from app.chat.thread_workspace_state import (
     THREAD_WORKSPACE_STATE_METADATA_KEY,
     ThreadWorkspaceState,
@@ -121,7 +120,6 @@ class CanonicalChatHistoryPage:
     """One bounded chronological page from the current canonical transcript."""
 
     canonical_revision: int
-    last_admitted_model_route: ModelExecutionRef | None
     messages: tuple[ChatMessage, ...]
     has_more: bool
     next_cursor: str | None
@@ -757,7 +755,6 @@ class ChatRepository:
         selected.reverse()
         return CanonicalChatHistoryPage(
             canonical_revision=canonical_revision,
-            last_admitted_model_route=None,
             messages=tuple(selected),
             has_more=has_more,
             next_cursor=next_cursor,

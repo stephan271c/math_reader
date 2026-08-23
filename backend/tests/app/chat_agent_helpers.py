@@ -37,6 +37,7 @@ from app.documents.models import Document, DocumentArtifact
 from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.rag.models import DocumentChunk
+from app.llm_registry.contracts import ApiKeySecret
 from app.llm_registry.task_routing import ResolvedLlmRoute
 from tests.ocr_fixtures import canonical_ocr_payload
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
@@ -154,14 +155,12 @@ def _pdf_chat_context(
         raise ValueError("Test agent route overrides must be complete.")
     else:
         route = ResolvedLlmRoute(
-            provider_id=UUID(int=1),
             model_id=UUID(int=3),
             provider_slug=agent_provider,
             adapter_family=agent_provider,
             remote_model_id=agent_model,
             base_url=agent_base_url,
-            authentication_kind="api_key",
-            secret_json={"api_key": agent_api_key or "test-key"},
+            api_key_secret=ApiKeySecret(agent_api_key or "test-key"),
             reasoning_effort=agent_reasoning_effort,
         )
     return {

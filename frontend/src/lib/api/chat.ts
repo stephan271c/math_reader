@@ -99,7 +99,6 @@ function toMessage(message: ChatHistoryMessageWire): PdfChatMessage {
       ...(assistantCitationContext
         ? { citation_context: assistantCitationContext }
         : {}),
-      ...(message.modelRoute ? { model_route: message.modelRoute } : {}),
       ...(message.duration_seconds === undefined
         ? {}
         : { duration_seconds: message.duration_seconds }),
@@ -312,7 +311,6 @@ export async function getChatThreadHistoryPageForApi(
     return {
       canonicalRevision: requireCanonicalRevision(page.canonical_revision),
       hasMore: page.has_more,
-      lastAdmittedModelRoute: page.last_admitted_model_route,
       messages: page.messages.map(toMessage),
       nextCursor: page.next_cursor,
     };

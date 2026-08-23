@@ -59,13 +59,15 @@ constructing or testing a configured component, and `get_settings()` when the
 process-wide cached snapshot is appropriate. Services should receive the resolved
 settings object rather than repeatedly reinterpret environment variables.
 
-`LlmRegistryService.resolve_route()` is the production LLM routing boundary. When
-no durable task selection exists, it normalizes the legacy environment settings
-into the same resolved-route value used for registry selections. Agent chat reads
-`LLM_MODEL`, `LLM_API_KEY`, `LLM_PROVIDER`, `LLM_BASE_URL`, and optional
-`LLM_REASONING_EFFORT`; statement extraction reads their `APP_EXTRACTION_LLM_*`
-counterparts. This fallback exists only to support migration into backend-owned
-registry selections and is ignored once the corresponding task selection is saved.
+`LlmRegistryService.resolve_route()` is the durable-registry LLM routing boundary.
+Emergency environment configuration is a separate, explicit mode resolved through
+`resolve_environment_route()`; a broken registry selection never silently falls
+back. Agent chat reads `LLM_MODEL`, `LLM_API_KEY`, `LLM_PROVIDER`, `LLM_BASE_URL`,
+and optional `LLM_REASONING_EFFORT`; statement extraction reads their
+`APP_EXTRACTION_LLM_*` counterparts. Registry connection API keys are encrypted at
+rest using the required Fernet key in `LLM_SECRET_ENCRYPTION_KEY`. Provision the
+same key for API, workers, and Alembic migrations, and rotate provider API keys via
+the connection endpoint rather than changing that storage-encryption key.
 
 Define a domain API failure by subclassing the closest `AppError` status family and
 setting a stable `code` and default `message`. Routes should advertise shared errors

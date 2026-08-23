@@ -39,6 +39,8 @@ from app.chat.schemas import (
     ChatStreamSubmitRequest,
 )
 from app.documents.models import Document, DocumentChatAnchor
+from app.core.exceptions import ConflictError
+from app.llm_registry.models import LlmTaskAuthority
 from tests.app.chat_message_test_support import (
     list_persisted_chat_messages,
     stage_synthetic_chat_message,
@@ -429,6 +431,41 @@ async def test_later_submit_selects_canonical_rich_head_not_raw_latest(
 
     assert prepared.canonical_base == CanonicalRunBase.checkpoint(canonical_ref)
     assert prepared.canonical_base.checkpoint_ref != rogue_ref
+
+
+@pytest.mark.parametrize(
+    ("authority_mode", "diagnostic"),
+    [
+        (None, "No LLM authority is configured"),
+        ("registry", "No registry model is selected"),
+    ],
+    ids=("missing-authority", "broken-registry-authority"),
+)
+async def test_prepare_new_run_never_falls_back_from_explicit_authority_state(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    authority_mode: str | None,
+    diagnostic: str,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    async with session_factory() as session:
+        authority = await session.get(LlmTaskAuthority, "agent_chat")
+        assert authority is not None
+        if authority_mode is None:
+            await session.delete(authority)
+        else:
+            authority.mode = authority_mode
+        await session.commit()
+
+        with pytest.raises(ConflictError, match=diagnostic):
+            await ChatRunService(
+                session,
+                checkpoint_history_dependency(),
+                settings=chat_run_settings(),
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=chat_submit_command(message="Never use an implicit fallback"),
+            )
 
 
 async def test_prepare_new_run_creates_human_message_and_prepared_run(

@@ -84,7 +84,7 @@ async def session_factory(
     from app.core.config import get_settings
     from app.db.base import Base
     from app.db.session import get_engine, get_session_factory
-    from app.llm_registry.models import LlmProvider
+    from app.llm_registry.models import LlmProvider, LlmTaskAuthority
     from tests.app.db.migration_test_support import load_migration_module
 
     database_path = tmp_path / "test.sqlite3"
@@ -128,6 +128,15 @@ async def session_factory(
                     discovery_capability,
                 ) in provider_manifest.PROVIDERS
             ],
+        )
+        # Direct service tests provide a complete emergency chat route after
+        # schema creation. Persist the corresponding named authority explicitly,
+        # just as production migration 0089 does for configured environments.
+        await connection.execute(
+            LlmTaskAuthority.__table__.insert().values(
+                task_kind="agent_chat",
+                mode="environment",
+            )
         )
 
     factory = get_session_factory()

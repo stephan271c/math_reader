@@ -111,7 +111,6 @@ const canonicalRequestThreadId = canonicalThreadId(
 const requestRunContext: MathReaderRunContext = {
   modelRoute: {
     modelId: "model-test",
-    providerId: "provider-test",
   },
   reasoningEffort: "high",
   selections: [],
@@ -123,26 +122,19 @@ const requestRunContext: MathReaderRunContext = {
 };
 
 test(
-  "mounted thread model choices stay isolated across navigation and canonical hydration",
+  "mounted thread model choices stay isolated across navigation and refresh",
   { timeout: 5_000 },
   async (t) => {
     const defaultRoute = {
       modelId: "model-test",
-      providerId: "provider-test",
     };
     const alternateRoute = {
       ...defaultRoute,
       modelId: "model-alternate",
     };
-    const canonicalRoutes = new Map([
-      [threadA, defaultRoute],
-      [threadB, alternateRoute],
-    ]);
     const harness = renderRuntimeHarness(t, {
       initialProjectId: projectA,
       initialThreadId: threadA,
-      lastAdmittedModelRoute: (threadId) =>
-        canonicalRoutes.get(canonicalThreadId(threadId)) ?? null,
     });
 
     await waitForRemoteThread(harness, threadA);
@@ -167,17 +159,8 @@ test(
     await waitFor(() =>
       assert.equal(
         harness.snapshot().presentation.modelSelection.selected?.key,
-        chatModelRouteKey(alternateRoute),
+        chatModelRouteKey(defaultRoute),
       ),
-    );
-    act(() =>
-      harness
-        .snapshot()
-        .presentation.modelSelection.select(chatModelRouteKey(defaultRoute)),
-    );
-    assert.equal(
-      harness.snapshot().presentation.modelSelection.selected?.key,
-      chatModelRouteKey(defaultRoute),
     );
 
     await harness.invalidateThreadMessages(threadB);
@@ -555,7 +538,6 @@ test(
             text: "Checking",
             state: "done" as const,
           },
-          { type: "step-start" as const },
           {
             type: "tool-statement_search" as const,
             toolCallId: "tool-1",

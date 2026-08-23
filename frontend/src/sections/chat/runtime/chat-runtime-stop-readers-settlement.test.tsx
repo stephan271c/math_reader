@@ -334,8 +334,8 @@ test(
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     const panel = within(harness.container);
     const user = userEvent.setup();
-    const defaultModelKey = "provider-test:model-test";
-    const alternateModelKey = "provider-test:model-alternate";
+    const defaultModelKey = "model-test";
+    const alternateModelKey = "model-alternate";
 
     await waitFor(() => {
       assert.equal(harness.pendingQueryCount(), 0);
@@ -413,7 +413,6 @@ test(
       boundedWait,
     );
     assert.deepEqual(harness.streamBodies[1]?.modelRoute, {
-      providerId: "provider-test",
       modelId: "model-test",
     });
     await waitForRunning(runtime, [threadA]);

@@ -118,7 +118,6 @@ async def test_create_thread_atomically_saves_workspace_without_messages(
     assert messages_response.status_code == 200
     assert messages_response.json() == {
         "canonical_revision": 0,
-        "last_admitted_model_route": None,
         "messages": [],
         "has_more": False,
         "next_cursor": None,

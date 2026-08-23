@@ -24,10 +24,7 @@ async def test_singular_connection_routes_replace_without_returning_secrets(
 
     response = await client.put(
         path,
-        json={
-            "authentication_kind": "api_key",
-            "secret_json": {"api_key": "super-secret"},
-        },
+        json={"api_key": "super-secret"},
     )
     assert response.status_code == 200
     connection = response.json()
@@ -38,11 +35,7 @@ async def test_singular_connection_routes_replace_without_returning_secrets(
 
     replaced = await client.put(
         path,
-        json={
-            "authentication_kind": "api_key",
-            "secret_json": {"api_key": "replacement-secret"},
-            "enabled": False,
-        },
+        json={"api_key": "replacement-secret", "enabled": False},
     )
     assert replaced.status_code == 200
     assert replaced.json()["enabled"] is False
@@ -73,7 +66,6 @@ async def test_singular_connection_routes_replace_without_returning_secrets(
     reset = await client.patch(path, json={"base_url_override": None})
     assert reset.status_code == 200
     assert reset.json()["base_url_override"] is None
-    assert reset.json()["authentication_kind"] == "api_key"
     assert reset.json()["enabled"] is True
     assert reset.json()["configured"] is True
 
@@ -82,7 +74,7 @@ async def test_singular_connection_routes_replace_without_returning_secrets(
     assert status.json()["base_url_override"] is None
     assert status.json()["enabled"] is True
     assert "replacement-secret" not in status.text
-    assert "secret_json" not in status.text
+    assert "api_key" not in status.text
 
     discovery_requests: list[httpx.Request] = []
 
@@ -116,10 +108,10 @@ def test_registry_openapi_marks_secret_write_only_and_has_no_credential_identity
 ) -> None:
     schemas = openapi_schema["components"]["schemas"]
     writable = schemas["ConnectionUpsert"]
-    assert writable["properties"]["secret_json"]["writeOnly"] is True
+    assert writable["properties"]["api_key"]["writeOnly"] is True
     for name, schema in schemas.items():
         if name != "ConnectionUpsert":
-            assert "secret_json" not in schema.get("properties", {}), name
+            assert "api_key" not in schema.get("properties", {}), name
         properties = schema.get("properties", {})
         assert "credentialId" not in properties, name
         assert "credential_id" not in properties, name
@@ -128,30 +120,26 @@ def test_registry_openapi_marks_secret_write_only_and_has_no_credential_identity
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "authentication_kind,secret_json",
+    "payload",
     [
-        ("oauth", {"api_key": "connection-secret"}),
-        ("api_key", {}),
-        ("api_key", {"api_key": "   "}),
-        ("api_key", {"api_key": {"nested": "connection-secret"}}),
-        ("api_key", {"api_key": 12345}),
-        ("api_key", {"api_key": "connection-secret", "extra": "connection-secret"}),
+        {"authentication_kind": "oauth", "api_key": "connection-secret"},
+        {},
+        {"api_key": "   "},
+        {"api_key": {"nested": "connection-secret"}},
+        {"api_key": 12345},
+        {"api_key": "connection-secret", "extra": "connection-secret"},
     ],
 )
 async def test_connection_validation_rejects_unsupported_secret_shapes_without_echo(
     client,
-    authentication_kind,
-    secret_json,
+    payload,
 ) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
     provider = next(row for row in providers if row["slug"] == "openai")
 
     response = await client.put(
         f"/api/v1/llm/providers/{provider['id']}/connection",
-        json={
-            "authentication_kind": authentication_kind,
-            "secret_json": secret_json,
-        },
+        json=payload,
     )
 
     assert response.status_code == 422
@@ -161,7 +149,7 @@ async def test_connection_validation_rejects_unsupported_secret_shapes_without_e
 
 
 @pytest.mark.asyncio
-async def test_status_only_reports_supported_stored_connection_as_configured(
+async def test_status_fails_closed_for_unreadable_stored_ciphertext(
     client, session_factory
 ) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
@@ -171,8 +159,7 @@ async def test_status_only_reports_supported_stored_connection_as_configured(
             LlmProviderConnection(
                 provider_id=UUID(provider["id"]),
                 base_url_override=None,
-                authentication_kind="oauth",
-                secret_json={"token": "must-not-leak"},
+                api_key_ciphertext="must-not-leak",
                 enabled=True,
             )
         )
@@ -180,8 +167,7 @@ async def test_status_only_reports_supported_stored_connection_as_configured(
 
     response = await client.get(f"/api/v1/llm/providers/{provider['id']}/connection")
 
-    assert response.status_code == 200
-    assert response.json()["configured"] is False
+    assert response.status_code == 409
     assert "must-not-leak" not in response.text
 
 
@@ -192,7 +178,7 @@ async def test_status_requires_an_effective_base_url(client) -> None:
 
     response = await client.put(
         f"/api/v1/llm/providers/{provider['id']}/connection",
-        json={"secret_json": {"api_key": "write-only"}},
+        json={"api_key": "write-only"},
     )
 
     assert response.status_code == 200
@@ -222,7 +208,7 @@ async def test_connection_rejects_malformed_or_secret_bearing_base_urls(
         f"/api/v1/llm/providers/{provider['id']}/connection",
         json={
             "base_url_override": base_url,
-            "secret_json": {"api_key": "write-only"},
+            "api_key": "write-only",
         },
     )
 
@@ -238,19 +224,19 @@ async def test_status_redacts_malformed_stored_base_url(
 ) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
     provider = next(row for row in providers if row["slug"] == "openai-compatible")
+    path = f"/api/v1/llm/providers/{provider['id']}/connection"
+    created = await client.put(
+        path,
+        json={"api_key": "write-only", "base_url_override": "https://valid.example/v1"},
+    )
+    assert created.status_code == 200
     async with session_factory() as session:
-        session.add(
-            LlmProviderConnection(
-                provider_id=UUID(provider["id"]),
-                base_url_override="https://stored-secret@provider.example/v1",
-                authentication_kind="api_key",
-                secret_json={"api_key": "write-only"},
-                enabled=True,
-            )
-        )
+        connection = await session.get(LlmProviderConnection, UUID(provider["id"]))
+        assert connection is not None
+        connection.base_url_override = "https://stored-secret@provider.example/v1"
         await session.commit()
 
-    response = await client.get(f"/api/v1/llm/providers/{provider['id']}/connection")
+    response = await client.get(path)
 
     assert response.status_code == 200
     assert response.json()["configured"] is False
@@ -260,14 +246,16 @@ async def test_status_redacts_malformed_stored_base_url(
 
 
 @pytest.mark.asyncio
-async def test_manual_model_create_and_update_routes(client) -> None:
+async def test_manual_model_route_changes_create_new_immutable_identity(
+    client, session_factory
+) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
     provider = next(row for row in providers if row["slug"] == "openai-compatible")
     await client.put(
         f"/api/v1/llm/providers/{provider['id']}/connection",
         json={
             "base_url_override": "https://manual.example.test/v1",
-            "secret_json": {"api_key": "secret"},
+            "api_key": "secret",
         },
     )
     created = await client.post(
@@ -284,6 +272,32 @@ async def test_manual_model_create_and_update_routes(client) -> None:
     assert updated.status_code == 200
     assert updated.json()["display_name"] == "Private Model"
 
+    rotated = await client.put(
+        f"/api/v1/llm/providers/{provider['id']}/connection",
+        json={
+            "base_url_override": "https://revised.example.test/v1",
+            "api_key": "rotated-secret",
+        },
+    )
+    assert rotated.status_code == 200
+    revision = await client.post(
+        f"/api/v1/llm/providers/{provider['id']}/models",
+        json={"remote_model_id": "private/model"},
+    )
+    assert revision.status_code == 201
+    assert revision.json()["id"] != created.json()["id"]
+    catalog = await client.get(f"/api/v1/llm/providers/{provider['id']}/models")
+    by_id = {row["id"]: row for row in catalog.json()["models"]}
+    assert by_id[created.json()["id"]]["available"] is False
+    assert by_id[revision.json()["id"]]["available"] is True
+
+    async with session_factory() as session:
+        admitted = await LlmRegistryService(session).resolve_admitted_model(
+            model_id=UUID(created.json()["id"])
+        )
+    assert admitted.base_url == "https://manual.example.test/v1"
+    assert admitted.api_key == "rotated-secret"
+
 
 @pytest.mark.asyncio
 async def test_manual_model_rejects_nul_identity_without_persisting_rows(
@@ -295,7 +309,7 @@ async def test_manual_model_rejects_nul_identity_without_persisting_rows(
         f"/api/v1/llm/providers/{provider['id']}/connection",
         json={
             "base_url_override": "https://manual.example.test/v1",
-            "secret_json": {"api_key": "secret"},
+            "api_key": "secret",
         },
     )
 

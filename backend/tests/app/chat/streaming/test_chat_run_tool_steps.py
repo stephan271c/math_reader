@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.assistant_metadata import assistant_metadata_from_storage
-from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.llm_registry.provenance import (
     ModelExecutionRef,
     annotate_model_response_message,
@@ -247,29 +246,17 @@ async def test_retained_run_persists_completed_tool_state(
         persisted_human, persisted_assistant = persisted
         assert persisted_human.turn_context_json is not None
         assert persisted_assistant.metadata_json is not None
-        admitted = TurnContextSnapshot.from_metadata(
-            persisted_human.turn_context_json
-        ).requested_model_route
         assistant_metadata = assistant_metadata_from_storage(
             persisted_assistant.metadata_json,
             message_id=persisted_assistant.id,
         )
 
-    assert admitted is not None
     assert assistant_metadata.canonical_checkpoint is not None
-    assert assistant_metadata.model_route is not None
     assert checkpoint_history.messages is not None
     checkpoint_refs = model_execution_refs_from_checkpoint_messages(
         checkpoint_history.messages,
         after_human_message_id=persisted_human.id,
     )
-    assert checkpoint_refs == (admitted, admitted)
-    assert assistant_metadata.model_route.requested == admitted
-    assert assistant_metadata.model_route.actual == (admitted,)
-    assert checkpoint_history.model_ref_reads == [
-        (
-            UUID(thread["id"]),
-            assistant_metadata.canonical_checkpoint,
-            persisted_human.id,
-        )
-    ]
+    assert len(checkpoint_refs) == 2
+    assert checkpoint_refs[0] == checkpoint_refs[1]
+    assert checkpoint_history.model_ref_reads == []

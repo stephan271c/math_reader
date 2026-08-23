@@ -14,15 +14,14 @@ import { ChatModelPicker, ChatReasoningPicker } from "./chat-composer";
 
 const primaryRoute = {
   modelId: "glm-5-2",
-  providerId: "provider-one",
 };
 
 function option(overrides: Partial<ChatModelOption> = {}): ChatModelOption {
   return {
     available: true,
-    key: "provider-one:glm-5-2",
+    key: "glm-5-2",
     modelName: "GLM 5.2",
-    providerId: primaryRoute.providerId,
+    providerId: "provider-one",
     providerName: "Zhipu AI",
     reasoningControl: null,
     route: primaryRoute,
@@ -42,27 +41,25 @@ function selection(
       selected,
       option({
         available: false,
-        key: "provider-one:old-model",
+        key: "old-model",
         modelName: "Old model",
       }),
       option({
-        key: "provider-two:other-model",
+        key: "other-model",
         modelName: "Other model",
         providerId: "provider-two",
         providerName: "Other Provider",
         route: {
           modelId: "other-model",
-          providerId: "provider-two",
         },
       }),
       option({
-        key: "provider-duplicate-label:duplicate-model",
+        key: "duplicate-model",
         modelName: "Duplicate-label model",
         providerId: "provider-duplicate-label",
         providerName: "Zhipu AI",
         route: {
           modelId: "duplicate-model",
-          providerId: "provider-duplicate-label",
         },
       }),
     ],
@@ -229,7 +226,7 @@ test("model picker arrows through enabled options and Enter selects", async () =
   assert.equal(document.activeElement, other);
   await user.keyboard("[Enter]");
 
-  assert.deepEqual(selectedKeys, ["provider-two:other-model"]);
+  assert.deepEqual(selectedKeys, ["other-model"]);
   await waitFor(() => {
     assert.equal(view.queryByRole("listbox"), null);
     assert.equal(document.activeElement, trigger);

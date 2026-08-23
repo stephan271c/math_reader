@@ -320,7 +320,6 @@ async def list_chat_thread_messages(
         raise ThreadNotFoundError()
     return ChatHistoryPageRead(
         canonical_revision=page.canonical_revision,
-        last_admitted_model_route=None,
         messages=[_serialize_public_message(message) for message in page.messages],
         has_more=page.has_more,
         next_cursor=page.next_cursor,

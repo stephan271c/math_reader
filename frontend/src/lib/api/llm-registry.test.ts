@@ -25,7 +25,7 @@ test("generated public API types contain no credential route fields", async () =
   assert.doesNotMatch(generatedTypes, /credential(?:Id|_id|Label|_label)/);
 });
 
-test("registry requests use singular connections and provider/model route identity", async () => {
+test("registry requests use singular connections and globally unique model identity", async () => {
   const requests: RecordedFetchRequest[] = [];
   await withMockFetch(
     async (input) => {
@@ -33,7 +33,6 @@ test("registry requests use singular connections and provider/model route identi
       requests.push(request);
       if (request.url.endsWith("/connection")) {
         return jsonResponse({
-          authentication_kind: "api_key",
           base_url_override: null,
           configured: true,
           enabled: true,
@@ -43,15 +42,10 @@ test("registry requests use singular connections and provider/model route identi
       if (request.method === "PATCH") {
         return jsonResponse({
           available: true,
-          capability_hints: {},
           reasoning_control: null,
-          context_limit: null,
-          discovered_at: null,
-          discovery_source: "manual",
+          editable: true,
           display_name: "Renamed model",
-          enabled: true,
           id: "model-a",
-          output_limit: null,
           provider_id: "provider-a",
           remote_model_id: "local/model-a",
         });
@@ -59,15 +53,10 @@ test("registry requests use singular connections and provider/model route identi
       if (request.method === "POST" && request.url.endsWith("/models")) {
         return jsonResponse({
           available: true,
-          capability_hints: {},
           reasoning_control: null,
-          context_limit: null,
-          discovered_at: null,
-          discovery_source: "manual",
+          editable: true,
           display_name: "Model A",
-          enabled: true,
           id: "model-a",
-          output_limit: null,
           provider_id: "provider-a",
           remote_model_id: "local/model-a",
         });
@@ -79,12 +68,12 @@ test("registry requests use singular connections and provider/model route identi
         "http://api.test",
         "provider-a",
         {
-          authentication_kind: "api_key",
-          secret_json: { api_key: "write-only" },
+          api_key: "write-only",
         },
       );
       assert.equal(status.configured, true);
       assert.equal("secret_json" in status, false);
+      assert.equal("api_key" in status, false);
       await getLlmProviderConnection("http://api.test", "provider-a");
       await listLlmModels("http://api.test", "provider-a");
       await refreshLlmModels("http://api.test", "provider-a");
@@ -116,8 +105,7 @@ test("registry requests use singular connections and provider/model route identi
     ],
   );
   assert.deepEqual(requests[0].jsonBody, {
-    authentication_kind: "api_key",
-    secret_json: { api_key: "write-only" },
+    api_key: "write-only",
   });
   assert.equal(requests[1].bodyText, "");
   assert.equal(requests[2].bodyText, "");

@@ -310,7 +310,6 @@ test(
             text: "Before tool",
             state: "done" as const,
           },
-          { type: "step-start" as const },
           {
             type: "tool-retrieve_project_context" as const,
             toolCallId: "tool-lifecycle",
@@ -491,7 +490,6 @@ test(
             ui_parts: [
               { type: "text", text: answer, state: "done" },
               { type: "reasoning", text: "Checking", state: "done" },
-              { type: "step-start" },
               {
                 type: "data-rag-sources",
                 id: "sources-1",

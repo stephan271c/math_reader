@@ -25,7 +25,6 @@ import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 import type {
   ChatStreamRequest,
   ChatThreadCreate,
-  LlmRouteRefSchema,
   ProjectDocumentSummaryPageRead,
   ProjectDocumentSummaryRead,
   ReasoningControlRead,
@@ -455,10 +454,6 @@ export function renderRuntimeHarness(
     initialProjectId: string;
     initialThreadId?: string;
     initialMessages?: ChatHistoryFixtureMessage[];
-    lastAdmittedModelRoute?:
-      | LlmRouteRefSchema
-      | null
-      | ((threadId: string) => LlmRouteRefSchema | null);
     defaultReasoningEffort?: ReasoningControlRead["default"];
     modelReasoningControl?: ReasoningControlRead;
     initialRunningThreadIds?: readonly string[];
@@ -614,14 +609,9 @@ export function renderRuntimeHarness(
         : {}),
     };
   };
-  const lastAdmittedModelRoute = (threadId: string) =>
-    typeof options.lastAdmittedModelRoute === "function"
-      ? options.lastAdmittedModelRoute(threadId)
-      : (options.lastAdmittedModelRoute ?? null);
   const historyPage = (threadId: string) => ({
     canonical_revision: canonicalRevision(threadId),
     has_more: false,
-    last_admitted_model_route: lastAdmittedModelRoute(threadId),
     messages: canonicalMessages(threadId).map(historyWireMessage),
     next_cursor: null,
   });
@@ -899,11 +889,9 @@ export function renderRuntimeHarness(
     if (request.method === "GET" && url.pathname === "/api/v1/llm/providers") {
       return Response.json([
         {
-          adapter_family: "openai",
           default_base_url: "https://models.test/v1",
           discovery_capability: "remote",
           display_name: "Test Provider",
-          enabled: true,
           id: "provider-test",
           slug: "test-provider",
         },
@@ -914,11 +902,10 @@ export function renderRuntimeHarness(
       url.pathname === "/api/v1/llm/providers/provider-test/connection"
     ) {
       return Response.json({
-        authenticationKind: "api_key",
-        baseUrlOverride: null,
+        base_url_override: null,
         configured: true,
         enabled: true,
-        providerId: "provider-test",
+        provider_id: "provider-test",
       });
     }
     if (
@@ -929,29 +916,19 @@ export function renderRuntimeHarness(
         models: [
           {
             available: true,
-            capability_hints: {},
             reasoning_control: options.modelReasoningControl ?? null,
-            context_limit: null,
-            discovered_at: null,
-            discovery_source: "test",
+            editable: false,
             display_name: "Test Model",
-            enabled: true,
             id: "model-test",
-            output_limit: null,
             provider_id: "provider-test",
             remote_model_id: "model-test-remote",
           },
           {
             available: true,
-            capability_hints: {},
             reasoning_control: null,
-            context_limit: null,
-            discovered_at: null,
-            discovery_source: "test",
+            editable: false,
             display_name: "Alternate Test Model",
-            enabled: true,
             id: "model-alternate",
-            output_limit: null,
             provider_id: "provider-test",
             remote_model_id: "model-alternate-remote",
           },
@@ -967,14 +944,11 @@ export function renderRuntimeHarness(
         {
           available: true,
           configured: true,
+          modelId: "model-test",
           modelDisplayName: "Test Model",
           providerDisplayName: "Test Provider",
           reasoningEffort: options.defaultReasoningEffort ?? null,
           remoteModelId: "model-test-remote",
-          route: {
-            modelId: "model-test",
-            providerId: "provider-test",
-          },
           source: "registry",
           taskKind: "agent_chat",
         },
@@ -1168,7 +1142,6 @@ export function renderRuntimeHarness(
         return Response.json({
           canonical_revision: canonicalRevision(threadId),
           has_more: false,
-          last_admitted_model_route: lastAdmittedModelRoute(threadId),
           messages: (await options.messagesForRequest(messageRequest)).map(
             historyWireMessage,
           ),

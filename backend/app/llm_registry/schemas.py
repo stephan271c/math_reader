@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import (
@@ -31,18 +30,15 @@ class ProviderRead(BaseModel):
     id: UUID
     slug: str
     display_name: str
-    adapter_family: str
     default_base_url: str | None
     discovery_capability: str
-    enabled: bool
 
 
 class ConnectionUpsert(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     base_url_override: str | None = Field(default=None, max_length=2048)
-    authentication_kind: Literal["api_key"] = "api_key"
     enabled: bool = True
-    secret_json: dict[str, SecretStr] = Field(
+    api_key: SecretStr = Field(
         min_length=1,
         repr=False,
         json_schema_extra={"writeOnly": True},
@@ -53,16 +49,11 @@ class ConnectionUpsert(BaseModel):
     def validate_base_url_override(cls, value: object) -> str | None:
         return admit_http_base_url(value)
 
-    @field_validator("secret_json", mode="before")
+    @field_validator("api_key", mode="before")
     @classmethod
-    def validate_supported_secret(cls, value: object) -> object:
-        if (
-            not isinstance(value, dict)
-            or set(value) != {"api_key"}
-            or not isinstance(value.get("api_key"), str)
-            or not value["api_key"].strip()
-        ):
-            raise ValueError("connection must contain exactly one non-blank api_key")
+    def validate_api_key(cls, value: object) -> object:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("connection requires one non-blank API key")
         return value
 
 
@@ -89,7 +80,6 @@ class ConnectionStatusRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     provider_id: UUID
     base_url_override: str | None
-    authentication_kind: str
     enabled: bool
     configured: bool
 
@@ -131,12 +121,7 @@ class ModelRead(BaseModel):
     provider_id: UUID
     remote_model_id: str
     display_name: str
-    capability_hints: dict[str, Any]
-    context_limit: int | None
-    output_limit: int | None
-    discovery_source: str
-    discovered_at: datetime | None
-    enabled: bool
+    editable: bool
     available: bool
     reasoning_control: ReasoningControlRead | None
 
@@ -146,13 +131,12 @@ class CatalogRead(BaseModel):
     models: list[ModelRead]
 
 
-class LlmRouteRefSchema(BaseModel):
+class LlmModelRefSchema(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
-    provider_id: UUID = Field(alias="providerId")
     model_id: UUID = Field(alias="modelId")
 
 
-class TaskSelectionUpdate(LlmRouteRefSchema):
+class TaskSelectionUpdate(LlmModelRefSchema):
     reasoning_effort: ReasoningEffort | None = Field(
         default=None,
         alias="reasoningEffort",
@@ -169,11 +153,18 @@ class TaskSelectionUpdate(LlmRouteRefSchema):
 class TaskSelectionRead(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     task_kind: str = Field(alias="taskKind")
-    source: str
+    source: Literal["registry", "environment", "unconfigured"]
     configured: bool
     available: bool
-    route: LlmRouteRefSchema | None
+    registry_selection_present: bool = Field(alias="registrySelectionPresent")
+    model_id: UUID | None = Field(alias="modelId")
     provider_display_name: str | None = Field(alias="providerDisplayName")
     model_display_name: str | None = Field(alias="modelDisplayName")
     remote_model_id: str | None = Field(alias="remoteModelId")
     reasoning_effort: ReasoningEffort | None = Field(alias="reasoningEffort")
+
+
+class TaskAuthorityUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["registry", "environment"]

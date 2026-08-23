@@ -75,13 +75,11 @@ def _command(variant: RequestVariant, runtime_fields: Mapping[str, object]) -> C
 
 @pytest.mark.parametrize("variant", _REQUEST_VARIANTS)
 def test_secret_free_model_route_reaches_every_command(variant: RequestVariant) -> None:
-    provider_id = uuid4()
     model_id = uuid4()
     command = _command(
         variant,
         {
             "modelRoute": {
-                "providerId": str(provider_id),
                 "modelId": str(model_id),
             },
             "reasoningEffort": "max",
@@ -89,7 +87,7 @@ def test_secret_free_model_route_reaches_every_command(variant: RequestVariant) 
     )
 
     assert command.agent_runtime_override == AgentRuntimeOverride(
-        route_ref=LlmRouteRef(provider_id, model_id), reasoning_effort="max"
+        route_ref=LlmRouteRef(model_id), reasoning_effort="max"
     )
 
 
@@ -122,10 +120,6 @@ def test_cross_provider_model_route_is_structurally_explicit(
         _CHAT_STREAM_REQUEST_ADAPTER.validate_python(
             _request_body(
                 variant,
-                {
-                    "modelRoute": {
-                        "providerId": str(uuid4()),
-                    }
-                },
+                {"modelRoute": {}},
             )
         )

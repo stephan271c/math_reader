@@ -67,19 +67,31 @@ def admit_remote_model_id(value: object) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class LlmRouteIdentity:
-    """Globally unambiguous registry route selected by two stable IDs."""
+class LlmModelIdentity:
+    """Globally unique immutable registry model identity."""
 
-    provider_id: UUID
     model_id: UUID
+
+
+@dataclass(frozen=True, slots=True)
+class ApiKeySecret:
+    """One typed API-key value whose representation never reveals the key."""
+
+    _value: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self._value, str) or not self._value.strip():
+            raise ValueError("API key must be a non-blank string.")
+
+    def get_secret_value(self) -> str:
+        return self._value
 
 
 @dataclass(frozen=True, slots=True)
 class DiscoveryCredential:
     provider_slug: str
     base_url: str
-    authentication_kind: str
-    secret_json: dict[str, Any] = field(repr=False)
+    api_key: ApiKeySecret = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)

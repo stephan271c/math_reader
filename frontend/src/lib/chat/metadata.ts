@@ -53,8 +53,6 @@ function compactToolPart(part: PublicToolPart): PdfChatPart {
 
 function toPdfChatPart(part: PublicUiPart): PdfChatPart {
   switch (part.type) {
-    case "step-start":
-      return part;
     case "text":
     case "reasoning":
       switch (part.state) {

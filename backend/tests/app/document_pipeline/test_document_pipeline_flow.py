@@ -12,10 +12,10 @@ from app.document_pipeline.flow import (
 from app.document_pipeline.publication import EnqueuedPipelineTask
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
-from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
 from tests.app.observability.persistence_fakes import BrokenSessionFactory
+from tests.app.extraction_reference_fixtures import emergency_extraction_reference
 
 
 class _StatementPublisher:
@@ -79,7 +79,7 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
     rag_dispatcher = _PreparedRAGDispatcher()
     document_id = uuid4()
     generation_id = uuid4()
-    reference = ExtractionConfigReference.environment().to_task_arg()
+    reference = emergency_extraction_reference().to_task_arg()
 
     outcome = await DocumentPipelineFlow(
         session_factory,
@@ -203,7 +203,7 @@ async def test_continue_after_ocr_enqueue_failure_marks_statement_failed(
 ) -> None:
     document_id = await app_factory.create_ocr_ready_document()
     generation_id = await _document_generation(session_factory, document_id)
-    reference = ExtractionConfigReference.environment().to_task_arg()
+    reference = emergency_extraction_reference().to_task_arg()
 
     with pytest.raises(ConnectionError, match="Redis is unavailable."):
         await DocumentPipelineFlow(
@@ -236,9 +236,7 @@ async def test_continue_after_enqueue_failure_skips_when_document_was_deleted(
         PipelinePhase.OCR,
         document_id=uuid4(),
         expected_generation_id=uuid4(),
-        extraction_config_reference=(
-            ExtractionConfigReference.environment().to_task_arg()
-        ),
+        extraction_config_reference=(emergency_extraction_reference().to_task_arg()),
         correlation=CorrelationSnapshot(),
     )
 
@@ -261,7 +259,7 @@ async def test_failure_status_error_preserves_original_dispatch_exception(
             document_id=document_id,
             expected_generation_id=uuid4(),
             extraction_config_reference=(
-                ExtractionConfigReference.environment().to_task_arg()
+                emergency_extraction_reference().to_task_arg()
             ),
             correlation=CorrelationSnapshot(),
         )

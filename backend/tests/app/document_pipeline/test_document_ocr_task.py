@@ -15,7 +15,6 @@ from app.document_pipeline.state import DocumentPipelineStateService
 from app.document_pipeline.tasks import process_document_ocr_task
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
-from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
 from app.ingestion.ocr_providers.contracts import (
@@ -44,6 +43,7 @@ from app.settings.application_preferences import (
 )
 from tests.ocr_fixtures import canonical_ocr_payload
 from tests.app.factories import partial_non_alignment_ocr_source_pdf
+from tests.app.extraction_reference_fixtures import emergency_extraction_reference
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
 
@@ -90,7 +90,7 @@ def _pipeline_generation_id(session_factory, document_id: UUID) -> UUID:
     "extraction_config_reference",
     [
         pytest.param(
-            ExtractionConfigReference.environment().to_task_arg(),
+            emergency_extraction_reference().to_task_arg(),
             id="ocr success continues with extraction config",
         ),
         pytest.param(None, id="ocr success continues without extraction config"),
@@ -236,7 +236,7 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
 
     monkeypatch.setattr("app.document_pipeline.tasks.DocumentOcrService", _FakeService)
     monkeypatch.setattr("app.document_pipeline.tasks.DocumentPipelineFlow", _FakeFlow)
-    queued_reference = ExtractionConfigReference.environment().to_task_arg()
+    queued_reference = emergency_extraction_reference().to_task_arg()
     preferences = (
         GlmOcrPreference(provider="glmocr"),
         MineruOcrPreference(
@@ -546,7 +546,7 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
         "dispatch_statements",
         fail_statement_handoff,
     )
-    extraction_config_reference = ExtractionConfigReference.environment(
+    extraction_config_reference = emergency_extraction_reference(
         chunk_limit=10_000
     ).to_task_arg()
 

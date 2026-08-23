@@ -7,19 +7,17 @@ from dataclasses import dataclass
 from typing import Any, Literal, TypeAlias, cast
 from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
-from app.llm_registry.models import LlmProviderModel
+from app.llm_registry.contracts import admit_http_base_url
 from app.llm_registry.service import LlmRegistryService
-from app.llm_registry.task_routing import LlmRouteRef, LlmTaskKind
 from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_effort
 
 
 ExtractionConfigReferenceKind = Literal["model", "environment"]
-ExtractionConfigReferencePayload = dict[str, str | int | None]
+ExtractionConfigReferencePayload = dict[str, object]
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,16 +38,38 @@ class ModelExtractionConfigReference:
 
 
 @dataclass(frozen=True, slots=True)
-class EnvironmentExtractionConfigReference:
-    """Explicit worker-settings execution variant; never a registry fallback."""
+class EmergencyExtractionExecutionConfig:
+    """Frozen non-secret route and reasoning facts for emergency extraction."""
 
-    chunk_limit: int | None = None
+    provider_slug: str
+    remote_model_id: str
+    adapter_family: str
+    base_url: str
+    reasoning_effort: ReasoningEffort | None = None
+
+    def to_task_arg(self) -> dict[str, str | None]:
+        return {
+            "provider_slug": self.provider_slug,
+            "remote_model_id": self.remote_model_id,
+            "adapter_family": self.adapter_family,
+            "base_url": self.base_url,
+            "reasoning_effort": self.reasoning_effort,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class EnvironmentExtractionConfigReference:
+    """Explicit frozen emergency route plus worker-resolved current credential."""
+
+    execution: EmergencyExtractionExecutionConfig
+    chunk_limit: int
 
     def to_task_arg(self) -> ExtractionConfigReferencePayload:
-        payload: ExtractionConfigReferencePayload = {"variant": "environment"}
-        if self.chunk_limit is not None:
-            payload["chunk_limit"] = self.chunk_limit
-        return payload
+        return {
+            "variant": "environment",
+            "execution": self.execution.to_task_arg(),
+            "chunk_limit": self.chunk_limit,
+        }
 
 
 ExtractionTaskReference: TypeAlias = (
@@ -73,9 +93,24 @@ class ExtractionConfigReference:
 
     @staticmethod
     def environment(
-        *, chunk_limit: int | None = None
+        *,
+        provider_slug: str,
+        remote_model_id: str,
+        adapter_family: str,
+        base_url: str,
+        chunk_limit: int,
+        reasoning_effort: ReasoningEffort | None = None,
     ) -> EnvironmentExtractionConfigReference:
-        return EnvironmentExtractionConfigReference(chunk_limit=chunk_limit)
+        return EnvironmentExtractionConfigReference(
+            execution=EmergencyExtractionExecutionConfig(
+                provider_slug=provider_slug,
+                remote_model_id=remote_model_id,
+                adapter_family=adapter_family,
+                base_url=base_url,
+                reasoning_effort=reasoning_effort,
+            ),
+            chunk_limit=chunk_limit,
+        )
 
     @staticmethod
     def from_task_arg(
@@ -95,9 +130,15 @@ def parse_extraction_config_reference(
         raise ValueError("Extraction execution reference must be an object.")
     variant = value.get("variant")
     if variant == "environment":
-        _require_exact_keys(value, {"variant", "chunk_limit"})
+        _require_exact_keys(value, {"variant", "execution", "chunk_limit"})
         chunk_limit = _optional_positive_int(value.get("chunk_limit"), "chunk_limit")
-        return EnvironmentExtractionConfigReference(chunk_limit=chunk_limit)
+        if chunk_limit is None:
+            raise ValueError("Environment extraction reference requires chunk_limit.")
+        execution = _emergency_execution_config(value.get("execution"))
+        return EnvironmentExtractionConfigReference(
+            execution=execution,
+            chunk_limit=chunk_limit,
+        )
     if variant == "model":
         _require_exact_keys(
             value,
@@ -146,25 +187,11 @@ class ExtractionConfigResolver:
         if isinstance(reference, EnvironmentExtractionConfigReference):
             return self._environment_extraction_config(reference)
         async with self.session_factory() as session:
-            model = await session.scalar(
-                select(LlmProviderModel).where(
-                    LlmProviderModel.id == reference.model_id
-                )
-            )
-            if model is None:
-                raise ValueError("Referenced extraction model was not found.")
-            route = await LlmRegistryService(session).resolve_route(
-                LlmTaskKind.STATEMENT_EXTRACTION,
-                settings=self.settings,
-                route_ref=LlmRouteRef(
-                    provider_id=model.provider_id,
-                    model_id=model.id,
-                ),
+            route = await LlmRegistryService(session).resolve_admitted_model(
+                model_id=reference.model_id,
                 reasoning_effort=reference.reasoning_effort,
             )
         api_key = route.api_key
-        if api_key is None:
-            raise ValueError("Extraction model requires an API-key connection.")
         return ResolvedExtractionPipelineConfig(
             api_key=api_key,
             model=route.remote_model_id,
@@ -173,26 +200,25 @@ class ExtractionConfigResolver:
             chunk_limit=reference.chunk_limit,
             reasoning_effort=route.reasoning_effort,
             source="registry",
-            provider_id=route.provider_id,
             model_id=route.model_id,
+            adapter_family=route.adapter_family,
         )
 
     def _environment_extraction_config(
         self,
         reference: EnvironmentExtractionConfigReference,
     ) -> ResolvedExtractionPipelineConfig:
+        execution = reference.execution
         return ResolvedExtractionPipelineConfig.model_validate(
             {
                 "api_key": self.settings.app_extraction_llm_api_key,
-                "model": self.settings.app_extraction_llm_model,
-                "provider": self.settings.app_extraction_llm_provider or "openai",
-                "base_url": self.settings.app_extraction_llm_base_url,
-                "chunk_limit": (
-                    reference.chunk_limit
-                    or self.settings.app_extraction_chunk_max_chars
-                ),
-                "reasoning_effort": self.settings.app_extraction_llm_reasoning_effort,
+                "model": execution.remote_model_id,
+                "provider": execution.provider_slug,
+                "base_url": execution.base_url,
+                "chunk_limit": reference.chunk_limit,
+                "reasoning_effort": execution.reasoning_effort,
                 "source": "environment",
+                "adapter_family": execution.adapter_family,
             }
         )
 
@@ -211,7 +237,21 @@ def reference_from_resolved_config(
             reasoning_effort=cast(ReasoningEffort | None, config.reasoning_effort),
         )
     if config.source == "environment":
-        return EnvironmentExtractionConfigReference(chunk_limit=config.chunk_limit)
+        if config.adapter_family is None:
+            raise ValueError("Environment extraction config requires adapter_family.")
+        return EnvironmentExtractionConfigReference(
+            execution=EmergencyExtractionExecutionConfig(
+                provider_slug=config.provider,
+                remote_model_id=config.model,
+                adapter_family=config.adapter_family,
+                base_url=config.base_url,
+                reasoning_effort=cast(
+                    ReasoningEffort | None,
+                    config.reasoning_effort,
+                ),
+            ),
+            chunk_limit=config.chunk_limit,
+        )
     raise ValueError("Request-owned extraction credentials cannot be queued.")
 
 
@@ -220,6 +260,50 @@ def _optional_positive_int(value: object, field: str) -> int | None:
         return None
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise ValueError(f"Extraction execution reference {field} must be positive.")
+    return value
+
+
+def _emergency_execution_config(value: object) -> EmergencyExtractionExecutionConfig:
+    if not isinstance(value, Mapping):
+        raise ValueError("Environment extraction execution must be an object.")
+    _require_exact_keys(
+        value,
+        {
+            "provider_slug",
+            "remote_model_id",
+            "adapter_family",
+            "base_url",
+            "reasoning_effort",
+        },
+    )
+    provider_slug = _required_identity(value.get("provider_slug"), "provider_slug", 64)
+    remote_model_id = _required_identity(
+        value.get("remote_model_id"), "remote_model_id", 512
+    )
+    adapter_family = _required_identity(
+        value.get("adapter_family"), "adapter_family", 64
+    )
+    base_url = admit_http_base_url(value.get("base_url"))
+    if base_url is None:
+        raise ValueError("Environment extraction execution requires base_url.")
+    return EmergencyExtractionExecutionConfig(
+        provider_slug=provider_slug,
+        remote_model_id=remote_model_id,
+        adapter_family=adapter_family,
+        base_url=base_url,
+        reasoning_effort=validate_reasoning_effort(value.get("reasoning_effort")),
+    )
+
+
+def _required_identity(value: object, field: str, limit: int) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value != value.strip()
+        or "\x00" in value
+        or len(value) > limit
+    ):
+        raise ValueError(f"Environment extraction execution {field} is invalid.")
     return value
 
 

@@ -7,7 +7,6 @@ import { publicUiPartsToPdfChatParts } from "@/lib/chat/metadata";
 type PublicUiParts = ChatAssistantHistoryMessageRead["parts"];
 
 const compactPublicParts = [
-  { type: "step-start" },
   { type: "text", text: "Persisted text", state: "done" },
   { type: "reasoning", text: "Persisted reasoning", state: "done" },
   {
@@ -66,7 +65,7 @@ const compactPublicParts = [
     data: {
       occurrences: [
         {
-          text_part_index: 1,
+          text_part_index: 0,
           start_utf16: 0,
           end_utf16: 9,
           overlap_group: null,
@@ -84,7 +83,7 @@ test("compact public UI parts adapt without exposing tool payloads", () => {
   );
 
   assert.deepEqual(adapted, [
-    ...compactPublicParts.slice(0, 4),
+    ...compactPublicParts.slice(0, 3),
     {
       type: "tool-retrieve_project_context",
       toolCallId: "retrieve-output",
@@ -101,7 +100,7 @@ test("compact public UI parts adapt without exposing tool payloads", () => {
       errorText: "Unable to read the document",
       title: "Reading document",
     },
-    ...compactPublicParts.slice(6),
+    ...compactPublicParts.slice(5),
   ]);
 });
 

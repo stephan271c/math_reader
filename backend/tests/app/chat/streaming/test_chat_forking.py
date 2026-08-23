@@ -17,7 +17,6 @@ from app.chat.agent.runtime_config import (
     pdf_chat_agent_config,
 )
 from app.chat.context.assistant_metadata import assistant_metadata_from_storage
-from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.forking import ChatForkService
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
@@ -345,15 +344,11 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
             source_target_assistant_row.metadata_json,
             message_id=source_target_assistant_row.id,
         )
-        source_admitted = TurnContextSnapshot.from_metadata(
-            source_target_human_row.turn_context_json
-        ).requested_model_route
         source_latest_metadata = assistant_metadata_from_storage(
             source_rows[-1].metadata_json,
             message_id=source_rows[-1].id,
         )
     assert source_target_metadata.canonical_checkpoint is not None
-    assert source_target_metadata.model_route is not None
     assert source_latest_metadata.canonical_checkpoint is not None
     source_checkpoint = (
         await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
@@ -373,8 +368,7 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
         source_checkpoint_messages,
         after_human_message_id=source_target_human_row.id,
     )
-    assert source_target_metadata.model_route.requested == source_admitted
-    assert source_target_metadata.model_route.actual == source_actual
+    assert source_actual
     source_latest_checkpoint = (
         await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
             pdf_chat_agent_config(
@@ -428,9 +422,6 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
             fork_rows[-1].metadata_json,
             message_id=fork_rows[-1].id,
         )
-        copied_admitted = TurnContextSnapshot.from_metadata(
-            fork_rows[-2].turn_context_json
-        ).requested_model_route
     assert copied_target_metadata.canonical_checkpoint is not None
     copied_checkpoint = (
         await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
@@ -468,13 +459,11 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
     assert all(ref is not None for ref in copied_refs)
     assert copied_refs == source_refs
     assert len(copied_refs) + 1 == len(source_latest_provenance)
-    assert copied_target_metadata.model_route is not None
     copied_actual = model_execution_refs_from_checkpoint_messages(
         copied_checkpoint_messages,
         after_human_message_id=fork_rows[-2].id,
     )
-    assert copied_target_metadata.model_route.requested == copied_admitted
-    assert copied_target_metadata.model_route.actual == copied_actual
+    assert copied_actual == source_actual
 
     regenerated_response = await client.post(
         f"/api/v1/chat/threads/{forked['id']}/stream",
@@ -504,11 +493,7 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
             regenerated_assistant.metadata_json,
             message_id=regenerated_assistant.id,
         )
-        admitted = TurnContextSnapshot.from_metadata(
-            regenerated_human.turn_context_json
-        ).requested_model_route
     assert regenerated_metadata.canonical_checkpoint is not None
-    assert regenerated_metadata.model_route is not None
     regenerated_checkpoint = (
         await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
             pdf_chat_agent_config(
@@ -552,8 +537,7 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
         regenerated_checkpoint_messages,
         after_human_message_id=regenerated_human.id,
     )
-    assert regenerated_metadata.model_route.requested == admitted
-    assert regenerated_metadata.model_route.actual == actual
+    assert actual
 
     assert await _messages(client, source["id"]) == source_messages
     async with session_factory() as session:

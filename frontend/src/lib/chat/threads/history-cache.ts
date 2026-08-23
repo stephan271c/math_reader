@@ -1,4 +1,3 @@
-import type { LlmRouteRefSchema } from "@/lib/api-client/types.gen";
 import type { ChatThreadSummary, PdfChatMessage } from "@/lib/chat/types";
 import {
   projectThreadInfiniteData,
@@ -48,7 +47,6 @@ export function selectedProjectThreadHistoryInfiniteData(
 export type CanonicalChatHistory = Readonly<{
   canonicalRevision: number;
   hasMoreOlder: boolean;
-  lastAdmittedModelRoute: LlmRouteRefSchema | null;
   messages: PdfChatMessage[];
   olderCursor: string | null;
 }>;
@@ -56,7 +54,6 @@ export type CanonicalChatHistory = Readonly<{
 export type CanonicalChatHistoryPage = Readonly<{
   canonicalRevision: number;
   hasMore: boolean;
-  lastAdmittedModelRoute: LlmRouteRefSchema | null;
   messages: PdfChatMessage[];
   nextCursor: string | null;
 }>;
@@ -83,7 +80,6 @@ export function canonicalHistoryFromPage(
   return {
     canonicalRevision: page.canonicalRevision,
     hasMoreOlder: page.hasMore,
-    lastAdmittedModelRoute: page.lastAdmittedModelRoute,
     messages: page.messages,
     olderCursor: page.nextCursor,
   };
@@ -133,7 +129,6 @@ export function prependCanonicalHistoryPage(
   return {
     canonicalRevision: current.canonicalRevision,
     hasMoreOlder: page.hasMore,
-    lastAdmittedModelRoute: current.lastAdmittedModelRoute,
     messages,
     olderCursor: page.nextCursor,
   };

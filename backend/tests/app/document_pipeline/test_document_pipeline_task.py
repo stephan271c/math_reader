@@ -55,6 +55,7 @@ from app.rag.repository import (
     RAGIndexingSourceStaleError,
 )
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
+from tests.app.extraction_reference_fixtures import emergency_extraction_reference
 from tests.ocr_fixtures import canonical_ocr_payload
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 
@@ -216,7 +217,7 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
     )
 
     document_id = uuid4()
-    extraction_config_reference = ExtractionConfigReference.environment().to_task_arg()
+    extraction_config_reference = emergency_extraction_reference().to_task_arg()
     run_token = uuid4()
     pipeline_generation_id = uuid4()
     publisher = build_celery_document_pipeline_publisher(
@@ -433,7 +434,7 @@ async def test_automatic_handoff_delivers_exact_durable_token_to_bound_worker(
 
     outcome = await process_document_statements(
         document_id,
-        ExtractionConfigReference.environment().to_task_arg(),
+        emergency_extraction_reference().to_task_arg(),
         expected_generation_id=generation_id,
         correlation=CorrelationSnapshot(parent_request_id="req_parent"),
         settings=pipeline_tasks.settings,
@@ -812,7 +813,7 @@ async def test_stale_statement_generation_has_distinct_task_outcome(
 
     outcome = await process_document_statements(
         document_id,
-        ExtractionConfigReference.environment().to_task_arg(),
+        emergency_extraction_reference().to_task_arg(),
         expected_generation_id=uuid4(),
         settings=pipeline_tasks.settings,
         session_factory=session_factory,
@@ -1079,7 +1080,7 @@ async def test_cancelled_statement_task_stops_heartbeat_and_releases_lease(
     statement_task = asyncio.create_task(
         process_document_statements(
             document_id,
-            ExtractionConfigReference.environment().to_task_arg(),
+            emergency_extraction_reference().to_task_arg(),
             correlation=CorrelationSnapshot(celery_task_id="statement-cancelled-owner"),
             expected_generation_id=generation_id,
             settings=pipeline_tasks.settings,
@@ -1215,7 +1216,7 @@ async def test_run_document_ocr_task_skips_flow_when_document_was_deleted(
     correlation = CorrelationSnapshot(document_id=document_id, pipeline_phase="ocr")
     outcome = await pipeline_tasks._run_document_ocr_task(
         document_id,
-        ExtractionConfigReference.environment().to_task_arg(),
+        emergency_extraction_reference().to_task_arg(),
         expected_generation_id=uuid4(),
         correlation=correlation,
     )
@@ -1309,7 +1310,7 @@ async def test_stale_statement_completion_is_skipped_without_overwriting_newer_s
 
     outcome = await process_document_statements(
         document_id,
-        ExtractionConfigReference.environment().to_task_arg(),
+        emergency_extraction_reference().to_task_arg(),
         expected_generation_id=await _generation_for_document(
             session_factory, document_id
         ),
@@ -1358,7 +1359,7 @@ async def test_redelivered_statement_task_continues_after_published_index(
 
     outcome = await process_document_statements(
         document_id,
-        ExtractionConfigReference.environment().to_task_arg(),
+        emergency_extraction_reference().to_task_arg(),
         expected_generation_id=generation_id,
         settings=pipeline_tasks.settings,
         session_factory=session_factory,
@@ -1393,7 +1394,7 @@ async def test_redelivered_statement_task_skips_after_rag_claim(
 
     outcome = await process_document_statements(
         document_id,
-        ExtractionConfigReference.environment().to_task_arg(),
+        emergency_extraction_reference().to_task_arg(),
         expected_generation_id=await _generation_for_document(
             session_factory, document_id
         ),

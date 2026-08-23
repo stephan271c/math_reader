@@ -345,16 +345,9 @@
             "title": "Id",
             "type": "string"
           },
-          "modelRoute": {
-            "$ref": "#/components/schemas/LlmRouteRefSchema",
-            "title": "Modelroute"
-          },
           "parts": {
             "items": {
               "anyOf": [
-                {
-                  "$ref": "#/components/schemas/PublicStepStartPart"
-                },
                 {
                   "$ref": "#/components/schemas/PublicTextPart"
                 },
@@ -427,16 +420,6 @@
             "title": "Has More",
             "type": "boolean"
           },
-          "last_admitted_model_route": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/LlmRouteRefSchema"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "messages": {
             "items": {
               "discriminator": {
@@ -472,7 +455,6 @@
         },
         "required": [
           "canonical_revision",
-          "last_admitted_model_route",
           "messages",
           "has_more",
           "next_cursor"
@@ -526,7 +508,7 @@
           "modelRoute": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/LlmRouteRefSchema"
+                "$ref": "#/components/schemas/LlmModelRefSchema"
               },
               {
                 "type": "null"
@@ -590,7 +572,7 @@
           "modelRoute": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/LlmRouteRefSchema"
+                "$ref": "#/components/schemas/LlmModelRefSchema"
               },
               {
                 "type": "null"
@@ -666,7 +648,7 @@
           "modelRoute": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/LlmRouteRefSchema"
+                "$ref": "#/components/schemas/LlmModelRefSchema"
               },
               {
                 "type": "null"
@@ -965,10 +947,6 @@
       },
       "ConnectionStatusRead": {
         "properties": {
-          "authentication_kind": {
-            "title": "Authentication Kind",
-            "type": "string"
-          },
           "base_url_override": {
             "anyOf": [
               {
@@ -997,7 +975,6 @@
         "required": [
           "provider_id",
           "base_url_override",
-          "authentication_kind",
           "enabled",
           "configured"
         ],
@@ -1037,11 +1014,12 @@
       "ConnectionUpsert": {
         "additionalProperties": false,
         "properties": {
-          "authentication_kind": {
-            "const": "api_key",
-            "default": "api_key",
-            "title": "Authentication Kind",
-            "type": "string"
+          "api_key": {
+            "format": "password",
+            "minLength": 1,
+            "title": "Api Key",
+            "type": "string",
+            "writeOnly": true
           },
           "base_url_override": {
             "anyOf": [
@@ -1059,21 +1037,10 @@
             "default": true,
             "title": "Enabled",
             "type": "boolean"
-          },
-          "secret_json": {
-            "additionalProperties": {
-              "format": "password",
-              "type": "string",
-              "writeOnly": true
-            },
-            "minProperties": 1,
-            "title": "Secret Json",
-            "type": "object",
-            "writeOnly": true
           }
         },
         "required": [
-          "secret_json"
+          "api_key"
         ],
         "title": "ConnectionUpsert",
         "type": "object"
@@ -1528,25 +1495,19 @@
         "title": "LineRegion",
         "type": "object"
       },
-      "LlmRouteRefSchema": {
+      "LlmModelRefSchema": {
         "additionalProperties": false,
         "properties": {
           "modelId": {
             "format": "uuid",
             "title": "Modelid",
             "type": "string"
-          },
-          "providerId": {
-            "format": "uuid",
-            "title": "Providerid",
-            "type": "string"
           }
         },
         "required": [
-          "providerId",
           "modelId"
         ],
-        "title": "LlmRouteRefSchema",
+        "title": "LlmModelRefSchema",
         "type": "object"
       },
       "LlmTaskKind": {
@@ -1637,61 +1598,18 @@
             "title": "Available",
             "type": "boolean"
           },
-          "capability_hints": {
-            "additionalProperties": true,
-            "title": "Capability Hints",
-            "type": "object"
-          },
-          "context_limit": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Context Limit"
-          },
-          "discovered_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Discovered At"
-          },
-          "discovery_source": {
-            "title": "Discovery Source",
-            "type": "string"
-          },
           "display_name": {
             "title": "Display Name",
             "type": "string"
           },
-          "enabled": {
-            "title": "Enabled",
+          "editable": {
+            "title": "Editable",
             "type": "boolean"
           },
           "id": {
             "format": "uuid",
             "title": "Id",
             "type": "string"
-          },
-          "output_limit": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Output Limit"
           },
           "provider_id": {
             "format": "uuid",
@@ -1718,12 +1636,7 @@
           "provider_id",
           "remote_model_id",
           "display_name",
-          "capability_hints",
-          "context_limit",
-          "output_limit",
-          "discovery_source",
-          "discovered_at",
-          "enabled",
+          "editable",
           "available",
           "reasoning_control"
         ],
@@ -2089,10 +2002,6 @@
       },
       "ProviderRead": {
         "properties": {
-          "adapter_family": {
-            "title": "Adapter Family",
-            "type": "string"
-          },
           "default_base_url": {
             "anyOf": [
               {
@@ -2112,10 +2021,6 @@
             "title": "Display Name",
             "type": "string"
           },
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -2130,10 +2035,8 @@
           "id",
           "slug",
           "display_name",
-          "adapter_family",
           "default_base_url",
-          "discovery_capability",
-          "enabled"
+          "discovery_capability"
         ],
         "title": "ProviderRead",
         "type": "object"
@@ -3095,21 +2998,6 @@
         "title": "PublicStatementSearchSourcePart",
         "type": "object"
       },
-      "PublicStepStartPart": {
-        "additionalProperties": false,
-        "properties": {
-          "type": {
-            "const": "step-start",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "type"
-        ],
-        "title": "PublicStepStartPart",
-        "type": "object"
-      },
       "PublicTextPart": {
         "additionalProperties": false,
         "properties": {
@@ -3543,6 +3431,24 @@
         "title": "StrictSelectionRect",
         "type": "object"
       },
+      "TaskAuthorityUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "registry",
+              "environment"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "TaskAuthorityUpdate",
+        "type": "object"
+      },
       "TaskSelectionRead": {
         "additionalProperties": false,
         "properties": {
@@ -3564,6 +3470,18 @@
               }
             ],
             "title": "Modeldisplayname"
+          },
+          "modelId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modelid"
           },
           "providerDisplayName": {
             "anyOf": [
@@ -3597,6 +3515,10 @@
             ],
             "title": "Reasoningeffort"
           },
+          "registrySelectionPresent": {
+            "title": "Registryselectionpresent",
+            "type": "boolean"
+          },
           "remoteModelId": {
             "anyOf": [
               {
@@ -3608,17 +3530,12 @@
             ],
             "title": "Remotemodelid"
           },
-          "route": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/LlmRouteRefSchema"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "source": {
+            "enum": [
+              "registry",
+              "environment",
+              "unconfigured"
+            ],
             "title": "Source",
             "type": "string"
           },
@@ -3632,7 +3549,8 @@
           "source",
           "configured",
           "available",
-          "route",
+          "registrySelectionPresent",
+          "modelId",
           "providerDisplayName",
           "modelDisplayName",
           "remoteModelId",
@@ -3647,11 +3565,6 @@
           "modelId": {
             "format": "uuid",
             "title": "Modelid",
-            "type": "string"
-          },
-          "providerId": {
-            "format": "uuid",
-            "title": "Providerid",
             "type": "string"
           },
           "reasoningEffort": {
@@ -3677,7 +3590,6 @@
           }
         },
         "required": [
-          "providerId",
           "modelId"
         ],
         "title": "TaskSelectionUpdate",
@@ -6966,6 +6878,117 @@
           }
         },
         "summary": "Update Manual Model",
+        "tags": [
+          "llm-registry"
+        ]
+      }
+    },
+    "/api/v1/llm/task-authorities/{task_kind}": {
+      "put": {
+        "operationId": "updateLlmTaskAuthority",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/LlmTaskKind"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskAuthorityUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskSelectionRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Update Task Authority",
         "tags": [
           "llm-registry"
         ]

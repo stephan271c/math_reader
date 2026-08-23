@@ -1,4 +1,4 @@
-import type { LlmRouteRefSchema } from "@/lib/api-client/types.gen";
+import type { LlmModelRefSchema } from "@/lib/api-client/types.gen";
 import type { ReasoningEffort } from "@/lib/chat/reasoning-control";
 import {
   getLlmProviderConnection,
@@ -22,7 +22,7 @@ export type ChatModelOption = Readonly<{
   providerId: string | null;
   providerName: string;
   reasoningControl: ModelRead["reasoning_control"];
-  route: LlmRouteRefSchema | null;
+  route: LlmModelRefSchema | null;
 }>;
 
 export type ChatModelCatalog = Readonly<{
@@ -44,14 +44,12 @@ export type ChatModelSelection = Readonly<{
 }>;
 
 export type AgentRuntimeSelection = Readonly<{
-  modelRoute: LlmRouteRefSchema | null;
+  modelRoute: LlmModelRefSchema | null;
   reasoningEffort: ReasoningEffort | null;
 }>;
 
-export function chatModelRouteKey(route: LlmRouteRefSchema | null): string {
-  return route
-    ? `${route.providerId}:${route.modelId}`
-    : DEFAULT_CHAT_MODEL_KEY;
+export function chatModelRouteKey(route: LlmModelRefSchema | null): string {
+  return route ? route.modelId : DEFAULT_CHAT_MODEL_KEY;
 }
 
 function connectedModelOption(
@@ -61,15 +59,10 @@ function connectedModelOption(
 ): ChatModelOption {
   const route = {
     modelId: model.id,
-    providerId: provider.id,
-  } satisfies LlmRouteRefSchema;
+  } satisfies LlmModelRefSchema;
   return {
     available:
-      provider.enabled &&
-      connection.enabled &&
-      connection.configured !== false &&
-      model.enabled &&
-      model.available,
+      connection.enabled && connection.configured !== false && model.available,
     key: chatModelRouteKey(route),
     modelName: model.display_name,
     providerId: provider.id,
@@ -80,14 +73,19 @@ function connectedModelOption(
 }
 
 function taskDefaultOption(task: TaskSelectionRead): ChatModelOption {
+  const route = task.modelId ? { modelId: task.modelId } : null;
   return {
     available: task.available && task.configured,
-    key: chatModelRouteKey(task.route),
+    key: chatModelRouteKey(route),
     modelName: task.modelDisplayName ?? task.remoteModelId ?? "Default model",
-    providerId: task.route?.providerId ?? null,
-    providerName: task.providerDisplayName ?? "Environment default",
+    providerId: null,
+    providerName:
+      task.providerDisplayName ??
+      (task.source === "environment"
+        ? "Environment default"
+        : "No configured default"),
     reasoningControl: null,
-    route: task.route,
+    route,
   };
 }
 
@@ -130,7 +128,9 @@ export async function loadChatModelCatalog(
     };
   }
 
-  const defaultKey = chatModelRouteKey(agentDefault.route);
+  const defaultKey = chatModelRouteKey(
+    agentDefault.modelId ? { modelId: agentDefault.modelId } : null,
+  );
   const options = connectedOptions.some((option) => option.key === defaultKey)
     ? connectedOptions
     : [taskDefaultOption(agentDefault), ...connectedOptions];

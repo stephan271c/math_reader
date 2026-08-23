@@ -29,14 +29,8 @@ from app.statement_index.types import (
     MentionedStatementSnapshot,
     MentionedStatementSnapshotMetadata,
 )
-from app.llm_registry.provenance import (
-    ModelExecutionRef,
-    model_execution_ref_from_storage,
-    model_execution_ref_storage,
-)
 
-
-TURN_CONTEXT_SNAPSHOT_VERSION: Final = 3
+TURN_CONTEXT_SNAPSHOT_VERSION: Final = 4
 
 
 class MentionedStatementsFactsMetadata(TypedDict):
@@ -45,7 +39,7 @@ class MentionedStatementsFactsMetadata(TypedDict):
     mentioned_statements: list[MentionedStatementSnapshotMetadata]
 
 
-class TurnContextSnapshotV3Metadata(TypedDict):
+class TurnContextSnapshotV4Metadata(TypedDict):
     version: int
     frozen_model_context: str
     selections: list[ChatSelectionMetadataV1]
@@ -54,7 +48,6 @@ class TurnContextSnapshotV3Metadata(TypedDict):
     mentioned_statements: MentionedStatementsFactsMetadata | None
     emitted_reading_position: CurrentPdfContextMetadata | None
     last_announced_reading_position: CurrentPdfContextMetadata | None
-    requested_model_route: dict[str, object] | None
 
 
 class TurnContextSnapshotDecodeError(ValueError):
@@ -89,9 +82,8 @@ class TurnContextSnapshot:
     mentioned_statements: MentionedStatementsContext | None
     emitted_reading_position: CurrentPdfContext | None
     last_announced_reading_position: CurrentPdfContext | None
-    requested_model_route: ModelExecutionRef | None = None
 
-    def to_metadata(self) -> TurnContextSnapshotV3Metadata:
+    def to_metadata(self) -> TurnContextSnapshotV4Metadata:
         mentioned = self.mentioned_statements
         return {
             "version": TURN_CONTEXT_SNAPSHOT_VERSION,
@@ -125,18 +117,13 @@ class TurnContextSnapshot:
                 if self.last_announced_reading_position is None
                 else self.last_announced_reading_position.to_metadata()
             ),
-            "requested_model_route": (
-                None
-                if self.requested_model_route is None
-                else model_execution_ref_storage(self.requested_model_route)
-            ),
         }
 
     @classmethod
     def from_metadata(cls, value: object) -> "TurnContextSnapshot":
         """Strictly validate every field for backfill and shadow verification."""
 
-        mapping, version = _snapshot_mapping(value)
+        mapping = _snapshot_mapping(value)
         expected_keys = {
             "version",
             "frozen_model_context",
@@ -147,11 +134,9 @@ class TurnContextSnapshot:
             "emitted_reading_position",
             "last_announced_reading_position",
         }
-        if version == TURN_CONTEXT_SNAPSHOT_VERSION:
-            expected_keys.add("requested_model_route")
         if set(mapping) != expected_keys:
             raise TurnContextSnapshotDecodeError(
-                f"turn context snapshot must have the exact V{version} fields"
+                "turn context snapshot must have the exact V4 fields"
             )
         return cls(
             frozen_model_context=_frozen_model_context_from_metadata(mapping),
@@ -169,28 +154,6 @@ class TurnContextSnapshot:
             last_announced_reading_position=_reading_position_from_metadata(
                 mapping, "last_announced_reading_position"
             ),
-            requested_model_route=(
-                None
-                if version == 2 or mapping["requested_model_route"] is None
-                else _requested_model_route_from_metadata(mapping)
-            ),
-        )
-
-    def with_requested_model_route(
-        self,
-        route: ModelExecutionRef | None,
-    ) -> "TurnContextSnapshot":
-        """Return the same replay facts with one newly admitted route snapshot."""
-
-        return TurnContextSnapshot(
-            frozen_model_context=self.frozen_model_context,
-            selections=self.selections,
-            project_documents_added=self.project_documents_added,
-            project_documents_changed=self.project_documents_changed,
-            mentioned_statements=self.mentioned_statements,
-            emitted_reading_position=self.emitted_reading_position,
-            last_announced_reading_position=self.last_announced_reading_position,
-            requested_model_route=route,
         )
 
 
@@ -245,7 +208,6 @@ def snapshot_from_turn_context(
     inputs: TurnContextBuildInputs,
     messages: Sequence[TurnContextMessage],
     prior_announced_position: CurrentPdfContext | None,
-    requested_model_route: ModelExecutionRef | None = None,
 ) -> TurnContextSnapshot:
     """Build the durable aggregate from the same inputs used for rendering."""
 
@@ -260,7 +222,6 @@ def snapshot_from_turn_context(
         last_announced_reading_position=(
             emitted if emitted is not None else prior_announced_position
         ),
-        requested_model_route=requested_model_route,
     )
 
 
@@ -340,26 +301,15 @@ def _reading_position_from_metadata(
         ) from exc
 
 
-def _requested_model_route_from_metadata(
-    mapping: Mapping[object, object],
-) -> ModelExecutionRef:
-    try:
-        return model_execution_ref_from_storage(mapping["requested_model_route"])
-    except ValueError as exc:
-        raise TurnContextSnapshotDecodeError(
-            "turn context requested_model_route is invalid"
-        ) from exc
-
-
-def _snapshot_mapping(value: object) -> tuple[Mapping[object, object], int]:
+def _snapshot_mapping(value: object) -> Mapping[object, object]:
     if not isinstance(value, Mapping):
         raise TurnContextSnapshotDecodeError("turn context snapshot must be an object")
     version = value.get("version")
-    if type(version) is not int or version not in {2, TURN_CONTEXT_SNAPSHOT_VERSION}:
+    if type(version) is not int or version != TURN_CONTEXT_SNAPSHOT_VERSION:
         raise TurnContextSnapshotDecodeError(
             "turn context snapshot has an unsupported version"
         )
-    return value, version
+    return value
 
 
 def _legacy_v1_snapshot_mapping(value: object) -> Mapping[object, object]:

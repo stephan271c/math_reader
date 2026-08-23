@@ -128,10 +128,8 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
           id: "64e45779-c1f7-5c6a-a2c0-124576870002",
           slug: "openai",
           display_name: "OpenAI",
-          adapter_family: "openai",
           default_base_url: "https://api.openai.com/v1",
           discovery_capability: "remote",
-          enabled: true,
         },
       ]);
     }
@@ -143,7 +141,8 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
             source: "unconfigured",
             configured: false,
             available: false,
-            route: null,
+            registrySelectionPresent: false,
+            modelId: null,
             providerDisplayName: null,
             modelDisplayName: null,
             remoteModelId: null,
@@ -259,19 +258,15 @@ test("manual connections use manual models without remote refresh", async (t) =>
       id: "provider-compatible",
       slug: "openai-compatible",
       display_name: "Compatible server",
-      adapter_family: "openai",
       default_base_url: null,
       discovery_capability: "manual",
-      enabled: true,
     },
     {
       id: "provider-openai",
       slug: "openai",
       display_name: "OpenAI",
-      adapter_family: "openai",
       default_base_url: "https://api.openai.com/v1",
       discovery_capability: "remote",
-      enabled: true,
     },
   ];
   const connections: Record<
@@ -279,7 +274,6 @@ test("manual connections use manual models without remote refresh", async (t) =>
     {
       provider_id: string;
       base_url_override: string | null;
-      authentication_kind: "api_key";
       enabled: boolean;
       configured: boolean;
     }
@@ -287,14 +281,12 @@ test("manual connections use manual models without remote refresh", async (t) =>
     "provider-compatible": {
       provider_id: "provider-compatible",
       base_url_override: "http://localhost:8000/v1",
-      authentication_kind: "api_key",
       enabled: true,
       configured: true,
     },
     "provider-openai": {
       provider_id: "provider-openai",
       base_url_override: "https://openai-existing.example/v1",
-      authentication_kind: "api_key",
       enabled: true,
       configured: true,
     },
@@ -304,13 +296,8 @@ test("manual connections use manual models without remote refresh", async (t) =>
     provider_id: "provider-compatible",
     remote_model_id: "local/model-v1",
     display_name: "Local model",
-    capability_hints: {},
     reasoning_control: null,
-    context_limit: null,
-    output_limit: null,
-    discovery_source: "manual",
-    discovered_at: null,
-    enabled: true,
+    editable: true,
     available: true,
   };
   const discoveredModel = {
@@ -318,8 +305,7 @@ test("manual connections use manual models without remote refresh", async (t) =>
     id: "model-discovered",
     remote_model_id: "discovered/model-v2",
     display_name: "Discovered model",
-    discovery_source: "remote",
-    discovered_at: "2026-08-13T12:00:00Z",
+    editable: false,
   };
 
   globalThis.fetch = async (input, init) => {
@@ -357,7 +343,8 @@ test("manual connections use manual models without remote refresh", async (t) =>
             source: "unconfigured",
             configured: false,
             available: false,
-            route: null,
+            registrySelectionPresent: false,
+            modelId: null,
             providerDisplayName: null,
             modelDisplayName: null,
             remoteModelId: null,
@@ -617,10 +604,8 @@ test("deleting a provider connection requires confirmation", async (t) => {
     id: "provider-zai",
     slug: "zai",
     display_name: "Z.ai",
-    adapter_family: "zai",
     default_base_url: "https://api.z.ai/api/paas/v4",
     discovery_capability: "remote",
-    enabled: true,
   };
 
   globalThis.fetch = async (input, init) => {
@@ -658,7 +643,6 @@ test("deleting a provider connection requires confirmation", async (t) => {
           : {
               provider_id: provider.id,
               base_url_override: null,
-              authentication_kind: "api_key",
               enabled: true,
               configured: true,
             },

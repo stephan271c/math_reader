@@ -60,11 +60,7 @@ def test_openapi_chat_observation_and_history_revision(openapi_schema: dict) -> 
     ]["schema"]
     assert history_schema == {"$ref": "#/components/schemas/ChatHistoryPageRead"}
     history_page = openapi_schema["components"]["schemas"]["ChatHistoryPageRead"]
-    assert "last_admitted_model_route" in history_page["required"]
-    assert history_page["properties"]["last_admitted_model_route"]["anyOf"] == [
-        {"$ref": "#/components/schemas/LlmRouteRefSchema"},
-        {"type": "null"},
-    ]
+    assert "last_admitted_model_route" not in history_page["properties"]
     history_parameters = {
         parameter["name"]: parameter for parameter in history_operation["parameters"]
     }
@@ -150,7 +146,7 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
         assert set(request_schema["properties"]) == properties
         assert set(request_schema["required"]) == required
         assert request_schema["properties"]["modelRoute"]["anyOf"] == [
-            {"$ref": "#/components/schemas/LlmRouteRefSchema"},
+            {"$ref": "#/components/schemas/LlmModelRefSchema"},
             {"type": "null"},
         ]
         assert request_schema["properties"]["reasoningEffort"]["anyOf"][0]["enum"] == [
@@ -225,7 +221,6 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "role",
         "parts",
         "citation_context",
-        "modelRoute",
         "duration_seconds",
     }
     assert set(assistant["required"]) == {"id", "role", "parts"}
@@ -262,7 +257,6 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
 
     ui_parts = assistant["properties"]["parts"]["items"]
     expected_part_types = {
-        "step-start",
         "text",
         "reasoning",
         "tool-list_project_documents",
@@ -461,10 +455,6 @@ def test_representative_chat_history_validates_against_openapi_response_schema(
     }
     page = {
         "canonical_revision": 8,
-        "last_admitted_model_route": {
-            "providerId": "00000000-0000-0000-0000-000000000010",
-            "modelId": "00000000-0000-0000-0000-000000000012",
-        },
         "has_more": False,
         "next_cursor": None,
         "messages": [

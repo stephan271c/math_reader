@@ -31,7 +31,7 @@ from app.chat.public_metadata import (
     PublicUiPart,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
-from app.llm_registry.schemas import LlmRouteRefSchema
+from app.llm_registry.schemas import LlmModelRefSchema
 from app.llm_registry.task_routing import LlmRouteRef
 from app.core.schemas import ORMModel
 from doc_processing.llm_io.reasoning import ReasoningEffort
@@ -119,9 +119,6 @@ class ChatAssistantHistoryMessageRead(BaseModel):
     role: Literal["ai"]
     parts: list[PublicUiPart]
     citation_context: PublicCitationContext | MISSING = MISSING
-    model_route: LlmRouteRefSchema | MISSING = Field(
-        default=MISSING, alias="modelRoute"
-    )
     duration_seconds: Annotated[int, Field(ge=0)] | MISSING = MISSING
 
 
@@ -135,7 +132,6 @@ class ChatHistoryPageRead(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     canonical_revision: int = Field(ge=0)
-    last_admitted_model_route: LlmRouteRefSchema | None
     messages: list[ChatHistoryMessageRead]
     has_more: bool
     next_cursor: str | None
@@ -203,7 +199,7 @@ class _AgentRuntimeOverrideRequest(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    model_route: LlmRouteRefSchema | None = Field(default=None, alias="modelRoute")
+    model_route: LlmModelRefSchema | None = Field(default=None, alias="modelRoute")
     reasoning_effort: ReasoningEffort | None = Field(
         default=None, alias="reasoningEffort"
     )
@@ -218,7 +214,6 @@ class _AgentRuntimeOverrideRequest(BaseModel):
                 None
                 if route is None
                 else LlmRouteRef(
-                    provider_id=route.provider_id,
                     model_id=route.model_id,
                 )
             ),

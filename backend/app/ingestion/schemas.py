@@ -32,8 +32,8 @@ class ResolvedExtractionPipelineConfig(BaseModel):
     chunk_limit: int = Field(ge=1)
     reasoning_effort: str | None = Field(default=None, min_length=1)
     source: ExtractionConfigSource = Field(default="registry", exclude=True)
-    provider_id: UUID | None = Field(default=None, exclude=True)
     model_id: UUID | None = Field(default=None, exclude=True)
+    adapter_family: str | None = Field(default=None, min_length=1, exclude=True)
 
     @field_validator("api_key", "model", "base_url", "reasoning_effort", mode="before")
     @classmethod

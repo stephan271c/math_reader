@@ -194,7 +194,6 @@ test("completed activity is collapsed with independently expandable thoughts", a
     role: "assistant",
     parts: [
       { type: "reasoning", text: "Plan first", state: "done" },
-      { type: "step-start" },
       {
         type: "tool-list_project_documents",
         toolCallId: "list-completed",

@@ -21,6 +21,7 @@ from app.chat.agent.chat_model import (
 from app.chat.agent.provider_retry import PROVIDER_MODEL_CALL_MAX_ATTEMPTS
 from app.chat.agent.zai_chat_model import ZaiChatModel
 from app.core.config import Settings
+from app.llm_registry.contracts import ApiKeySecret
 from app.llm_registry.task_routing import ResolvedLlmRoute
 from doc_processing.llm_io.reasoning import ReasoningControlKind
 
@@ -36,14 +37,12 @@ def _resolved_route(
     adapter_family: str | None = None,
 ) -> ResolvedLlmRoute:
     return ResolvedLlmRoute(
-        provider_id=None,
         model_id=None,
         provider_slug=provider,
         adapter_family=adapter_family or provider,
         remote_model_id=model,
         base_url=base_url,
-        authentication_kind="api_key",
-        secret_json={} if api_key is None else {"api_key": api_key},
+        api_key_secret=ApiKeySecret(api_key or ""),
         reasoning_effort=reasoning_effort,
         reasoning_control_kind=reasoning_control_kind,
         source="environment",
@@ -359,13 +358,12 @@ def test_zai_provider_boundary_receives_raw_credential() -> None:
     _assert_raw_credential(payload["api_key"], credential)
 
 
-def test_create_chat_model_requires_llm_configuration() -> None:
+def test_resolved_route_requires_api_key() -> None:
     with pytest.raises(ValueError, match="API key"):
-        create_chat_model(
-            route=_resolved_route(api_key=None),
-            settings=Settings(_env_file=None),
-        )
+        _resolved_route(api_key=None)
 
+
+def test_create_chat_model_requires_resolved_route() -> None:
     with pytest.raises(TypeError, match="route"):
         create_chat_model(settings=Settings(_env_file=None))  # type: ignore[call-arg]
 
@@ -560,23 +558,19 @@ def test_create_chat_model_routes_configured_provider(case: dict[str, object]) -
         assert model.model_kwargs == case["expected_model_kwargs"]
 
 
-def test_create_chat_model_merges_raw_zai_extra_body() -> None:
+def test_zai_execution_uses_only_typed_normalized_options() -> None:
     model = create_chat_model(
         route=_resolved_route(
             model="glm-5.1",
             provider="zai",
             base_url="https://api.z.ai/api/paas/v4/",
         ),
-        settings=Settings(
-            _env_file=None,
-            llm_model_kwargs_json='{"top_p": 0.9}',
-        ),
+        settings=Settings(_env_file=None),
     )
 
     assert isinstance(model, ZaiChatModel)
     assert model.extra_body == {
         "thinking": {"type": "enabled", "clear_thinking": False},
-        "top_p": 0.9,
     }
 
 
@@ -813,29 +807,22 @@ def test_create_chat_model_can_enable_explicit_thinking() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "raw_kwargs",
-    [
-        '{"reasoning_effort": "high"}',
-        '{"thinking": {"type": "enabled"}}',
-    ],
-)
-def test_create_chat_model_rejects_raw_continuation_overrides(
-    raw_kwargs: str,
-) -> None:
-    with pytest.raises(ValueError, match="continuation-sensitive"):
-        create_chat_model(
-            route=_resolved_route(
-                model="openrouter/google/gemma-4-26b-a4b-it:free",
-                provider="openrouter",
-                base_url="https://openrouter.ai/api/v1",
-                reasoning_effort="low",
-            ),
-            settings=Settings(
-                _env_file=None,
-                llm_model_kwargs_json=raw_kwargs,
-            ),
-        )
+def test_typed_route_facts_are_the_only_continuation_authority() -> None:
+    model = create_chat_model(
+        route=_resolved_route(
+            model="openrouter/google/gemma-4-26b-a4b-it:free",
+            provider="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            reasoning_effort="low",
+        ),
+        settings=Settings(_env_file=None),
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model_kwargs == {
+        "reasoning_effort": "low",
+        "drop_params": True,
+    }
 
 
 def test_create_chat_model_rejects_unknown_reasoning_values() -> None:

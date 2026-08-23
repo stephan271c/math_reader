@@ -21,7 +21,6 @@ const workspaceState = {
 const runContext: MathReaderRunContext = {
   modelRoute: {
     modelId: "model-test",
-    providerId: "provider-test",
   },
   selections: [],
   workspaceState,
@@ -123,7 +122,6 @@ test("submit and edit share the 20,000 Unicode code-point boundary", () => {
 test("selected registry routes are serialized without credential secrets", () => {
   const route = {
     modelId: "model-test",
-    providerId: "provider-test",
   };
   for (const action of [
     {

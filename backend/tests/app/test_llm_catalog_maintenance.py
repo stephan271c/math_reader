@@ -15,6 +15,9 @@ from app.llm_registry.models import (
     LlmProvider,
     LlmProviderConnection,
 )
+from app.core.config import get_settings
+from app.llm_registry.contracts import ApiKeySecret
+from app.llm_registry.secret_store import LlmApiKeySecretStore
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
@@ -169,6 +172,7 @@ async def test_eligible_connections_include_remote_and_compatible_discovery(
         disabled_connection = providers["anthropic"]
         disabled_provider = providers["openrouter"]
         manual = providers["openai-compatible"]
+        secrets = LlmApiKeySecretStore(get_settings().llm_secret_encryption_key)
         session.add_all(
             [
                 LlmProviderConnection(
@@ -176,8 +180,9 @@ async def test_eligible_connections_include_remote_and_compatible_discovery(
                     base_url_override=(
                         "http://compatible.test/v1" if provider is manual else None
                     ),
-                    authentication_kind="api_key",
-                    secret_json={"api_key": "not-logged"},
+                    api_key_ciphertext=secrets.seal(
+                        ApiKeySecret("not-logged")
+                    ).storage_value(),
                     enabled=provider is not disabled_connection,
                 )
                 for provider in (
@@ -188,11 +193,11 @@ async def test_eligible_connections_include_remote_and_compatible_discovery(
                 )
             ]
         )
-        disabled_provider.enabled = False
         await session.commit()
 
     assert set(await maintenance._eligible_provider_ids(session_factory)) == {
         remote.id,
+        disabled_provider.id,
         manual.id,
     }
 
@@ -202,7 +207,10 @@ async def test_eligible_connections_include_remote_and_compatible_discovery(
         connection.enabled = False
         await session.commit()
 
-    assert await maintenance._eligible_provider_ids(session_factory) == (manual.id,)
+    assert set(await maintenance._eligible_provider_ids(session_factory)) == {
+        disabled_provider.id,
+        manual.id,
+    }
 
     async with session_factory() as session:
         connection = await session.get(LlmProviderConnection, manual.id)
@@ -210,7 +218,9 @@ async def test_eligible_connections_include_remote_and_compatible_discovery(
         connection.enabled = False
         await session.commit()
 
-    assert await maintenance._eligible_provider_ids(session_factory) == ()
+    assert await maintenance._eligible_provider_ids(session_factory) == (
+        disabled_provider.id,
+    )
 
 
 async def test_freshness_guard_skips_recent_success_and_refreshes_stale_catalog(

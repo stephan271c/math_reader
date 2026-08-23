@@ -42,13 +42,18 @@ async def resolve_request_extraction_config(
         )
         if not selection.configured:
             return None
-        route = await registry.resolve_route(
-            LlmTaskKind.STATEMENT_EXTRACTION,
-            settings=settings,
+        route = (
+            registry.resolve_environment_route(
+                LlmTaskKind.STATEMENT_EXTRACTION,
+                settings=settings,
+            )
+            if selection.source == "environment"
+            else await registry.resolve_route(
+                LlmTaskKind.STATEMENT_EXTRACTION,
+                settings=settings,
+            )
         )
         api_key = route.api_key
-        if api_key is None:
-            raise ValueError("Statement extraction requires an API-key connection.")
         chunk_override = None if config is None else config.chunk_limit
         has_chunk_override = chunk_override is not None
         return ResolvedExtractionPipelineConfig(
@@ -63,8 +68,8 @@ async def resolve_request_extraction_config(
             ),
             reasoning_effort=route.reasoning_effort,
             source="registry" if route.source == "registry" else "environment",
-            provider_id=route.provider_id,
             model_id=route.model_id,
+            adapter_family=route.adapter_family,
         )
     except ValidationError as exc:
         raise _request_validation_error(exc) from exc

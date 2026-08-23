@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.ingestion.extraction_config_handoff import (
+    EmergencyExtractionExecutionConfig,
+    EnvironmentExtractionConfigReference,
     ExtractionConfigResolver,
     ModelExtractionConfigReference,
 )
@@ -15,6 +16,8 @@ from app.llm_registry.models import (
     LlmProviderConnection,
     LlmProviderModel,
 )
+from app.llm_registry.contracts import ApiKeySecret
+from app.llm_registry.secret_store import LlmApiKeySecretStore
 
 
 async def test_worker_resolves_current_secret_from_compact_model_identity(
@@ -26,35 +29,39 @@ async def test_worker_resolves_current_secret_from_compact_model_identity(
             select(LlmProvider).where(LlmProvider.slug == "openai")
         )
         assert provider is not None
+        assert provider.default_base_url is not None
         provider_id = provider.id
+        secrets = LlmApiKeySecretStore(get_settings().llm_secret_encryption_key)
         connection = await session.get(LlmProviderConnection, provider_id)
         if connection is None:
             connection = LlmProviderConnection(
                 provider_id=provider_id,
                 base_url_override=None,
-                authentication_kind="api_key",
-                secret_json={"api_key": "first-secret"},
+                api_key_ciphertext=secrets.seal(
+                    ApiKeySecret("first-secret")
+                ).storage_value(),
                 enabled=True,
             )
             session.add(connection)
         else:
-            connection.authentication_kind = "api_key"
-            connection.secret_json = {"api_key": "first-secret"}
+            connection.api_key_ciphertext = secrets.seal(
+                ApiKeySecret("first-secret")
+            ).storage_value()
             connection.enabled = True
         session.add(
             LlmProviderModel(
                 id=model_id,
                 provider_id=provider_id,
                 remote_model_id="stable-model",
+                provider_slug=provider.slug,
+                adapter_family=provider.adapter_family,
+                base_url=provider.default_base_url,
                 display_name="Stable model",
                 capability_hints={},
                 context_limit=None,
                 output_limit=None,
                 discovery_source="manual",
-                discovered_at=None,
                 available=True,
-                last_seen_at=datetime.now(UTC),
-                enabled=True,
             )
         )
         await session.commit()
@@ -73,9 +80,51 @@ async def test_worker_resolves_current_secret_from_compact_model_identity(
     async with session_factory() as session:
         connection = await session.get(LlmProviderConnection, provider_id)
         assert connection is not None
-        connection.secret_json = {"api_key": "rotated-secret"}
+        connection.api_key_ciphertext = (
+            LlmApiKeySecretStore(get_settings().llm_secret_encryption_key)
+            .seal(ApiKeySecret("rotated-secret"))
+            .storage_value()
+        )
         await session.commit()
 
     second = await resolver.resolve_task_reference(reference, document_id=uuid4())
     assert second.api_key == "rotated-secret"
+    assert "secret" not in repr(reference)
+
+
+async def test_worker_resolves_only_current_secret_for_frozen_emergency_route(
+    session_factory,
+) -> None:
+    reference = EnvironmentExtractionConfigReference(
+        execution=EmergencyExtractionExecutionConfig(
+            provider_slug="openai",
+            remote_model_id="frozen-emergency-model",
+            adapter_family="openai",
+            base_url="https://frozen.example.test/v1",
+            reasoning_effort="high",
+        ),
+        chunk_limit=8_000,
+    ).to_task_arg()
+    settings = get_settings().model_copy(
+        update={
+            "app_extraction_llm_api_key": "current-worker-secret",
+            "app_extraction_llm_model": "changed-after-enqueue",
+            "app_extraction_llm_provider": "openrouter",
+            "app_extraction_llm_base_url": "https://changed.example.test/v1",
+            "app_extraction_llm_reasoning_effort": "low",
+        }
+    )
+
+    resolved = await ExtractionConfigResolver(
+        session_factory,
+        settings=settings,
+    ).resolve_task_reference(reference, document_id=uuid4())
+
+    assert resolved.api_key == "current-worker-secret"
+    assert resolved.model == "frozen-emergency-model"
+    assert resolved.provider == "openai"
+    assert resolved.adapter_family == "openai"
+    assert resolved.base_url == "https://frozen.example.test/v1"
+    assert resolved.reasoning_effort == "high"
+    assert resolved.chunk_limit == 8_000
     assert "secret" not in repr(reference)

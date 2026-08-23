@@ -124,7 +124,6 @@ async def _eligible_provider_ids(
                 LlmProvider.id == LlmProviderConnection.provider_id,
             )
             .where(
-                LlmProvider.enabled.is_(True),
                 LlmProviderConnection.enabled.is_(True),
                 or_(
                     LlmProvider.discovery_capability == "remote",

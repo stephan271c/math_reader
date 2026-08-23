@@ -466,11 +466,11 @@ test("submission reacquires the initiating local thread after initialization", a
 test("draft promotion recaptures one atomic runtime selection after initialization", async () => {
   const selections: AgentRuntimeSelection[] = [
     {
-      modelRoute: { modelId: "model-before", providerId: "provider-before" },
+      modelRoute: { modelId: "model-before" },
       reasoningEffort: "high",
     },
     {
-      modelRoute: { modelId: "model-after", providerId: "provider-after" },
+      modelRoute: { modelId: "model-after" },
       reasoningEffort: "low",
     },
   ];
