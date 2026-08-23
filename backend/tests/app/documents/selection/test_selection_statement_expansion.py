@@ -118,12 +118,10 @@ async def _seed_statement_row(
         "used_by": [],
     }
     statement_values.update(statement_overrides)
-    if (
-        statement_values.get("proof_markdown_start_offset") is not None
-        and statement_values.get("proof_markdown_end_offset") is not None
-    ):
-        statement_values.setdefault("proof_markdown_start_line", 2)
-        statement_values.setdefault("proof_markdown_end_line", 2)
+    compact_keys = set(DocumentStatement.__table__.columns.keys()) - {"id"}
+    statement_values = {
+        key: value for key, value in statement_values.items() if key in compact_keys
+    }
 
     async with session_factory() as session:
         session.add(
@@ -145,59 +143,19 @@ async def _seed_statement_row(
         await session.commit()
 
 
-async def test_statement_context_includes_line_match_without_expandable_offsets(
+async def test_statement_storage_rejects_line_only_location(
     session_factory,
 ) -> None:
     document_id = uuid4()
     markdown = "Lemma 3. A statement."
-    await _seed_statement_row(
-        session_factory,
-        document_id=document_id,
-        markdown=markdown,
-        markdown_start_offset=None,
-        markdown_end_offset=None,
-        proof_markdown_start_offset=None,
-        proof_markdown_end_offset=None,
-        line_regions_json=[
-            {
-                "page_index": 0,
-                "block_index": 0,
-                "line_index": 0,
-                "global_line_index": 0,
-                "bbox_2d": [0, 0, 100, 20],
-            }
-        ],
-    )
-
-    draft = ResolvedSelectionDraft.from_resolution_result(
-        document_id=document_id,
-        result=selection_resolution_result(
-            text="line selection",
-            line_regions=(
-                SelectionLineRegion(
-                    page_index=0,
-                    block_index=0,
-                    line_index=0,
-                    global_line_index=0,
-                    bbox_2d=(0, 0, 100, 20),
-                    text_excerpt=markdown,
-                ),
-            ),
-            matched_page_indices=(0,),
-            selected_page_indices=(0,),
-        ),
-    )
-    async with session_factory() as session:
-        result = await expand_selection_to_statements(
+    with pytest.raises(IntegrityError, match="markdown_start_offset"):
+        await _seed_statement_row(
+            session_factory,
             document_id=document_id,
-            markdown_text=markdown,
-            sentence_spans=_sentence_spans(markdown),
-            result=draft,
-            session=session,
-            alignment_index=_alignment_index(markdown),
+            markdown=markdown,
+            markdown_start_offset=None,
+            markdown_end_offset=None,
         )
-
-    assert result == draft
 
 
 async def test_statement_context_prefers_stable_line_identity_over_shared_bbox(
@@ -262,10 +220,10 @@ async def test_statement_context_expands_independent_proof_span(
         session_factory,
         document_id=document_id,
         markdown=markdown,
-        statement_text="Lemma 3. A statement.",
+        statement_text=proof,
         proof_text=proof,
-        markdown_start_offset=None,
-        markdown_end_offset=None,
+        markdown_start_offset=proof_start,
+        markdown_end_offset=proof_end,
         proof_markdown_start_offset=proof_start,
         proof_markdown_end_offset=proof_end,
     )
@@ -354,7 +312,7 @@ async def test_statement_storage_rejects_malformed_present_spans(
 ) -> None:
     document_id = uuid4()
     markdown = "Lemma 3. A statement."
-    with pytest.raises(IntegrityError, match="ck_doc_statements"):
+    with pytest.raises(IntegrityError, match="document_statements|ck_doc_statements"):
         await _seed_statement_row(
             session_factory,
             document_id=document_id,
@@ -824,7 +782,7 @@ async def test_statement_context_without_offsets_or_line_regions_returns_selecti
     assert result == draft
 
 
-async def test_dangling_relationship_does_not_block_compact_selection(
+async def test_selection_expansion_does_not_require_graph_edges(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -855,13 +813,6 @@ async def test_dangling_relationship_does_not_block_compact_selection(
                 statement_text=statement,
                 markdown_start_offset=0,
                 markdown_end_offset=len(statement),
-                markdown_start_line=1,
-                markdown_end_line=1,
-                pdf_regions_json=[],
-                line_regions_json=[],
-                proof_pdf_regions_json=[],
-                proof_line_regions_json=[],
-                references=[999],
             )
         )
         await session.commit()

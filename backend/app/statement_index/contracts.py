@@ -9,3 +9,7 @@ class StatementIndexContractError(ValueError):
 
 class StatementIndexStorageInvariantError(RuntimeError):
     """Raised when a canonical stored statement row cannot be hydrated."""
+
+
+class StatementIndexAlignmentAdmissionError(StatementIndexContractError):
+    """Accepted statement spans cannot be served by current durable alignment."""

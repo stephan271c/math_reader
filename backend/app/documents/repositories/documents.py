@@ -36,7 +36,7 @@ from app.documents.models import (
 )
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
-from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from app.statement_index.models import DocumentStatement
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,11 +347,6 @@ class DocumentsRepository:
         await self.session.execute(
             delete(ArxivDocumentSource).where(
                 ArxivDocumentSource.document_id.in_(orphaned_document_ids)
-            )
-        )
-        await self.session.execute(
-            delete(DocumentStatementLabel).where(
-                DocumentStatementLabel.document_id.in_(orphaned_document_ids)
             )
         )
         await self.session.execute(

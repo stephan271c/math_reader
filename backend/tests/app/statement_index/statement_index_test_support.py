@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 
@@ -16,8 +17,10 @@ async def seed_document(
     document_id,
 ) -> None:
     async with session_factory() as session:
+        pipeline_generation_id = uuid4()
         document = Document(
             id=document_id,
+            pipeline_generation_id=pipeline_generation_id,
             title="Doc",
             original_filename="doc.pdf",
             status=DocumentStatus.statements_ready,
@@ -26,9 +29,36 @@ async def seed_document(
             document_id=document_id,
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[],
+            pdf_line_index_version=2,
+            pdf_line_index_json={
+                "pages": [{"page_index": 0, "width": 100.0, "height": 100.0}],
+                "lines": [],
+            },
         )
         session.add(document)
         session.add(artifact)
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=0,
+                alignment_version=10,
+                pipeline_generation_id=pipeline_generation_id,
+                ocr_revision=0,
+                alignment_build_id=uuid4(),
+                alignment_json={
+                    "version": 6,
+                    "mappings": [
+                        {
+                            "markdown_start": 0,
+                            "markdown_end": len(OCR_MARKDOWN),
+                            "global_pdf_line_index": None,
+                            "page_index": 0,
+                            "inferred_bbox": [1.0, 2.0, 90.0, 20.0],
+                        }
+                    ],
+                },
+            )
+        )
         await session.commit()
 
 

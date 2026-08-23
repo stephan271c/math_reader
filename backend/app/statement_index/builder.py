@@ -3,33 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
-from typing import cast
+from dataclasses import dataclass
 
-from app.documents.regions import (
-    AppLineRegion,
-    AppPdfRegion,
-)
 from app.statement_index.contracts import StatementIndexContractError
-from app.statement_index.location_evidence import StatementLocationEvidence
 from app.statement_index.sanitization import (
     AppResolvedStatements,
     AppStatementRow,
-    StatementTextOrigin,
 )
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
 )
-from doc_processing.text_spans import (
-    half_open_span_line_numbers,
-    line_start_offsets,
-)
 
 
 @dataclass(slots=True, frozen=True)
 class StatementIndexInput:
-    """Sanitized resolver output plus OCR text needed to derive line spans."""
+    """Sanitized resolver output plus Markdown used to validate accepted spans."""
 
     app_resolved_statements: AppResolvedStatements
     ocr_markdown: str
@@ -39,8 +28,7 @@ class StatementIndexInput:
 class StatementRowDraft:
     """Persistable statement row before ORM construction.
 
-    Markdown offsets are zero-based half-open spans. When offsets are present,
-    markdown line fields are recomputed as one-based values from OCR text.
+    Markdown offsets are accepted zero-based half-open product spans.
     """
 
     statement_index: int
@@ -48,31 +36,12 @@ class StatementRowDraft:
     author_label: str | None
     system_number: str
     statement_text: str
-    statement_text_origin: StatementTextOrigin
     proof_text: str | None
-    markdown_start_offset: int | None
-    markdown_end_offset: int | None
-    markdown_start_line: int | None
-    markdown_end_line: int | None
-    page_start_index: int | None
-    page_end_index: int | None
-    page_indices: list[int]
-    pdf_regions: list[AppPdfRegion]
-    line_regions: list[AppLineRegion]
-    statement_location: StatementLocationEvidence | None
+    markdown_start_offset: int
+    markdown_end_offset: int
     proof_markdown_start_offset: int | None
     proof_markdown_end_offset: int | None
-    proof_markdown_start_line: int | None
-    proof_markdown_end_line: int | None
-    proof_page_start_index: int | None
-    proof_page_end_index: int | None
-    proof_page_indices: list[int]
-    proof_pdf_regions: list[AppPdfRegion]
-    proof_line_regions: list[AppLineRegion]
-    proof_location: StatementLocationEvidence | None
-    equations: list[str] | None
     references: list[int]
-    used_by: list[int]
 
 
 @dataclass(slots=True, frozen=True)
@@ -90,12 +59,10 @@ def build_statement_row_drafts(
     """Project canonical app rows into statement drafts for storage."""
 
     statement_rows = statement_input.app_resolved_statements.statement_rows()
-    line_starts = line_start_offsets(statement_input.ocr_markdown)
     drafts: list[StatementRowDraft] = []
     for row in statement_rows:
         draft = _build_statement_row_draft(
             statement=row,
-            line_starts=line_starts,
             ocr_markdown=statement_input.ocr_markdown,
         )
         drafts.append(draft)
@@ -137,13 +104,9 @@ def build_statement_label_drafts(
 def link_statement_graph(
     drafts: Sequence[StatementRowDraft],
 ) -> list[StatementRowDraft]:
-    """Resolve stored reference pointers and derive inverse `used_by` pointers."""
+    """Validate that every normalized reference has a real document-local target."""
 
     known_indices = {draft.statement_index for draft in drafts}
-    used_by_by_index: dict[int, list[int]] = {
-        draft.statement_index: [] for draft in drafts
-    }
-
     for source in drafts:
         for target_index in source.references:
             if target_index not in known_indices:
@@ -152,40 +115,23 @@ def link_statement_graph(
                     f"source_statement_index={source.statement_index}, "
                     f"target_statement_index={target_index}."
                 )
-            used_by_by_index[target_index].append(source.statement_index)
-
-    return [
-        replace(draft, used_by=used_by_by_index[draft.statement_index])
-        for draft in drafts
-    ]
+    return list(drafts)
 
 
 def _build_statement_row_draft(
     *,
     statement: AppStatementRow,
-    line_starts: tuple[int, ...],
     ocr_markdown: str,
 ) -> StatementRowDraft:
-    (
-        markdown_start_offset,
-        markdown_end_offset,
-        markdown_start_line,
-        markdown_end_line,
-    ) = _offset_and_line_span(
+    markdown_start_offset, markdown_end_offset = _accepted_span(
         start=statement.markdown_start_offset,
         end=statement.markdown_end_offset,
-        start_line=statement.markdown_start_line,
-        end_line=statement.markdown_end_line,
         end_field="markdown_end_offset",
-        line_starts=line_starts,
         ocr_markdown=ocr_markdown,
+        required=True,
     )
+    assert markdown_start_offset is not None and markdown_end_offset is not None
     if statement.statement_text_origin == "ocr":
-        if markdown_start_offset is None or markdown_end_offset is None:
-            raise StatementIndexContractError(
-                "OCR-origin statement text requires canonical OCR offsets for "
-                f"statement_index={statement.statement_index}."
-            )
         canonical_ocr_text = ocr_markdown[markdown_start_offset:markdown_end_offset]
         if statement.statement_text != canonical_ocr_text:
             raise StatementIndexContractError(
@@ -193,31 +139,18 @@ def _build_statement_row_draft(
                 f"slice for statement_index={statement.statement_index}."
             )
 
-    # Geometry is resolved from the current document alignment at read time.
-    # Consumer-owned snapshots must not become a second durable source of truth.
-    pdf_regions = []
-    line_regions = []
-    page_indices = []
-    page_start_index, page_end_index = None, None
-
-    (
-        proof_markdown_start_offset,
-        proof_markdown_end_offset,
-        proof_markdown_start_line,
-        proof_markdown_end_line,
-    ) = _offset_and_line_span(
+    proof_markdown_start_offset, proof_markdown_end_offset = _accepted_span(
         start=statement.proof_markdown_start_offset,
         end=statement.proof_markdown_end_offset,
-        start_line=statement.proof_markdown_start_line,
-        end_line=statement.proof_markdown_end_line,
         end_field="proof_markdown_end_offset",
-        line_starts=line_starts,
         ocr_markdown=ocr_markdown,
+        required=statement.proof_text is not None,
     )
-    proof_pdf_regions = []
-    proof_line_regions = []
-    proof_page_indices = []
-    proof_page_start_index, proof_page_end_index = None, None
+    if statement.proof_text is None and proof_markdown_start_offset is not None:
+        raise StatementIndexContractError(
+            "Proof Markdown range requires proof text for "
+            f"statement_index={statement.statement_index}."
+        )
 
     return StatementRowDraft(
         statement_index=statement.statement_index,
@@ -225,72 +158,41 @@ def _build_statement_row_draft(
         author_label=statement.author_label,
         system_number=statement.system_number,
         statement_text=statement.statement_text,
-        statement_text_origin=statement.statement_text_origin,
         proof_text=statement.proof_text,
         markdown_start_offset=markdown_start_offset,
         markdown_end_offset=markdown_end_offset,
-        markdown_start_line=markdown_start_line,
-        markdown_end_line=markdown_end_line,
-        page_start_index=page_start_index,
-        page_end_index=page_end_index,
-        page_indices=page_indices,
-        pdf_regions=pdf_regions,
-        line_regions=line_regions,
-        statement_location=statement.statement_location,
         proof_markdown_start_offset=proof_markdown_start_offset,
         proof_markdown_end_offset=proof_markdown_end_offset,
-        proof_markdown_start_line=proof_markdown_start_line,
-        proof_markdown_end_line=proof_markdown_end_line,
-        proof_page_start_index=proof_page_start_index,
-        proof_page_end_index=proof_page_end_index,
-        proof_page_indices=proof_page_indices,
-        proof_pdf_regions=proof_pdf_regions,
-        proof_line_regions=proof_line_regions,
-        proof_location=statement.proof_location,
-        equations=list(statement.equations)
-        if statement.equations is not None
-        else None,
         references=list(statement.references),
-        used_by=[],
     )
 
 
-def _offset_and_line_span(
+def _accepted_span(
     *,
     start: int | None,
     end: int | None,
-    start_line: int | None,
-    end_line: int | None,
     end_field: str,
-    line_starts: tuple[int, ...],
     ocr_markdown: str,
-) -> tuple[int | None, int | None, int | None, int | None]:
-    """Check OCR bounds and derive lines from canonical half-open offsets."""
+    required: bool,
+) -> tuple[int | None, int | None]:
+    """Validate a published half-open range against current Markdown."""
 
-    if start is None:
-        return (
-            None,
-            None,
-            start_line,
-            end_line,
+    if (start is None) != (end is None):
+        raise StatementIndexContractError(
+            "Published statement part Markdown range must be complete; "
+            f"invalid {end_field}."
         )
-
-    end = cast(int, end)
+    if start is None:
+        if required:
+            raise StatementIndexContractError(
+                f"Published statement part requires an accepted Markdown range; "
+                f"missing {end_field}."
+            )
+        return None, None
+    assert end is not None
     if end > len(ocr_markdown):
         raise StatementIndexContractError(
             f"Statement row draft field {end_field} must be within OCR markdown "
             f"bounds; got {end}, length={len(ocr_markdown)}."
         )
-    start_line, end_line = half_open_span_line_numbers(
-        line_starts=line_starts,
-        start=start,
-        end=end,
-    )
-    return start, end, start_line, end_line
-
-
-def _page_bounds(page_indices: list[int]) -> tuple[int | None, int | None]:
-    return (
-        page_indices[0] if page_indices else None,
-        page_indices[-1] if page_indices else None,
-    )
+    return start, end

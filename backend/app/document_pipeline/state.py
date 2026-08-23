@@ -25,7 +25,7 @@ from app.documents.models import (
 )
 from app.documents.progress import DocumentProcessingProgress
 from app.rag.models import DocumentChunk
-from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.artifacts.pdf_line_index import (
@@ -572,7 +572,7 @@ class DocumentPipelineStateService:
             expected_ocr_revision=expected_ocr_revision,
         ):
             await self._raise_statement_source_claim_failure(document_id)
-        await StatementIndexRepository(self.session).replace_for_document(
+        await StatementIndexRepository(self.session).publish_for_document(
             document_id=document_id,
             app_resolved_statements=app_resolved_statements,
             ocr_markdown=ocr_markdown,
@@ -654,11 +654,6 @@ class DocumentPipelineStateService:
         await self.session.execute(
             delete(DocumentStatementExtractionCheckpoint).where(
                 DocumentStatementExtractionCheckpoint.document_id == document_id
-            )
-        )
-        await self.session.execute(
-            delete(DocumentStatementLabel).where(
-                DocumentStatementLabel.document_id == document_id
             )
         )
         await self.session.execute(

@@ -28,15 +28,10 @@ from app.rag.repository import (
     RAGIndexingCheckpointMismatchError,
 )
 from app.statement_index.models import DocumentStatement
-from app.statement_index.location_evidence import (
-    StatementLocationEvidence,
-    TextLocation,
-)
 from app.statement_index.queries import StatementIndexQueries
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
-from doc_processing.text_spans import TextSpan
 from app.rag.chunking.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
@@ -216,7 +211,7 @@ async def test_document_pipeline_service_stores_rag_chunks(
         expected_manifest = {
             "document_id": str(document_id),
             "ocr_revision": artifact.ocr_revision,
-            "chunker_version": "4",
+            "chunker_version": "5",
             "chunker_config": expected_chunker_config,
             "chunk_count": 2,
             "oversized_chunk_count": 0,
@@ -234,11 +229,11 @@ async def test_document_pipeline_service_stores_rag_chunks(
                 "skipped_examples": [],
             },
             "location_diagnostics": {
-                "canonical_location_count": 0,
+                "canonical_location_count": 1,
                 "best_effort_location_count": 0,
                 "geometry_slice_count": 0,
                 "protected_span_count": 1,
-                "unlocated_row_count": 1,
+                "unlocated_row_count": 0,
             },
         }
         assert artifact.rag_manifest_json == expected_manifest
@@ -268,13 +263,11 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert statement_chunk.markdown_start_offset == 60
         assert statement_chunk.markdown_end_offset == 156
         assert statement_chunk.source_offsets == {"start": 60, "end": 156}
-        assert statement_chunk.page_indices_json == [0]
-        assert statement_chunk.page_start_index == 0
-        assert statement_chunk.page_end_index == 0
-        assert statement_chunk.pdf_regions_json == [source_fixture.expected_pdf_region]
-        assert statement_chunk.line_regions_json == [
-            source_fixture.expected_line_region
-        ]
+        assert statement_chunk.page_indices_json == []
+        assert statement_chunk.page_start_index is None
+        assert statement_chunk.page_end_index is None
+        assert statement_chunk.pdf_regions_json == []
+        assert statement_chunk.line_regions_json == []
 
     input_load_event = next(
         event
@@ -970,53 +963,11 @@ async def test_rag_statement_source_query_selects_only_consumed_columns(
                     author_label="2",
                     system_number="1",
                     statement_text="Later theorem.",
+                    proof_text="Proof.",
                     markdown_start_offset=20,
                     markdown_end_offset=34,
-                    markdown_start_line=2,
-                    markdown_end_line=2,
-                    page_start_index=9,
-                    page_end_index=9,
-                    page_indices_json=[9],
-                    pdf_regions_json=[{"page_index": 1, "bbox_2d": [1, 2, 3, 4]}],
-                    line_regions_json=[
-                        {
-                            "page_index": 1,
-                            "block_index": 2,
-                            "line_index": 3,
-                            "bbox_2d": [1, 2, 3, 4],
-                        }
-                    ],
-                    statement_location_json=StatementLocationEvidence(
-                        text_locations=(
-                            TextLocation(
-                                source_kind="statement",
-                                span=TextSpan(20, 34),
-                                role="canonical",
-                                source_order=0,
-                                navigation=True,
-                                atomic_chunk_protection=True,
-                            ),
-                        )
-                    ).to_payload(),
                     proof_markdown_start_offset=35,
                     proof_markdown_end_offset=40,
-                    proof_markdown_start_line=3,
-                    proof_markdown_end_line=3,
-                    proof_page_start_index=9,
-                    proof_page_end_index=9,
-                    proof_page_indices_json=[9],
-                    proof_pdf_regions_json=[{"page_index": 1, "bbox_2d": [5, 6, 7, 8]}],
-                    proof_line_regions_json=[
-                        {
-                            "page_index": 1,
-                            "block_index": 2,
-                            "line_index": 4,
-                            "bbox_2d": [5, 6, 7, 8],
-                        }
-                    ],
-                    equations=["unused"],
-                    references=[1],
-                    used_by=[3],
                 ),
                 DocumentStatement(
                     document_id=document_id,
@@ -1025,20 +976,8 @@ async def test_rag_statement_source_query_selects_only_consumed_columns(
                     author_label=None,
                     system_number="1",
                     statement_text="Earlier lemma.",
-                    pdf_regions_json=[],
-                    proof_pdf_regions_json=[],
-                    statement_location_json=StatementLocationEvidence(
-                        text_locations=(
-                            TextLocation(
-                                source_kind="statement",
-                                span=TextSpan(0, 14),
-                                role="best_effort",
-                                source_order=0,
-                                navigation=True,
-                                atomic_chunk_protection=True,
-                            ),
-                        )
-                    ).to_payload(),
+                    markdown_start_offset=50,
+                    markdown_end_offset=64,
                 ),
             ]
         )
@@ -1073,17 +1012,10 @@ async def test_rag_statement_source_query_selects_only_consumed_columns(
 
     assert [record.statement_index for record in records] == [0, 1]
     assert records[0].proof_markdown_start_offset == 35
-    assert records[0].proof_pdf_regions[0].bbox_2d == (5.0, 6.0, 7.0, 8.0)
-    assert records[0].statement_location is not None
-    assert (
-        records[0].statement_location.text_locations[0].atomic_chunk_protection is True
-    )
-    assert records[0].line_regions[0].bbox_2d == (1.0, 2.0, 3.0, 4.0)
-    assert records[1].markdown_start_offset is None
-    assert records[1].statement_location is not None
-    assert (
-        records[1].statement_location.text_locations[0].atomic_chunk_protection is True
-    )
+    assert records[0].markdown_start_offset == 20
+    assert records[1].markdown_start_offset == 50
+    assert not hasattr(records[0], "proof_pdf_regions")
+    assert not hasattr(records[0], "statement_location")
     assert len(statements) == 1
     selected_sql = statements[0]
     assert "document_statement_labels" not in selected_sql

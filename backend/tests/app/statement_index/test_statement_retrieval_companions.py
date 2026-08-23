@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import replace
-from typing import Literal
 from uuid import UUID, uuid4
 
 import pytest
@@ -17,49 +15,7 @@ import app.statement_index.context as statement_context
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.regions import AppLineRegion
 from app.statement_index.context import statement_companions_for_retrieval_results
-from app.statement_index.location_evidence import StatementLocationEvidence
 from app.statement_index.schemas import CanonicalStatementSpan, StatementIndexRecord
-
-
-def _location(
-    *,
-    part_kind: Literal["statement", "proof"],
-    start: int,
-    end: int,
-    pages: tuple[int, ...],
-) -> StatementLocationEvidence:
-    return StatementLocationEvidence.from_canonical_payload(
-        {
-            "schema_version": "statement-location-v5",
-            "text_locations": [
-                {
-                    "source_kind": part_kind,
-                    "span": {"start_offset": start, "end_offset": end},
-                    "role": "canonical",
-                    "source_order": 0,
-                    "navigation": True,
-                    "atomic_chunk_protection": True,
-                }
-            ],
-            "geometry_slices": [
-                {
-                    "text_location_index": 0,
-                    "span": {
-                        "start_offset": start + page_offset * 5,
-                        "end_offset": min(end, start + page_offset * 5 + 5),
-                    },
-                    "pdf_regions": [],
-                    "line_regions": [
-                        {
-                            "page_index": page_index,
-                            "bbox_2d": [1, 2, 3, 4],
-                        }
-                    ],
-                }
-                for page_offset, page_index in enumerate(pages)
-            ],
-        }
-    )
 
 
 def _statement(
@@ -85,44 +41,17 @@ def _statement(
         source_span=CanonicalStatementSpan(
             start_offset=statement_start,
             end_offset=statement_end,
-            start_line=2 + statement_index,
-            end_line=3 + statement_index,
         ),
-        page_coverage=None,
-        pdf_regions=[],
-        line_regions=[],
         proof_source_span=(
             CanonicalStatementSpan(
                 start_offset=proof_start,
                 end_offset=proof_end,
-                start_line=20 + statement_index,
-                end_line=22 + statement_index,
             )
             if proof_text is not None
             else None
         ),
-        proof_page_coverage=None,
-        proof_pdf_regions=[],
-        proof_line_regions=[],
-        equations=[],
         references=[],
         used_by=[],
-        statement_location=_location(
-            part_kind="statement",
-            start=statement_start,
-            end=statement_end,
-            pages=(statement_index,),
-        ),
-        proof_location=(
-            _location(
-                part_kind="proof",
-                start=proof_start,
-                end=proof_end,
-                pages=(statement_index + 10, statement_index + 11),
-            )
-            if proof_text is not None
-            else None
-        ),
     )
 
 
@@ -342,8 +271,8 @@ async def test_companion_artifacts_keep_primary_and_disconnected_targets_separat
             "part_kind": "proof",
             "text": "Canonical delayed proof.",
             "markdown_location": {
-                "start_line": 24,
-                "end_line": 26,
+                "start_line": None,
+                "end_line": None,
                 "start_offset": 950,
                 "end_offset": 1000,
             },
@@ -364,12 +293,12 @@ async def test_companion_artifacts_keep_primary_and_disconnected_targets_separat
     assert all(item["partKind"] == "proof" for item in artifact["companions"])
 
 
-async def test_companion_geometry_comes_from_alignment_when_legacy_location_is_missing(
+async def test_companion_geometry_comes_from_alignment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _install_alignment_geometry(monkeypatch)
     document_id = uuid4()
-    statement = replace(_statement(document_id, 5), proof_location=None)
+    statement = _statement(document_id, 5)
     result = _result(
         document_id,
         "chunk-without-companion-geometry",

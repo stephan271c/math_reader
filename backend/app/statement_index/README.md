@@ -2,7 +2,7 @@
 
 This package is the application-owned, database-backed projection of resolved
 mathematical statements for one document. It turns rich statement-pipeline output
-into a validated catalog of statement/proof text, source locations, normalized names,
+into a validated catalog of statement/proof text, accepted ranges, normalized names,
 and document-local reference edges, then serves consumer-specific projections to
 document APIs, chat, selection, retrieval, and RAG indexing.
 
@@ -13,11 +13,11 @@ in their route/tool callers. This package begins at the app publication boundary
 
 ## Structure
 
-- `sanitization.py`, `contracts.py`, and `location_evidence.py`: admit the supported
-  resolved-statement fields, reject malformed identity and location data, and keep
-  estimated highlighting evidence distinct from canonical source spans.
-- `builder.py`: derives persistable row drafts, one-based lines and page coverage,
-  normalized lookup labels, and inverse `used_by` edges from forward references.
+- `sanitization.py`, `contracts.py`, and `location_evidence.py`: admit rich
+  construction inputs and reject malformed identity and location data before the
+  compact publication projection is built.
+- `builder.py`: derives product text, accepted Markdown ranges, normalized lookup
+  labels, and validated forward references.
 - `models.py` and `repository.py`: define SQLAlchemy rows and the mutation-only
   full-document replacement/deletion boundary used by publication transactions.
 - `queries.py`: owns all statement read SQL and hydration into detached validated
@@ -40,8 +40,8 @@ name-search, repository, schema, or resolution contract from its defining module
 ```text
 resolved statement-pipeline payload + canonical OCR Markdown
   -> AppResolvedStatements validation and field projection
-  -> row drafts: source spans, regions, labels, references
-  -> reference validation + inverse used_by graph
+  -> compact row drafts: accepted source spans, labels, references
+  -> normalized ordered edge rows (incoming links are the inverse query)
   -> atomic full-document SQL replacement
   -> detached records and consumer-specific response projections
 ```
@@ -76,20 +76,17 @@ mentions from chat text.
 - Statement identity is `(document_id, statement_index)`. Indices are strict,
   non-boolean integers and every persisted relationship pointer must resolve within
   the same replacement set.
-- `references` is the admitted forward graph; `used_by` is always rebuilt from it.
-  Dangling targets are contract failures rather than silently omitted edges.
-- Markdown offsets are zero-based half-open spans. When present, their one-based line
-  numbers are recomputed from canonical OCR Markdown; statement and proof spans are
-  independent.
-- OCR-origin statement text must equal its complete canonical OCR slice. TeX/LLM
-  provenance remains explicit.
-- Canonical offsets and best-effort `StatementLocationEvidence` are different facts;
-  an estimated span may support highlighting but cannot establish canonical storage.
+- The ordered edge table is the sole graph authority. `references` and `used_by` are
+  outgoing and incoming queries over it; dangling targets are contract failures.
+- Markdown offsets are zero-based half-open accepted spans. Statement and proof spans
+  are independent; line/page geometry is resolved from current alignment at read time.
+- OCR-origin statement text must equal its complete canonical OCR slice during
+  construction. Origin and construction evidence are not published in statement rows.
 - Author labels and system numbers retain bounded canonical display values, while
   structured normalized label rows support lookup. Name resolution is label-first,
   records fallback/ambiguity metadata, and uses the lowest statement index as the
   explicit duplicate tie-breaker.
-- Query read models detach and validate persisted JSON. Malformed app-written
-  collections, regions, or location payloads are storage invariant failures.
+- Query read models detach compact scalar rows and normalized labels/edges; they do
+  not decode legacy statement location or geometry payloads.
 - Repository mutation methods flush but do not commit. Full replacements and related RAG
   invalidation must remain inside the caller's source-fenced transaction.

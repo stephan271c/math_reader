@@ -32,7 +32,11 @@ from app.external_sources.models import (
     ExternalSourceSearchChunk,
     ExternalSourceSection,
 )
-from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from app.statement_index.models import (
+    DocumentStatement,
+    DocumentStatementEdge,
+    DocumentStatementLabel,
+)
 
 __all__ = [
     "ChatMessage",
@@ -51,6 +55,7 @@ __all__ = [
     "LlmProviderModel",
     "LlmTaskSelection",
     "DocumentStatement",
+    "DocumentStatementEdge",
     "DocumentStatementLabel",
     "Project",
     "ProjectDocument",

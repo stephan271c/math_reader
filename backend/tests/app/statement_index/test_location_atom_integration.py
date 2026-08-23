@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from app.documents.enums import DocumentStatus
-from app.documents.models import Document
+import pytest
+
+from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.repository import StatementIndexRepository
 from doc_processing.extraction.location_evidence import (
@@ -28,14 +29,7 @@ from tests.app.statement_index.statement_index_test_support import (
     app_resolved,
     seed_document,
 )
-from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
-from tests.app.document_pipeline.test_rag_indexing_service import (
-    _claim_fence,
-    _rag_service,
-)
-from tests.app.factories import default_ocr_source_pdf
 from tests.app.rag.chunking.rag_chunking_scenarios import build_layout_context
-from tests.ocr_fixtures import canonical_ocr_payload
 
 
 def _part(markdown: str, *, name: str, chunk_id: str) -> StatementSearchSourceScope:
@@ -49,7 +43,7 @@ def _part(markdown: str, *, name: str, chunk_id: str) -> StatementSearchSourceSc
     )
 
 
-async def test_cross_part_locator_atoms_survive_repository_hydration_and_rag(
+async def test_accepted_cross_part_ranges_survive_compact_hydration_and_rag(
     session_factory,
 ) -> None:
     markdown = "Theorem 1. The same document offsets belong to both source chunks."
@@ -109,11 +103,10 @@ async def test_cross_part_locator_atoms_survive_repository_hydration_and_rag(
         queries = StatementIndexQueries(session)
         hydrated = await queries.list_rag_sources_by_document(document_id=document_id)
     assert [
-        record.statement_location.text_locations[0].span for record in hydrated
-    ] == [
-        TextSpan(0, len(markdown)),
-        TextSpan(0, len(markdown)),
-    ]
+        (record.markdown_start_offset, record.markdown_end_offset)
+        for record in hydrated
+    ] == [(0, len(markdown)), (0, len(markdown))]
+    assert all(not hasattr(record, "statement_location") for record in hydrated)
 
     result = run_rag_chunking(
         markdown_text=markdown,
@@ -127,7 +120,7 @@ async def test_cross_part_locator_atoms_survive_repository_hydration_and_rag(
     assert result.location_diagnostics.canonical_location_count == 2
 
 
-async def test_atom_overflow_keeps_neighbor_reference_and_rag_result(
+async def test_best_effort_atom_overflow_cannot_publish_without_accepted_range(
     session_factory,
 ) -> None:
     fragments = [f"island-{index:02d}" for index in range(17)]
@@ -190,49 +183,13 @@ async def test_atom_overflow_keeps_neighbor_reference_and_rag_result(
         }
     )
     document_id = uuid4()
-    await seed_ocr_ready_document(
-        session_factory,
-        document_id=document_id,
-        markdown=markdown,
-        blocks=canonical_ocr_payload(markdown),
-        source_pdf=default_ocr_source_pdf(),
-    )
+    await seed_document(session_factory, document_id=document_id)
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=admitted,
-            ocr_markdown=markdown,
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        stored = await StatementIndexQueries(session).list_by_document(
-            document_id=document_id
-        )
-    records = stored
-    assert (
-        len(records[0].statement_location.text_locations)
-        == MAX_PRODUCTION_TEXT_LOCATIONS
-    )
-    assert records[1].references == [0]
-    assert records[0].used_by == [1]
-
-    fence = await _claim_fence(session_factory, document_id)
-    result = await _rag_service(session_factory).run_rag_chunking(
-        config=RAGChunkingConfig(max_chars=28, min_chunk_chars=0),
-        fence=fence,
-    )
-
-    assert (
-        result.location_diagnostics.best_effort_location_count
-        == MAX_PRODUCTION_TEXT_LOCATIONS
-    )
-    assert result.location_diagnostics.canonical_location_count == 0
-    assert result.location_diagnostics.protected_span_count == 17
-    assert result.location_diagnostics.unlocated_row_count == 1
-    assert any(0 in chunk.statement_indices for chunk in result.chunks)
-    assert any(1 in chunk.statement_indices for chunk in result.chunks)
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-    assert document is not None
-    assert document.status == DocumentStatus.indexed
+        with pytest.raises(
+            StatementIndexContractError, match="accepted Markdown range"
+        ):
+            await StatementIndexRepository(session).replace_for_document(
+                document_id=document_id,
+                app_resolved_statements=admitted,
+                ocr_markdown=markdown,
+            )

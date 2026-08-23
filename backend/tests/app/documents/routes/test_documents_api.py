@@ -133,16 +133,6 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
         line_regions=(AppLineRegion(page_index=2, bbox_2d=(2, 3, 4, 5)),),
     )
     statement_text = "Theorem 4.5. A useful result."
-    statement_location = _location_with_geometry(
-        source_kind="statement",
-        span=TextSpan(0, len(statement_text)),
-        geometry_span=TextSpan(8, len(statement_text)),
-        role="canonical",
-        line_regions=(
-            AppLineRegion(page_index=2, bbox_2d=None, global_line_index=11),
-            AppLineRegion(page_index=2, bbox_2d=(2, 3, 4, 5)),
-        ),
-    )
     async with session_factory() as session:
         document = Document(
             title="Statement Detail",
@@ -158,61 +148,11 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
             author_label="4.5",
             system_number="T4.5",
             statement_text=statement_text,
-            statement_text_origin="llm",
-            body_repair_json=None,
             proof_text="Proof of Theorem 4.5.",
             markdown_start_offset=0,
             markdown_end_offset=len(statement_text),
-            markdown_start_line=12,
-            markdown_end_line=14,
-            page_start_index=2,
-            page_end_index=2,
-            page_indices_json=[2],
-            pdf_regions_json=[
-                {
-                    "page_index": 2,
-                    "page_number": 3,
-                    "bbox_2d": [1, 2, 3, 4],
-                    "source": "statement_highlight",
-                }
-            ],
-            line_regions_json=[
-                {
-                    "page_index": 2,
-                    "bbox_2d": None,
-                    "global_line_index": 11,
-                },
-                {
-                    "page_index": 2,
-                    "page_number": 3,
-                    "bbox_2d": [2, 3, 4, 5],
-                    "source": "alignment",
-                },
-            ],
-            statement_location_json=statement_location.to_payload(),
-            proof_markdown_start_line=15,
-            proof_markdown_end_line=18,
-            proof_page_start_index=3,
-            proof_page_end_index=3,
-            proof_page_indices_json=[3],
-            proof_pdf_regions_json=[
-                {
-                    "page_index": 3,
-                    "page_number": 4,
-                    "bbox_2d": [5, 6, 7, 8],
-                    "source": "statement_highlight",
-                }
-            ],
-            proof_line_regions_json=[
-                {
-                    "page_index": 3,
-                    "page_number": 4,
-                    "bbox_2d": [6, 7, 8, 9],
-                    "source": "alignment",
-                }
-            ],
-            references=[3],
-            used_by=[5],
+            proof_markdown_start_offset=len(statement_text),
+            proof_markdown_end_offset=len(statement_text) + 1,
         )
         session.add_all(
             [
@@ -223,6 +163,8 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
                     author_label="4.4",
                     system_number="4",
                     statement_text="Lemma 4.4. Supporting result.",
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
                 ),
                 theorem,
                 DocumentStatement(
@@ -232,6 +174,8 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
                     author_label="4.6",
                     system_number="6",
                     statement_text="Corollary 4.6. Uses theorem.",
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
                 ),
             ]
         )
@@ -239,7 +183,6 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
         session.add(
             DocumentStatementLabel(
                 document_statement_id=theorem.id,
-                document_id=document.id,
                 label_kind="latex",
                 normalized_type="theorem",
                 normalized_label="thm:detail",
@@ -278,15 +221,6 @@ async def test_get_document_statement_citation_target_bounds_line_geometry(
         ),
     )
     statement_text = "Theorem 1."
-    statement_location = _location_with_geometry(
-        source_kind="statement",
-        span=TextSpan(0, len(statement_text)),
-        role="canonical",
-        line_regions=tuple(
-            AppLineRegion(page_index=index, bbox_2d=(index, 0, index + 1, 1))
-            for index in range(64)
-        ),
-    )
     async with session_factory() as session:
         document = Document(
             title="Bounded Statement",
@@ -305,16 +239,6 @@ async def test_get_document_statement_citation_target_bounds_line_geometry(
                 statement_text=statement_text,
                 markdown_start_offset=0,
                 markdown_end_offset=len(statement_text),
-                markdown_start_line=1,
-                markdown_end_line=1,
-                line_regions_json=[
-                    {
-                        "page_index": index,
-                        "bbox_2d": [index, 0, index + 1, 1],
-                    }
-                    for index in range(65)
-                ],
-                statement_location_json=statement_location.to_payload(),
             )
         )
         await session.commit()
@@ -341,13 +265,6 @@ async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry
         pdf_regions=(AppPdfRegion(page_index=1, bbox_2d=(10, 20, 30, 40)),),
     )
     statement_text = "Lemma 2."
-    statement_location = _location_with_geometry(
-        source_kind="statement",
-        span=TextSpan(0, len(statement_text)),
-        role="canonical",
-        line_regions=(AppLineRegion(page_index=1, bbox_2d=None, global_line_index=12),),
-        pdf_regions=(AppPdfRegion(page_index=1, bbox_2d=(10, 20, 30, 40)),),
-    )
     async with session_factory() as session:
         document = Document(
             title="PDF Statement",
@@ -366,25 +283,6 @@ async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry
                 statement_text=statement_text,
                 markdown_start_offset=0,
                 markdown_end_offset=len(statement_text),
-                markdown_start_line=1,
-                markdown_end_line=1,
-                page_start_index=1,
-                page_end_index=1,
-                page_indices_json=[1],
-                pdf_regions_json=[
-                    {
-                        "page_index": 1,
-                        "bbox_2d": [10, 20, 30, 40],
-                    }
-                ],
-                line_regions_json=[
-                    {
-                        "page_index": 1,
-                        "bbox_2d": None,
-                        "global_line_index": 12,
-                    }
-                ],
-                statement_location_json=statement_location.to_payload(),
             )
         )
         await session.commit()
@@ -424,19 +322,6 @@ async def test_get_document_statement_citation_target_keeps_page_only_fallback_f
         ),
     )
     statement_text = "Lemma 3."
-    statement_location = _location_with_geometry(
-        source_kind="statement",
-        span=TextSpan(0, len(statement_text)),
-        role="canonical",
-        line_regions=(
-            AppLineRegion(
-                page_index=4,
-                bbox_2d=None,
-                block_index=2,
-                line_index=1,
-            ),
-        ),
-    )
     async with session_factory() as session:
         document = Document(
             title="Page-only Statement",
@@ -455,20 +340,6 @@ async def test_get_document_statement_citation_target_keeps_page_only_fallback_f
                 statement_text=statement_text,
                 markdown_start_offset=0,
                 markdown_end_offset=len(statement_text),
-                markdown_start_line=1,
-                markdown_end_line=1,
-                page_start_index=4,
-                page_end_index=4,
-                page_indices_json=[4],
-                line_regions_json=[
-                    {
-                        "page_index": 4,
-                        "bbox_2d": None,
-                        "block_index": 2,
-                        "line_index": 1,
-                    }
-                ],
-                statement_location_json=statement_location.to_payload(),
             )
         )
         await session.commit()
@@ -494,7 +365,9 @@ async def test_get_document_statement_citation_target_keeps_page_only_fallback_f
 async def test_get_document_statement_citation_target_is_null_when_unlocated(
     client,
     session_factory,
+    monkeypatch,
 ) -> None:
+    _mock_alignment_geometry(monkeypatch)
     async with session_factory() as session:
         document = Document(
             title="Unlocated Statement",
@@ -511,6 +384,8 @@ async def test_get_document_statement_citation_target_is_null_when_unlocated(
                 author_label=None,
                 system_number="1",
                 statement_text="An unlocated theorem.",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
             )
         )
         await session.commit()
@@ -532,17 +407,9 @@ async def test_get_document_statement_citation_target_is_null_when_unlocated(
 async def test_get_document_statement_citation_target_does_not_fallback_to_proof_snapshot(
     client,
     session_factory,
+    monkeypatch,
 ) -> None:
-    proof_location = _location_with_geometry(
-        source_kind="proof",
-        span=TextSpan(20, 40),
-        line_regions=(
-            AppLineRegion(
-                page_index=5,
-                bbox_2d=(11.0, 21.0, 31.0, 41.0),
-            ),
-        ),
-    )
+    _mock_alignment_geometry(monkeypatch)
     async with session_factory() as session:
         document = Document(
             title="Proof fallback",
@@ -560,14 +427,10 @@ async def test_get_document_statement_citation_target_does_not_fallback_to_proof
                 system_number="T9",
                 statement_text="The provider theorem remains the displayed body.",
                 proof_text="The located proof remains a navigation marker only.",
-                proof_page_start_index=5,
-                proof_page_end_index=5,
-                proof_page_indices_json=[5],
-                proof_pdf_regions_json=[{"page_index": 5, "bbox_2d": [10, 20, 30, 40]}],
-                proof_line_regions_json=[
-                    {"page_index": 5, "bbox_2d": [11, 21, 31, 41]}
-                ],
-                proof_location_json=proof_location.to_payload(),
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                proof_markdown_start_offset=1,
+                proof_markdown_end_offset=2,
             )
         )
         await session.commit()
@@ -589,49 +452,9 @@ async def test_get_document_statement_citation_target_does_not_fallback_to_proof
 async def test_get_document_statement_citation_target_does_not_fallback_to_location_atoms(
     client,
     session_factory,
+    monkeypatch,
 ) -> None:
-    statement_locations = (
-        TextLocation(
-            source_kind="statement",
-            span=TextSpan(10, 20),
-            role="best_effort",
-            source_order=0,
-            navigation=True,
-            atomic_chunk_protection=True,
-        ),
-        TextLocation(
-            source_kind="statement",
-            span=TextSpan(60, 70),
-            role="best_effort",
-            source_order=1,
-            navigation=True,
-            atomic_chunk_protection=True,
-        ),
-    )
-    statement_location = StatementLocationEvidence(
-        text_locations=statement_locations,
-        geometry_slices=(
-            GeometrySlice(
-                text_location_index=0,
-                span=statement_locations[0].span,
-                line_regions=(
-                    AppLineRegion(page_index=2, bbox_2d=(10.0, 20.0, 30.0, 40.0)),
-                ),
-            ),
-            GeometrySlice(
-                text_location_index=1,
-                span=statement_locations[1].span,
-                line_regions=(
-                    AppLineRegion(page_index=6, bbox_2d=(11.0, 21.0, 31.0, 41.0)),
-                ),
-            ),
-        ),
-    )
-    proof_location = _location_with_geometry(
-        source_kind="proof",
-        span=TextSpan(90, 100),
-        line_regions=(AppLineRegion(page_index=8, bbox_2d=(12.0, 22.0, 32.0, 42.0)),),
-    )
+    _mock_alignment_geometry(monkeypatch)
     async with session_factory() as session:
         document = Document(
             title="Separated atom navigation",
@@ -649,14 +472,10 @@ async def test_get_document_statement_citation_target_does_not_fallback_to_locat
                 system_number="T10",
                 statement_text="The displayed theorem remains provider text.",
                 proof_text="A later proof marker.",
-                page_start_index=4,
-                page_end_index=4,
-                page_indices_json=[4],
-                line_regions_json=[
-                    {"page_index": 4, "bbox_2d": [1, 2, 3, 4]},
-                ],
-                statement_location_json=statement_location.to_payload(),
-                proof_location_json=proof_location.to_payload(),
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                proof_markdown_start_offset=1,
+                proof_markdown_end_offset=2,
             )
         )
         await session.commit()
@@ -678,11 +497,9 @@ async def test_get_document_statement_citation_target_does_not_fallback_to_locat
 async def test_geometry_free_coarse_location_does_not_inherit_row_geometry(
     client,
     session_factory,
+    monkeypatch,
 ) -> None:
-    statement_location = _location_with_geometry(
-        source_kind="statement",
-        span=TextSpan(10, 20),
-    )
+    _mock_alignment_geometry(monkeypatch)
     async with session_factory() as session:
         document = Document(
             title="Geometry-free fragment",
@@ -699,13 +516,8 @@ async def test_geometry_free_coarse_location_does_not_inherit_row_geometry(
                 author_label="11",
                 system_number="T11",
                 statement_text="A provider statement with fragment evidence.",
-                page_start_index=4,
-                page_end_index=4,
-                page_indices_json=[4],
-                line_regions_json=[
-                    {"page_index": 4, "bbox_2d": [1, 2, 3, 4]},
-                ],
-                statement_location_json=statement_location.to_payload(),
+                markdown_start_offset=0,
+                markdown_end_offset=1,
             )
         )
         await session.commit()

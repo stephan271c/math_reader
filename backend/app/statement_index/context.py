@@ -18,15 +18,10 @@ from app.documents.regions import (
     preferred_citation_target,
 )
 from app.statement_index.contracts import StatementIndexContractError
-from app.statement_index.location_evidence import (
-    LocationEvidenceSourceKind,
-    StatementLocationEvidence,
-)
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.schemas import (
     StatementIndexRecord,
     StatementSearchRecord,
-    statement_source_span_lines,
     statement_source_span_offsets,
 )
 from app.statement_index.types import (
@@ -64,53 +59,6 @@ def statement_display_name(statement: StatementIndexRecord) -> str:
         statement.author_label,
         statement.system_number,
     )
-
-
-def preferred_statement_citation_target(
-    statement: StatementIndexRecord,
-) -> CitationPreferredTarget | None:
-    """Choose one tight navigation target without enclosing separated atoms."""
-
-    for target in _part_citation_targets(
-        source_kind="statement",
-        evidence=statement.statement_location,
-    ):
-        return target
-    for target in _part_citation_targets(
-        source_kind="proof",
-        evidence=statement.proof_location,
-    ):
-        return target
-    return None
-
-
-def _part_citation_targets(
-    *,
-    source_kind: LocationEvidenceSourceKind,
-    evidence: StatementLocationEvidence | None,
-) -> list[CitationPreferredTarget]:
-    """Return targets from slices owned by navigation-capable locations."""
-
-    if evidence is None:
-        return []
-
-    targets: list[CitationPreferredTarget] = []
-    for geometry_slice in evidence.geometry_slices:
-        location = evidence.text_locations[geometry_slice.text_location_index]
-        if location.source_kind != source_kind or not location.navigation:
-            continue
-        target = preferred_citation_target(
-            page_indices=page_indices_from_app_regions(
-                geometry_slice.line_regions,
-                geometry_slice.pdf_regions,
-            ),
-            line_regions=geometry_slice.line_regions,
-            pdf_regions=geometry_slice.pdf_regions,
-        )
-        if target is not None and target not in targets:
-            targets.append(target)
-
-    return targets
 
 
 async def statement_metadata_for_retrieval_results(
@@ -346,15 +294,14 @@ def _statement_retrieval_companion(
         text = statement.proof_text
         source_span = statement.proof_source_span
     start_offset, end_offset = statement_source_span_offsets(source_span)
-    start_line, end_line = statement_source_span_lines(source_span)
     return StatementRetrievalCompanion(
         statement_index=statement.statement_index,
         name=statement_display_name(statement),
         part_kind=part_kind,
         text=text,
         markdown_location=statement_markdown_location(
-            start_line=start_line,
-            end_line=end_line,
+            start_line=None,
+            end_line=None,
             start_offset=start_offset,
             end_offset=end_offset,
         ),
@@ -405,14 +352,8 @@ def statement_search_model_result(
     markdown_start_offset, markdown_end_offset = statement_source_span_offsets(
         statement.source_span
     )
-    markdown_start_line, markdown_end_line = statement_source_span_lines(
-        statement.source_span
-    )
     proof_markdown_start_offset, proof_markdown_end_offset = (
         statement_source_span_offsets(statement.proof_source_span)
-    )
-    proof_markdown_start_line, proof_markdown_end_line = statement_source_span_lines(
-        statement.proof_source_span
     )
     return {
         "document_id": str(statement.document_id),
@@ -421,18 +362,18 @@ def statement_search_model_result(
         "statement": statement.statement_text,
         "proof": statement.proof_text,
         "markdown_location": statement_markdown_location(
-            start_line=markdown_start_line,
-            end_line=markdown_end_line,
+            start_line=None,
+            end_line=None,
             start_offset=markdown_start_offset,
             end_offset=markdown_end_offset,
         ),
         "proof_markdown_location": statement_markdown_location(
-            start_line=proof_markdown_start_line,
-            end_line=proof_markdown_end_line,
+            start_line=None,
+            end_line=None,
             start_offset=proof_markdown_start_offset,
             end_offset=proof_markdown_end_offset,
         ),
-        "equations": statement.equations,
+        "equations": [],
         "references": _relationship_names(record.references),
         "used_by": _relationship_names(record.used_by),
         "name_resolution": {

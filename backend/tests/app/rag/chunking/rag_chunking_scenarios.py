@@ -6,10 +6,9 @@ import pymupdf
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.location_evidence import StatementLocationEvidence
 from app.statement_index.schemas import (
+    CanonicalStatementSpan,
     RAGStatementSourceRecord,
     StatementIndexRecord,
-    statement_page_coverage,
-    statement_source_span,
 )
 from doc_processing.layout.artifacts.ocr_blocks import OcrTextBlock
 from doc_processing.layout.document_layout import build_document_layout_context
@@ -119,22 +118,16 @@ def make_statement_record(
     statement_location: StatementLocationEvidence | None = None,
     proof_location: StatementLocationEvidence | None = None,
 ) -> StatementIndexRecord:
-    if (
-        markdown_start_offset is not None
-        and markdown_end_offset is not None
-        and markdown_start_line is None
-        and markdown_end_line is None
-    ):
-        markdown_start_line = 1
-        markdown_end_line = 1
-    if (
-        proof_markdown_start_offset is not None
-        and proof_markdown_end_offset is not None
-        and proof_markdown_start_line is None
-        and proof_markdown_end_line is None
-    ):
-        proof_markdown_start_line = 1
-        proof_markdown_end_line = 1
+    if markdown_start_offset is None or markdown_end_offset is None:
+        raise ValueError("compact statement fixtures require an accepted Markdown span")
+    proof_span = None
+    if proof_text is not None:
+        if proof_markdown_start_offset is None or proof_markdown_end_offset is None:
+            raise ValueError("compact proof fixtures require an accepted Markdown span")
+        proof_span = CanonicalStatementSpan(
+            start_offset=proof_markdown_start_offset,
+            end_offset=proof_markdown_end_offset,
+        )
     return StatementIndexRecord(
         id=UUID("00000000-0000-0000-0000-000000000002"),
         document_id=UUID("00000000-0000-0000-0000-000000000001"),
@@ -145,37 +138,13 @@ def make_statement_record(
         statement_text=statement_text,
         proof_text=proof_text,
         labels=list(labels or []),
-        source_span=statement_source_span(
+        source_span=CanonicalStatementSpan(
             start_offset=markdown_start_offset,
             end_offset=markdown_end_offset,
-            start_line=markdown_start_line,
-            end_line=markdown_end_line,
         ),
-        page_coverage=statement_page_coverage(
-            start_index=page_start_index,
-            end_index=page_end_index,
-            page_indices=list(page_indices or []),
-        ),
-        pdf_regions=list(pdf_regions or []),
-        line_regions=list(line_regions or []),
-        proof_source_span=statement_source_span(
-            start_offset=proof_markdown_start_offset,
-            end_offset=proof_markdown_end_offset,
-            start_line=proof_markdown_start_line,
-            end_line=proof_markdown_end_line,
-        ),
-        proof_page_coverage=statement_page_coverage(
-            start_index=proof_page_start_index,
-            end_index=proof_page_end_index,
-            page_indices=list(proof_page_indices or []),
-        ),
-        proof_pdf_regions=list(proof_pdf_regions or []),
-        proof_line_regions=list(proof_line_regions or []),
-        equations=list(equations or []),
+        proof_source_span=proof_span,
         references=list(references or []),
         used_by=list(used_by or []),
-        statement_location=statement_location,
-        proof_location=proof_location,
     )
 
 
@@ -203,15 +172,8 @@ def make_rag_statement_source_record(
         statement_text=statement_text,
         markdown_start_offset=markdown_start_offset,
         markdown_end_offset=markdown_end_offset,
-        pdf_regions=list(pdf_regions or []),
         proof_markdown_start_offset=proof_markdown_start_offset,
         proof_markdown_end_offset=proof_markdown_end_offset,
-        proof_pdf_regions=list(proof_pdf_regions or []),
-        statement_text_origin=statement_text_origin,
-        statement_location=statement_location,
-        proof_location=proof_location,
-        line_regions=list(line_regions or []),
-        proof_line_regions=list(proof_line_regions or []),
     )
 
 

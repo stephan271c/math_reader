@@ -30,7 +30,6 @@ from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
     StatementIndexRecord,
-    statement_source_span_lines,
 )
 from app.statement_index.types import MentionedStatementSnapshot
 
@@ -615,12 +614,6 @@ def _mentioned_statement_context(
     by_index: dict[int, StatementIndexRecord],
 ) -> MentionedStatementSnapshot:
     statement = record.statement
-    markdown_start_line, markdown_end_line = statement_source_span_lines(
-        statement.source_span
-    )
-    proof_markdown_start_line, proof_markdown_end_line = statement_source_span_lines(
-        statement.proof_source_span
-    )
     return MentionedStatementSnapshot(
         statement_index=statement.statement_index,
         name=statement_display_name(statement),
@@ -640,10 +633,10 @@ def _mentioned_statement_context(
                 field_name="used_by",
             )
         ),
-        markdown_start_line=markdown_start_line,
-        markdown_end_line=markdown_end_line,
-        proof_markdown_start_line=proof_markdown_start_line,
-        proof_markdown_end_line=proof_markdown_end_line,
+        markdown_start_line=None,
+        markdown_end_line=None,
+        proof_markdown_start_line=None,
+        proof_markdown_end_line=None,
     )
 
 

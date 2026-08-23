@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -18,10 +17,13 @@ from app.documents.regions import (
 from app.statement_index.context import statement_metadata_for_retrieval_results
 from app.statement_index.contracts import (
     StatementIndexContractError,
-    StatementIndexStorageInvariantError,
 )
 from app.statement_index.mentions import resolve_mentioned_statement_context
-from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from app.statement_index.models import (
+    DocumentStatement,
+    DocumentStatementEdge,
+    DocumentStatementLabel,
+)
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.schemas import (
     CanonicalStatementSpan,
@@ -30,7 +32,6 @@ from app.statement_index.schemas import (
 from app.statement_index.name_search import StatementNameSearch
 from app.statement_index.queries import (
     StatementIndexQueries,
-    _hydrate_statement_index_record,
 )
 from tests.app.statement_index.statement_index_test_support import (
     OCR_MARKDOWN,
@@ -52,24 +53,32 @@ async def _seed_mention_boundary_index(session_factory):
                 "type": "Lemma",
                 "author_label": "4.5",
                 "statement": "Lemma 4.5.",
+                "markdown_start_offset": 0,
+                "markdown_end_offset": 1,
             },
             {
                 "index": 1,
                 "type": "Proposition",
                 "author_label": "3-A:2",
                 "statement": "Proposition 3-A:2.",
+                "markdown_start_offset": 1,
+                "markdown_end_offset": 2,
             },
             {
                 "index": 2,
                 "type": "Theorem",
                 "author_label": "2.1",
                 "statement": "Theorem 2.1.",
+                "markdown_start_offset": 2,
+                "markdown_end_offset": 3,
             },
             {
                 "index": 3,
                 "type": "Lemma",
                 "author_label": "4.5(i)(a)",
                 "statement": "Lemma 4.5(i)(a).",
+                "markdown_start_offset": 3,
+                "markdown_end_offset": 4,
             },
         ],
     )
@@ -120,6 +129,8 @@ async def test_statement_index_replacement_preserves_rows_when_validation_fails(
                                 "type": "Lemma",
                                 "author_label": "1",
                                 "statement": "Replacement with bad pointer.",
+                                "markdown_start_offset": 0,
+                                "markdown_end_offset": 1,
                                 "references": [999],
                             }
                         ]
@@ -149,73 +160,49 @@ async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
     await _seed_document(session_factory, document_id=document_id)
 
     async with session_factory() as session:
-        session.add_all(
-            [
-                DocumentStatement(
-                    document_id=document_id,
-                    statement_index=0,
-                    statement_type="Theorem",
-                    author_label="4.1",
-                    system_number="1",
-                    statement_text="Theorem 4.1.",
-                    pdf_regions_json=[],
-                    line_regions_json=[],
-                    proof_pdf_regions_json=[],
-                    proof_line_regions_json=[],
-                ),
-                DocumentStatement(
-                    document_id=document_id,
-                    statement_index=1,
-                    statement_type="  Theorem  ",
-                    author_label="  4.1  ",
-                    system_number="  2  ",
-                    statement_text="Historical duplicate display name.",
-                    pdf_regions_json=[],
-                    line_regions_json=[],
-                    proof_pdf_regions_json=[],
-                    proof_line_regions_json=[],
-                ),
-                DocumentStatement(
-                    document_id=document_id,
-                    statement_index=2,
-                    statement_type="Lemma",
-                    author_label="4.5",
-                    system_number="3",
-                    statement_text="Lemma 4.5.",
-                    references=[0, 1, 1],
-                    used_by=[3, 3],
-                    pdf_regions_json=[],
-                    line_regions_json=[],
-                    proof_pdf_regions_json=[],
-                    proof_line_regions_json=[],
-                ),
-                DocumentStatement(
-                    document_id=document_id,
-                    statement_index=3,
-                    statement_type="Corollary",
-                    author_label="4.6",
-                    system_number="4",
-                    statement_text="Corollary 4.6.",
-                    pdf_regions_json=[],
-                    line_regions_json=[],
-                    proof_pdf_regions_json=[],
-                    proof_line_regions_json=[],
-                ),
-                *[
-                    DocumentStatement(
-                        document_id=document_id,
-                        statement_index=100 + index,
-                        statement_type="Lemma",
-                        author_label=f"unrelated-{index}",
-                        system_number=str(100 + index),
-                        statement_text=f"Unrelated statement {index}.",
-                        # A broad full-record hydration would fail on this impossible
-                        # region shape; the retrieval projection never selects it.
-                        pdf_regions_json=cast(Any, {"not": "a canonical list"}),
-                    )
-                    for index in range(25)
-                ],
-            ]
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=_app_resolved(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "4.1",
+                            "statement": "Theorem 4.1.",
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": 1,
+                        },
+                        {
+                            "index": 1,
+                            "type": "Theorem",
+                            "author_label": "4.1",
+                            "statement": "Historical duplicate display name.",
+                            "markdown_start_offset": 1,
+                            "markdown_end_offset": 2,
+                        },
+                        {
+                            "index": 2,
+                            "type": "Lemma",
+                            "author_label": "4.5",
+                            "statement": "Lemma 4.5.",
+                            "markdown_start_offset": 2,
+                            "markdown_end_offset": 3,
+                            "references": [0, 1, 1],
+                        },
+                        {
+                            "index": 3,
+                            "type": "Corollary",
+                            "author_label": "4.6",
+                            "statement": "Corollary 4.6.",
+                            "markdown_start_offset": 3,
+                            "markdown_end_offset": 4,
+                            "references": [2],
+                        },
+                    ]
+                }
+            ),
+            ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
 
@@ -326,54 +313,6 @@ async def test_statement_metadata_for_retrieval_results_rejects_unresolved_indic
     assert "statement_index=999" in message
 
 
-async def test_statement_metadata_rejects_missing_relationship_target(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
-    async with session_factory() as session:
-        session.add(
-            DocumentStatement(
-                document_id=document_id,
-                statement_index=4,
-                statement_type="Theorem",
-                author_label="4.5",
-                system_number="5",
-                statement_text="Theorem 4.5.",
-                references=[999],
-            )
-        )
-        await session.commit()
-
-    result = RetrievalResult(
-        document_id=document_id,
-        chunk_id="chunk-dangling",
-        score=0.9,
-        text="Theorem 4.5.",
-        markdown_start_offset=None,
-        markdown_end_offset=None,
-        markdown_start_line=None,
-        markdown_end_line=None,
-        page_indices=[],
-        pdf_regions=[],
-        line_regions=[],
-        statement_indices=[4],
-        math_spans=[],
-    )
-
-    async with session_factory() as session:
-        with pytest.raises(StatementIndexContractError) as exc_info:
-            await statement_metadata_for_retrieval_results(
-                queries=StatementIndexQueries(session),
-                results=[result],
-            )
-
-    message = str(exc_info.value)
-    assert str(document_id) in message
-    assert "statement_index=4" in message
-    assert "target_statement_index=999" in message
-
-
 async def test_statement_metadata_for_retrieval_results_skips_empty_indices_reads(
     session_factory,
 ) -> None:
@@ -456,23 +395,16 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     assert payload_statement.source_span == CanonicalStatementSpan(
         start_offset=0,
         end_offset=11,
-        start_line=1,
-        end_line=1,
     )
-    assert payload_statement.page_coverage is None
-    assert payload_statement.pdf_regions == []
     assert payload_statement.proof_source_span == CanonicalStatementSpan(
         start_offset=12,
         end_offset=29,
-        start_line=2,
-        end_line=2,
     )
-    assert payload_statement.proof_page_coverage is None
-    assert payload_statement.proof_pdf_regions == []
-    assert payload_statement.proof_line_regions == []
-    assert payload_statement.equations == ["1.1"]
     assert payload_statement.references == []
     assert payload_statement.used_by == [1]
+    assert not hasattr(payload_statement, "page_coverage")
+    assert not hasattr(payload_statement, "pdf_regions")
+    assert not hasattr(payload_statement, "equations")
 
     assert lemma is not None
     assert lemma.statement_text == "Lemma 1. A."
@@ -480,46 +412,19 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     assert lemma.source_span == CanonicalStatementSpan(
         start_offset=0,
         end_offset=11,
-        start_line=1,
-        end_line=1,
     )
-    assert lemma.page_coverage is None
-    assert lemma.pdf_regions == []
-    assert lemma.line_regions == []
     assert lemma.proof_source_span == CanonicalStatementSpan(
         start_offset=12,
         end_offset=29,
-        start_line=2,
-        end_line=2,
     )
-    assert lemma.proof_page_coverage is None
-    assert lemma.proof_pdf_regions == []
-    assert lemma.proof_line_regions == []
-    assert lemma.equations == ["1.1"]
     assert lemma.references == []
     assert lemma.used_by == [1]
 
     assert stored_lemma is not None
-    assert stored_lemma.page_indices_json == []
-    assert stored_lemma.pdf_regions_json == []
-    assert stored_lemma.line_regions_json == []
-    assert stored_lemma.proof_page_indices_json == []
-    assert stored_lemma.proof_pdf_regions_json == []
-    assert stored_lemma.proof_line_regions_json == []
-    assert stored_lemma.equations == ["1.1"]
-    assert stored_lemma.references == []
-    assert stored_lemma.used_by == [1]
-    assert payload_statement.pdf_regions is not stored_lemma.pdf_regions_json
-    assert payload_statement.line_regions is not stored_lemma.line_regions_json
-    assert (
-        payload_statement.proof_pdf_regions is not stored_lemma.proof_pdf_regions_json
-    )
-    assert (
-        payload_statement.proof_line_regions is not stored_lemma.proof_line_regions_json
-    )
-    assert payload_statement.equations is not stored_lemma.equations
-    assert payload_statement.references is not stored_lemma.references
-    assert payload_statement.used_by is not stored_lemma.used_by
+    assert stored_lemma.markdown_start_offset == 0
+    assert stored_lemma.markdown_end_offset == 11
+    assert not hasattr(stored_lemma, "page_indices_json")
+    assert not hasattr(stored_lemma, "references")
 
 
 async def test_statement_index_find_overlapping_offsets_uses_half_open_boundaries(
@@ -535,6 +440,7 @@ async def test_statement_index_find_overlapping_offsets_uses_half_open_boundarie
                 "type": "Lemma",
                 "author_label": "1",
                 "statement": "Lemma 1.",
+                "proof": "Proof.",
                 "markdown_start_offset": 0,
                 "markdown_end_offset": 10,
                 "proof_markdown_start_offset": 20,
@@ -580,157 +486,6 @@ async def test_statement_index_find_overlapping_offsets_uses_half_open_boundarie
     assert proof_adjacent == []
 
 
-@pytest.mark.parametrize(
-    ("field_name", "malformed_value"),
-    [
-        ("pdf_regions_json", [{"page_index": 0}]),
-        ("page_indices_json", {"unexpected": 1}),
-    ],
-)
-async def test_statement_index_hydration_ignores_legacy_geometry_snapshots(
-    session_factory,
-    field_name: str,
-    malformed_value: object,
-) -> None:
-    document_id = uuid4()
-    await _seed_statement_index(
-        session_factory,
-        document_id=document_id,
-        statements=_resolved_payload()["statements"],
-    )
-
-    async with session_factory() as session:
-        row = await session.scalar(
-            select(DocumentStatement).where(
-                DocumentStatement.document_id == document_id,
-                DocumentStatement.statement_index == 0,
-            )
-        )
-        assert row is not None
-        setattr(row, field_name, malformed_value)
-        await session.commit()
-
-    async with session_factory() as session:
-        record = await StatementIndexQueries(session).get_statement(
-            document_id=document_id,
-            statement_index=0,
-        )
-
-    assert record is not None
-    assert record.page_coverage is None
-    assert record.pdf_regions == []
-    assert record.line_regions == []
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"markdown_start_offset": 0, "markdown_end_offset": None},
-        {"markdown_start_line": 1, "markdown_end_line": None},
-        {
-            "markdown_start_offset": 4,
-            "markdown_end_offset": 4,
-            "markdown_start_line": 1,
-            "markdown_end_line": 1,
-        },
-        {
-            "markdown_start_offset": True,
-            "markdown_end_offset": 4,
-            "markdown_start_line": 1,
-            "markdown_end_line": 1,
-        },
-        {"page_start_index": 1, "page_end_index": 2, "page_indices_json": []},
-        {"page_start_index": 1, "page_end_index": 2, "page_indices_json": [2, 1]},
-        {"page_start_index": 1, "page_end_index": 2, "page_indices_json": [1, 1]},
-        {"page_start_index": 1, "page_end_index": 2, "page_indices_json": [1, 3]},
-        {
-            "proof_markdown_start_offset": 1,
-            "proof_markdown_end_offset": None,
-        },
-        {
-            "proof_page_start_index": 0,
-            "proof_page_end_index": 1,
-            "proof_page_indices_json": [1, 0],
-        },
-    ],
-)
-def test_statement_index_scalar_hydration_failure_reports_row_identity(
-    overrides: dict[str, object],
-) -> None:
-    document_id = uuid4()
-    values: dict[str, object] = {
-        "id": uuid4(),
-        "document_id": document_id,
-        "statement_index": 7,
-        "statement_type": "Theorem",
-        "system_number": "8",
-        "statement_text": "Trusted stored statement.",
-        "statement_text_origin": "llm",
-        "page_indices_json": [],
-        "pdf_regions_json": [],
-        "line_regions_json": [],
-        "proof_page_indices_json": [],
-        "proof_pdf_regions_json": [],
-        "proof_line_regions_json": [],
-        "equations": [],
-        "references": [],
-        "used_by": [],
-    }
-    values.update(overrides)
-    statement = DocumentStatement(**values)  # type: ignore[arg-type]
-
-    with pytest.raises(StatementIndexStorageInvariantError) as exc_info:
-        _hydrate_statement_index_record(statement)
-
-    message = str(exc_info.value)
-    assert "durable scalar invariant" in message
-    assert str(document_id) in message
-    assert "statement_index=7" in message
-
-
-def test_statement_index_hydration_does_not_revalidate_or_repair_pointer_members() -> (
-    None
-):
-    page_indices = [1, 3]
-    proof_page_indices = [2, 5]
-    equations = cast(list[str], ["2.1", "1.1", "2.1", 7])
-    references = cast(list[int], [4, 2, 4, False, "reference"])
-    used_by = cast(list[int], [8, 1, 8, True, "used-by"])
-    statement = DocumentStatement(
-        id=uuid4(),
-        document_id=uuid4(),
-        statement_index=7,
-        statement_type="Theorem",
-        system_number="8",
-        statement_text="Trusted stored statement.",
-        statement_text_origin="llm",
-        page_start_index=None,
-        page_end_index=None,
-        page_indices_json=page_indices,
-        pdf_regions_json=[],
-        line_regions_json=[],
-        proof_page_start_index=None,
-        proof_page_end_index=None,
-        proof_page_indices_json=proof_page_indices,
-        proof_pdf_regions_json=[],
-        proof_line_regions_json=[],
-        equations=equations,
-        references=references,
-        used_by=used_by,
-    )
-
-    record = _hydrate_statement_index_record(statement)
-
-    assert record.page_coverage is None
-    assert record.proof_page_coverage is None
-    assert record.equations == equations
-    assert record.references == references
-    assert record.used_by == used_by
-    assert record.equations is not equations
-    assert record.references is not references
-    assert record.used_by is not used_by
-
-
 async def test_statement_index_round_trips_valid_pointer_payload(
     session_factory,
 ) -> None:
@@ -743,6 +498,8 @@ async def test_statement_index_round_trips_valid_pointer_payload(
                 "type": "Lemma",
                 "author_label": "1",
                 "statement": "Lemma 1.",
+                "markdown_start_offset": 0,
+                "markdown_end_offset": 1,
                 "references": [1, 1, {"resolved_index": 1}],
                 "used_by": [999],
             },
@@ -751,6 +508,8 @@ async def test_statement_index_round_trips_valid_pointer_payload(
                 "type": "Theorem",
                 "author_label": "2",
                 "statement": "Theorem 2.",
+                "markdown_start_offset": 1,
+                "markdown_end_offset": 2,
                 "references": [
                     0,
                     0,
@@ -763,6 +522,8 @@ async def test_statement_index_round_trips_valid_pointer_payload(
                 "type": "Corollary",
                 "author_label": "3",
                 "statement": "Corollary 3.",
+                "markdown_start_offset": 2,
+                "markdown_end_offset": 3,
                 "references": [],
                 "used_by": [3],
             },
@@ -771,6 +532,8 @@ async def test_statement_index_round_trips_valid_pointer_payload(
                 "type": "Proposition",
                 "author_label": "4",
                 "statement": "Proposition 4.",
+                "markdown_start_offset": 3,
+                "markdown_end_offset": 4,
                 "references": [
                     {"resolved_index": 2},
                     0,
@@ -829,15 +592,6 @@ async def test_statement_index_round_trips_valid_pointer_payload(
     }
     assert set(rows_by_index) == {0, 1, 2, 3}
     assert set(rows_after_replace_by_index) == {0, 1, 2, 3}
-    assert rows_by_index[0].references == [1]
-    assert rows_by_index[0].used_by == [1, 3]
-    assert rows_by_index[1].references == [0]
-    assert rows_by_index[1].used_by == [0, 3]
-    assert rows_by_index[2].references == []
-    assert rows_by_index[2].used_by == [3]
-    assert rows_by_index[3].references == [2, 0, 1]
-    assert rows_by_index[3].used_by == []
-    assert rows_after_replace_by_index[3].references == [2, 0, 1]
     assert first_export[0].references == [1]
     assert first_export[0].used_by == [1, 3]
     assert first_export[1].references == [0]
@@ -969,12 +723,16 @@ async def test_mentioned_statement_resolver_finds_metadata_in_longer_message(
                             "type": "Theorem",
                             "author_label": "4.1",
                             "statement": "Theorem 4.1.",
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": 1,
                         },
                         {
                             "index": 1,
                             "type": "Proposition",
                             "author_label": "4.3",
                             "statement": "Proposition 4.3.",
+                            "markdown_start_offset": 1,
+                            "markdown_end_offset": 2,
                         },
                         {
                             "index": 2,
@@ -982,6 +740,10 @@ async def test_mentioned_statement_resolver_finds_metadata_in_longer_message(
                             "author_label": "4.5",
                             "statement": "Lemma 4.5.",
                             "proof": "Proof of Lemma 4.5.",
+                            "markdown_start_offset": 2,
+                            "markdown_end_offset": 3,
+                            "proof_markdown_start_offset": 3,
+                            "proof_markdown_end_offset": 4,
                             "markdown_start_line": 120,
                             "markdown_end_line": 128,
                             "proof_markdown_start_line": 129,
@@ -993,6 +755,8 @@ async def test_mentioned_statement_resolver_finds_metadata_in_longer_message(
                             "type": "Theorem",
                             "author_label": "4.7",
                             "statement": "Theorem 4.7.",
+                            "markdown_start_offset": 4,
+                            "markdown_end_offset": 5,
                             "references": [2],
                         },
                     ]
@@ -1015,56 +779,12 @@ async def test_mentioned_statement_resolver_finds_metadata_in_longer_message(
             "name": "Lemma 4.5",
             "reference_names": ["Theorem 4.1", "Proposition 4.3"],
             "used_by_names": ["Theorem 4.7"],
-            "markdown_start_line": 120,
-            "markdown_end_line": 128,
-            "proof_markdown_start_line": 129,
-            "proof_markdown_end_line": 160,
+            "markdown_start_line": None,
+            "markdown_end_line": None,
+            "proof_markdown_start_line": None,
+            "proof_markdown_end_line": None,
         }
     ]
-
-
-async def test_mentioned_statement_resolver_rejects_dangling_relationships(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
-
-    async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=_app_resolved(
-                {
-                    "statements": [
-                        {
-                            "index": 0,
-                            "type": "Lemma",
-                            "author_label": "4.5",
-                            "statement": "Lemma 4.5.",
-                        }
-                    ]
-                }
-            ),
-            ocr_markdown=OCR_MARKDOWN,
-        )
-        row = await session.scalar(
-            select(DocumentStatement).where(
-                DocumentStatement.document_id == document_id,
-                DocumentStatement.statement_index == 0,
-            )
-        )
-        assert row is not None
-        row.references = [999]
-        await session.commit()
-
-    async with session_factory() as session:
-        with pytest.raises(
-            StatementIndexContractError, match="target_statement_index=999"
-        ):
-            await resolve_mentioned_statement_context(
-                session=session,
-                document_id=document_id,
-                text="How does Lemma 4.5 depend on previous results?",
-            )
 
 
 async def test_mentioned_statement_resolver_preserves_order_dedupes_and_applies_limit(
@@ -1159,18 +879,24 @@ async def test_mentioned_statement_resolver_prefers_exact_parenthesized_labels(
                 "type": "Lemma",
                 "author_label": "4.5",
                 "statement": "Lemma 4.5.",
+                "markdown_start_offset": 0,
+                "markdown_end_offset": 1,
             },
             {
                 "index": 1,
                 "type": "Lemma",
                 "author_label": "4.5(i)",
                 "statement": "Lemma 4.5(i).",
+                "markdown_start_offset": 1,
+                "markdown_end_offset": 2,
             },
             {
                 "index": 2,
                 "type": "Lemma",
                 "author_label": "4.5(foo)",
                 "statement": "Lemma 4.5(foo).",
+                "markdown_start_offset": 2,
+                "markdown_end_offset": 3,
             },
         ],
     )
@@ -1270,6 +996,8 @@ async def _seed_statement_search_index(session_factory):
                             "proof": "Proof of compactness.",
                             "markdown_start_offset": 0,
                             "markdown_end_offset": 21,
+                            "proof_markdown_start_offset": proof_start,
+                            "proof_markdown_end_offset": proof_start + 1,
                             "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
                             "line_regions": [
                                 {"page_index": 0, "block_index": 0, "line_index": 1}
@@ -1333,6 +1061,8 @@ async def _seed_statement_search_index(session_factory):
                             "type": "Corollary",
                             "author_label": "3",
                             "statement": "Corollary 3. Uses Theorem 2.",
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": 1,
                             "references": [1],
                         },
                         {
@@ -1340,18 +1070,24 @@ async def _seed_statement_search_index(session_factory):
                             "type": "Proposition",
                             "author_label": "4",
                             "statement": "Proposition 4. Long type typo target.",
+                            "markdown_start_offset": 1,
+                            "markdown_end_offset": 2,
                         },
                         {
                             "index": 4,
                             "type": "Theorem",
                             "author_label": "1",
                             "statement": "Theorem 1. Parent theorem.",
+                            "markdown_start_offset": 2,
+                            "markdown_end_offset": 3,
                         },
                         {
                             "index": 5,
                             "type": "Theorem",
                             "author_label": "1(i)",
                             "statement": "Theorem 1(i). Subitem theorem.",
+                            "markdown_start_offset": 3,
+                            "markdown_end_offset": 4,
                         },
                     ]
                 }
@@ -1368,6 +1104,8 @@ async def _seed_statement_search_index(session_factory):
                             "type": "Theorem",
                             "author_label": "2",
                             "statement": "Theorem 2. Duplicate project result.",
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": 1,
                         }
                     ]
                 }
@@ -1384,6 +1122,8 @@ async def _seed_statement_search_index(session_factory):
                             "type": "Theorem",
                             "author_label": "2",
                             "statement": "Theorem 2. Other project spectral result.",
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": 1,
                         }
                     ]
                 }
@@ -1444,18 +1184,18 @@ async def test_statement_search_exact_lookup_returns_statement_relationships_and
     assert exact["statement"] == "Theorem 2. Spectral gap."
     assert exact["proof"] == "Proof uses compactness from Lemma 1."
     assert exact["markdown_location"] == {
-        "start_line": 4,
-        "end_line": 4,
+        "start_line": None,
+        "end_line": None,
         "start_offset": 78,
         "end_offset": 102,
     }
     assert exact["proof_markdown_location"] == {
-        "start_line": 2,
-        "end_line": 2,
+        "start_line": None,
+        "end_line": None,
         "start_offset": 22,
         "end_offset": 58,
     }
-    assert exact["equations"] == ["2.1"]
+    assert exact["equations"] == []
     assert exact["references"] == ["Lemma 1"]
     assert exact["used_by"] == ["Corollary 3"]
     assert exact["name_resolution"] == {
@@ -1638,37 +1378,6 @@ async def test_statement_search_with_source_returns_compact_statement_artifact(
     }
 
 
-async def test_statement_search_rejects_dangling_relationship_pointers(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
-    async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=_app_resolved(_resolved_payload()),
-            ocr_markdown=OCR_MARKDOWN,
-        )
-        row = await session.scalar(
-            select(DocumentStatement).where(
-                DocumentStatement.document_id == document_id,
-                DocumentStatement.statement_index == 0,
-            )
-        )
-        assert row is not None
-        row.references = [999]
-        await session.commit()
-
-    async with session_factory() as session:
-        with pytest.raises(
-            StatementIndexContractError, match="target_statement_index=999"
-        ):
-            await StatementNameSearch(session).search_document_statement(
-                document_id=document_id,
-                query="Lemma 1",
-            )
-
-
 async def test_statement_index_rows_are_deleted_with_document(session_factory) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id=document_id)
@@ -1689,5 +1398,9 @@ async def test_statement_index_rows_are_deleted_with_document(session_factory) -
         label_count = await session.scalar(
             select(func.count()).select_from(DocumentStatementLabel)
         )
+        edge_count = await session.scalar(
+            select(func.count()).select_from(DocumentStatementEdge)
+        )
         assert statement_count == 0
         assert label_count == 0
+        assert edge_count == 0

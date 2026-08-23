@@ -5,6 +5,8 @@ from uuid import UUID
 import pytest
 from sqlalchemy import event, select
 
+import app.statement_index.context as statement_context_module
+import app.statement_index.name_search as statement_name_search_module
 from app.chat.agent.tool.document_target import resolve_statement_search_document_id
 from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
@@ -13,11 +15,13 @@ from app.chat.context.current_pdf import CurrentPdfContext
 from app.core.config import get_settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
+from app.documents.alignment.resolver import ResolvedMarkdownGeometry
+from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalService
 from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
-from app.statement_index.models import DocumentStatement
+from app.statement_index.models import DocumentStatement, DocumentStatementEdge
 from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
@@ -214,6 +218,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     author_label="8",
                     system_number="9",
                     statement_text="Lemma 8. Referenced metadata.",
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
                 ),
                 DocumentStatement(
                     document_id=UUID(second_document["id"]),
@@ -225,52 +231,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     proof_text="Proof of Theorem 9 retrieval metadata.",
                     markdown_start_offset=50,
                     markdown_end_offset=80,
-                    markdown_start_line=11,
-                    markdown_end_line=13,
-                    page_start_index=4,
-                    page_end_index=4,
-                    page_indices_json=[4],
-                    pdf_regions_json=[
-                        {
-                            "page_index": 4,
-                            "page_number": 5,
-                            "bbox_2d": [10, 20, 30, 40],
-                            "source": "statement_highlight",
-                        }
-                    ],
-                    line_regions_json=[
-                        {
-                            "page_index": 4,
-                            "page_number": 5,
-                            "bbox_2d": [11, 21, 31, 41],
-                            "source": "alignment",
-                        }
-                    ],
                     proof_markdown_start_offset=81,
                     proof_markdown_end_offset=120,
-                    proof_markdown_start_line=14,
-                    proof_markdown_end_line=16,
-                    proof_page_start_index=5,
-                    proof_page_end_index=5,
-                    proof_page_indices_json=[5],
-                    proof_pdf_regions_json=[
-                        {
-                            "page_index": 5,
-                            "page_number": 6,
-                            "bbox_2d": [12, 22, 32, 42],
-                            "source": "statement_highlight",
-                        }
-                    ],
-                    proof_line_regions_json=[
-                        {
-                            "page_index": 5,
-                            "page_number": 6,
-                            "bbox_2d": [13, 23, 33, 43],
-                            "source": "alignment",
-                        }
-                    ],
-                    references=[8],
-                    used_by=[10],
                 ),
                 DocumentStatement(
                     document_id=UUID(second_document["id"]),
@@ -279,6 +241,31 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     author_label="10",
                     system_number="11",
                     statement_text="Corollary 10. Uses theorem 9.",
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
+                ),
+            ]
+        )
+        await session.flush()
+        stored = (
+            await session.scalars(
+                select(DocumentStatement).where(
+                    DocumentStatement.document_id == UUID(second_document["id"])
+                )
+            )
+        ).all()
+        by_index = {item.statement_index: item for item in stored}
+        session.add_all(
+            [
+                DocumentStatementEdge(
+                    source_statement_id=by_index[9].id,
+                    target_statement_id=by_index[8].id,
+                    ordinal=0,
+                ),
+                DocumentStatementEdge(
+                    source_statement_id=by_index[10].id,
+                    target_statement_id=by_index[9].id,
+                    ordinal=0,
                 ),
             ]
         )
@@ -350,10 +337,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         f"{second_document['id']}:chunk:second-chunk"
     )
     assert project_artifact["sources"][0]["title"] == "second"
-    assert project_artifact["sources"][0]["target"] == {
-        "kind": "lines",
-        "regions": [{"page_index": 0, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}],
-    }
+    assert project_artifact["sources"][0]["target"] is None
     assert project_artifact["sources"][0]["snippet"] == "Second document context."
     assert project_results[0]["statements"] == [
         {
@@ -409,10 +393,8 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
                     author_label="4.1",
                     system_number="2",
                     statement_text="Lemma 4.1.",
-                    pdf_regions_json=[],
-                    line_regions_json=[],
-                    proof_pdf_regions_json=[],
-                    proof_line_regions_json=[],
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
                 ),
                 DocumentStatement(
                     document_id=document_id,
@@ -421,10 +403,8 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
                     author_label="4.3",
                     system_number="3",
                     statement_text="Proposition 4.3.",
-                    pdf_regions_json=[],
-                    line_regions_json=[],
-                    proof_pdf_regions_json=[],
-                    proof_line_regions_json=[],
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
                 ),
                 DocumentStatement(
                     document_id=document_id,
@@ -433,12 +413,8 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
                     author_label="4.5",
                     system_number="4",
                     statement_text="Lemma 4.5.",
-                    pdf_regions_json=[],
-                    line_regions_json=[],
-                    proof_pdf_regions_json=[],
-                    proof_line_regions_json=[],
-                    references=[1, 2],
-                    used_by=[4],
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
                 ),
                 DocumentStatement(
                     document_id=document_id,
@@ -447,11 +423,36 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
                     author_label="4.7",
                     system_number="5",
                     statement_text="Theorem 4.7.",
-                    pdf_regions_json=[],
-                    line_regions_json=[],
-                    proof_pdf_regions_json=[],
-                    proof_line_regions_json=[],
-                    references=[3],
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
+                ),
+            ]
+        )
+        await session.flush()
+        stored = (
+            await session.scalars(
+                select(DocumentStatement).where(
+                    DocumentStatement.document_id == document_id
+                )
+            )
+        ).all()
+        by_index = {item.statement_index: item for item in stored}
+        session.add_all(
+            [
+                DocumentStatementEdge(
+                    source_statement_id=by_index[3].id,
+                    target_statement_id=by_index[1].id,
+                    ordinal=0,
+                ),
+                DocumentStatementEdge(
+                    source_statement_id=by_index[3].id,
+                    target_statement_id=by_index[2].id,
+                    ordinal=1,
+                ),
+                DocumentStatementEdge(
+                    source_statement_id=by_index[4].id,
+                    target_statement_id=by_index[3].id,
+                    ordinal=0,
                 ),
             ]
         )
@@ -497,48 +498,33 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
         record_full_statement_request,
     )
 
-    statement_location = {
-        "schema_version": "statement-location-v5",
-        "text_locations": [
-            {
-                "source_kind": "statement",
-                "span": {"start_offset": 10, "end_offset": 40},
-                "role": "canonical",
-                "source_order": 0,
-                "navigation": True,
-                "atomic_chunk_protection": True,
-            }
-        ],
-        "geometry_slices": [
-            {
-                "text_location_index": 0,
-                "span": {"start_offset": 10, "end_offset": 40},
-                "pdf_regions": [],
-                "line_regions": [{"page_index": 1, "bbox_2d": [1, 2, 3, 4]}],
-            }
-        ],
-    }
-    proof_location = {
-        "schema_version": "statement-location-v5",
-        "text_locations": [
-            {
-                "source_kind": "proof",
-                "span": {"start_offset": 200, "end_offset": 240},
-                "role": "canonical",
-                "source_order": 0,
-                "navigation": True,
-                "atomic_chunk_protection": True,
-            }
-        ],
-        "geometry_slices": [
-            {
-                "text_location_index": 0,
-                "span": {"start_offset": 200, "end_offset": 240},
-                "pdf_regions": [],
-                "line_regions": [{"page_index": 5, "bbox_2d": [5, 6, 7, 8]}],
-            }
-        ],
-    }
+    async def resolve_companion_geometry(_document_id, spans, *, session):
+        del session
+        return tuple(
+            ResolvedMarkdownGeometry(
+                span=span,
+                pdf_regions=(
+                    AppPdfRegion(
+                        page_index=1 if span.start == 10 else 5,
+                        bbox_2d=(1, 2, 3, 4),
+                    ),
+                ),
+                line_regions=(
+                    AppLineRegion(
+                        page_index=1 if span.start == 10 else 5,
+                        bbox_2d=(1, 2, 3, 4),
+                    ),
+                ),
+            )
+            for span in spans
+        )
+
+    monkeypatch.setattr(
+        statement_context_module,
+        "resolve_geometry_for_markdown_spans",
+        resolve_companion_geometry,
+    )
+
     async with session_factory() as session:
         session.add_all(
             [
@@ -601,18 +587,8 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
                     proof_text="Proof. Canonical selected delayed proof.",
                     markdown_start_offset=10,
                     markdown_end_offset=40,
-                    markdown_start_line=2,
-                    markdown_end_line=3,
                     proof_markdown_start_offset=200,
                     proof_markdown_end_offset=240,
-                    proof_markdown_start_line=20,
-                    proof_markdown_end_line=22,
-                    pdf_regions_json=[],
-                    line_regions_json=[],
-                    proof_pdf_regions_json=[],
-                    proof_line_regions_json=[],
-                    statement_location_json=statement_location,
-                    proof_location_json=proof_location,
                 ),
                 DocumentStatement(
                     document_id=document_id,
@@ -622,10 +598,10 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
                     system_number="9",
                     statement_text="Unselected statement.",
                     proof_text="Unselected proof must not be loaded.",
-                    pdf_regions_json=[],
-                    line_regions_json=[],
-                    proof_pdf_regions_json=[],
-                    proof_line_regions_json=[],
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
+                    proof_markdown_start_offset=1,
+                    proof_markdown_end_offset=2,
                 ),
             ]
         )
@@ -662,12 +638,12 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
         "statement-chunk",
         "proof-chunk",
     ]
-    assert artifact["sources"][0]["target"]["regions"][0]["page_index"] == 1
+    assert artifact["sources"][0]["target"] is None
     assert (
         artifact["sources"][0]["companions"][0]["target"]["regions"][0]["page_index"]
         == 5
     )
-    assert artifact["sources"][1]["target"]["regions"][0]["page_index"] == 5
+    assert artifact["sources"][1]["target"] is None
     assert (
         artifact["sources"][1]["companions"][0]["target"]["regions"][0]["page_index"]
         == 1
@@ -677,7 +653,24 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
 async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload_with_source(
     app_factory,
     session_factory,
+    monkeypatch,
 ) -> None:
+    async def resolve_search_geometry(_document_id, spans, *, session):
+        del session
+        return tuple(
+            ResolvedMarkdownGeometry(
+                span=span,
+                pdf_regions=(AppPdfRegion(page_index=2, bbox_2d=(1, 2, 3, 4)),),
+                line_regions=(AppLineRegion(page_index=2, bbox_2d=(1, 2, 3, 4)),),
+            )
+            for span in spans
+        )
+
+    monkeypatch.setattr(
+        statement_name_search_module,
+        "resolve_geometry_for_markdown_spans",
+        resolve_search_geometry,
+    )
     project_id, current_document_id = await app_factory.create_project_with_document(
         title="current"
     )
@@ -705,6 +698,8 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                             "author_label": "4.4",
                             "system_number": "1",
                             "statement": "Lemma 4.4. A preparatory bound.",
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": 4,
                         },
                         {
                             "index": 1,
@@ -779,6 +774,8 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                             "author_label": "4.6",
                             "system_number": "3",
                             "statement": "Corollary 4.6. Uses Theorem 4.5.",
+                            "markdown_start_offset": 72,
+                            "markdown_end_offset": 73,
                             "references": [1],
                         },
                     ]
@@ -805,6 +802,8 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                             "author_label": "4.5",
                             "system_number": "1",
                             "statement": "Theorem 4.5. Other project document result.",
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": 43,
                         }
                     ]
                 }
@@ -822,6 +821,8 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                             "author_label": "4.5",
                             "system_number": "1",
                             "statement": "Theorem 4.5. External result.",
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": 29,
                         }
                     ]
                 }
@@ -875,18 +876,18 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
     assert result["statement"] == "Theorem 4.5. Main current result."
     assert result["proof"] == "Proof uses the preparatory bound."
     assert result["markdown_location"] == {
-        "start_line": 2,
-        "end_line": 4,
+        "start_line": None,
+        "end_line": None,
         "start_offset": 5,
         "end_offset": 35,
     }
     assert result["proof_markdown_location"] == {
-        "start_line": 5,
-        "end_line": 7,
+        "start_line": None,
+        "end_line": None,
         "start_offset": 36,
         "end_offset": 72,
     }
-    assert result["equations"] == ["4.5"]
+    assert result["equations"] == []
     assert result["references"] == ["Lemma 4.4"]
     assert result["used_by"] == ["Corollary 4.6"]
     assert "pdf_regions" not in result
@@ -897,8 +898,7 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
         "statementIndex": 1,
         "name": "Theorem 4.5",
         "target": {
-            "kind": "pdf",
-            "pageIndices": [2],
+            "kind": "lines",
             "regions": [{"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
         },
     }

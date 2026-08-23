@@ -1,11 +1,7 @@
-"""Build persisted RAG chunk payloads from markdown, statements, and layout.
+"""Build persisted RAG chunk payloads from markdown, statements, and alignment.
 
-Chunk dictionaries are the handoff to the app retrieval layer. Independent
-canonical and explicitly atomic best-effort locations protect only their supported
-statement/proof spans; gaps between atoms retain ordinary chunk boundaries. Chunks preserve
-zero-based half-open markdown offsets for citations, expose one-based markdown
-line numbers for UI citation metadata, and carry normalized text used by
-PostgreSQL FTS or explicit dev/test fallbacks downstream.
+Accepted statement/proof ranges are independent atomic spans. Alignment resolves
+chunk geometry after planning; statement rows never provide geometry fallbacks.
 """
 
 from __future__ import annotations
@@ -64,83 +60,6 @@ class RAGChunkBuildResult:
     location_diagnostics: RagLocationDiagnosticsSnapshot = field(
         default_factory=RagLocationDiagnosticsSnapshot.empty
     )
-
-
-def _is_tex_statement_without_ocr_span(
-    statement: StatementIndexRecord | RAGStatementSourceRecord,
-) -> bool:
-    """Return whether a rendered TeX statement has no canonical OCR location."""
-
-    markdown_start_offset, markdown_end_offset = statement_record_source_offsets(
-        statement
-    )
-    return (
-        getattr(statement, "statement_text_origin", "llm") == "tex"
-        and markdown_start_offset is None
-        and markdown_end_offset is None
-    )
-
-
-def _has_ocr_location_atom(
-    statement: StatementIndexRecord | RAGStatementSourceRecord,
-) -> bool:
-    """Return whether a row can contribute a protected OCR location atom."""
-
-    proof_start, proof_end = statement_record_proof_source_offsets(statement)
-    if proof_start is not None and proof_end is not None:
-        return True
-    for evidence in (statement.statement_location, statement.proof_location):
-        if evidence is None:
-            continue
-        if any(
-            location.atomic_chunk_protection for location in evidence.text_locations
-        ):
-            return True
-    return False
-
-
-def _tex_statement_chunks(
-    statement_records: Sequence[StatementIndexRecord | RAGStatementSourceRecord],
-    *,
-    max_chars: int,
-) -> list[dict[str, Any]]:
-    """Build searchable, deliberately geometry-free chunks for TeX statements."""
-
-    tex_records = sorted(
-        (
-            statement
-            for statement in statement_records
-            if _is_tex_statement_without_ocr_span(statement)
-        ),
-        key=lambda statement: statement.statement_index,
-    )
-    return [
-        {
-            "chunk_id": f"statement_tex_{statement.statement_index:06d}",
-            "source_offsets": None,
-            "text": statement.statement_text,
-            "search_text": normalize_search_text(statement.statement_text),
-            "markdown_start_offset": None,
-            "markdown_end_offset": None,
-            "markdown_start_line": None,
-            "markdown_end_line": None,
-            "page_start_index": None,
-            "page_end_index": None,
-            "page_indices": [],
-            "pdf_regions": [],
-            "line_regions": [],
-            "statement_indices": [statement.statement_index],
-            "statement_part_memberships": [
-                {
-                    "statement_index": statement.statement_index,
-                    "parts": ["statement"],
-                }
-            ],
-            "math_spans": [],
-            "oversized": len(statement.statement_text) > max_chars,
-        }
-        for statement in tex_records
-    ]
 
 
 def _statement_span_validation_manifest(
@@ -213,34 +132,24 @@ def _location_diagnostics(
     statement_records: Sequence[StatementIndexRecord | RAGStatementSourceRecord],
     protected_spans: Sequence[ProtectedLocationAtom],
 ) -> RagLocationDiagnosticsSnapshot:
-    """Count only persisted coarse facts and retained protected spans."""
+    """Count accepted product spans without consulting discarded evidence."""
 
-    text_locations = [
-        location
+    accepted_part_count = sum(
+        start is not None and end is not None
         for statement in statement_records
-        for evidence in (statement.statement_location, statement.proof_location)
-        if evidence is not None
-        for location in evidence.text_locations
-    ]
+        for start, end in (
+            statement_record_source_offsets(statement),
+            statement_record_proof_source_offsets(statement),
+        )
+    )
     return RagLocationDiagnosticsSnapshot(
-        canonical_location_count=sum(
-            location.role == "canonical" for location in text_locations
-        ),
-        best_effort_location_count=sum(
-            location.role == "best_effort" for location in text_locations
-        ),
-        geometry_slice_count=sum(
-            len(evidence.geometry_slices)
-            for statement in statement_records
-            for evidence in (statement.statement_location, statement.proof_location)
-            if evidence is not None
-        ),
+        canonical_location_count=accepted_part_count,
+        best_effort_location_count=0,
+        geometry_slice_count=0,
         protected_span_count=len(protected_spans),
         unlocated_row_count=sum(
-            not any(
-                evidence is not None and evidence.text_locations
-                for evidence in (statement.statement_location, statement.proof_location)
-            )
+            statement_record_source_offsets(statement) == (None, None)
+            and statement_record_proof_source_offsets(statement) == (None, None)
             for statement in statement_records
         ),
     )
@@ -291,18 +200,15 @@ def run_rag_chunking(
 
     text = markdown_text
     chunker = RagChunkerSnapshot(version=CHUNKER_VERSION, config=config)
-    tex_statement_chunks = _tex_statement_chunks(
-        statement_records,
-        max_chars=config.max_chars,
-    )
-    ocr_statement_records = [
-        statement
-        for statement in statement_records
-        if not _is_tex_statement_without_ocr_span(statement)
-        or _has_ocr_location_atom(statement)
-    ]
+    if not text.strip():
+        return RAGChunkBuildResult(
+            chunker=chunker,
+            chunks=(),
+            statement_span_validation=_statement_span_validation_manifest(()),
+            location_diagnostics=RagLocationDiagnosticsSnapshot.empty(),
+        )
     statement_metadata = parse_statement_metadata_from_records(
-        ocr_statement_records,
+        statement_records,
         document_markdown=text,
     )
     statement_atoms = _statement_location_atoms(statement_metadata)
@@ -311,19 +217,11 @@ def run_rag_chunking(
         statement_atoms,
     )
     statement_span_validation = _statement_span_validation_manifest(statement_metadata)
-    if not text.strip():
-        return RAGChunkBuildResult(
-            chunker=chunker,
-            chunks=tuple(tex_statement_chunks),
-            statement_span_validation=statement_span_validation,
-            location_diagnostics=location_diagnostics,
-        )
-
     statement_protected_spans = [
         ProtectedSpan(
             atom.span.start,
             atom.span.end,
-            f"{atom.source_kind}_{'canonical' if atom.canonical else 'best_effort'}",
+            f"{atom.source_kind}_canonical",
             {
                 "statement_index": atom.owner_statement_index,
                 "source_kind": atom.source_kind,
@@ -429,7 +327,6 @@ def run_rag_chunking(
                 "oversized": oversized,
             }
         )
-    chunks.extend(tex_statement_chunks)
     return RAGChunkBuildResult(
         chunker=chunker,
         chunks=tuple(chunks),

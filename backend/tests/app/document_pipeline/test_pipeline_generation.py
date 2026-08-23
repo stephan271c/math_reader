@@ -169,6 +169,7 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
                     page_index=0,
                     alignment_version=1,
                     pipeline_generation_id=old_generation_id,
+                    ocr_revision=artifact.ocr_revision,
                     alignment_json={"page_index": 0},
                 ),
                 DocumentStatementExtractionPart(
@@ -194,14 +195,14 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
             statement_type="theorem",
             system_number="1",
             statement_text="Statement",
-            statement_text_origin="llm",
+            markdown_start_offset=0,
+            markdown_end_offset=1,
         )
         session.add(statement)
         await session.flush()
         session.add(
             DocumentStatementLabel(
                 document_statement_id=statement.id,
-                document_id=document_id,
                 label_kind="system_number",
                 normalized_type="theorem",
                 normalized_label="1",
@@ -235,7 +236,6 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
         for model in (
             DocumentAlignmentPage,
             DocumentStatementExtractionPart,
-            DocumentStatementLabel,
             DocumentStatement,
             DocumentChunk,
         ):
@@ -247,3 +247,9 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
                 )
                 == 0
             )
+        assert (
+            await session.scalar(
+                select(func.count()).select_from(DocumentStatementLabel)
+            )
+            == 0
+        )

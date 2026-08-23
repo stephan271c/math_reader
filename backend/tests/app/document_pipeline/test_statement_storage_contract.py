@@ -496,6 +496,8 @@ async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
                 statement_type="Statement",
                 system_number="100",
                 statement_text="Newer statement.",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
             )
         )
         replacement_session.add(

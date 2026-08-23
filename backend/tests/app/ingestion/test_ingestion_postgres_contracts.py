@@ -739,6 +739,8 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
                     statement_type="Lemma",
                     system_number="1",
                     statement_text="Old statement.",
+                    markdown_start_offset=0,
+                    markdown_end_offset=1,
                 ),
                 DocumentChunk(
                     document_id=document_id,

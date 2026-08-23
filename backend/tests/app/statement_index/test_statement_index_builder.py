@@ -13,7 +13,6 @@ from app.statement_index.builder import (
 )
 from app.statement_index.contracts import (
     StatementIndexContractError,
-    StatementIndexStorageInvariantError,
 )
 from app.statement_index.location_evidence import (
     MAX_GEOMETRY_SLICES,
@@ -51,6 +50,8 @@ def _valid_statement(**overrides: object) -> dict[str, object]:
         "author_label": "1",
         "system_number": "1",
         "statement": "Lemma 1.",
+        "markdown_start_offset": 0,
+        "markdown_end_offset": 8,
     }
     statement.update(overrides)
     return statement
@@ -90,7 +91,6 @@ def test_build_statement_row_drafts_keeps_coarse_evidence_separate_from_offsets(
     None
 ):
     canonical = _location_evidence(canonical=True)
-    best_effort = _location_evidence(canonical=False)
     drafts = build_statement_row_drafts(
         _statement_input(
             {
@@ -100,28 +100,13 @@ def test_build_statement_row_drafts_keeps_coarse_evidence_separate_from_offsets(
                         markdown_end_offset=8,
                         statement_location=canonical,
                     ),
-                    _valid_statement(
-                        index=1,
-                        author_label="2",
-                        system_number="2",
-                        statement_location=best_effort,
-                    ),
                 ]
             }
         )
     )
 
     assert drafts[0].markdown_start_offset == 0
-    assert drafts[0].statement_location == StatementLocationEvidence(
-        text_locations=(_text_location(),)
-    )
-    assert drafts[1].markdown_start_offset is None
-    assert drafts[1].statement_location == StatementLocationEvidence(
-        text_locations=(
-            _text_location(role="best_effort", atomic_chunk_protection=False),
-        )
-    )
-    assert drafts[1].statement_location.to_payload() == best_effort
+    assert not hasattr(drafts[0], "statement_location")
 
 
 def test_v5_payload_has_exact_coarse_vocabulary_and_round_trips() -> None:
@@ -468,13 +453,12 @@ def _stored_statement_row(*, location_json: object) -> SimpleNamespace:
         body_repair_json=None,
         author_label=None,
         labels=[],
-        equations=[],
-        references=[],
-        used_by=[],
+        outgoing_edges=[],
+        incoming_edges=[],
     )
 
 
-def test_repository_rejects_old_compact_schema() -> None:
+def test_repository_does_not_decode_discarded_location_schema() -> None:
     row = _stored_statement_row(
         location_json={
             "schema_version": "statement-location-v4",
@@ -483,24 +467,17 @@ def test_repository_rejects_old_compact_schema() -> None:
         }
     )
 
-    with pytest.raises(StatementIndexStorageInvariantError) as exc_info:
-        _hydrate_statement_index_record(row)
-
-    assert isinstance(exc_info.value.__cause__, ValueError)
-    assert "Unsupported canonical statement_location schema" in str(
-        exc_info.value.__cause__
-    )
+    record = _hydrate_statement_index_record(row)
+    assert not hasattr(record, "statement_location")
 
 
-def test_repository_mechanically_hydrates_canonical_v5_idempotently() -> None:
+def test_repository_does_not_republish_legacy_v5_evidence() -> None:
     evidence = StatementLocationEvidence((_text_location(),))
     record = _hydrate_statement_index_record(
         _stored_statement_row(location_json=evidence.to_payload())
     )
 
-    assert record.statement_location == evidence
-    assert record.statement_location is not None
-    assert record.statement_location.to_payload() == evidence.to_payload()
+    assert not hasattr(record, "statement_location")
     assert STATEMENT_LOCATION_SCHEMA_VERSION == "statement-location-v5"
 
 
@@ -588,25 +565,19 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
     assert lemma.markdown_start_offset == 0
     assert lemma.markdown_end_offset == len(lemma_statement) + 1
     assert markdown[lemma.markdown_end_offset - 1] == "\n"
-    assert lemma.markdown_start_line == 1
-    assert lemma.markdown_end_line == 2
-    assert lemma.page_indices == []
-    assert lemma.pdf_regions == []
-    assert lemma.line_regions == []
+    assert not hasattr(lemma, "markdown_start_line")
+    assert not hasattr(lemma, "page_indices")
+    assert not hasattr(lemma, "pdf_regions")
+    assert not hasattr(lemma, "line_regions")
     assert lemma.proof_markdown_start_offset == proof_start
     assert lemma.proof_markdown_end_offset == proof_start + len(lemma_proof)
-    assert lemma.proof_markdown_start_line == 3
-    assert lemma.proof_markdown_end_line == 4
-    assert lemma.proof_page_indices == []
-    assert lemma.proof_pdf_regions == []
-    assert lemma.proof_line_regions == []
+    assert not hasattr(lemma, "proof_markdown_start_line")
+    assert not hasattr(lemma, "proof_pdf_regions")
 
     theorem = drafts[1]
     assert theorem.statement_index == 1
     assert theorem.markdown_start_offset == theorem_start
-    assert theorem.markdown_start_line == 6
-    assert theorem.markdown_end_line == 6
-    assert theorem.page_indices == []
+    assert not hasattr(theorem, "markdown_start_line")
 
 
 def test_build_statement_row_drafts_discards_consumer_geometry_snapshots() -> None:
@@ -630,41 +601,30 @@ def test_build_statement_row_drafts_discards_consumer_geometry_snapshots() -> No
     )
     draft = build_statement_row_drafts(statement_input)[0]
 
-    assert draft.page_start_index is None
-    assert draft.page_end_index is None
-    assert draft.page_indices == []
-    assert draft.pdf_regions == []
-    assert draft.proof_page_start_index is None
-    assert draft.proof_page_end_index is None
-    assert draft.proof_page_indices == []
-    assert draft.proof_line_regions == []
+    assert not hasattr(draft, "page_start_index")
+    assert not hasattr(draft, "page_indices")
+    assert not hasattr(draft, "pdf_regions")
+    assert not hasattr(draft, "proof_page_start_index")
+    assert not hasattr(draft, "proof_line_regions")
 
 
-def test_build_statement_row_drafts_accepts_line_only_locations_when_offsets_absent() -> (
-    None
-):
-    drafts = build_statement_row_drafts(
-        _statement_input(
-            {
-                "statements": [
-                    _valid_statement(
-                        markdown_start_line=7,
-                        markdown_end_line=8,
-                        proof_markdown_start_line=9,
-                        proof_markdown_end_line=10,
-                    )
-                ]
-            },
-            ocr_markdown="Lemma 1.",
+def test_build_statement_row_drafts_rejects_line_only_publication() -> None:
+    with pytest.raises(StatementIndexContractError, match="accepted Markdown range"):
+        build_statement_row_drafts(
+            _statement_input(
+                {
+                    "statements": [
+                        _valid_statement(
+                            markdown_start_offset=None,
+                            markdown_end_offset=None,
+                            markdown_start_line=7,
+                            markdown_end_line=8,
+                        )
+                    ]
+                },
+                ocr_markdown="Lemma 1.",
+            )
         )
-    )
-
-    assert drafts[0].markdown_start_offset is None
-    assert drafts[0].markdown_end_offset is None
-    assert drafts[0].markdown_start_line == 7
-    assert drafts[0].markdown_end_line == 8
-    assert drafts[0].proof_markdown_start_line == 9
-    assert drafts[0].proof_markdown_end_line == 10
 
 
 @pytest.mark.parametrize(
@@ -690,7 +650,7 @@ def test_build_statement_row_drafts_rejects_offsets_outside_ocr_markdown(
         )
 
 
-def test_link_statement_graph_derives_used_by() -> None:
+def test_link_statement_graph_validates_without_copying_inverse_edges() -> None:
     drafts = build_statement_row_drafts(
         _statement_input(
             {
@@ -712,9 +672,9 @@ def test_link_statement_graph_derives_used_by() -> None:
     by_index = {draft.statement_index: draft for draft in linked}
 
     assert by_index[0].references == []
-    assert by_index[0].used_by == [1]
+    assert not hasattr(by_index[0], "used_by")
     assert by_index[1].references == [0]
-    assert by_index[1].used_by == []
+    assert not hasattr(by_index[1], "used_by")
 
 
 def test_link_statement_graph_rejects_dangling_references() -> None:

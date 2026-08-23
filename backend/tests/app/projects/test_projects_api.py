@@ -1025,13 +1025,14 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
         author_label="1",
         system_number="1",
         statement_text="Theorem 1. Metadata survives.",
+        markdown_start_offset=0,
+        markdown_end_offset=1,
     )
     session.add(statement)
     await session.flush()
     session.add(
         DocumentStatementLabel(
             document_statement_id=statement.id,
-            document_id=document_id,
             label_kind="latex",
             normalized_type="theorem",
             normalized_label="1",
@@ -1086,10 +1087,14 @@ async def _assert_document_metadata_count(
         == expected_count
     )
     assert (
-        await _count(
-            session,
-            DocumentStatementLabel,
-            DocumentStatementLabel.document_id == document_id,
+        await session.scalar(
+            select(func.count())
+            .select_from(DocumentStatementLabel)
+            .join(
+                DocumentStatement,
+                DocumentStatement.id == DocumentStatementLabel.document_statement_id,
+            )
+            .where(DocumentStatement.document_id == document_id)
         )
         == expected_count
     )
