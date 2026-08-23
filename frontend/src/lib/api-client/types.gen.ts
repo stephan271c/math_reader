@@ -57,58 +57,9 @@ export type ActiveSelectionRequest = {
      */
     pages: Array<ActiveSelectionPageRequest>;
     /**
-     * Sentence Indices
-     */
-    sentence_indices?: Array<number> | null;
-    source_offsets?: SelectionOffsetRange | null;
-    /**
      * Text
      */
     text: string;
-};
-
-/**
- * AppLineRegionPayload
- *
- * JSON-compatible line region payload resolved by geometry or line identity.
- */
-export type AppLineRegionPayload = {
-    /**
-     * Bbox 2D
-     */
-    bbox_2d: Array<number> | null;
-    /**
-     * Block Index
-     */
-    block_index?: number;
-    /**
-     * Global Line Index
-     */
-    global_line_index?: number;
-    /**
-     * Line Index
-     */
-    line_index?: number;
-    /**
-     * Page Index
-     */
-    page_index: number;
-};
-
-/**
- * AppPdfRegionPayload
- *
- * JSON-compatible PDF-space region payload for one page.
- */
-export type AppPdfRegionPayload = {
-    /**
-     * Bbox 2D
-     */
-    bbox_2d: Array<number>;
-    /**
-     * Page Index
-     */
-    page_index: number;
 };
 
 /**
@@ -134,10 +85,6 @@ export type CatalogRead = {
      * Models
      */
     models: Array<ModelRead>;
-    /**
-     * Provider Id
-     */
-    provider_id: string;
 };
 
 /**
@@ -205,10 +152,6 @@ export type ChatAssistantHistoryMessageRead = {
      * Citation Context
      */
     citation_context?: PublicCitationContext;
-    /**
-     * Duration Seconds
-     */
-    duration_seconds?: number;
     /**
      * Id
      */
@@ -507,6 +450,19 @@ export type ChatThreadWorkspaceStateUpdate = {
 };
 
 /**
+ * CitationRegionRead
+ *
+ * One drawable citation rectangle on a zero-based PDF page.
+ */
+export type CitationRegionRead = {
+    /**
+     * Page Index
+     */
+    page_index: number;
+    rect: StrictSelectionRect;
+};
+
+/**
  * ConnectionStatusRead
  */
 export type ConnectionStatusRead = {
@@ -522,10 +478,6 @@ export type ConnectionStatusRead = {
      * Enabled
      */
     enabled: boolean;
-    /**
-     * Provider Id
-     */
-    provider_id: string;
 };
 
 /**
@@ -633,64 +585,14 @@ export type DocumentStatementCitationTargetRead = {
      */
     name: string;
     /**
+     * Regions
+     */
+    regions: Array<CitationRegionRead>;
+    /**
      * Statement Index
      */
     statement_index: number;
-    /**
-     * Target
-     */
-    target: ({
-        kind: 'lines';
-    } & DocumentStatementLinesCitationTarget) | ({
-        kind: 'pdf';
-    } & DocumentStatementPdfCitationTarget) | null;
 };
-
-/**
- * DocumentStatementLinesCitationTarget
- *
- * Preferred statement target resolved through document line identity.
- */
-export type DocumentStatementLinesCitationTarget = {
-    /**
-     * Kind
-     */
-    kind: 'lines';
-    /**
-     * Regions
-     */
-    regions: Array<LineRegion>;
-};
-
-/**
- * DocumentStatementPdfCitationTarget
- *
- * Fallback statement target in PDF coordinate space.
- */
-export type DocumentStatementPdfCitationTarget = {
-    /**
-     * Kind
-     */
-    kind: 'pdf';
-    /**
-     * Pageindices
-     */
-    pageIndices: Array<number>;
-    /**
-     * Regions
-     */
-    regions: Array<PdfRegion>;
-};
-
-/**
- * DocumentStatus
- *
- * Persisted document pipeline state exposed through the API.
- *
- * These string values are stored in the database, so renames are compatibility
- * changes rather than local refactors.
- */
-export type DocumentStatus = 'uploaded' | 'ocr_pending' | 'ocr_ready' | 'statements_pending' | 'statements_ready' | 'indexing_pending' | 'chunks_pending' | 'indexed' | 'failed' | 'statement_failed' | 'indexing_failed';
 
 /**
  * ErrorBody
@@ -741,22 +643,10 @@ export type ExternalSourcePreferenceSource = 'nlab' | 'stacks' | 'arxiv' | 'wiki
  */
 export type ExternalSourceSettingResponse = {
     /**
-     * Created At
-     */
-    created_at: string;
-    /**
      * Enabled
      */
     enabled: boolean;
-    /**
-     * Preference Version
-     */
-    preference_version: number;
     source: ExternalSourcePreferenceSource;
-    /**
-     * Updated At
-     */
-    updated_at: string;
 };
 
 /**
@@ -803,39 +693,6 @@ export type GlmOcrPreference = {
      * Provider
      */
     provider: 'glmocr';
-};
-
-/**
- * LineRegion
- *
- * API line-region payload resolved by geometry or line identity.
- */
-export type LineRegion = {
-    /**
-     * Bbox 2D
-     */
-    bbox_2d?: [
-        number,
-        number,
-        number,
-        number
-    ] | null;
-    /**
-     * Block Index
-     */
-    block_index?: number | null;
-    /**
-     * Global Line Index
-     */
-    global_line_index?: number | null;
-    /**
-     * Line Index
-     */
-    line_index?: number | null;
-    /**
-     * Page Index
-     */
-    page_index: number;
 };
 
 /**
@@ -913,10 +770,6 @@ export type ModelRead = {
      * Id
      */
     id: string;
-    /**
-     * Provider Id
-     */
-    provider_id: string;
     reasoning_control: ReasoningControlRead | null;
     /**
      * Remote Model Id
@@ -949,27 +802,6 @@ export type OcrSettingsStatus = {
 };
 
 /**
- * PdfRegion
- *
- * API region payload in PDF coordinate space for a zero-based page.
- */
-export type PdfRegion = {
-    /**
-     * Bbox 2D
-     */
-    bbox_2d: [
-        number,
-        number,
-        number,
-        number
-    ];
-    /**
-     * Page Index
-     */
-    page_index: number;
-};
-
-/**
  * ProjectCreate
  */
 export type ProjectCreate = {
@@ -980,23 +812,27 @@ export type ProjectCreate = {
 };
 
 /**
- * ProjectDocumentProcessingProgress
+ * ProjectDocumentProcessingStatusRead
  *
- * Compact pipeline progress consumed by project document navigation.
+ * Bounded product presentation of one document's processing state.
  */
-export type ProjectDocumentProcessingProgress = {
+export type ProjectDocumentProcessingStatusRead = {
     /**
      * Completed
      */
     completed: number;
     /**
+     * Failure
+     */
+    failure: 'failed' | 'interrupted' | null;
+    /**
      * Phase
      */
-    phase: 'statement_extraction' | 'embedding' | 'ocr';
+    phase: 'uploaded' | 'ocr' | 'statement_extraction' | 'embedding' | 'ready';
     /**
      * Total
      */
-    total?: number | null;
+    total: number | null;
 };
 
 /**
@@ -1009,13 +845,7 @@ export type ProjectDocumentStatusRead = {
      * Id
      */
     id: string;
-    processing_progress?: ProjectDocumentProcessingProgress | null;
-    rag_indexing_state?: RagIndexingState | null;
-    /**
-     * Statement Extraction Active
-     */
-    statement_extraction_active?: boolean;
-    status: DocumentStatus;
+    processing_status: ProjectDocumentProcessingStatusRead;
 };
 
 /**
@@ -1056,13 +886,7 @@ export type ProjectDocumentSummaryRead = {
      * Id
      */
     id: string;
-    processing_progress?: ProjectDocumentProcessingProgress | null;
-    rag_indexing_state?: RagIndexingState | null;
-    /**
-     * Statement Extraction Active
-     */
-    statement_extraction_active?: boolean;
-    status: DocumentStatus;
+    processing_status: ProjectDocumentProcessingStatusRead;
     /**
      * Title
      */
@@ -1130,10 +954,6 @@ export type ProviderRead = {
      */
     default_base_url: string | null;
     /**
-     * Discovery Capability
-     */
-    discovery_capability: string;
-    /**
      * Display Name
      */
     display_name: string;
@@ -1142,9 +962,9 @@ export type ProviderRead = {
      */
     id: string;
     /**
-     * Slug
+     * Supports Manual Models
      */
-    slug: string;
+    supports_manual_models: boolean;
 };
 
 /**
@@ -1160,7 +980,7 @@ export type PublicChatSelection = {
     /**
      * Document Title
      */
-    document_title?: string | null;
+    document_title: string | null;
     /**
      * Pages
      */
@@ -1218,81 +1038,33 @@ export type PublicCitationContext = {
 };
 
 /**
- * PublicCitationLineTarget
- */
-export type PublicCitationLineTarget = {
-    /**
-     * Kind
-     */
-    kind: 'lines';
-    /**
-     * Regions
-     */
-    regions: Array<AppLineRegionPayload>;
-};
-
-/**
- * PublicCitationPdfTarget
- */
-export type PublicCitationPdfTarget = {
-    /**
-     * Kind
-     */
-    kind: 'pdf';
-    /**
-     * Pageindices
-     */
-    pageIndices: Array<number>;
-    /**
-     * Regions
-     */
-    regions: Array<AppPdfRegionPayload>;
-};
-
-/**
  * PublicExternalSourceArtifactEntry
  */
 export type PublicExternalSourceArtifactEntry = {
-    /**
-     * Article Id
-     */
-    article_id: string;
-    /**
-     * Canonical Text
-     */
-    canonical_text: string;
     /**
      * Canonical Url
      */
     canonical_url: string;
     /**
-     * Exact Model Visible Text
+     * Content
      */
-    exact_model_visible_text: string;
+    content: string;
     /**
-     * Renderer
+     * Section
      */
-    renderer?: 'official' | 'ar5iv' | null;
-    /**
-     * Result Kind
-     */
-    result_kind: 'search' | 'fetch';
-    /**
-     * Section Label Or Tag
-     */
-    section_label_or_tag: string | null;
+    section?: string;
     /**
      * Source
      */
     source: 'nlab' | 'stacks' | 'wikipedia' | 'arxiv';
     /**
+     * Source Key
+     */
+    source_key: string;
+    /**
      * Title
      */
     title: string;
-    /**
-     * Upstream Source Key
-     */
-    upstream_source_key: string;
 };
 
 /**
@@ -1317,10 +1089,6 @@ export type PublicExternalSourceToolDisplayData = {
      * Entries
      */
     entries: Array<PublicExternalSourceArtifactEntry>;
-    /**
-     * Result Kind
-     */
-    result_kind: 'search' | 'fetch';
     /**
      * Source Statuses
      */
@@ -1414,6 +1182,10 @@ export type PublicRagCitationSource = {
      */
     documentId: string;
     /**
+     * Regions
+     */
+    regions: Array<CitationRegionRead>;
+    /**
      * Snippet
      */
     snippet: string | null;
@@ -1421,14 +1193,6 @@ export type PublicRagCitationSource = {
      * Sourceref
      */
     sourceRef: string;
-    /**
-     * Target
-     */
-    target: ({
-        kind: 'lines';
-    } & PublicCitationLineTarget) | ({
-        kind: 'pdf';
-    } & PublicCitationPdfTarget) | null;
     /**
      * Title
      */
@@ -1448,17 +1212,13 @@ export type PublicRagCompanionTarget = {
      */
     partKind: 'statement' | 'proof';
     /**
+     * Regions
+     */
+    regions: Array<CitationRegionRead>;
+    /**
      * Statementindex
      */
     statementIndex: number;
-    /**
-     * Target
-     */
-    target: ({
-        kind: 'lines';
-    } & PublicCitationLineTarget) | ({
-        kind: 'pdf';
-    } & PublicCitationPdfTarget) | null;
 };
 
 /**
@@ -1609,28 +1369,6 @@ export type PublicStatementMentionOccurrence = {
 };
 
 /**
- * PublicStatementSearchNameResolution
- */
-export type PublicStatementSearchNameResolution = {
-    /**
-     * Ambiguous
-     */
-    ambiguous: boolean;
-    /**
-     * Candidate Count
-     */
-    candidate_count: number;
-    /**
-     * Method
-     */
-    method: string;
-    /**
-     * Type Match Method
-     */
-    type_match_method: string | null;
-};
-
-/**
  * PublicStatementSearchSourceData
  */
 export type PublicStatementSearchSourceData = {
@@ -1647,9 +1385,9 @@ export type PublicStatementSearchSourceData = {
      */
     name: string;
     /**
-     * Name Resolution
+     * Regions
      */
-    name_resolution?: PublicStatementSearchNameResolution;
+    regions: Array<CitationRegionRead>;
     /**
      * Snippet
      */
@@ -1658,14 +1396,6 @@ export type PublicStatementSearchSourceData = {
      * Statementindex
      */
     statementIndex: number;
-    /**
-     * Target
-     */
-    target: ({
-        kind: 'lines';
-    } & PublicCitationLineTarget) | ({
-        kind: 'pdf';
-    } & PublicCitationPdfTarget) | null;
     /**
      * Title
      */
@@ -1788,13 +1518,6 @@ export type PublicToolPart = ({
 } & PublicToolErrorPart);
 
 /**
- * RAGIndexingState
- *
- * Durable lifecycle of the current source-fenced RAG generation.
- */
-export type RagIndexingState = 'queued' | 'active' | 'completed' | 'interrupted';
-
-/**
  * ReasoningControlRead
  */
 export type ReasoningControlRead = {
@@ -1843,11 +1566,6 @@ export type ResolvedSelectionResponse = {
      */
     pages: Array<ResolvedSelectionPageRead>;
     /**
-     * Sentence Indices
-     */
-    sentence_indices: Array<number>;
-    source_offsets: SelectionOffsetRange;
-    /**
      * Text
      */
     text: string;
@@ -1862,22 +1580,6 @@ export type SaveDocumentAnnotationsRequest = {
      */
     expected_revision: number;
     snapshot: DocumentAnnotationSnapshot;
-};
-
-/**
- * SelectionOffsetRange
- *
- * Nullable pair of zero-based half-open offsets for resolved source text.
- */
-export type SelectionOffsetRange = {
-    /**
-     * End
-     */
-    end: number | null;
-    /**
-     * Start
-     */
-    start: number | null;
 };
 
 /**
@@ -1980,10 +1682,6 @@ export type TaskSelectionRead = {
      * Registryselectionpresent
      */
     registrySelectionPresent: boolean;
-    /**
-     * Remotemodelid
-     */
-    remoteModelId: string | null;
     /**
      * Source
      */

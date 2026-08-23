@@ -16,7 +16,10 @@ import {
   type ReactNode,
 } from "react";
 
-import type { ProjectDocumentSummaryRead, ProjectRead } from "@/lib/api/backend";
+import type {
+  ProjectDocumentSummaryRead,
+  ProjectRead,
+} from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread } from "@/lib/chat/types";
 import {
@@ -77,7 +80,12 @@ function projectFixture(id: string): ProjectRead {
 function documentFixture(id: string): ProjectDocumentSummaryRead {
   return {
     id,
-    status: "indexed",
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: "ready",
+      total: null,
+    },
     title: `${id}.pdf`,
   };
 }

@@ -16,6 +16,7 @@ export default defineConfig({
       throwOnError: true,
     },
     "@hey-api/typescript",
+    "zod",
     {
       name: "@hey-api/sdk",
       responseStyle: "data",

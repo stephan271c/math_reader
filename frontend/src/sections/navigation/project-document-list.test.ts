@@ -27,7 +27,12 @@ type ProjectDocumentListProps = ComponentProps<typeof ProjectDocumentList>;
 function documentFixture(id: string): ProjectDocumentSummaryRead {
   return {
     id,
-    status: "indexed",
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: "ready",
+      total: null,
+    },
     title: `${id}.pdf`,
   };
 }
@@ -459,11 +464,11 @@ test("buildProjectDocumentListItems keeps viewer-local status labels separate fr
 test("buildProjectDocumentListItems composes document status and retry policy", () => {
   const document: ProjectDocumentSummaryRead = {
     ...documentFixture("doc-1"),
-    status: "ocr_ready",
-    processing_progress: {
-      phase: "embedding",
-      completed: 1,
+    processing_status: {
+      phase: "ocr",
+      completed: 4,
       total: 4,
+      failure: null,
     },
   };
   const retryRequests: DocumentProcessingRetryIntent[] = [];

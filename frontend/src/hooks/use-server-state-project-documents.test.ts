@@ -302,9 +302,12 @@ test("status polling patches completion into the canonical cache and stops obser
       return Response.json([
         {
           id: activeDocument.id,
-          processing_progress: null,
-          rag_indexing_state: null,
-          status: "indexed",
+          processing_status: {
+            completed: 0,
+            failure: null,
+            phase: "ready",
+            total: null,
+          },
         },
       ]);
     }
@@ -332,7 +335,7 @@ test("status polling patches completion into the canonical cache and stops obser
       queryKeys.projectDocuments("http://api.test", "project-1"),
     );
     assert.ok(cached);
-    assert.equal(cached[0].status, "indexed");
+    assert.equal(cached[0].processing_status.phase, "ready");
     assert.deepEqual(activeProjectDocumentIds(cached), []);
   });
   assert.equal(statusRequests, 1);

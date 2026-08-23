@@ -38,10 +38,7 @@ from app.chat.context.selection_types import (
     compact_chat_selections_from_storage,
 )
 from app.chat.enums import ChatMessageRole
-from app.documents.regions import (
-    AppLineRegionPayload,
-    AppPdfRegionPayload,
-)
+from app.documents.schemas import CitationRegionRead
 
 
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
@@ -77,7 +74,7 @@ class PublicChatSelection(_PublicMetadataModel):
     """Selection fields used by sent cards and PDF navigation."""
 
     document_id: StrictStr = Field(min_length=1)
-    document_title: StrictStr | None | MISSING = MISSING
+    document_title: StrictStr | None
     pages: list[PublicChatSelectionPage] = Field(min_length=1)
     text: StrictStr = Field(min_length=1)
 
@@ -151,49 +148,24 @@ type PublicToolPart = Annotated[
 ]
 
 
-class PublicCitationLineTarget(_PublicMetadataModel):
-    kind: Literal["lines"]
-    regions: list[AppLineRegionPayload]
-
-
-class PublicCitationPdfTarget(_PublicMetadataModel):
-    kind: Literal["pdf"]
-    page_indices: list[NonNegativeInt] = Field(alias="pageIndices")
-    regions: list[AppPdfRegionPayload]
-
-
-PublicCitationPreferredTarget = Annotated[
-    PublicCitationLineTarget | PublicCitationPdfTarget,
-    Field(discriminator="kind"),
-]
-
-
-class PublicStatementSearchNameResolution(_PublicMetadataModel):
-    method: StrictStr
-    type_match_method: StrictStr | None
-    ambiguous: bool
-    candidate_count: NonNegativeInt
-
-
 class PublicStatementSearchSourceData(_PublicMetadataModel):
     citation_id: NonBlankStr = Field(alias="citationId")
     document_id: NonBlankStr = Field(alias="documentId")
     title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     statement_index: NonNegativeInt = Field(alias="statementIndex")
     name: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
-    target: PublicCitationPreferredTarget | None
+    regions: list[CitationRegionRead]
     snippet: StrictStr | None | MISSING = Field(
         default=MISSING,
         max_length=TOOL_RESULT_PREVIEW_MAX_CHARS,
     )
-    name_resolution: PublicStatementSearchNameResolution | MISSING = MISSING
 
 
 class PublicRagCompanionTarget(_PublicMetadataModel):
     statement_index: NonNegativeInt = Field(alias="statementIndex")
     name: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     part_kind: Literal["statement", "proof"] = Field(alias="partKind")
-    target: PublicCitationPreferredTarget | None
+    regions: list[CitationRegionRead]
 
 
 class PublicRagCitationSource(_PublicMetadataModel):
@@ -204,12 +176,9 @@ class PublicRagCitationSource(_PublicMetadataModel):
     document_id: NonBlankStr = Field(alias="documentId")
     chunk_id: NonBlankStr = Field(alias="chunkId")
     title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
-    target: PublicCitationPreferredTarget | None
+    regions: list[CitationRegionRead]
     companions: list[PublicRagCompanionTarget] = Field(default_factory=list)
-    snippet: StrictStr | None | MISSING = Field(
-        default=MISSING,
-        max_length=RAG_SOURCE_PREVIEW_MAX_CHARS,
-    )
+    snippet: StrictStr | None = Field(max_length=RAG_SOURCE_PREVIEW_MAX_CHARS)
 
 
 class PublicRagSourcesData(_PublicMetadataModel):
@@ -243,15 +212,11 @@ class PublicProjectDocumentsDisplayData(_PublicMetadataModel):
 
 class PublicExternalSourceArtifactEntry(_PublicMetadataModel):
     source: Literal["nlab", "stacks", "wikipedia", "arxiv"]
-    article_id: NonBlankStr
-    upstream_source_key: NonBlankStr
+    source_key: NonBlankStr
     title: StrictStr
     canonical_url: NonBlankStr
-    section_label_or_tag: StrictStr | None
-    exact_model_visible_text: StrictStr
-    canonical_text: StrictStr
-    result_kind: Literal["search", "fetch"]
-    renderer: Literal["official", "ar5iv"] | None = None
+    section: StrictStr | MISSING = MISSING
+    content: StrictStr
 
 
 class PublicExternalSourceStatus(_PublicMetadataModel):
@@ -260,7 +225,6 @@ class PublicExternalSourceStatus(_PublicMetadataModel):
 
 
 class PublicExternalSourceToolDisplayData(_PublicMetadataModel):
-    result_kind: Literal["search", "fetch"]
     entries: list[PublicExternalSourceArtifactEntry] = Field(
         max_length=EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES
     )
@@ -333,6 +297,10 @@ PublicUiPart = Annotated[
 
 class CurrentChatMessageMetadataInvalidError(RuntimeError):
     """Raised when versioned app-written metadata is mechanically malformed."""
+
+
+class PublicCitationGeometryError(ValueError):
+    """Raised when trusted internal citation geometry is not publicly drawable."""
 
 
 class PublicChatMessageMetadata(_PublicMetadataModel):
@@ -413,7 +381,12 @@ def project_public_chat_message_metadata(
         )
     except assistant.AssistantMetadataDecodeError as exc:
         raise CurrentChatMessageMetadataInvalidError(str(exc)) from exc
-    return project_public_assistant_metadata(canonical)
+    try:
+        return project_public_assistant_metadata(canonical)
+    except PublicCitationGeometryError as exc:
+        raise CurrentChatMessageMetadataInvalidError(
+            f"Stored assistant message {message_id} has malformed citation geometry."
+        ) from exc
 
 
 def project_public_assistant_metadata(
@@ -436,6 +409,7 @@ def project_public_assistant_metadata(
 def _project_selection(selection: ChatSelection) -> PublicChatSelection:
     values: dict[str, object] = {
         "document_id": str(selection.document_id),
+        "document_title": selection.document_title,
         "pages": [
             PublicChatSelectionPage.model_construct(
                 page_index=page.page_index,
@@ -453,8 +427,6 @@ def _project_selection(selection: ChatSelection) -> PublicChatSelection:
         ],
         "text": selection.text,
     }
-    if selection.document_title is not None:
-        values["document_title"] = selection.document_title
     return PublicChatSelection.model_construct(**cast(dict[str, Any], values))
 
 
@@ -523,21 +495,7 @@ def _project_ui_part(part: assistant.AssistantUiPart) -> object:
         return PublicExternalSourceToolResultPart.model_construct(
             type=part.type,
             id=part.id,
-            data=PublicExternalSourceToolDisplayData.model_construct(
-                result_kind=part.data.result_kind,
-                entries=[
-                    PublicExternalSourceArtifactEntry.model_construct(
-                        **entry.model_dump(mode="python")
-                    )
-                    for entry in part.data.entries
-                ],
-                source_statuses=[
-                    PublicExternalSourceStatus.model_construct(
-                        **status.model_dump(mode="python")
-                    )
-                    for status in part.data.source_statuses
-                ],
-            ),
+            data=project_public_external_source_data(part.data),
         )
     return PublicRagSourcesPart.model_construct(
         type=part.type,
@@ -575,34 +533,36 @@ def _completed_tool_common(part: assistant.AssistantToolPart) -> dict[str, Any]:
     }
 
 
-def _project_line_region(value: assistant.AssistantLineRegion) -> dict[str, object]:
-    result: dict[str, object] = {
-        "page_index": value.page_index,
-        "bbox_2d": None if value.bbox_2d is None else list(value.bbox_2d),
-    }
-    for name in ("global_line_index", "block_index", "line_index"):
-        if name in value.model_fields_set:
-            result[name] = getattr(value, name)
-    return result
-
-
-def _project_pdf_region(value: assistant.AssistantPdfRegion) -> dict[str, object]:
-    return {"page_index": value.page_index, "bbox_2d": list(value.bbox_2d)}
-
-
-def _project_preferred_target(
+def _project_citation_regions(
     value: assistant.AssistantCitationLineTarget | assistant.AssistantCitationPdfTarget,
-) -> PublicCitationLineTarget | PublicCitationPdfTarget:
+) -> list[CitationRegionRead]:
     if isinstance(value, assistant.AssistantCitationLineTarget):
-        return PublicCitationLineTarget.model_construct(
-            kind=value.kind,
-            regions=[_project_line_region(item) for item in value.regions],
-        )
-    return PublicCitationPdfTarget.model_construct(
-        kind=value.kind,
-        page_indices=list(value.page_indices),
-        regions=[_project_pdf_region(item) for item in value.regions],
-    )
+        source = [item for item in value.regions if item.bbox_2d is not None]
+    else:
+        source = list(value.regions)
+    regions: list[CitationRegionRead] = []
+    for item in source:
+        if item.bbox_2d is None:
+            continue
+        try:
+            regions.append(
+                CitationRegionRead.model_validate(
+                    {
+                        "page_index": item.page_index,
+                        "rect": {
+                            "x0": item.bbox_2d[0],
+                            "y0": item.bbox_2d[1],
+                            "x1": item.bbox_2d[2],
+                            "y1": item.bbox_2d[3],
+                        },
+                    }
+                )
+            )
+        except ValueError as exc:
+            raise PublicCitationGeometryError(
+                "Internal citation rectangles must have finite positive area."
+            ) from exc
+    return regions
 
 
 def _project_statement_source_data(
@@ -622,9 +582,9 @@ def _project_statement_source_data(
             max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
             normalize_whitespace=True,
         ),
-        "target": (
-            None if value.target is None else _project_preferred_target(value.target)
-        ),
+        "regions": []
+        if value.target is None
+        else _project_citation_regions(value.target),
     }
     if "snippet" in value.model_fields_set:
         values["snippet"] = (
@@ -635,19 +595,17 @@ def _project_statement_source_data(
                 max_chars=TOOL_RESULT_PREVIEW_MAX_CHARS,
             )
         )
-    if (
-        "name_resolution" in value.model_fields_set
-        and value.name_resolution is not None
-    ):
-        values["name_resolution"] = PublicStatementSearchNameResolution.model_construct(
-            method=value.name_resolution.method,
-            type_match_method=value.name_resolution.type_match_method,
-            ambiguous=value.name_resolution.ambiguous,
-            candidate_count=value.name_resolution.candidate_count,
-        )
     return PublicStatementSearchSourceData.model_construct(
         **values,
     )
+
+
+def project_public_statement_source_data(
+    value: assistant.AssistantStatementSearchSourceData,
+) -> PublicStatementSearchSourceData:
+    """Project one trusted internal statement artifact to the public DTO."""
+
+    return _project_statement_source_data(value)
 
 
 def _project_rag_source(
@@ -663,9 +621,9 @@ def _project_rag_source(
             max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
             normalize_whitespace=True,
         ),
-        "target": (
-            None if value.target is None else _project_preferred_target(value.target)
-        ),
+        "regions": []
+        if value.target is None
+        else _project_citation_regions(value.target),
         "companions": [
             PublicRagCompanionTarget.model_construct(
                 statement_index=companion.statement_index,
@@ -675,24 +633,23 @@ def _project_rag_source(
                     normalize_whitespace=True,
                 ),
                 part_kind=companion.part_kind,
-                target=(
-                    None
+                regions=(
+                    []
                     if companion.target is None
-                    else _project_preferred_target(companion.target)
+                    else _project_citation_regions(companion.target)
                 ),
             )
             for companion in value.companions
         ],
-    }
-    if "snippet" in value.model_fields_set:
-        values["snippet"] = (
+        "snippet": (
             None
             if value.snippet is None
             else _bounded_public_text(
                 value.snippet,
                 max_chars=RAG_SOURCE_PREVIEW_MAX_CHARS,
             )
-        )
+        ),
+    }
     return PublicRagCitationSource.model_construct(**values)
 
 
@@ -701,6 +658,42 @@ def _project_rag_data(
 ) -> PublicRagSourcesData:
     return PublicRagSourcesData.model_construct(
         sources=[_project_rag_source(source) for source in value.sources],
+    )
+
+
+def project_public_rag_data(
+    value: assistant.AssistantRagSourcesData,
+) -> PublicRagSourcesData:
+    """Project trusted internal retrieval artifacts to the public DTO."""
+
+    return _project_rag_data(value)
+
+
+def project_public_external_source_data(
+    value: assistant.AssistantExternalSourceToolDisplayData,
+) -> PublicExternalSourceToolDisplayData:
+    """Project trusted source artifacts to the renderer's exact allowlist."""
+
+    entries = []
+    for entry in value.entries:
+        fields: dict[str, object] = {
+            "source": entry.source,
+            "source_key": entry.upstream_source_key,
+            "title": entry.title,
+            "canonical_url": entry.canonical_url,
+            "content": entry.exact_model_visible_text,
+        }
+        if entry.section_label_or_tag is not None:
+            fields["section"] = entry.section_label_or_tag
+        entries.append(PublicExternalSourceArtifactEntry.model_validate(fields))
+    return PublicExternalSourceToolDisplayData.model_construct(
+        entries=entries,
+        source_statuses=[
+            PublicExternalSourceStatus.model_construct(
+                **status.model_dump(mode="python")
+            )
+            for status in value.source_statuses
+        ],
     )
 
 
@@ -718,6 +711,7 @@ def _bounded_public_text(
 
 __all__ = [
     "PublicChatMessageMetadata",
+    "PublicCitationGeometryError",
     "PublicChatSelection",
     "PublicCitationContext",
     "PublicStatementMentionAnnotationsData",
@@ -726,4 +720,7 @@ __all__ = [
     "PublicUiPart",
     "project_public_assistant_metadata",
     "project_public_chat_message_metadata",
+    "project_public_external_source_data",
+    "project_public_rag_data",
+    "project_public_statement_source_data",
 ]

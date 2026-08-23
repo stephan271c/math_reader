@@ -2,46 +2,52 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from itertools import islice
+
 from app.documents.schemas import (
-    DocumentStatementCitationTarget,
+    CitationRegionRead,
     DocumentStatementCitationTargetRead,
-    DocumentStatementLinesCitationTarget,
-    DocumentStatementPdfCitationTarget,
-    LineRegion,
-    PdfRegion,
 )
 from app.statement_index.context import (
     statement_display_name,
 )
-from app.documents.regions import CitationPreferredTarget
+from app.documents.regions import (
+    AppLineRegion,
+    AppPdfRegion,
+    MAX_CITATION_TARGET_REGIONS,
+)
+from app.selection.geometry import StrictSelectionRect
 from app.statement_index.schemas import StatementIndexRecord
 
 
 def serialize_statement_citation_target(
     statement: StatementIndexRecord,
     *,
-    target_payload: CitationPreferredTarget | None,
+    line_regions: Iterable[AppLineRegion],
+    pdf_regions: Iterable[AppPdfRegion],
 ) -> DocumentStatementCitationTargetRead:
     """Project one statement to its preferred UI navigation geometry."""
 
-    target: DocumentStatementCitationTarget | None
-    if target_payload is None:
-        target = None
-    elif target_payload["kind"] == "lines":
-        target = DocumentStatementLinesCitationTarget(
-            kind="lines",
-            regions=[LineRegion(**region) for region in target_payload["regions"]],
+    drawable_lines = [region for region in line_regions if region.bbox_2d is not None]
+    preferred = drawable_lines or list(pdf_regions)
+    regions = [
+        CitationRegionRead(
+            page_index=region.page_index,
+            rect=StrictSelectionRect(
+                x0=region.bbox_2d[0],
+                y0=region.bbox_2d[1],
+                x1=region.bbox_2d[2],
+                y1=region.bbox_2d[3],
+            ),
         )
-    else:
-        target = DocumentStatementPdfCitationTarget(
-            kind="pdf",
-            pageIndices=target_payload["pageIndices"],
-            regions=[PdfRegion(**region) for region in target_payload["regions"]],
-        )
+        for region in islice(preferred, MAX_CITATION_TARGET_REGIONS)
+        if region.bbox_2d is not None
+    ]
 
     return DocumentStatementCitationTargetRead(
         document_id=statement.document_id,
         statement_index=statement.statement_index,
         name=statement_display_name(statement),
-        target=target,
+        regions=regions,
     )

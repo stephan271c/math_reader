@@ -1,13 +1,8 @@
-import type { ChatAssistantHistoryMessageRead } from "@/lib/api-client/types.gen";
+import type { ValidatedAssistantHistoryMessage } from "@/lib/chat/history-ingress";
 import type { PdfChatMessage } from "@/lib/chat/types";
-import {
-  decodeRagSourcesData,
-  decodeStatementSearchSourceData,
-  statementMentionAnnotationsDataSchema,
-} from "@/sections/chat/citations/contracts";
 
 export type PublicUiPart = NonNullable<
-  ChatAssistantHistoryMessageRead["parts"]
+  ValidatedAssistantHistoryMessage["parts"]
 >[number];
 type PdfChatPart = PdfChatMessage["parts"][number];
 type PublicToolPart = Extract<PublicUiPart, { toolCallId: string }>;
@@ -22,9 +17,6 @@ function compactToolPart(part: PublicToolPart): PdfChatPart {
     toolCallId: part.toolCallId,
     ...(part.title ? { title: part.title } : {}),
   };
-  if (typeof part.input?.summary !== "string") {
-    throw new Error("Public tool part is missing its display input summary");
-  }
   switch (part.state) {
     case "input-available":
       return {
@@ -62,21 +54,13 @@ function toPdfChatPart(part: PublicUiPart): PdfChatPart {
           return impossiblePublicUiPart(part);
       }
     case "data-statement-search-source": {
-      const data = decodeStatementSearchSourceData(part.data);
-      if (!data || !part.id) {
-        throw new Error("Invalid public statement-search citation part");
-      }
-      return { type: part.type, id: part.id, data };
+      return { type: part.type, id: part.id, data: part.data };
     }
     case "data-rag-sources": {
-      const data = decodeRagSourcesData(part.data);
-      if (!data || !part.id) {
-        throw new Error("Invalid public RAG citation part");
-      }
       return {
         type: part.type,
         id: part.id,
-        data,
+        data: part.data,
       };
     }
     case "data-read-file-result": {
@@ -91,7 +75,7 @@ function toPdfChatPart(part: PublicUiPart): PdfChatPart {
     case "data-statement-mention-annotations":
       return {
         type: part.type,
-        data: statementMentionAnnotationsDataSchema.parse(part.data),
+        data: part.data,
       };
     case "tool-list_project_documents":
     case "tool-retrieve_project_context":
@@ -107,8 +91,8 @@ function toPdfChatPart(part: PublicUiPart): PdfChatPart {
   }
 }
 
-export function publicUiPartsToPdfChatParts(
-  parts: readonly PublicUiPart[],
+export function validatedAssistantHistoryToPdfChatParts(
+  message: ValidatedAssistantHistoryMessage,
 ): PdfChatMessage["parts"] {
-  return parts.map(toPdfChatPart);
+  return message.parts.map(toPdfChatPart);
 }

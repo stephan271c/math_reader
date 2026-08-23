@@ -33,6 +33,7 @@ from app.chat.enums import ChatMessageRole
 from app.chat.public_metadata import (
     CurrentChatMessageMetadataInvalidError,
     PublicChatMessageMetadata,
+    PublicCitationGeometryError,
     PublicUiPart,
     project_public_assistant_metadata,
     project_public_chat_message_metadata,
@@ -68,7 +69,7 @@ def _rag_source() -> AssistantRagCitationSource:
                 "regions": [
                     {
                         "page_index": 0,
-                        "bbox_2d": None,
+                        "bbox_2d": [1, 2, 3, 4],
                         "global_line_index": 0,
                     }
                 ],
@@ -362,7 +363,7 @@ def test_public_tool_display_text_has_explicit_size_bounds() -> None:
         )
 
 
-def test_source_geometry_aliases_and_optional_omission_are_preserved() -> None:
+def test_source_geometry_projects_only_drawable_regions() -> None:
     part = AssistantRagSourcesPart(
         type="data-rag-sources",
         id="retrieve-1",
@@ -377,11 +378,39 @@ def test_source_geometry_aliases_and_optional_omission_are_preserved() -> None:
 
     source = dumped["ui_parts"][0]["data"]["sources"][0]  # type: ignore[index]
     assert source["citationId"] == "doc-1:chunk:chunk-1"
-    assert source["target"]["kind"] == "lines"
-    assert source["target"]["regions"] == [
-        {"page_index": 0, "bbox_2d": None, "global_line_index": 0}
+    assert source["regions"] == [
+        {
+            "page_index": 0,
+            "rect": {"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0},
+        }
     ]
-    assert "block_index" not in source["target"]["regions"][0]
+    assert {
+        "target",
+        "pageIndices",
+        "bbox_2d",
+        "global_line_index",
+        "block_index",
+        "line_index",
+    }.isdisjoint(source)
+
+
+def test_source_geometry_rejects_zero_area_internal_rectangles() -> None:
+    payload = _rag_source().model_dump(mode="json", by_alias=True)
+    payload["target"]["regions"][0]["bbox_2d"] = [1, 2, 1, 4]  # type: ignore[index]
+    source = AssistantRagCitationSource.model_validate(payload)
+    metadata = AssistantMessageMetadataV4(
+        ui_parts=(
+            AssistantRagSourcesPart(
+                type="data-rag-sources",
+                id="retrieve-zero-area",
+                data=AssistantRagSourcesData(sources=(source,)),
+            ),
+        ),
+        checkpoint_id=_checkpoint_id(),
+    )
+
+    with pytest.raises(PublicCitationGeometryError, match="positive area"):
+        project_public_assistant_metadata(metadata)
 
 
 def test_rag_companions_project_as_separate_closed_public_targets() -> None:
@@ -427,17 +456,18 @@ def test_rag_companions_project_as_separate_closed_public_targets() -> None:
             "statementIndex": 7,
             "name": "Theorem 4.5",
             "partKind": "proof",
-            "target": {
-                "kind": "pdf",
-                "pageIndices": [5],
-                "regions": [{"page_index": 5, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}],
-            },
+            "regions": [
+                {
+                    "page_index": 5,
+                    "rect": {"x0": 5.0, "y0": 6.0, "x1": 7.0, "y1": 8.0},
+                }
+            ],
         },
         {
             "statementIndex": 8,
             "name": "Lemma 4.6",
             "partKind": "statement",
-            "target": None,
+            "regions": [],
         },
     ]
 

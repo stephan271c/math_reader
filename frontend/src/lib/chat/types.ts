@@ -1,4 +1,5 @@
 import type { UIMessage, UITools } from "ai";
+import type { output } from "zod";
 import type {
   ChatThreadDetailRead,
   ChatThreadRenameRead,
@@ -6,12 +7,16 @@ import type {
   PublicProjectDocumentsDisplayData,
   PublicReadFileDisplayData,
   PublicChatSelection,
+  PublicCitationContext,
+  PublicExternalSourceArtifactEntry,
+  PublicExternalSourceToolDisplayData,
 } from "@/lib/api-client/types.gen";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type {
-  DrawableHighlightRegion,
-  SourceHighlightRegion,
-} from "@/lib/pdf/highlights";
+  ragSourcesDataSchema,
+  statementMentionAnnotationsDataSchema,
+  statementSearchSourceDataSchema,
+} from "@/sections/chat/citations/contracts";
 
 export type ChatMessageSelection = PublicChatSelection;
 export type ChatThread = Omit<ChatThreadDetailRead, "id"> & {
@@ -27,98 +32,26 @@ export interface PdfChatMetadata {
   edit_target_message_id?: string;
   local_submission_id?: string;
   selections?: ChatMessageSelection[];
-  citation_context?: {
-    current_pdf_document_id?: string | null;
-  };
-  duration_seconds?: number;
+  citation_context?: PublicCitationContext;
 }
 
-export type CitationPreferredTarget =
-  | {
-      kind: "lines";
-      regions: SourceHighlightRegion[];
-    }
-  | {
-      kind: "pdf";
-      pageIndices: number[];
-      regions: DrawableHighlightRegion[];
-    };
-
-export interface StatementSearchSourceData {
-  citationId: string;
-  documentId: string;
-  title: string;
-  statementIndex: number;
-  name: string;
-  target: CitationPreferredTarget | null;
-  snippet?: string | null;
-  name_resolution?: {
-    method: string;
-    type_match_method: string | null;
-    ambiguous: boolean;
-    candidate_count: number;
-  };
-}
-
-export interface RagSourceData {
-  citationId: string;
-  sourceRef: string;
-  documentId: string;
-  title: string;
-  chunkId: string;
-  target: CitationPreferredTarget | null;
-  snippet: string | null;
-  companions?: RagSourceCompanionData[];
-}
-
-export interface RagSourceCompanionData {
-  statementIndex: number;
-  name: string;
-  partKind: "statement" | "proof";
-  target: CitationPreferredTarget | null;
-}
-
-export interface RagSourcesData {
-  sources: RagSourceData[];
-}
-
-export interface ExternalSourceArtifactEntryData {
-  source: "nlab" | "stacks" | "wikipedia" | "arxiv";
-  article_id: string;
-  upstream_source_key: string;
-  title: string;
-  canonical_url: string;
-  section_label_or_tag: string | null;
-  exact_model_visible_text: string;
-  canonical_text: string;
-  result_kind: "search" | "fetch";
-  renderer?: "official" | "ar5iv" | null;
-}
-
-export interface ExternalSourceToolResultData {
-  result_kind: "search" | "fetch";
-  entries: ExternalSourceArtifactEntryData[];
-  source_statuses: Array<{
-    source: "nlab" | "stacks" | "wikipedia";
-    status: "success" | "no_results" | "error";
-  }>;
-}
+export type StatementSearchSourceData = output<
+  typeof statementSearchSourceDataSchema
+>;
+export type RagSourcesData = output<typeof ragSourcesDataSchema>;
+export type RagSourceData = RagSourcesData["sources"][number];
+export type RagSourceCompanionData = RagSourceData["companions"][number];
+export type ExternalSourceArtifactEntryData = PublicExternalSourceArtifactEntry;
+export type ExternalSourceToolResultData = PublicExternalSourceToolDisplayData;
 
 export type ReadFileDisplayData = PublicReadFileDisplayData;
 export type ProjectDocumentsDisplayData = PublicProjectDocumentsDisplayData;
 
-export interface StatementMentionOccurrence {
-  text_part_index: number;
-  start_utf16: number;
-  end_utf16: number;
-  overlap_group: string | null;
-  statement_index: number;
-  statement_name: string;
-}
-
-export interface StatementMentionAnnotationsData {
-  occurrences: StatementMentionOccurrence[];
-}
+export type StatementMentionAnnotationsData = output<
+  typeof statementMentionAnnotationsDataSchema
+>;
+export type StatementMentionOccurrence =
+  StatementMentionAnnotationsData["occurrences"][number];
 
 export type PdfChatDataParts = {
   "statement-mention-annotations": StatementMentionAnnotationsData;

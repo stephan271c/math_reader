@@ -1,10 +1,38 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ChatAssistantHistoryMessageRead } from "@/lib/api-client/types.gen";
-import { publicUiPartsToPdfChatParts } from "@/lib/chat/metadata";
+import {
+  chatHistoryPageIngressSchema,
+  type ValidatedAssistantHistoryMessage,
+} from "@/lib/chat/history-ingress";
+import { validatedAssistantHistoryToPdfChatParts } from "@/lib/chat/metadata";
+import { citationTargetsFromMessageParts } from "@/sections/chat/citations/targets";
 
-type PublicUiParts = ChatAssistantHistoryMessageRead["parts"];
+type PublicUiParts = unknown[];
+
+function ingestAssistant(parts: unknown): ValidatedAssistantHistoryMessage {
+  const page = chatHistoryPageIngressSchema.parse({
+    canonical_revision: 1,
+    has_more: false,
+    messages: [
+      {
+        id: "00000000-0000-4000-8000-000000000001",
+        parts,
+        role: "ai",
+      },
+    ],
+    next_cursor: null,
+  });
+  const message = page.messages[0];
+  if (message?.role !== "ai") {
+    throw new Error("Expected validated assistant history message");
+  }
+  return message;
+}
+
+function adaptPublicUiParts(parts: unknown) {
+  return validatedAssistantHistoryToPdfChatParts(ingestAssistant(parts));
+}
 
 const compactPublicParts = [
   { type: "text", text: "Persisted text", state: "done" },
@@ -40,7 +68,7 @@ const compactPublicParts = [
       title: "Notes",
       statementIndex: 4,
       name: "Lemma 4.4",
-      target: { kind: "pdf", pageIndices: [2], regions: [] },
+      regions: [{ page_index: 2, rect: { x0: 10, y0: 20, x1: 30, y1: 40 } }],
     },
   },
   {
@@ -54,7 +82,10 @@ const compactPublicParts = [
           documentId: "doc-1",
           title: "Notes",
           chunkId: "chunk-1",
-          target: { kind: "pdf", pageIndices: [2], regions: [] },
+          regions: [
+            { page_index: 2, rect: { x0: 10, y0: 20, x1: 30, y1: 40 } },
+          ],
+          companions: [],
           snippet: null,
         },
       ],
@@ -78,7 +109,7 @@ const compactPublicParts = [
 ] as const;
 
 test("compact public UI parts adapt without exposing tool payloads", () => {
-  const adapted = publicUiPartsToPdfChatParts(
+  const adapted = adaptPublicUiParts(
     compactPublicParts as unknown as PublicUiParts,
   );
 
@@ -104,55 +135,105 @@ test("compact public UI parts adapt without exposing tool payloads", () => {
   ]);
 });
 
+test("malformed citation data is rejected at history ingestion", () => {
+  assert.throws(
+    () =>
+      adaptPublicUiParts([
+        {
+          type: "data-statement-search-source",
+          id: "statement-invalid",
+          data: {
+            citationId: "doc-1:statement:4",
+            documentId: "doc-1",
+            title: "Notes",
+            statementIndex: 4,
+            name: "Lemma 4.4",
+            regions: [
+              {
+                page_index: 2,
+                rect: { x0: 10, y0: 20, x1: "invalid", y1: 40 },
+              },
+            ],
+          },
+        },
+      ] as unknown as PublicUiParts),
+    /expected number/i,
+  );
+});
+
+test("citation projection consumes the history boundary output without parsing transport again", () => {
+  let transportReads = 0;
+  const citationSource = {
+    get citationId() {
+      transportReads += 1;
+      return "doc-1:chunk:chunk-1";
+    },
+    sourceRef: "chunk-1",
+    documentId: "doc-1",
+    title: "Notes",
+    chunkId: "chunk-1",
+    regions: [{ page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+    companions: [],
+    snippet: null,
+  };
+  const parts = adaptPublicUiParts([
+    {
+      type: "data-rag-sources",
+      id: "retrieve-output",
+      data: { sources: [citationSource] },
+    },
+  ] as unknown as PublicUiParts);
+  const readsAfterIngestion = transportReads;
+
+  assert.equal(readsAfterIngestion > 0, true);
+  assert.equal(citationTargetsFromMessageParts(parts).length, 1);
+  assert.equal(transportReads, readsAfterIngestion);
+});
+
 test("malformed public content parts fail at the closed adapter boundary", () => {
   for (const uiParts of [
     [{ type: "text", text: "bad", state: "streaming" }],
     [{ type: "reasoning", text: "bad", state: "streaming" }],
     [{ type: "provider-private", text: "bad" }],
   ]) {
-    assert.throws(
-      () => publicUiPartsToPdfChatParts(uiParts as unknown as PublicUiParts),
-      /Unhandled public chat UI part/,
+    assert.throws(() =>
+      adaptPublicUiParts(uiParts as unknown as PublicUiParts),
     );
   }
 });
 
 test("pending public tool parts require a bounded display summary", () => {
-  assert.throws(
-    () =>
-      publicUiPartsToPdfChatParts([
-        {
-          type: "tool-statement_search",
-          toolCallId: "bad-input",
-          state: "input-available",
-          input: { query: "raw query" },
-          title: "Searching statements",
-        },
-      ] as unknown as PublicUiParts),
-    /missing its display input summary/,
+  assert.throws(() =>
+    adaptPublicUiParts([
+      {
+        type: "tool-statement_search",
+        toolCallId: "bad-input",
+        state: "input-available",
+        input: { query: "raw query" },
+        title: "Searching statements",
+      },
+    ] as unknown as PublicUiParts),
   );
 });
 
 test("completed public tool parts require their real display summary", () => {
   for (const state of ["output-available", "output-error"] as const) {
-    assert.throws(
-      () =>
-        publicUiPartsToPdfChatParts([
-          {
-            type: "tool-statement_search",
-            toolCallId: `missing-${state}`,
-            state,
-            ...(state === "output-error" ? { errorText: "Safe error" } : {}),
-            title: "Searching statements",
-          },
-        ] as unknown as PublicUiParts),
-      /missing its display input summary/,
+    assert.throws(() =>
+      adaptPublicUiParts([
+        {
+          type: "tool-statement_search",
+          toolCallId: `missing-${state}`,
+          state,
+          ...(state === "output-error" ? { errorText: "Safe error" } : {}),
+          title: "Searching statements",
+        },
+      ] as unknown as PublicUiParts),
     );
   }
 });
 
 test("completed request summaries and bounded result data survive history decode", () => {
-  const adapted = publicUiPartsToPdfChatParts([
+  const adapted = adaptPublicUiParts([
     {
       type: "tool-read_file",
       toolCallId: "read-current",
@@ -226,7 +307,7 @@ test("backend-valid non-BMP display text survives history adaptation", () => {
   const symbol = "𝛑";
   const title = symbol.repeat(160);
   const preview = symbol.repeat(800);
-  const adapted = publicUiPartsToPdfChatParts([
+  const adapted = adaptPublicUiParts([
     {
       type: "data-statement-search-source",
       id: "statement-unicode",
@@ -236,7 +317,7 @@ test("backend-valid non-BMP display text survives history adaptation", () => {
         title,
         statementIndex: 1,
         name: title,
-        target: { kind: "pdf", pageIndices: [0], regions: [] },
+        regions: [{ page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
         snippet: preview,
       },
     },
@@ -251,7 +332,8 @@ test("backend-valid non-BMP display text survives history adaptation", () => {
             documentId: "doc-1",
             title,
             chunkId: "chunk-1",
-            target: { kind: "pdf", pageIndices: [0], regions: [] },
+            regions: [{ page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+            companions: [],
             snippet: symbol.repeat(320),
           },
         ],
@@ -288,26 +370,21 @@ test("backend-valid non-BMP display text survives history adaptation", () => {
   }
 });
 
-test("external-source history adaptation retains exact stored evidence", () => {
-  const adapted = publicUiPartsToPdfChatParts([
+test("external-source history adaptation uses the renderer allowlist", () => {
+  const adapted = adaptPublicUiParts([
     {
       type: "data-external-source-tool-result",
       id: "external-source-1",
       data: {
-        result_kind: "fetch",
         source_statuses: [],
         entries: [
           {
             source: "wikipedia",
-            article_id: "wikipedia:signed-article",
-            upstream_source_key: "A/Zeta_widget_(fixture)",
+            source_key: "A/Zeta_widget_(fixture)",
             title: "Zeta widget (fixture)",
             canonical_url: "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
-            section_label_or_tag: "Definition",
-            exact_model_visible_text: "Exact historical Wikipedia text.",
-            canonical_text: "Exact historical Wikipedia text.",
-            result_kind: "fetch",
-            renderer: null,
+            section: "Definition",
+            content: "Exact historical Wikipedia text.",
           },
         ],
       },
@@ -317,11 +394,7 @@ test("external-source history adaptation retains exact stored evidence", () => {
   assert.equal(adapted[0]?.type, "data-external-source-tool-result");
   if (adapted[0]?.type === "data-external-source-tool-result") {
     assert.equal(
-      adapted[0].data.entries[0]?.exact_model_visible_text,
-      "Exact historical Wikipedia text.",
-    );
-    assert.equal(
-      adapted[0].data.entries[0]?.canonical_text,
+      adapted[0].data.entries[0]?.content,
       "Exact historical Wikipedia text.",
     );
     assert.equal(

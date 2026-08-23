@@ -36,7 +36,6 @@ test("registry requests use singular connections and globally unique model ident
           base_url_override: null,
           configured: true,
           enabled: true,
-          provider_id: "provider-a",
         });
       }
       if (request.method === "PATCH") {
@@ -46,7 +45,6 @@ test("registry requests use singular connections and globally unique model ident
           editable: true,
           display_name: "Renamed model",
           id: "model-a",
-          provider_id: "provider-a",
           remote_model_id: "local/model-a",
         });
       }
@@ -57,11 +55,10 @@ test("registry requests use singular connections and globally unique model ident
           editable: true,
           display_name: "Model A",
           id: "model-a",
-          provider_id: "provider-a",
           remote_model_id: "local/model-a",
         });
       }
-      return jsonResponse({ provider_id: "provider-a", models: [] });
+      return jsonResponse({ models: [] });
     },
     async () => {
       const status = await putLlmProviderConnection(

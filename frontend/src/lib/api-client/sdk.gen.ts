@@ -207,8 +207,8 @@ export const retryDocumentRag = <ThrowOnError extends boolean = true>(options: O
  * Resolve an EmbedPDF selection against current alignment shards.
  *
  * The request uses zero-based page indices and PDF rectangles; the response
- * exposes resolved OCR markdown plus final PDF geometry and compact source
- * anchors. Missing or stale shards become document-alignment API errors.
+ * exposes resolved OCR markdown plus final drawable PDF geometry. Missing or
+ * stale shards become document-alignment API errors.
  */
 export const resolveDocumentSelection = <ThrowOnError extends boolean = true>(options: Options<ResolveDocumentSelectionData, ThrowOnError>): RequestResult<ResolveDocumentSelectionResponses, ResolveDocumentSelectionErrors, ThrowOnError, 'data'> => (options.client ?? client).post<ResolveDocumentSelectionResponses, ResolveDocumentSelectionErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',

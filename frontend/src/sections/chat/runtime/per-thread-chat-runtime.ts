@@ -35,6 +35,7 @@ import {
   type ThreadSelectionHighlightMutationScope,
 } from "@/lib/chat/threads/selection-highlight-cache";
 import type { PdfChatMessage } from "@/lib/chat/types";
+import { aiSdkPdfChatDataPartSchemas } from "@/lib/chat/ai-sdk-data-part-schemas";
 import { queryKeys } from "@/lib/query-keys";
 import {
   supportedReasoningEffort,
@@ -486,6 +487,7 @@ export function usePerThreadChatRuntime(
   );
 
   const chatRuntimeOptions = {
+    dataPartSchemas: aiSdkPdfChatDataPartSchemas,
     transport: resumableSession.transport,
     generateId: uuidv4,
     toCreateMessage: createPdfChatMessage,

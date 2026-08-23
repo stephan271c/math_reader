@@ -1,8 +1,7 @@
 """Persistence boundary for document-scoped chat anchors.
 
-Anchor JSON stores API-validated selection pages, source offsets, and
-zero-based sentence indices so reads can validate the persisted contract before
-returning chat context.
+Anchor JSON stores API-validated compact selection pages so reads can validate
+the persisted contract before returning chat context.
 """
 
 from __future__ import annotations

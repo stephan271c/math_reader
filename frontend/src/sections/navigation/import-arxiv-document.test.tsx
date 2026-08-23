@@ -32,7 +32,12 @@ function createQueryClient(): QueryClient {
 function documentFixture(id = "doc-arxiv"): ProjectDocumentSummaryRead {
   return {
     id,
-    status: "ocr_pending",
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: "ocr",
+      total: null,
+    },
     title: "Imported arXiv paper",
   };
 }

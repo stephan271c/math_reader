@@ -23,7 +23,6 @@ test("task authority command persists explicit environment mode", async () => {
         modelId: null,
         providerDisplayName: "openai",
         modelDisplayName: "extraction-model",
-        remoteModelId: "extraction-model",
         reasoningEffort: null,
       });
     },

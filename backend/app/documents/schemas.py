@@ -6,14 +6,12 @@ import base64
 import binascii
 import json
 import math
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.regions import MAX_CITATION_TARGET_REGIONS
-from app.selection.contracts import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
 
 PROJECT_DOCUMENT_PAGE_DEFAULT = 50
@@ -229,29 +227,19 @@ class SaveDocumentAnnotationsRequest(_StrictAnnotationModel):
     snapshot: DocumentAnnotationSnapshot
 
 
-class PdfRegion(BaseModel):
-    """API region payload in PDF coordinate space for a zero-based page."""
+class CitationRegionRead(BaseModel):
+    """One drawable citation rectangle on a zero-based PDF page."""
 
-    page_index: int = Field(ge=0)
-    bbox_2d: list[float] = Field(min_length=4, max_length=4)
+    model_config = ConfigDict(extra="forbid")
 
-
-class LineRegion(BaseModel):
-    """API line-region payload resolved by geometry or line identity."""
-
-    page_index: int = Field(ge=0)
-    bbox_2d: list[float] | None = Field(
-        default=None,
-        min_length=4,
-        max_length=4,
-    )
-    global_line_index: int | None = None
-    block_index: int | None = None
-    line_index: int | None = None
+    page_index: int = Field(strict=True, ge=0)
+    rect: StrictSelectionRect
 
 
 class SelectionResolvePageRequest(BaseModel):
     """Client selection rectangles for one zero-based PDF page."""
+
+    model_config = ConfigDict(extra="forbid")
 
     page_index: int = Field(strict=True, ge=0)
     rects: list[StrictSelectionRect] = Field(min_length=1)
@@ -259,6 +247,8 @@ class SelectionResolvePageRequest(BaseModel):
 
 class ResolvedSelectionPageRead(BaseModel):
     """Complete drawable geometry for one resolved-selection response page."""
+
+    model_config = ConfigDict(extra="forbid")
 
     page_index: int = Field(strict=True, ge=0)
     rects: list[StrictSelectionRect] = Field(min_length=1)
@@ -270,6 +260,8 @@ class SelectionResolveRequest(BaseModel):
     ``document_id`` comes from the URL path.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     pages: list[SelectionResolvePageRequest] = Field(min_length=1)
     text: str = Field(min_length=1)
 
@@ -277,33 +269,38 @@ class SelectionResolveRequest(BaseModel):
 class ResolvedSelectionResponse(BaseModel):
     """Compact browser contract for resolved text and durable selection anchors."""
 
+    model_config = ConfigDict(extra="forbid")
+
     document_id: UUID
     text: str
     pages: list[ResolvedSelectionPageRead] = Field(min_length=1)
-    sentence_indices: list[int]
-    source_offsets: SelectionOffsetRange
 
 
-class ProjectDocumentProcessingProgress(BaseModel):
-    """Compact pipeline progress consumed by project document navigation."""
+class ProjectDocumentProcessingStatusRead(BaseModel):
+    """Bounded product presentation of one document's processing state."""
 
-    phase: Literal["statement_extraction", "embedding", "ocr"]
+    model_config = ConfigDict(extra="forbid")
+
+    phase: Literal["uploaded", "ocr", "statement_extraction", "embedding", "ready"]
     completed: int = Field(ge=0)
-    total: int | None = Field(default=None, ge=0)
+    total: int | None = Field(ge=0)
+    failure: Literal["failed", "interrupted"] | None
+
+    @model_validator(mode="after")
+    def require_bounded_progress(self) -> "ProjectDocumentProcessingStatusRead":
+        if self.total is not None and self.completed > self.total:
+            raise ValueError("completed must not exceed total")
+        return self
 
 
 class ProjectDocumentSummaryRead(BaseModel):
     """Stable identity and display state for one project-owned document."""
 
+    model_config = ConfigDict(extra="forbid")
+
     id: UUID
     title: str
-    status: DocumentStatus
-    processing_progress: ProjectDocumentProcessingProgress | None = None
-    rag_indexing_state: RAGIndexingState | None = None
-    statement_extraction_active: bool = Field(
-        default=False,
-        exclude_if=lambda value: not value,
-    )
+    processing_status: ProjectDocumentProcessingStatusRead
 
 
 class ProjectDocumentSummaryPageRead(BaseModel):
@@ -350,50 +347,23 @@ class ProjectDocumentSummaryRequest(BaseModel):
 class ProjectDocumentStatusRead(BaseModel):
     """Mutable processing fields used to patch cached project summaries."""
 
+    model_config = ConfigDict(extra="forbid")
+
     id: UUID
-    status: DocumentStatus
-    processing_progress: ProjectDocumentProcessingProgress | None = None
-    rag_indexing_state: RAGIndexingState | None = None
-    statement_extraction_active: bool = Field(
-        default=False,
-        exclude_if=lambda value: not value,
-    )
-
-
-class DocumentStatementLinesCitationTarget(BaseModel):
-    """Preferred statement target resolved through document line identity."""
-
-    kind: Literal["lines"]
-    regions: list[LineRegion] = Field(
-        min_length=1,
-        max_length=MAX_CITATION_TARGET_REGIONS,
-    )
-
-
-class DocumentStatementPdfCitationTarget(BaseModel):
-    """Fallback statement target in PDF coordinate space."""
-
-    kind: Literal["pdf"]
-    page_indices: list[int] = Field(
-        alias="pageIndices",
-        max_length=MAX_CITATION_TARGET_REGIONS,
-    )
-    regions: list[PdfRegion] = Field(max_length=MAX_CITATION_TARGET_REGIONS)
-
-
-DocumentStatementCitationTarget = Annotated[
-    DocumentStatementLinesCitationTarget | DocumentStatementPdfCitationTarget,
-    Field(discriminator="kind"),
-]
+    processing_status: ProjectDocumentProcessingStatusRead
 
 
 class DocumentStatementCitationTargetRead(BaseModel):
     """Minimal identity and navigation data for a statement citation."""
 
+    model_config = ConfigDict(extra="forbid")
+
     document_id: UUID
     statement_index: int
     name: str
-    target: DocumentStatementCitationTarget | None
+    regions: list[CitationRegionRead] = Field(
+        max_length=MAX_CITATION_TARGET_REGIONS,
+    )
 
 
 class ChatAnchorOverlayTargetRead(BaseModel):

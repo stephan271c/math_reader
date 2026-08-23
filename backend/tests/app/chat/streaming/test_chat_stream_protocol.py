@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+from pydantic_core import PydanticSerializationError
 
 from app.chat.streaming.protocol import (
     CitationLineTarget,
@@ -84,19 +85,18 @@ def test_rag_sources_chunk_serializes_compact_application_schema() -> None:
                     "documentId": "doc-1",
                     "title": "Paper",
                     "chunkId": "chunk_001",
-                    "target": {
-                        "kind": "lines",
-                        "regions": [
-                            {
-                                "page_index": 3,
-                                "bbox_2d": [1.0, 2.0, 3.0, 4.0],
+                    "regions": [
+                        {
+                            "page_index": 3,
+                            "rect": {
+                                "x0": 1.0,
+                                "y0": 2.0,
+                                "x1": 3.0,
+                                "y1": 4.0,
                             },
-                            {
-                                "page_index": 4,
-                                "global_line_index": 7,
-                            },
-                        ],
-                    },
+                        }
+                    ],
+                    "companions": [],
                     "snippet": "Sanitized excerpt",
                 }
             ],
@@ -119,11 +119,12 @@ def test_statement_search_source_chunk_serializes_compact_schema() -> None:
             "title": "Paper",
             "statementIndex": 4,
             "name": "Lemma 4.4",
-            "target": {
-                "kind": "pdf",
-                "pageIndices": [2],
-                "regions": [{"page_index": 3, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}],
-            },
+            "regions": [
+                {
+                    "page_index": 3,
+                    "rect": {"x0": 5.0, "y0": 6.0, "x1": 7.0, "y1": 8.0},
+                }
+            ],
         },
     }
 
@@ -161,7 +162,7 @@ def test_statement_mention_chunk_omits_resolution_diagnostics() -> None:
     }
 
 
-def test_rag_sources_sse_uses_outer_id_and_omits_nested_nulls() -> None:
+def test_rag_sources_sse_uses_outer_id_and_retains_required_nullable_snippet() -> None:
     chunk = DataRagSourcesChunk(
         id="call-rag",
         data={
@@ -186,13 +187,31 @@ def test_rag_sources_sse_uses_outer_id_and_omits_nested_nulls() -> None:
     assert encode_ui_sse_chunk(chunk) == (
         'data: {"type":"data-rag-sources","id":"call-rag","data":'
         '{"sources":[{"citationId":"doc-1:chunk:chunk_001",'
-        '"sourceRef":"chunk_001","documentId":"doc-1","title":"Paper",'
-        '"chunkId":"chunk_001","target":{"kind":"lines","regions":'
-        '[{"page_index":4,"global_line_index":7}]}}]}}\n\n'
+        '"sourceRef":"chunk_001","documentId":"doc-1",'
+        '"chunkId":"chunk_001","title":"Paper","regions":[],'
+        '"companions":[],"snippet":null}]}}\n\n'
     )
 
 
-def test_statement_source_sse_keeps_nullable_target() -> None:
+def test_rag_sources_sse_rejects_zero_area_internal_geometry() -> None:
+    chunk = DataRagSourcesChunk(
+        id="call-rag",
+        data={
+            "sources": [
+                _rag_source_payload(
+                    target=_line_target(
+                        regions=[{"page_index": 3, "bbox_2d": [1, 2, 1, 4]}]
+                    )
+                )
+            ]
+        },
+    )
+
+    with pytest.raises(PydanticSerializationError, match="positive area"):
+        encode_ui_sse_chunk(chunk)
+
+
+def test_statement_source_sse_projects_missing_target_to_empty_regions() -> None:
     chunk = DataStatementSearchSourceChunk(
         id="call-statement",
         data=_statement_source_payload(target=None),
@@ -201,7 +220,8 @@ def test_statement_source_sse_keeps_nullable_target() -> None:
     assert encode_ui_sse_chunk(chunk) == (
         'data: {"type":"data-statement-search-source","id":"call-statement",'
         '"data":{"citationId":"doc-1:statement:4","documentId":"doc-1",'
-        '"title":"Paper","statementIndex":4,"name":"Lemma 4.4"}}\n\n'
+        '"title":"Paper","statementIndex":4,"name":"Lemma 4.4",'
+        '"regions":[]}}\n\n'
     )
 
 

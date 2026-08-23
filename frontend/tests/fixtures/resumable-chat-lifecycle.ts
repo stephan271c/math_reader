@@ -187,7 +187,9 @@ function canonicalAssistant(
               title: "Indexed Paper",
               chunkId: "lifecycle-source",
               companions: [],
-              target: { kind: "pdf", pageIndices: [0], regions: [] },
+              regions: [
+                { page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } },
+              ],
               snippet: "Retained lifecycle source",
             },
           ],
@@ -554,8 +556,11 @@ export async function setupResumableChatLifecycleMocks(
               documentId: DOC_INDEXED_ID,
               title: "Indexed Paper",
               chunkId: "lifecycle-source",
-              target: { kind: "pdf", pageIndices: [0], regions: [] },
+              regions: [
+                { page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } },
+              ],
               snippet: "Retained lifecycle source",
+              companions: [],
             },
           ],
         },

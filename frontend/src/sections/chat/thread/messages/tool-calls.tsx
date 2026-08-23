@@ -208,11 +208,6 @@ function ToolPresentationDetails({
                 {presentation.documentLabel}
               </p>
             ) : null}
-            {presentation.resolutionCaveat ? (
-              <p className="text-xs text-amber-800 dark:text-amber-300">
-                {presentation.resolutionCaveat}
-              </p>
-            ) : null}
             {source.snippet ? (
               <p className="whitespace-pre-wrap break-words text-xs">
                 {source.snippet}
@@ -243,7 +238,7 @@ function ToolPresentationDetails({
         {result.entries.length ? (
           result.entries.map((entry, index) => (
             <div
-              key={`${entry.article_id}-${entry.section_label_or_tag ?? "article"}-${index}`}
+              key={`${entry.source}-${entry.source_key}-${entry.section ?? "article"}-${index}`}
               className="min-w-0 rounded-lg bg-card p-2 text-xs"
             >
               <div className="flex min-w-0 items-start gap-2">
@@ -258,24 +253,17 @@ function ToolPresentationDetails({
                   </a>
                   <p className="mt-0.5 text-muted-foreground">
                     {externalSourceLabel(entry.source)}
-                    {entry.section_label_or_tag
-                      ? ` · ${entry.section_label_or_tag}`
-                      : ""}
+                    {entry.section ? ` · ${entry.section}` : ""}
                   </p>
                   {entry.source === "wikipedia" ? (
                     <p className="mt-0.5 text-muted-foreground">
                       Wikipedia contributors · CC BY-SA
                     </p>
                   ) : null}
-                  {entry.source === "arxiv" && entry.renderer ? (
-                    <p className="mt-0.5 text-muted-foreground">
-                      Renderer: {arxivRendererLabel(entry.renderer)}
-                    </p>
-                  ) : null}
                 </div>
               </div>
               <p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-foreground/80">
-                {entry.exact_model_visible_text}
+                {entry.content}
               </p>
             </div>
           ))
@@ -394,10 +382,6 @@ function externalSourceLabel(
   if (source === "wikipedia") return "Wikipedia";
   if (source === "arxiv") return "arXiv";
   return "Stacks Project";
-}
-
-function arxivRendererLabel(renderer: "official" | "ar5iv"): string {
-  return renderer === "official" ? "Official arXiv HTML" : "ar5iv HTML";
 }
 
 function externalSourceStatusLabel(

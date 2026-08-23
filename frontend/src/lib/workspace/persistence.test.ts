@@ -10,10 +10,18 @@ import {
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { createThreadWorkspacePayloadFromViewerState } from "@/lib/workspace/thread-state";
 
-function documentFixture(id: string, title: string): ProjectDocumentSummaryRead {
+function documentFixture(
+  id: string,
+  title: string,
+): ProjectDocumentSummaryRead {
   return {
     id,
-    status: "indexed",
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: "ready",
+      total: null,
+    },
     title,
   };
 }

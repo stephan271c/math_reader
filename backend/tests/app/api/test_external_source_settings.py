@@ -15,8 +15,7 @@ async def test_list_returns_all_canonical_defaults_in_stable_order(client) -> No
         "wikipedia",
     ]
     assert [row["enabled"] for row in payload] == [True, True, True, False]
-    assert [row["preference_version"] for row in payload] == [1, 1, 1, 1]
-    assert all(row["created_at"] and row["updated_at"] for row in payload)
+    assert all(set(row) == {"source", "enabled"} for row in payload)
 
 
 @pytest.mark.parametrize("source", ["nlab", "stacks", "arxiv", "wikipedia"])
@@ -33,9 +32,10 @@ async def test_update_accepts_every_canonical_source_and_returns_committed_value
     )
 
     assert response.status_code == 200
-    assert response.json()["source"] == source
-    assert response.json()["enabled"] is not previous["enabled"]
-    assert response.json()["preference_version"] == previous["preference_version"] + 1
+    assert response.json() == {
+        "source": source,
+        "enabled": not previous["enabled"],
+    }
 
 
 @pytest.mark.parametrize(

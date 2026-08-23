@@ -111,7 +111,6 @@ export function AssistantMessageContent({
       {!isLoading || activityParts.length > 0 ? (
         <AssistantActivity
           key={isLoading ? "running" : "complete"}
-          durationSeconds={message.metadata?.duration_seconds}
           hasActivity={activityParts.length > 0}
           isLoading={isLoading}
         >
@@ -177,20 +176,14 @@ export function AssistantMessageContent({
 
 function AssistantActivity({
   children,
-  durationSeconds,
   hasActivity,
   isLoading,
 }: {
   children: React.ReactNode;
-  durationSeconds?: number;
   hasActivity: boolean;
   isLoading: boolean;
 }) {
-  const label = isLoading
-    ? "Working…"
-    : durationSeconds === undefined
-      ? "Worked"
-      : `Worked for ${formatDuration(durationSeconds)}`;
+  const label = isLoading ? "Working…" : "Worked";
 
   if (!hasActivity) {
     return <div className="py-1 text-sm text-muted-foreground">{label}</div>;
@@ -243,15 +236,6 @@ function ReasoningDisclosure({
       ) : null}
     </details>
   );
-}
-
-function formatDuration(totalSeconds: number): string {
-  const seconds = Math.max(0, Math.round(totalSeconds));
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = seconds % 60;
-  const secondsLabel = `${remainingSeconds} ${remainingSeconds === 1 ? "second" : "seconds"}`;
-  if (minutes === 0) return secondsLabel;
-  return `${minutes} ${minutes === 1 ? "minute" : "minutes"} ${secondsLabel}`;
 }
 
 export const AssistantMessage = memo(function AssistantMessage({

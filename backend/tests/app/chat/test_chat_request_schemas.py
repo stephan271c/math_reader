@@ -24,8 +24,6 @@ from app.chat.context.selection_types import (
     MAX_SELECTION_TEXT_CHARS,
     ChatSelection,
 )
-from app.selection.contracts import SelectionOffsetRange
-
 
 _CHAT_STREAM_REQUEST_ADAPTER = TypeAdapter(ChatStreamRequest)
 
@@ -102,12 +100,9 @@ def _submit_context_payload() -> dict[str, object]:
                         "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                     }
                 ],
-                "sentence_indices": [2],
-                "source_offsets": {"start": 10, "end": 20},
             }
         ],
         "modelRoute": {
-            "providerId": str(uuid4()),
             "modelId": str(uuid4()),
         },
         "reasoningEffort": "high",
@@ -130,7 +125,6 @@ def _edit_stream_payload() -> dict[str, object]:
         "text": "edited question",
         "workspaceState": _workspace_payload(),
         "modelRoute": {
-            "providerId": str(uuid4()),
             "modelId": str(uuid4()),
         },
     }
@@ -141,7 +135,6 @@ def _regenerate_stream_payload() -> dict[str, object]:
         "command": "regenerate",
         "targetMessageId": str(uuid4()),
         "modelRoute": {
-            "providerId": str(uuid4()),
             "modelId": str(uuid4()),
         },
     }
@@ -170,13 +163,7 @@ def test_active_selection_rejects_client_owned_document_title() -> None:
 def test_active_selection_compact_anchors_are_reused_as_immutable_domain_values() -> (
     None
 ):
-    request = ActiveSelectionRequest.model_validate(
-        _selection_payload()
-        | {
-            "source_offsets": {"start": 10, "end": 20},
-            "sentence_indices": [4, 5],
-        }
-    )
+    request = ActiveSelectionRequest.model_validate(_selection_payload())
 
     selection = ChatSelection.from_admitted_request(
         request,
@@ -184,13 +171,11 @@ def test_active_selection_compact_anchors_are_reused_as_immutable_domain_values(
     )
 
     assert type(request.pages[0].rects[0]) is ActiveSelectionRectRequest
-    assert type(request.source_offsets) is SelectionOffsetRange
-    assert request.sentence_indices == [4, 5]
 
     assert selection.pages[0] is request.pages[0]
     assert selection.pages[0].rects[0] is request.pages[0].rects[0]
-    assert selection.source_offsets is request.source_offsets
-    assert selection.sentence_indices == (4, 5)
+    assert selection.source_offsets is None
+    assert selection.sentence_indices is None
     assert selection.raw_pdf_text is None
     assert selection.statements is None
     assert selection.selection_expansion is None
@@ -202,6 +187,8 @@ def test_active_selection_compact_anchors_are_reused_as_immutable_domain_values(
         "raw_pdf_text",
         "statements",
         "selection_expansion",
+        "sentence_indices",
+        "source_offsets",
         "debug_metrics",
     ],
 )
@@ -210,18 +197,12 @@ def test_active_selection_rejects_removed_resolver_fields(field_name: str) -> No
         ActiveSelectionRequest.model_validate(_selection_payload() | {field_name: None})
 
 
-def test_active_selection_preserves_nullable_source_offsets() -> None:
-    request = ActiveSelectionRequest.model_validate(
-        _selection_payload() | {"source_offsets": {"start": None, "end": None}}
-    )
-
-    snapshot = ChatSelection.from_admitted_request(
-        request,
-        document_title="Trusted document",
-    )
-
-    assert request.source_offsets == SelectionOffsetRange(start=None, end=None)
-    assert snapshot.source_offsets == SelectionOffsetRange(start=None, end=None)
+def test_active_selection_schema_exposes_only_product_input_fields() -> None:
+    assert set(ActiveSelectionRequest.model_json_schema()["properties"]) == {
+        "document_id",
+        "pages",
+        "text",
+    }
 
 
 def test_public_submit_admits_compact_shared_context() -> None:
@@ -229,10 +210,11 @@ def test_public_submit_admits_compact_shared_context() -> None:
 
     assert isinstance(request, ChatStreamSubmitRequest)
     assert request.agent_runtime_override.reasoning_effort == "high"
-    assert request.selections[0].sentence_indices == [2]
-    assert request.selections[0].source_offsets == SelectionOffsetRange(
-        start=10, end=20
-    )
+    assert set(request.selections[0].model_dump()) == {
+        "document_id",
+        "pages",
+        "text",
+    }
 
 
 def test_public_edit_admits_only_replacement_context() -> None:

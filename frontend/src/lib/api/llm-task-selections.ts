@@ -4,16 +4,19 @@ import {
   updateLlmTaskSelection as updateLlmTaskSelectionRequest,
 } from "@/lib/api-client/sdk.gen";
 import type {
+  LlmTaskKind,
   TaskSelectionRead,
   TaskAuthorityUpdate,
   TaskSelectionUpdate,
 } from "@/lib/api-client/types.gen";
 import { backendClient } from "@/lib/api/client";
 
-export type LlmTaskKind =
-  "agent_chat" | "statement_extraction" | "subagent_default";
-
-export type { TaskAuthorityUpdate, TaskSelectionRead, TaskSelectionUpdate };
+export type {
+  LlmTaskKind,
+  TaskAuthorityUpdate,
+  TaskSelectionRead,
+  TaskSelectionUpdate,
+};
 
 export function listLlmTaskSelections(
   apiUrl: string,

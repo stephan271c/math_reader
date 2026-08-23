@@ -890,10 +890,9 @@ export function renderRuntimeHarness(
       return Response.json([
         {
           default_base_url: "https://models.test/v1",
-          discovery_capability: "remote",
           display_name: "Test Provider",
           id: "provider-test",
-          slug: "test-provider",
+          supports_manual_models: false,
         },
       ]);
     }
@@ -905,7 +904,6 @@ export function renderRuntimeHarness(
         base_url_override: null,
         configured: true,
         enabled: true,
-        provider_id: "provider-test",
       });
     }
     if (
@@ -920,7 +918,6 @@ export function renderRuntimeHarness(
             editable: false,
             display_name: "Test Model",
             id: "model-test",
-            provider_id: "provider-test",
             remote_model_id: "model-test-remote",
           },
           {
@@ -929,11 +926,9 @@ export function renderRuntimeHarness(
             editable: false,
             display_name: "Alternate Test Model",
             id: "model-alternate",
-            provider_id: "provider-test",
             remote_model_id: "model-alternate-remote",
           },
         ],
-        provider_id: "provider-test",
       });
     }
     if (
@@ -948,7 +943,7 @@ export function renderRuntimeHarness(
           modelDisplayName: "Test Model",
           providerDisplayName: "Test Provider",
           reasoningEffort: options.defaultReasoningEffort ?? null,
-          remoteModelId: "model-test-remote",
+          registrySelectionPresent: true,
           source: "registry",
           taskKind: "agent_chat",
         },

@@ -1,17 +1,12 @@
 import type { ChatMessageSelection } from "@/lib/chat/types";
-import type { ActiveSelectionRequest } from "@/lib/api-client/types.gen";
+import type {
+  ActiveSelectionRequest,
+  SelectionResolvePageRequest,
+  StrictSelectionRect,
+} from "@/lib/api-client/types.gen";
 
-export interface SelectionRect {
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
-}
-
-export interface SelectionPage {
-  page_index: number;
-  rects: SelectionRect[];
-}
+export type SelectionRect = StrictSelectionRect;
+export type SelectionPage = SelectionResolvePageRequest;
 
 export type PendingSelectionDocumentIdentity =
   | {
@@ -37,10 +32,8 @@ export interface PendingSelectionInput {
   identity: PendingSelectionDocumentIdentity;
   document_title?: string | null;
   pages: SelectionPage[];
-  // Resolved OCR markdown text with compact source anchors.
+  // Resolved OCR markdown text displayed and sent with compact page geometry.
   text: string;
-  sentence_indices?: number[];
-  source_offsets?: { start: number | null; end: number | null };
 }
 
 export interface PendingSelection extends PendingSelectionInput {
@@ -55,8 +48,6 @@ const pendingSelectionInputKeys = new Set<string>([
   "document_title",
   "pages",
   "text",
-  "sentence_indices",
-  "source_offsets",
 ]);
 
 function throwPendingSelectionValidationError(message: string): never {
@@ -247,12 +238,6 @@ export function createPendingSelection<const T extends PendingSelectionInput>(
       ...input,
       identity,
       pages,
-      ...(input.sentence_indices !== undefined
-        ? { sentence_indices: [...input.sentence_indices] }
-        : {}),
-      ...(input.source_offsets !== undefined
-        ? { source_offsets: { ...input.source_offsets } }
-        : {}),
     },
     pendingSelectionBrand,
     {
@@ -272,12 +257,6 @@ export function reidentifyPendingSelection(
     text: selection.text,
     ...(selection.document_title !== undefined
       ? { document_title: selection.document_title }
-      : {}),
-    ...(selection.sentence_indices !== undefined
-      ? { sentence_indices: selection.sentence_indices }
-      : {}),
-    ...(selection.source_offsets !== undefined
-      ? { source_offsets: selection.source_offsets }
       : {}),
   });
 }
@@ -378,17 +357,6 @@ export function backendSelectionsForChat(
         rects: page.rects.map(({ x0, y0, x1, y1 }) => ({ x0, y0, x1, y1 })),
       })),
       text: selection.text,
-      ...(selection.source_offsets !== undefined
-        ? {
-            source_offsets: {
-              start: selection.source_offsets.start,
-              end: selection.source_offsets.end,
-            },
-          }
-        : {}),
-      ...(selection.sentence_indices !== undefined
-        ? { sentence_indices: [...selection.sentence_indices] }
-        : {}),
     };
   });
 }

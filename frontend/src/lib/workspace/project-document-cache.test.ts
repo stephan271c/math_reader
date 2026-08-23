@@ -11,22 +11,26 @@ import {
 
 function summaryFixture(
   id: string,
-  status: ProjectDocumentSummaryRead["status"] = "indexed",
+  phase: ProjectDocumentSummaryRead["processing_status"]["phase"] = "ready",
 ): ProjectDocumentSummaryRead {
   return {
     id,
-    processing_progress: null,
-    status,
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase,
+      total: null,
+    },
     title: id,
   };
 }
 
 test("active document status polling IDs are deduplicated and capped at 100", () => {
   const documents = Array.from({ length: 102 }, (_, index) =>
-    summaryFixture(`document-${index}`, "statements_pending"),
+    summaryFixture(`document-${index}`, "statement_extraction"),
   );
   documents.splice(4, 0, documents[3]);
-  documents.splice(5, 0, summaryFixture("stable", "indexed"));
+  documents.splice(5, 0, summaryFixture("stable", "ready"));
 
   assert.deepEqual(
     activeProjectDocumentIds(documents),
@@ -35,26 +39,23 @@ test("active document status polling IDs are deduplicated and capped at 100", ()
 });
 
 test("status patches update only matching mutable summary fields", () => {
-  const first = summaryFixture("document-1", "statements_pending");
-  const second = summaryFixture("document-2", "indexed");
+  const first = summaryFixture("document-1", "statement_extraction");
+  const second = summaryFixture("document-2", "ready");
   const status = {
     id: first.id,
-    processing_progress: {
+    processing_status: {
       completed: 4,
+      failure: null,
       phase: "statement_extraction",
       total: 10,
     },
-    rag_indexing_state: null,
-    statement_extraction_active: true,
-    status: "statements_pending",
   } satisfies ProjectDocumentStatusRead;
 
   const patched = patchProjectDocumentStatuses([first, second], [status]);
 
   assert.ok(patched);
   assert.equal(patched[0].title, first.title);
-  assert.deepEqual(patched[0].processing_progress, status.processing_progress);
-  assert.equal(patched[0].statement_extraction_active, true);
+  assert.deepEqual(patched[0].processing_status, status.processing_status);
   assert.equal(patched[1], second);
 });
 

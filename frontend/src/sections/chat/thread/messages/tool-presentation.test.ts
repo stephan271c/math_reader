@@ -11,8 +11,9 @@ function ragSource(documentId: string, title: string): RagSourceData {
     documentId,
     title,
     chunkId: "chunk-1",
-    target: { kind: "pdf", pageIndices: [0], regions: [] },
+    regions: [{ page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
     snippet: `${title} preview`,
+    companions: [],
   };
 }
 
@@ -184,8 +185,9 @@ test("read projection distinguishes overlapping chunks without navigation geomet
               documentId: "doc-1",
               title: "Notes",
               chunkId: "chunk-1",
-              target: null,
+              regions: [],
               snippet: "Overlapping chunk",
+              companions: [],
             },
           ],
         },
@@ -204,7 +206,7 @@ test("read projection distinguishes overlapping chunks without navigation geomet
   }
 });
 
-test("statement projection retains resolved preview, caveat, and hydratable target", () => {
+test("statement projection retains its preview and hydratable target", () => {
   const message: AssistantChatMessage = {
     id: "assistant-statement",
     role: "assistant",
@@ -225,14 +227,8 @@ test("statement projection retains resolved preview, caveat, and hydratable targ
           title: "Notes",
           statementIndex: 4,
           name: "Theorem 4.5",
-          target: null,
+          regions: [],
           snippet: "Every compact object is finite.",
-          name_resolution: {
-            method: "normalized",
-            type_match_method: null,
-            ambiguous: true,
-            candidate_count: 2,
-          },
         },
       },
     ],
@@ -247,10 +243,6 @@ test("statement projection retains resolved preview, caveat, and hydratable targ
     assert.equal(
       presentation.source?.snippet,
       "Every compact object is finite.",
-    );
-    assert.equal(
-      presentation.resolutionCaveat,
-      "Matched the first of 2 candidates.",
     );
     assert.equal(presentation.target?.id, "doc-1:statement:4");
     assert.deepEqual(presentation.target?.pageIndices, []);
@@ -316,20 +308,15 @@ test("external-source projection retains exact historical text and canonical lin
         type: "data-external-source-tool-result",
         id: "external-source-1",
         data: {
-          result_kind: "fetch",
           source_statuses: [],
           entries: [
             {
               source: "stacks",
-              article_id: "stacks:Z0HT",
-              upstream_source_key: "descent.tex",
+              source_key: "descent.tex",
               title: "Descent",
               canonical_url: "https://stacks.math.columbia.edu/tag/Z0HT",
-              section_label_or_tag: "Z0HT",
-              exact_model_visible_text: "Lemma and proof exactly as fetched.",
-              canonical_text: "Lemma and proof exactly as fetched.",
-              result_kind: "fetch",
-              renderer: null,
+              section: "Z0HT",
+              content: "Lemma and proof exactly as fetched.",
             },
           ],
         },
@@ -344,7 +331,7 @@ test("external-source projection retains exact historical text and canonical lin
   assert.equal(presentation?.kind, "external-source");
   if (presentation?.kind === "external-source") {
     assert.equal(
-      presentation.result.entries[0]?.exact_model_visible_text,
+      presentation.result.entries[0]?.content,
       "Lemma and proof exactly as fetched.",
     );
     assert.equal(
@@ -354,7 +341,7 @@ test("external-source projection retains exact historical text and canonical lin
   }
 });
 
-test("restored arXiv projection retains exact text, identity, and renderer", () => {
+test("restored arXiv projection retains exact text and stable source identity", () => {
   const message: AssistantChatMessage = {
     id: "assistant-arxiv",
     role: "assistant",
@@ -370,20 +357,15 @@ test("restored arXiv projection retains exact text, identity, and renderer", () 
         type: "data-external-source-tool-result",
         id: "arxiv-1",
         data: {
-          result_kind: "fetch",
           source_statuses: [],
           entries: [
             {
               source: "arxiv",
-              article_id: "2012.40076v2",
-              upstream_source_key: "2012.40076v2",
+              source_key: "2012.40076v2",
               title: "Exact Paper",
               canonical_url: "https://arxiv.org/abs/2012.40076v2",
-              section_label_or_tag: "Main theorem",
-              exact_model_visible_text: "Exact $x+y$ window.",
-              canonical_text: "Exact $x+y$ window.",
-              result_kind: "fetch",
-              renderer: "ar5iv",
+              section: "Main theorem",
+              content: "Exact $x+y$ window.",
             },
           ],
         },
@@ -399,15 +381,11 @@ test("restored arXiv projection retains exact text, identity, and renderer", () 
   if (presentation?.kind === "external-source") {
     assert.deepEqual(presentation.result.entries[0], {
       source: "arxiv",
-      article_id: "2012.40076v2",
-      upstream_source_key: "2012.40076v2",
+      source_key: "2012.40076v2",
       title: "Exact Paper",
       canonical_url: "https://arxiv.org/abs/2012.40076v2",
-      section_label_or_tag: "Main theorem",
-      exact_model_visible_text: "Exact $x+y$ window.",
-      canonical_text: "Exact $x+y$ window.",
-      result_kind: "fetch",
-      renderer: "ar5iv",
+      section: "Main theorem",
+      content: "Exact $x+y$ window.",
     });
   }
 });

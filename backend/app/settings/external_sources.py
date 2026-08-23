@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
@@ -32,9 +31,6 @@ class ExternalSourceSettingResponse(BaseModel):
 
     source: ExternalSourcePreferenceSource
     enabled: bool
-    preference_version: int
-    created_at: datetime
-    updated_at: datetime
 
 
 class ExternalSourceSettingUpdate(BaseModel):

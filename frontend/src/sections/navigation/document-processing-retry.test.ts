@@ -7,19 +7,23 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
       id: "doc-ocr-ready",
-      status: "ocr_ready",
+      processing_status: {
+        phase: "ocr",
+        completed: 1,
+        total: 1,
+        failure: null,
+      },
     }),
     [{ type: "resume-statements", documentId: "doc-ocr-ready" }],
   );
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
       id: "doc-ready-to-index",
-      status: "ocr_ready",
-      rag_indexing_state: null,
-      processing_progress: {
-        phase: "embedding",
+      processing_status: {
+        phase: "ocr",
         completed: 0,
         total: 0,
+        failure: null,
       },
     }),
     [{ type: "resume-statements", documentId: "doc-ready-to-index" }],
@@ -27,18 +31,23 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
       id: "doc-statements",
-      status: "statement_failed",
+      processing_status: {
+        phase: "statement_extraction",
+        completed: 0,
+        total: null,
+        failure: "failed",
+      },
     }),
     [{ type: "resume-statements", documentId: "doc-statements" }],
   );
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
       id: "doc-statements-pending",
-      status: "statements_pending",
-      processing_progress: {
+      processing_status: {
         phase: "statement_extraction",
         completed: 10,
         total: 20,
+        failure: "interrupted",
       },
     }),
     [{ type: "resume-statements", documentId: "doc-statements-pending" }],
@@ -46,57 +55,52 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
       id: "doc-ocr",
-      status: "failed",
+      processing_status: {
+        phase: "ocr",
+        completed: 0,
+        total: null,
+        failure: "failed",
+      },
     }),
     [{ type: "retry-ocr", documentId: "doc-ocr" }],
   );
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
       id: "doc-indexing",
-      status: "indexing_failed",
-      rag_indexing_state: "interrupted",
+      processing_status: {
+        phase: "embedding",
+        completed: 0,
+        total: null,
+        failure: "interrupted",
+      },
     }),
     [{ type: "resume-indexing", documentId: "doc-indexing" }],
   );
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
       id: "doc-indexing-interrupted",
-      status: "indexing_pending",
-      rag_indexing_state: "interrupted",
-      processing_progress: {
+      processing_status: {
         phase: "embedding",
         completed: 100,
         total: 2_000,
+        failure: "interrupted",
       },
     }),
     [{ type: "resume-indexing", documentId: "doc-indexing-interrupted" }],
   );
-  assert.deepEqual(
-    documentProcessingRetryIntentsForDocument({
-      id: "doc-queued",
-      status: "chunks_pending",
-      rag_indexing_state: "queued",
-      processing_progress: null,
-    }),
-    [{ type: "resume-indexing", documentId: "doc-queued" }],
-  );
-  assert.deepEqual(
-    documentProcessingRetryIntentsForDocument({
-      id: "doc-active",
-      status: "indexing_pending",
-      rag_indexing_state: "active",
-      processing_progress: null,
-    }),
-    [{ type: "resume-indexing", documentId: "doc-active" }],
-  );
 });
 
 test("documentProcessingRetryIntentsForDocument ignores statuses without retry actions", () => {
-  for (const status of ["chunks_pending", "indexed"] as const) {
+  for (const phase of ["embedding", "ready"] as const) {
     assert.deepEqual(
       documentProcessingRetryIntentsForDocument({
-        id: `doc-${status}`,
-        status,
+        id: `doc-${phase}`,
+        processing_status: {
+          phase,
+          completed: 0,
+          total: null,
+          failure: null,
+        },
       }),
       [],
     );

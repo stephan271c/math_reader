@@ -60,9 +60,7 @@ export function documentHandlers(
             .filter((document) => requestedIds.has(document.id))
             .map((document) => ({
               id: document.id,
-              processing_progress: document.processing_progress,
-              rag_indexing_state: document.rag_indexing_state,
-              status: document.status,
+              processing_status: document.processing_status,
             })),
         );
         return true;
@@ -171,7 +169,15 @@ export function documentHandlers(
           if (!documents) continue;
           state.documentsByProject[projectId] = documents.map((document) =>
             document.id === retryMatch.documentId
-              ? { ...document, status: "ocr_pending" }
+              ? {
+                  ...document,
+                  processing_status: {
+                    completed: 0,
+                    failure: null,
+                    phase: "ocr",
+                    total: null,
+                  },
+                }
               : document,
           );
         }

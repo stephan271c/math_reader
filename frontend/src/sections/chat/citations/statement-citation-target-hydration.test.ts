@@ -8,9 +8,11 @@ import { render } from "@testing-library/react";
 
 import type { StatementCitationTarget } from "@/sections/chat/citations/targets";
 import { chunkCitationTarget } from "@/sections/chat/citations/test-fixtures";
+import { documentStatementCitationTargetQueryOptions } from "@/hooks/use-server-state";
 import { useStatementCitationTargetHydration } from "./statement-citation-target-hydration";
 
 const apiUrl = "http://api.test";
+const documentId = "00000000-0000-4000-8000-000000000001";
 
 function installFetchMock(t: { after: (fn: () => void) => void }) {
   const originalFetch = globalThis.fetch;
@@ -22,16 +24,14 @@ function installFetchMock(t: { after: (fn: () => void) => void }) {
 
     if (
       request.method === "GET" &&
-      url.pathname === "/api/v1/documents/doc-1/statements/3/citation-target"
+      url.pathname ===
+        `/api/v1/documents/${documentId}/statements/3/citation-target`
     ) {
       return Response.json({
-        document_id: "doc-1",
+        document_id: documentId,
         name: "Theorem A",
         statement_index: 3,
-        target: {
-          kind: "lines",
-          regions: [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }],
-        },
+        regions: [{ page_index: 4, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
       });
     }
 
@@ -43,7 +43,7 @@ function installFetchMock(t: { after: (fn: () => void) => void }) {
   return calls;
 }
 
-test("statement citation hydration keeps statement identity when geometry comes from its proof fallback", async (t) => {
+test("statement citation hydration keeps statement identity with current direct regions", async (t) => {
   const calls = installFetchMock(t);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -73,8 +73,8 @@ test("statement citation hydration keeps statement identity when geometry comes 
 
   assert.deepEqual(calls, []);
   const unlocated: StatementCitationTarget = {
-    documentId: "doc-1",
-    id: "doc-1:statement:3",
+    documentId,
+    id: `${documentId}:statement:3`,
     kind: "statement",
     label: "Theorem A",
     name: "Theorem A",
@@ -90,24 +90,66 @@ test("statement citation hydration keeps statement identity when geometry comes 
   assert.deepEqual(second.pageIndices, [4]);
   assert.deepEqual(first.regions, [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }]);
   assert.deepEqual(second.regions, first.regions);
-  assert.equal(first.id, "doc-1:statement:3");
+  assert.equal(first.id, `${documentId}:statement:3`);
   assert.equal(first.label, "Theorem A");
   assert.equal(first.kind, "statement");
   assert.equal(first.name, "Theorem A");
   assert.equal(first.snippet, null);
   assert.deepEqual(calls, [
-    "GET /api/v1/documents/doc-1/statements/3/citation-target",
+    `GET /api/v1/documents/${documentId}/statements/3/citation-target`,
   ]);
 
-  const located = { ...unlocated, pageIndices: [0] };
+  const located = {
+    ...unlocated,
+    pageIndices: [0],
+    regions: [
+      {
+        page_index: 0,
+        bbox_2d: [1, 2, 3, 4] as [number, number, number, number],
+      },
+    ],
+  };
+  const pageOnly = { ...unlocated, pageIndices: [0] };
   const chunk = chunkCitationTarget({
-    documentId: "doc-1",
+    documentId,
     chunkId: "chunk_003",
   });
   assert.equal(await currentHydrate()(located), located);
+  assert.deepEqual((await currentHydrate()(pageOnly)).regions, first.regions);
   assert.equal(await currentHydrate()(chunk), chunk);
   assert.deepEqual(calls, [
-    "GET /api/v1/documents/doc-1/statements/3/citation-target",
+    `GET /api/v1/documents/${documentId}/statements/3/citation-target`,
   ]);
   view.unmount();
+});
+
+test("invalid statement geometry is rejected before the query cache accepts it", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    Response.json({
+      document_id: documentId,
+      name: "Theorem A",
+      statement_index: 3,
+      regions: [
+        { page_index: 4, rect: { x0: 1, y0: 2, x1: "invalid", y1: 4 } },
+      ],
+    });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  t.after(() => queryClient.clear());
+  const options = documentStatementCitationTargetQueryOptions(
+    apiUrl,
+    documentId,
+    3,
+  );
+
+  await assert.rejects(
+    () => queryClient.fetchQuery(options),
+    /expected number/i,
+  );
+  assert.equal(queryClient.getQueryData(options.queryKey), undefined);
 });

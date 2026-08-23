@@ -13,6 +13,7 @@ import type {
 import {
   chatAnchorFixture as baseChatAnchorFixture,
   documentFixture as baseDocumentFixture,
+  type DocumentFixtureStatus,
   projectFixture,
   samplePdfBase64,
   threadFixture as baseThreadFixture,
@@ -111,7 +112,7 @@ export type SidebarWorkflowState = {
 export function documentFixture(
   id: string,
   title: string,
-  status: ProjectDocumentSummaryRead["status"],
+  status: DocumentFixtureStatus,
 ): ProjectDocumentSummaryRead {
   return baseDocumentFixture(id, title, status);
 }
@@ -219,6 +220,7 @@ export function seedOlderSecondThreadSelection(
     selections: [
       {
         document_id: input.documentId,
+        document_title: null,
         pages: [
           {
             page_index: input.highlight.page_index,
@@ -299,7 +301,12 @@ export function seedCompletedDisclosureHistory(
                 title: "Indexed Paper",
                 chunkId: "seeded-source",
                 companions: [],
-                target: { kind: "pdf", pageIndices: [0], regions: [] },
+                regions: [
+                  {
+                    page_index: 0,
+                    rect: { x0: 72, y0: 80, x1: 320, y1: 104 },
+                  },
+                ],
                 snippet: "Seeded completed history source",
               },
             ],

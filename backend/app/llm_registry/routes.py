@@ -35,7 +35,12 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 )
 async def list_providers(session: Session) -> list[ProviderRead]:
     return [
-        ProviderRead.model_validate(row)
+        ProviderRead(
+            id=row.id,
+            display_name=row.display_name,
+            default_base_url=row.default_base_url,
+            supports_manual_models=row.discovery_capability == "manual",
+        )
         for row in await LlmRegistryService(session).list_providers()
     ]
 

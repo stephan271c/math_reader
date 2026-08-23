@@ -14,16 +14,50 @@ export function projectFixture(id: string, name: string): ProjectRead {
   return { id, name };
 }
 
+export type DocumentFixtureStatus =
+  | "uploaded"
+  | "ocr_pending"
+  | "ocr_ready"
+  | "statements_pending"
+  | "statements_ready"
+  | "indexing_pending"
+  | "chunks_pending"
+  | "indexed"
+  | "failed"
+  | "statement_failed"
+  | "indexing_failed";
+
 export function documentFixture(
   id: string,
   title: string,
-  status: ProjectDocumentSummaryRead["status"],
+  status: DocumentFixtureStatus,
   _options: { now?: string } = {},
 ): ProjectDocumentSummaryRead {
+  const phase =
+    status === "uploaded"
+      ? "uploaded"
+      : status === "ocr_pending" || status === "failed"
+        ? "ocr"
+        : status === "ocr_ready" ||
+            status === "statements_pending" ||
+            status === "statement_failed"
+          ? "statement_extraction"
+          : status === "indexed"
+            ? "ready"
+            : "embedding";
   return {
     id,
-    processing_progress: null,
-    status,
+    processing_status: {
+      completed: 0,
+      failure:
+        status === "failed" ||
+        status === "statement_failed" ||
+        status === "indexing_failed"
+          ? "failed"
+          : null,
+      phase,
+      total: null,
+    },
     title,
   };
 }

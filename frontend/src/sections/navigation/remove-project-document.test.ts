@@ -16,7 +16,16 @@ const API_URL = "http://document-remove.test";
 const PROJECT_ID = "project-1";
 
 function documentFixture(id: string): ProjectDocumentSummaryRead {
-  return { id, status: "indexed", title: `${id}.pdf` };
+  return {
+    id,
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: "ready",
+      total: null,
+    },
+    title: `${id}.pdf`,
+  };
 }
 
 function requestFixture(

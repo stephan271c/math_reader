@@ -15,6 +15,9 @@ import { captureFetchRequest, jsonResponse, withMockFetch } from "@/test/fetch";
 const apiUrl = "http://api.test";
 const threadId = canonicalThreadId("thread-1");
 const createdThreadId = "11111111-1111-4111-8111-111111111111";
+const humanMessageId = "00000000-0000-4000-8000-000000000101";
+const assistantMessageId = "00000000-0000-4000-8000-000000000102";
+const legacyAssistantMessageId = "00000000-0000-4000-8000-000000000103";
 const now = "2026-07-13T12:00:00.000Z";
 const workspaceState = {
   activeDocumentId: "document-1",
@@ -208,7 +211,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
         has_more: true,
         messages: [
           {
-            id: "human-1",
+            id: humanMessageId,
             role: "human",
             selections: [
               {
@@ -226,8 +229,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
             text: "Question",
           },
           {
-            duration_seconds: 83,
-            id: "assistant-1",
+            id: assistantMessageId,
             parts: [
               { type: "reasoning", text: "Plan.", state: "done" },
               compactCompletedToolPart,
@@ -237,10 +239,8 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
             role: "ai",
           },
           {
-            id: "assistant-legacy",
-            parts: [
-              { type: "text", text: "Legacy answer", state: "done" },
-            ],
+            id: legacyAssistantMessageId,
+            parts: [{ type: "text", text: "Legacy answer", state: "done" }],
             role: "ai",
           },
         ],
@@ -264,9 +264,9 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
   assert.deepEqual(
     page.messages.map(({ id, role }) => ({ id, role })),
     [
-      { id: "human-1", role: "user" },
-      { id: "assistant-1", role: "assistant" },
-      { id: "assistant-legacy", role: "assistant" },
+      { id: humanMessageId, role: "user" },
+      { id: assistantMessageId, role: "assistant" },
+      { id: legacyAssistantMessageId, role: "assistant" },
     ],
   );
   assert.deepEqual(page.messages[1].parts, [
@@ -299,7 +299,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
     },
   ]);
   assert.equal(page.messages[1].metadata?.citation_context, undefined);
-  assert.equal(page.messages[1].metadata?.duration_seconds, 83);
+  assert.deepEqual(page.messages[1].metadata, {});
 });
 
 test("canonical reads reject an invalid server revision", async () => {
@@ -314,6 +314,42 @@ test("canonical reads reject an invalid server revision", async () => {
         }),
       () => getChatThreadHistoryPageForApi(apiUrl, threadId),
     ),
-    /invalid canonical revision/,
+    /canonical_revision/,
+  );
+});
+
+test("history ingress rejects a malformed non-citation display part", async () => {
+  await assert.rejects(
+    withMockFetch(
+      async () =>
+        jsonResponse({
+          canonical_revision: 1,
+          has_more: false,
+          messages: [
+            {
+              id: assistantMessageId,
+              parts: [
+                {
+                  type: "data-read-file-result",
+                  id: "read-1",
+                  data: {
+                    document_title: "Notes",
+                    show_document_label: false,
+                    requested_offset: 1,
+                    requested_limit: 10,
+                    start_line: 1,
+                    end_line: 2,
+                    total_lines: "two",
+                    preview: "text",
+                  },
+                },
+              ],
+              role: "ai",
+            },
+          ],
+          next_cursor: null,
+        }),
+      () => getChatThreadHistoryPageForApi(apiUrl, threadId),
+    ),
   );
 });

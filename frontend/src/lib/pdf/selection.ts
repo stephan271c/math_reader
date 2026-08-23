@@ -152,8 +152,6 @@ export function pendingSelectionFromResolvedSelection(
     document_title: rawSelection.document_title,
     pages: resolved.pages,
     text: resolved.text,
-    sentence_indices: resolved.sentence_indices,
-    source_offsets: resolved.source_offsets,
   });
 }
 

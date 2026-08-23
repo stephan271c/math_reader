@@ -4,42 +4,36 @@ import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 
 export function uploadFinishedToastForDocument(
   fileName: string,
-  document: { status?: string | null },
+  document: Pick<ProjectDocumentSummaryRead, "processing_status">,
 ): { description: string; level: "success" | "warning"; title: string } {
-  switch (document.status) {
-    case "failed":
-      return {
-        level: "warning",
-        title: "PDF saved, OCR could not be queued",
-        description: `${fileName} is synced to the project. Retry OCR from the document list.`,
-      };
-    case "statement_failed":
-      return {
-        level: "warning",
-        title: "PDF saved, statement extraction failed",
-        description: `${fileName} is synced to the project. Resume extraction from the document list.`,
-      };
-    case "indexing_failed":
-      return {
-        level: "warning",
-        title: "PDF saved, indexing failed",
-        description: `${fileName} is synced to the project, but indexing did not finish.`,
-      };
-    case "uploaded":
-    case "ocr_pending":
-    case "statements_pending":
-    case "indexing_pending":
-    case "chunks_pending":
-    case "ocr_ready":
-    case "statements_ready":
-    case "indexed":
-    default:
-      return {
-        level: "success",
-        title: "Upload complete",
-        description: `${fileName} is now synced to the project.`,
-      };
+  const status = document.processing_status;
+  if (status.failure === "failed") {
+    switch (status.phase) {
+      case "ocr":
+        return {
+          level: "warning",
+          title: "PDF saved, OCR could not be queued",
+          description: `${fileName} is synced to the project. Retry OCR from the document list.`,
+        };
+      case "statement_extraction":
+        return {
+          level: "warning",
+          title: "PDF saved, statement extraction failed",
+          description: `${fileName} is synced to the project. Resume extraction from the document list.`,
+        };
+      case "embedding":
+        return {
+          level: "warning",
+          title: "PDF saved, indexing failed",
+          description: `${fileName} is synced to the project, but indexing did not finish.`,
+        };
+    }
   }
+  return {
+    level: "success",
+    title: "Upload complete",
+    description: `${fileName} is now synced to the project.`,
+  };
 }
 
 export function showUploadFinishedToast(

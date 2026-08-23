@@ -190,7 +190,6 @@ test("running reasoning is nested and hidden until its thought is expanded", asy
 test("completed activity is collapsed with independently expandable thoughts", async () => {
   const message: PdfChatMessage = {
     id: "assistant-completed-reasoning",
-    metadata: { duration_seconds: 83 },
     role: "assistant",
     parts: [
       { type: "reasoning", text: "Plan first", state: "done" },
@@ -216,7 +215,7 @@ test("completed activity is collapsed with independently expandable thoughts", a
   assert.equal(view.queryByText("Plan first"), null);
   assert.equal(view.queryByText("Check result"), null);
   assert.ok(await view.findByText("Final answer"));
-  const workedSummary = view.getByText("Worked for 1 minute 23 seconds");
+  const workedSummary = view.getByText("Worked");
   const activity = workedSummary.closest("details");
   assert.ok(activity instanceof HTMLElement);
   assert.equal(activity.tagName, "DETAILS");

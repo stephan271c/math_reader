@@ -43,8 +43,6 @@ test("chat selection projection sends only compact resolved selection data", () 
     document_title: "Paper.pdf",
     pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
     text: "Theorem 1 and its proof",
-    sentence_indices: [1, 2],
-    source_offsets: { start: 10, end: 40 },
   });
 
   assert.deepEqual(backendSelectionsForChat([selection]), [
@@ -52,8 +50,6 @@ test("chat selection projection sends only compact resolved selection data", () 
       document_id: "backend-doc-1",
       pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
       text: "Theorem 1 and its proof",
-      sentence_indices: [1, 2],
-      source_offsets: { start: 10, end: 40 },
     },
   ]);
 });
@@ -148,8 +144,6 @@ test("pending selection owns mutable selection data while preserving order", () 
     rects: [{ x0: 2, y0: 2, x1: 3, y1: 3 }],
   };
   const pages = [firstPage, duplicatePage];
-  const sentenceIndices = [1, 2];
-  const sourceOffsets = { start: 3, end: 8 };
 
   const selection = createPendingSelection({
     identity: {
@@ -157,23 +151,17 @@ test("pending selection owns mutable selection data while preserving order", () 
       viewerDocumentId: "viewer-doc-1",
     },
     pages,
-    sentence_indices: sentenceIndices,
-    source_offsets: sourceOffsets,
     text: "Selected text",
   });
 
   firstRect.x1 = 99;
   firstPage.rects.push({ x0: 4, y0: 4, x1: 5, y1: 5 });
   pages.push({ page_index: 0, rects: [{ x0: 6, y0: 6, x1: 7, y1: 7 }] });
-  sentenceIndices.push(3);
-  sourceOffsets.end = 99;
 
   assert.deepEqual(selection.pages, [
     { page_index: 1, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] },
     { page_index: 1, rects: [{ x0: 2, y0: 2, x1: 3, y1: 3 }] },
   ]);
-  assert.deepEqual(selection.sentence_indices, [1, 2]);
-  assert.deepEqual(selection.source_offsets, { start: 3, end: 8 });
 });
 
 for (const { name, identity } of [
@@ -276,8 +264,6 @@ test("pending selection reidentification isolates mutable selection data", () =>
     document_title: null,
     pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
     text: "Selected text",
-    sentence_indices: [1],
-    source_offsets: { start: 0, end: 13 },
   });
 
   const reidentified = reidentifyPendingSelection(selection, {
@@ -287,8 +273,6 @@ test("pending selection reidentification isolates mutable selection data", () =>
   });
 
   selection.pages[0]!.rects[0]!.x1 = 99;
-  selection.sentence_indices!.push(2);
-  selection.source_offsets!.end = 99;
   assert.deepEqual(reidentified, {
     identity: {
       type: "backend",
@@ -298,8 +282,6 @@ test("pending selection reidentification isolates mutable selection data", () =>
     document_title: null,
     pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
     text: "Selected text",
-    sentence_indices: [1],
-    source_offsets: { start: 0, end: 13 },
   });
 });
 
@@ -451,7 +433,10 @@ test("selectionDocumentTitle resolves API selection title from backend document 
     ]),
     "Project Title",
   );
-  assert.equal(selectionDocumentTitle({ document_id: "doc-1" }), "doc-1");
+  assert.equal(
+    selectionDocumentTitle({ document_id: "doc-1", document_title: null }),
+    "doc-1",
+  );
 });
 
 test("pendingSelectionDocumentTitle resolves explicit viewer identity", () => {

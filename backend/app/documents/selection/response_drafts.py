@@ -1,7 +1,6 @@
 """App-owned facts used to build compact resolved-selection responses.
 
-Source offsets are zero-based half-open markdown spans, and page indices remain
-zero-based PDF page indices throughout the response shape.
+Page indices remain zero-based PDF page indices throughout the response shape.
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ from app.documents.schemas import (
     ResolvedSelectionPageRead,
     SelectionResolvePageRequest,
 )
-from app.selection.contracts import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
 from doc_processing.selection.resolution import (
     SelectionLineRegion,
@@ -90,11 +88,6 @@ class ResolvedSelectionDraft:
             document_id=self.document_id,
             text=self.text,
             pages=pages,
-            source_offsets=SelectionOffsetRange(
-                start=self.source_offsets.start,
-                end=self.source_offsets.end,
-            ),
-            sentence_indices=list(self.sentence_indices),
         )
 
 

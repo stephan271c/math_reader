@@ -268,6 +268,31 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
         ("nlab", "error"),
         ("wikipedia", "success"),
     ]
+    public_data = chunks[0].model_dump(mode="json", by_alias=True)["data"]
+    assert public_data == {
+        "entries": [
+            {
+                "source": "stacks",
+                "source_key": "descent.tex",
+                "title": "Descent",
+                "canonical_url": "https://stacks.math.columbia.edu/tag/Z0HT",
+                "section": "Z0HT",
+                "content": "Synthetic lemma fixture text.",
+            },
+            {
+                "source": "wikipedia",
+                "source_key": "A/Zeta_widget_(fixture)",
+                "title": "Zeta widget (fixture)",
+                "canonical_url": "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+                "content": "A model has an identity $e$.",
+            },
+        ],
+        "source_statuses": [
+            {"source": "stacks", "status": "success"},
+            {"source": "nlab", "status": "error"},
+            {"source": "wikipedia", "status": "success"},
+        ],
+    }
 
 
 def test_reference_artifact_rejects_internal_metadata() -> None:

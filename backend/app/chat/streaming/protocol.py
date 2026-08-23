@@ -31,6 +31,11 @@ from app.chat.assistant_payloads import (
     TOOL_ERROR_TEXT_MAX_CHARS,
 )
 from app.chat.context.message_metadata_types import StreamMessageMetadata
+from app.chat.public_metadata import (
+    project_public_external_source_data,
+    project_public_rag_data,
+    project_public_statement_source_data,
+)
 
 __all__ = [
     "CitationLineTarget",
@@ -145,7 +150,7 @@ class DataStatementSearchSourceChunk(StreamChunkModel):
     ) -> dict[str, object]:
         """Project the shared value with the stream caller's null policy."""
 
-        return value.model_dump(
+        return project_public_statement_source_data(value).model_dump(
             mode="json",
             by_alias=True,
             exclude_none=info.exclude_none,
@@ -167,10 +172,11 @@ class DataRagSourcesChunk(StreamChunkModel):
     ) -> dict[str, object]:
         """Project the shared value with the stream caller's null policy."""
 
-        return value.model_dump(
+        return project_public_rag_data(value).model_dump(
             mode="json",
             by_alias=True,
-            exclude_none=info.exclude_none,
+            # ``snippet`` is required-nullable in both live and history DTOs.
+            exclude_none=False,
             exclude_unset=info.exclude_unset,
         )
 
@@ -196,6 +202,21 @@ class DataExternalSourceToolResultChunk(StreamChunkModel):
     id: str
     data: ExternalSourceToolDisplayData
     transient: bool | None = None
+
+    @field_serializer("data")
+    def serialize_data(
+        self,
+        value: ExternalSourceToolDisplayData,
+        info: SerializationInfo,
+    ) -> dict[str, object]:
+        """Expose only the public renderer projection on the live stream."""
+
+        return project_public_external_source_data(value).model_dump(
+            mode="json",
+            by_alias=True,
+            exclude_none=info.exclude_none,
+            exclude_unset=info.exclude_unset,
+        )
 
 
 class DataStatementMentionAnnotationsChunk(StreamChunkModel):

@@ -81,10 +81,7 @@ export function statementHandlers(
           document_id: statementTargetMatch.documentId,
           name: "Lemma 1",
           statement_index: Number(statementTargetMatch.statementIndex),
-          target: {
-            kind: "lines",
-            regions: [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
-          },
+          regions: [{ page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
         };
         await fulfillJson(route, statement);
         return true;

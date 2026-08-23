@@ -15,7 +15,14 @@ async def test_singular_connection_routes_replace_without_returning_secrets(
     app, client, session_factory
 ) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
-    openai = next(provider for provider in providers if provider["slug"] == "openai")
+    assert all(
+        set(provider)
+        == {"id", "display_name", "default_base_url", "supports_manual_models"}
+        for provider in providers
+    )
+    openai = next(
+        provider for provider in providers if provider["display_name"] == "OpenAI"
+    )
     path = f"/api/v1/llm/providers/{openai['id']}/connection"
 
     missing = await client.get(path)
@@ -28,7 +35,7 @@ async def test_singular_connection_routes_replace_without_returning_secrets(
     )
     assert response.status_code == 200
     connection = response.json()
-    assert connection["provider_id"] == openai["id"]
+    assert set(connection) == {"base_url_override", "enabled", "configured"}
     assert connection["configured"] is True
     assert "secret" not in str(connection).lower()
     assert "id" not in connection
@@ -109,6 +116,27 @@ def test_registry_openapi_marks_secret_write_only_and_has_no_credential_identity
     schemas = openapi_schema["components"]["schemas"]
     writable = schemas["ConnectionUpsert"]
     assert writable["properties"]["api_key"]["writeOnly"] is True
+    assert set(schemas["ProviderRead"]["properties"]) == {
+        "id",
+        "display_name",
+        "default_base_url",
+        "supports_manual_models",
+    }
+    assert set(schemas["ConnectionStatusRead"]["properties"]) == {
+        "base_url_override",
+        "enabled",
+        "configured",
+    }
+    assert set(schemas["ModelRead"]["properties"]) == {
+        "id",
+        "remote_model_id",
+        "display_name",
+        "editable",
+        "available",
+        "reasoning_control",
+    }
+    assert set(schemas["CatalogRead"]["properties"]) == {"models"}
+    assert "remoteModelId" not in schemas["TaskSelectionRead"]["properties"]
     for name, schema in schemas.items():
         if name != "ConnectionUpsert":
             assert "api_key" not in schema.get("properties", {}), name
@@ -135,7 +163,7 @@ async def test_connection_validation_rejects_unsupported_secret_shapes_without_e
     payload,
 ) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
-    provider = next(row for row in providers if row["slug"] == "openai")
+    provider = next(row for row in providers if row["display_name"] == "OpenAI")
 
     response = await client.put(
         f"/api/v1/llm/providers/{provider['id']}/connection",
@@ -153,7 +181,7 @@ async def test_status_fails_closed_for_unreadable_stored_ciphertext(
     client, session_factory
 ) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
-    provider = next(row for row in providers if row["slug"] == "openai")
+    provider = next(row for row in providers if row["display_name"] == "OpenAI")
     async with session_factory() as session:
         session.add(
             LlmProviderConnection(
@@ -174,7 +202,9 @@ async def test_status_fails_closed_for_unreadable_stored_ciphertext(
 @pytest.mark.asyncio
 async def test_status_requires_an_effective_base_url(client) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
-    provider = next(row for row in providers if row["slug"] == "openai-compatible")
+    provider = next(
+        row for row in providers if row["display_name"] == "OpenAI-compatible"
+    )
 
     response = await client.put(
         f"/api/v1/llm/providers/{provider['id']}/connection",
@@ -202,7 +232,9 @@ async def test_connection_rejects_malformed_or_secret_bearing_base_urls(
     base_url: str,
 ) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
-    provider = next(row for row in providers if row["slug"] == "openai-compatible")
+    provider = next(
+        row for row in providers if row["display_name"] == "OpenAI-compatible"
+    )
 
     response = await client.put(
         f"/api/v1/llm/providers/{provider['id']}/connection",
@@ -223,7 +255,9 @@ async def test_status_redacts_malformed_stored_base_url(
     session_factory,
 ) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
-    provider = next(row for row in providers if row["slug"] == "openai-compatible")
+    provider = next(
+        row for row in providers if row["display_name"] == "OpenAI-compatible"
+    )
     path = f"/api/v1/llm/providers/{provider['id']}/connection"
     created = await client.put(
         path,
@@ -250,7 +284,9 @@ async def test_manual_model_route_changes_create_new_immutable_identity(
     client, session_factory
 ) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
-    provider = next(row for row in providers if row["slug"] == "openai-compatible")
+    provider = next(
+        row for row in providers if row["display_name"] == "OpenAI-compatible"
+    )
     await client.put(
         f"/api/v1/llm/providers/{provider['id']}/connection",
         json={
@@ -263,6 +299,14 @@ async def test_manual_model_route_changes_create_new_immutable_identity(
         json={"remote_model_id": "private/model"},
     )
     assert created.status_code == 201
+    assert set(created.json()) == {
+        "id",
+        "remote_model_id",
+        "display_name",
+        "editable",
+        "available",
+        "reasoning_control",
+    }
     assert created.json()["display_name"] == "private/model"
 
     updated = await client.patch(
@@ -287,6 +331,7 @@ async def test_manual_model_route_changes_create_new_immutable_identity(
     assert revision.status_code == 201
     assert revision.json()["id"] != created.json()["id"]
     catalog = await client.get(f"/api/v1/llm/providers/{provider['id']}/models")
+    assert set(catalog.json()) == {"models"}
     by_id = {row["id"]: row for row in catalog.json()["models"]}
     assert by_id[created.json()["id"]]["available"] is False
     assert by_id[revision.json()["id"]]["available"] is True
@@ -304,7 +349,9 @@ async def test_manual_model_rejects_nul_identity_without_persisting_rows(
     client, session_factory
 ) -> None:
     providers = (await client.get("/api/v1/llm/providers")).json()
-    provider = next(row for row in providers if row["slug"] == "openai-compatible")
+    provider = next(
+        row for row in providers if row["display_name"] == "OpenAI-compatible"
+    )
     await client.put(
         f"/api/v1/llm/providers/{provider['id']}/connection",
         json={

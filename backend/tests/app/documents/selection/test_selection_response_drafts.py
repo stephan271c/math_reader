@@ -13,7 +13,6 @@ from app.documents.schemas import (
     SelectionResolvePageRequest,
 )
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
-from app.selection.contracts import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
 from doc_processing.selection.resolution import SelectionLineRegion, SelectionOffsets
 from tests.selection_result_builders import selection_resolution_result
@@ -45,8 +44,6 @@ def test_resolved_selection_draft_raw_fallback_uses_request_geometry() -> None:
                 "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
             }
         ],
-        "sentence_indices": [],
-        "source_offsets": {"start": None, "end": None},
     }
 
 
@@ -95,8 +92,6 @@ def test_resolved_selection_draft_maps_typed_result_to_compact_response() -> Non
                 "rects": [{"x0": 0.0, "y0": 1.0, "x1": 2.0, "y1": 3.0}],
             }
         ],
-        "sentence_indices": [2],
-        "source_offsets": {"start": 3, "end": 14},
     }
 
 
@@ -119,8 +114,6 @@ def test_zero_area_final_bbox_falls_back_to_exact_request_geometry() -> None:
     response = draft.to_response(fallback_pages=fallback_pages)
 
     assert response.text == "resolved text"
-    assert response.sentence_indices == [4]
-    assert response.source_offsets == SelectionOffsetRange(start=10, end=20)
     assert [page.model_dump(mode="python") for page in response.pages] == [
         page.model_dump(mode="python") for page in fallback_pages
     ]
@@ -217,8 +210,6 @@ def test_compact_response_rejects_non_drawable_rectangles(
             document_id=uuid4(),
             text="resolved text",
             pages=[{"page_index": 0, "rects": [rect]}],
-            sentence_indices=[],
-            source_offsets=SelectionOffsetRange(start=None, end=None),
         )
 
 
@@ -228,6 +219,4 @@ def test_compact_response_requires_drawable_geometry_on_every_page() -> None:
             document_id=uuid4(),
             text="resolved text",
             pages=[{"page_index": 0, "rects": []}],
-            sentence_indices=[],
-            source_offsets=SelectionOffsetRange(start=None, end=None),
         )

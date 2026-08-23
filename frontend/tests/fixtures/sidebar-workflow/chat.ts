@@ -96,7 +96,6 @@ function initialThreadMessages(_threadId: string): HistoryMessage[] {
     },
     {
       citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
-      duration_seconds: 5,
       id: MESSAGE_ASSISTANT_ID,
       parts: [
         {
@@ -142,10 +141,15 @@ function submittedText(body: ChatStreamRequest): string {
 }
 
 function publicSelections(
+  state: SidebarWorkflowState,
   selections: ActiveSelectionRequest[],
 ): PublicChatSelection[] {
   return selections.map(({ document_id, pages, text }) => ({
     document_id,
+    document_title:
+      Object.values(state.documentsByProject)
+        .flatMap((documents) => documents ?? [])
+        .find((document) => document.id === document_id)?.title ?? null,
     pages,
     text,
   }));
@@ -294,7 +298,7 @@ export function chatHandlers(
           id: targetId ?? submittedHumanId,
           role: "human",
           ...(selections.length
-            ? { selections: publicSelections(selections) }
+            ? { selections: publicSelections(state, selections) }
             : {}),
           text,
         };

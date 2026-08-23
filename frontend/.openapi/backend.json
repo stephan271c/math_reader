@@ -72,31 +72,6 @@
             "title": "Pages",
             "type": "array"
           },
-          "sentence_indices": {
-            "anyOf": [
-              {
-                "items": {
-                  "minimum": 0.0,
-                  "type": "integer"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sentence Indices"
-          },
-          "source_offsets": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SelectionOffsetRange"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "text": {
             "maxLength": 50000,
             "minLength": 1,
@@ -110,71 +85,6 @@
           "text"
         ],
         "title": "ActiveSelectionRequest",
-        "type": "object"
-      },
-      "AppLineRegionPayload": {
-        "additionalProperties": false,
-        "description": "JSON-compatible line region payload resolved by geometry or line identity.",
-        "properties": {
-          "bbox_2d": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "number"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Bbox 2D"
-          },
-          "block_index": {
-            "title": "Block Index",
-            "type": "integer"
-          },
-          "global_line_index": {
-            "title": "Global Line Index",
-            "type": "integer"
-          },
-          "line_index": {
-            "title": "Line Index",
-            "type": "integer"
-          },
-          "page_index": {
-            "title": "Page Index",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "page_index",
-          "bbox_2d"
-        ],
-        "title": "AppLineRegionPayload",
-        "type": "object"
-      },
-      "AppPdfRegionPayload": {
-        "additionalProperties": false,
-        "description": "JSON-compatible PDF-space region payload for one page.",
-        "properties": {
-          "bbox_2d": {
-            "items": {
-              "type": "number"
-            },
-            "title": "Bbox 2D",
-            "type": "array"
-          },
-          "page_index": {
-            "title": "Page Index",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "page_index",
-          "bbox_2d"
-        ],
-        "title": "AppPdfRegionPayload",
         "type": "object"
       },
       "ArxivDocumentImportRequest": {
@@ -218,6 +128,7 @@
         "type": "string"
       },
       "CatalogRead": {
+        "additionalProperties": false,
         "properties": {
           "models": {
             "items": {
@@ -225,15 +136,9 @@
             },
             "title": "Models",
             "type": "array"
-          },
-          "provider_id": {
-            "format": "uuid",
-            "title": "Provider Id",
-            "type": "string"
           }
         },
         "required": [
-          "provider_id",
           "models"
         ],
         "title": "CatalogRead",
@@ -334,11 +239,6 @@
           "citation_context": {
             "$ref": "#/components/schemas/PublicCitationContext",
             "title": "Citation Context"
-          },
-          "duration_seconds": {
-            "minimum": 0.0,
-            "title": "Duration Seconds",
-            "type": "integer"
           },
           "id": {
             "format": "uuid",
@@ -945,7 +845,28 @@
         "title": "ChatThreadWorkspaceStateUpdate",
         "type": "object"
       },
+      "CitationRegionRead": {
+        "additionalProperties": false,
+        "description": "One drawable citation rectangle on a zero-based PDF page.",
+        "properties": {
+          "page_index": {
+            "minimum": 0.0,
+            "title": "Page Index",
+            "type": "integer"
+          },
+          "rect": {
+            "$ref": "#/components/schemas/StrictSelectionRect"
+          }
+        },
+        "required": [
+          "page_index",
+          "rect"
+        ],
+        "title": "CitationRegionRead",
+        "type": "object"
+      },
       "ConnectionStatusRead": {
+        "additionalProperties": false,
         "properties": {
           "base_url_override": {
             "anyOf": [
@@ -965,15 +886,9 @@
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
-          },
-          "provider_id": {
-            "format": "uuid",
-            "title": "Provider Id",
-            "type": "string"
           }
         },
         "required": [
-          "provider_id",
           "base_url_override",
           "enabled",
           "configured"
@@ -1151,6 +1066,7 @@
         "type": "object"
       },
       "DocumentStatementCitationTargetRead": {
+        "additionalProperties": false,
         "description": "Minimal identity and navigation data for a statement citation.",
         "properties": {
           "document_id": {
@@ -1162,120 +1078,27 @@
             "title": "Name",
             "type": "string"
           },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/CitationRegionRead"
+            },
+            "maxItems": 64,
+            "title": "Regions",
+            "type": "array"
+          },
           "statement_index": {
             "title": "Statement Index",
             "type": "integer"
-          },
-          "target": {
-            "anyOf": [
-              {
-                "discriminator": {
-                  "mapping": {
-                    "lines": "#/components/schemas/DocumentStatementLinesCitationTarget",
-                    "pdf": "#/components/schemas/DocumentStatementPdfCitationTarget"
-                  },
-                  "propertyName": "kind"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/DocumentStatementLinesCitationTarget"
-                  },
-                  {
-                    "$ref": "#/components/schemas/DocumentStatementPdfCitationTarget"
-                  }
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target"
           }
         },
         "required": [
           "document_id",
           "statement_index",
           "name",
-          "target"
+          "regions"
         ],
         "title": "DocumentStatementCitationTargetRead",
         "type": "object"
-      },
-      "DocumentStatementLinesCitationTarget": {
-        "description": "Preferred statement target resolved through document line identity.",
-        "properties": {
-          "kind": {
-            "const": "lines",
-            "title": "Kind",
-            "type": "string"
-          },
-          "regions": {
-            "items": {
-              "$ref": "#/components/schemas/LineRegion"
-            },
-            "maxItems": 64,
-            "minItems": 1,
-            "title": "Regions",
-            "type": "array"
-          }
-        },
-        "required": [
-          "kind",
-          "regions"
-        ],
-        "title": "DocumentStatementLinesCitationTarget",
-        "type": "object"
-      },
-      "DocumentStatementPdfCitationTarget": {
-        "description": "Fallback statement target in PDF coordinate space.",
-        "properties": {
-          "kind": {
-            "const": "pdf",
-            "title": "Kind",
-            "type": "string"
-          },
-          "pageIndices": {
-            "items": {
-              "type": "integer"
-            },
-            "maxItems": 64,
-            "title": "Pageindices",
-            "type": "array"
-          },
-          "regions": {
-            "items": {
-              "$ref": "#/components/schemas/PdfRegion"
-            },
-            "maxItems": 64,
-            "title": "Regions",
-            "type": "array"
-          }
-        },
-        "required": [
-          "kind",
-          "pageIndices",
-          "regions"
-        ],
-        "title": "DocumentStatementPdfCitationTarget",
-        "type": "object"
-      },
-      "DocumentStatus": {
-        "description": "Persisted document pipeline state exposed through the API.\n\nThese string values are stored in the database, so renames are compatibility\nchanges rather than local refactors.",
-        "enum": [
-          "uploaded",
-          "ocr_pending",
-          "ocr_ready",
-          "statements_pending",
-          "statements_ready",
-          "indexing_pending",
-          "chunks_pending",
-          "indexed",
-          "failed",
-          "statement_failed",
-          "indexing_failed"
-        ],
-        "title": "DocumentStatus",
-        "type": "string"
       },
       "ErrorBody": {
         "description": "Stable payload nested under the top-level API error envelope.",
@@ -1334,34 +1157,17 @@
         "additionalProperties": false,
         "description": "Committed external-source preference returned to API clients.",
         "properties": {
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
           },
-          "preference_version": {
-            "title": "Preference Version",
-            "type": "integer"
-          },
           "source": {
             "$ref": "#/components/schemas/ExternalSourcePreferenceSource"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "title": "Updated At",
-            "type": "string"
           }
         },
         "required": [
           "source",
-          "enabled",
-          "preference_version",
-          "created_at",
-          "updated_at"
+          "enabled"
         ],
         "title": "ExternalSourceSettingResponse",
         "type": "object"
@@ -1429,70 +1235,6 @@
           "provider"
         ],
         "title": "GlmOcrPreference",
-        "type": "object"
-      },
-      "LineRegion": {
-        "description": "API line-region payload resolved by geometry or line identity.",
-        "properties": {
-          "bbox_2d": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "number"
-                },
-                "maxItems": 4,
-                "minItems": 4,
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Bbox 2D"
-          },
-          "block_index": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Block Index"
-          },
-          "global_line_index": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Global Line Index"
-          },
-          "line_index": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Line Index"
-          },
-          "page_index": {
-            "minimum": 0.0,
-            "title": "Page Index",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "page_index"
-        ],
-        "title": "LineRegion",
         "type": "object"
       },
       "LlmModelRefSchema": {
@@ -1593,6 +1335,7 @@
         "type": "object"
       },
       "ModelRead": {
+        "additionalProperties": false,
         "properties": {
           "available": {
             "title": "Available",
@@ -1609,11 +1352,6 @@
           "id": {
             "format": "uuid",
             "title": "Id",
-            "type": "string"
-          },
-          "provider_id": {
-            "format": "uuid",
-            "title": "Provider Id",
             "type": "string"
           },
           "reasoning_control": {
@@ -1633,7 +1371,6 @@
         },
         "required": [
           "id",
-          "provider_id",
           "remote_model_id",
           "display_name",
           "editable",
@@ -1691,31 +1428,6 @@
         "title": "OcrSettingsStatus",
         "type": "object"
       },
-      "PdfRegion": {
-        "description": "API region payload in PDF coordinate space for a zero-based page.",
-        "properties": {
-          "bbox_2d": {
-            "items": {
-              "type": "number"
-            },
-            "maxItems": 4,
-            "minItems": 4,
-            "title": "Bbox 2D",
-            "type": "array"
-          },
-          "page_index": {
-            "minimum": 0.0,
-            "title": "Page Index",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "page_index",
-          "bbox_2d"
-        ],
-        "title": "PdfRegion",
-        "type": "object"
-      },
       "ProjectCreate": {
         "additionalProperties": false,
         "properties": {
@@ -1732,19 +1444,37 @@
         "title": "ProjectCreate",
         "type": "object"
       },
-      "ProjectDocumentProcessingProgress": {
-        "description": "Compact pipeline progress consumed by project document navigation.",
+      "ProjectDocumentProcessingStatusRead": {
+        "additionalProperties": false,
+        "description": "Bounded product presentation of one document's processing state.",
         "properties": {
           "completed": {
             "minimum": 0.0,
             "title": "Completed",
             "type": "integer"
           },
+          "failure": {
+            "anyOf": [
+              {
+                "enum": [
+                  "failed",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure"
+          },
           "phase": {
             "enum": [
+              "uploaded",
+              "ocr",
               "statement_extraction",
               "embedding",
-              "ocr"
+              "ready"
             ],
             "title": "Phase",
             "type": "string"
@@ -1764,12 +1494,15 @@
         },
         "required": [
           "phase",
-          "completed"
+          "completed",
+          "total",
+          "failure"
         ],
-        "title": "ProjectDocumentProcessingProgress",
+        "title": "ProjectDocumentProcessingStatusRead",
         "type": "object"
       },
       "ProjectDocumentStatusRead": {
+        "additionalProperties": false,
         "description": "Mutable processing fields used to patch cached project summaries.",
         "properties": {
           "id": {
@@ -1777,38 +1510,13 @@
             "title": "Id",
             "type": "string"
           },
-          "processing_progress": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ProjectDocumentProcessingProgress"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "rag_indexing_state": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RAGIndexingState"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "statement_extraction_active": {
-            "default": false,
-            "title": "Statement Extraction Active",
-            "type": "boolean"
-          },
-          "status": {
-            "$ref": "#/components/schemas/DocumentStatus"
+          "processing_status": {
+            "$ref": "#/components/schemas/ProjectDocumentProcessingStatusRead"
           }
         },
         "required": [
           "id",
-          "status"
+          "processing_status"
         ],
         "title": "ProjectDocumentStatusRead",
         "type": "object"
@@ -1865,6 +1573,7 @@
         "type": "object"
       },
       "ProjectDocumentSummaryRead": {
+        "additionalProperties": false,
         "description": "Stable identity and display state for one project-owned document.",
         "properties": {
           "id": {
@@ -1872,33 +1581,8 @@
             "title": "Id",
             "type": "string"
           },
-          "processing_progress": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ProjectDocumentProcessingProgress"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "rag_indexing_state": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RAGIndexingState"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "statement_extraction_active": {
-            "default": false,
-            "title": "Statement Extraction Active",
-            "type": "boolean"
-          },
-          "status": {
-            "$ref": "#/components/schemas/DocumentStatus"
+          "processing_status": {
+            "$ref": "#/components/schemas/ProjectDocumentProcessingStatusRead"
           },
           "title": {
             "title": "Title",
@@ -1908,7 +1592,7 @@
         "required": [
           "id",
           "title",
-          "status"
+          "processing_status"
         ],
         "title": "ProjectDocumentSummaryRead",
         "type": "object"
@@ -2001,6 +1685,7 @@
         "type": "object"
       },
       "ProviderRead": {
+        "additionalProperties": false,
         "properties": {
           "default_base_url": {
             "anyOf": [
@@ -2013,10 +1698,6 @@
             ],
             "title": "Default Base Url"
           },
-          "discovery_capability": {
-            "title": "Discovery Capability",
-            "type": "string"
-          },
           "display_name": {
             "title": "Display Name",
             "type": "string"
@@ -2026,17 +1707,16 @@
             "title": "Id",
             "type": "string"
           },
-          "slug": {
-            "title": "Slug",
-            "type": "string"
+          "supports_manual_models": {
+            "title": "Supports Manual Models",
+            "type": "boolean"
           }
         },
         "required": [
           "id",
-          "slug",
           "display_name",
           "default_base_url",
-          "discovery_capability"
+          "supports_manual_models"
         ],
         "title": "ProviderRead",
         "type": "object"
@@ -2077,6 +1757,7 @@
         },
         "required": [
           "document_id",
+          "document_title",
           "pages",
           "text"
         ],
@@ -2157,115 +1838,21 @@
         "title": "PublicCitationContext",
         "type": "object"
       },
-      "PublicCitationLineTarget": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "lines",
-            "title": "Kind",
-            "type": "string"
-          },
-          "regions": {
-            "items": {
-              "$ref": "#/components/schemas/AppLineRegionPayload"
-            },
-            "title": "Regions",
-            "type": "array"
-          }
-        },
-        "required": [
-          "kind",
-          "regions"
-        ],
-        "title": "PublicCitationLineTarget",
-        "type": "object"
-      },
-      "PublicCitationPdfTarget": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "pdf",
-            "title": "Kind",
-            "type": "string"
-          },
-          "pageIndices": {
-            "items": {
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "title": "Pageindices",
-            "type": "array"
-          },
-          "regions": {
-            "items": {
-              "$ref": "#/components/schemas/AppPdfRegionPayload"
-            },
-            "title": "Regions",
-            "type": "array"
-          }
-        },
-        "required": [
-          "kind",
-          "pageIndices",
-          "regions"
-        ],
-        "title": "PublicCitationPdfTarget",
-        "type": "object"
-      },
       "PublicExternalSourceArtifactEntry": {
         "additionalProperties": false,
         "properties": {
-          "article_id": {
-            "minLength": 1,
-            "title": "Article Id",
-            "type": "string"
-          },
-          "canonical_text": {
-            "title": "Canonical Text",
-            "type": "string"
-          },
           "canonical_url": {
             "minLength": 1,
             "title": "Canonical Url",
             "type": "string"
           },
-          "exact_model_visible_text": {
-            "title": "Exact Model Visible Text",
+          "content": {
+            "title": "Content",
             "type": "string"
           },
-          "renderer": {
-            "anyOf": [
-              {
-                "enum": [
-                  "official",
-                  "ar5iv"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Renderer"
-          },
-          "result_kind": {
-            "enum": [
-              "search",
-              "fetch"
-            ],
-            "title": "Result Kind",
+          "section": {
+            "title": "Section",
             "type": "string"
-          },
-          "section_label_or_tag": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Section Label Or Tag"
           },
           "source": {
             "enum": [
@@ -2277,26 +1864,22 @@
             "title": "Source",
             "type": "string"
           },
-          "title": {
-            "title": "Title",
+          "source_key": {
+            "minLength": 1,
+            "title": "Source Key",
             "type": "string"
           },
-          "upstream_source_key": {
-            "minLength": 1,
-            "title": "Upstream Source Key",
+          "title": {
+            "title": "Title",
             "type": "string"
           }
         },
         "required": [
           "source",
-          "article_id",
-          "upstream_source_key",
+          "source_key",
           "title",
           "canonical_url",
-          "section_label_or_tag",
-          "exact_model_visible_text",
-          "canonical_text",
-          "result_kind"
+          "content"
         ],
         "title": "PublicExternalSourceArtifactEntry",
         "type": "object"
@@ -2341,14 +1924,6 @@
             "title": "Entries",
             "type": "array"
           },
-          "result_kind": {
-            "enum": [
-              "search",
-              "fetch"
-            ],
-            "title": "Result Kind",
-            "type": "string"
-          },
           "source_statuses": {
             "items": {
               "$ref": "#/components/schemas/PublicExternalSourceStatus"
@@ -2359,7 +1934,6 @@
           }
         },
         "required": [
-          "result_kind",
           "entries",
           "source_statuses"
         ],
@@ -2501,6 +2075,13 @@
             "title": "Documentid",
             "type": "string"
           },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/CitationRegionRead"
+            },
+            "title": "Regions",
+            "type": "array"
+          },
           "snippet": {
             "anyOf": [
               {
@@ -2518,31 +2099,6 @@
             "title": "Sourceref",
             "type": "string"
           },
-          "target": {
-            "anyOf": [
-              {
-                "discriminator": {
-                  "mapping": {
-                    "lines": "#/components/schemas/PublicCitationLineTarget",
-                    "pdf": "#/components/schemas/PublicCitationPdfTarget"
-                  },
-                  "propertyName": "kind"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/PublicCitationLineTarget"
-                  },
-                  {
-                    "$ref": "#/components/schemas/PublicCitationPdfTarget"
-                  }
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target"
-          },
           "title": {
             "maxLength": 160,
             "title": "Title",
@@ -2555,7 +2111,7 @@
           "documentId",
           "chunkId",
           "title",
-          "target",
+          "regions",
           "companions",
           "snippet"
         ],
@@ -2578,42 +2134,24 @@
             "title": "Partkind",
             "type": "string"
           },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/CitationRegionRead"
+            },
+            "title": "Regions",
+            "type": "array"
+          },
           "statementIndex": {
             "minimum": 0.0,
             "title": "Statementindex",
             "type": "integer"
-          },
-          "target": {
-            "anyOf": [
-              {
-                "discriminator": {
-                  "mapping": {
-                    "lines": "#/components/schemas/PublicCitationLineTarget",
-                    "pdf": "#/components/schemas/PublicCitationPdfTarget"
-                  },
-                  "propertyName": "kind"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/PublicCitationLineTarget"
-                  },
-                  {
-                    "$ref": "#/components/schemas/PublicCitationPdfTarget"
-                  }
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target"
           }
         },
         "required": [
           "statementIndex",
           "name",
           "partKind",
-          "target"
+          "regions"
         ],
         "title": "PublicRagCompanionTarget",
         "type": "object"
@@ -2855,43 +2393,6 @@
         "title": "PublicStatementMentionOccurrence",
         "type": "object"
       },
-      "PublicStatementSearchNameResolution": {
-        "additionalProperties": false,
-        "properties": {
-          "ambiguous": {
-            "title": "Ambiguous",
-            "type": "boolean"
-          },
-          "candidate_count": {
-            "minimum": 0.0,
-            "title": "Candidate Count",
-            "type": "integer"
-          },
-          "method": {
-            "title": "Method",
-            "type": "string"
-          },
-          "type_match_method": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Type Match Method"
-          }
-        },
-        "required": [
-          "method",
-          "type_match_method",
-          "ambiguous",
-          "candidate_count"
-        ],
-        "title": "PublicStatementSearchNameResolution",
-        "type": "object"
-      },
       "PublicStatementSearchSourceData": {
         "additionalProperties": false,
         "properties": {
@@ -2910,9 +2411,12 @@
             "title": "Name",
             "type": "string"
           },
-          "name_resolution": {
-            "$ref": "#/components/schemas/PublicStatementSearchNameResolution",
-            "title": "Name Resolution"
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/CitationRegionRead"
+            },
+            "title": "Regions",
+            "type": "array"
           },
           "snippet": {
             "anyOf": [
@@ -2931,31 +2435,6 @@
             "title": "Statementindex",
             "type": "integer"
           },
-          "target": {
-            "anyOf": [
-              {
-                "discriminator": {
-                  "mapping": {
-                    "lines": "#/components/schemas/PublicCitationLineTarget",
-                    "pdf": "#/components/schemas/PublicCitationPdfTarget"
-                  },
-                  "propertyName": "kind"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/PublicCitationLineTarget"
-                  },
-                  {
-                    "$ref": "#/components/schemas/PublicCitationPdfTarget"
-                  }
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target"
-          },
           "title": {
             "maxLength": 160,
             "title": "Title",
@@ -2968,7 +2447,7 @@
           "title",
           "statementIndex",
           "name",
-          "target"
+          "regions"
         ],
         "title": "PublicStatementSearchSourceData",
         "type": "object"
@@ -3174,18 +2653,8 @@
           }
         ]
       },
-      "RAGIndexingState": {
-        "description": "Durable lifecycle of the current source-fenced RAG generation.",
-        "enum": [
-          "queued",
-          "active",
-          "completed",
-          "interrupted"
-        ],
-        "title": "RAGIndexingState",
-        "type": "string"
-      },
       "ReasoningControlRead": {
+        "additionalProperties": false,
         "properties": {
           "default": {
             "enum": [
@@ -3236,6 +2705,7 @@
         "type": "object"
       },
       "ResolvedSelectionPageRead": {
+        "additionalProperties": false,
         "description": "Complete drawable geometry for one resolved-selection response page.",
         "properties": {
           "page_index": {
@@ -3260,6 +2730,7 @@
         "type": "object"
       },
       "ResolvedSelectionResponse": {
+        "additionalProperties": false,
         "description": "Compact browser contract for resolved text and durable selection anchors.",
         "properties": {
           "document_id": {
@@ -3275,16 +2746,6 @@
             "title": "Pages",
             "type": "array"
           },
-          "sentence_indices": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Sentence Indices",
-            "type": "array"
-          },
-          "source_offsets": {
-            "$ref": "#/components/schemas/SelectionOffsetRange"
-          },
           "text": {
             "title": "Text",
             "type": "string"
@@ -3293,9 +2754,7 @@
         "required": [
           "document_id",
           "text",
-          "pages",
-          "sentence_indices",
-          "source_offsets"
+          "pages"
         ],
         "title": "ResolvedSelectionResponse",
         "type": "object"
@@ -3320,41 +2779,8 @@
         "title": "SaveDocumentAnnotationsRequest",
         "type": "object"
       },
-      "SelectionOffsetRange": {
-        "additionalProperties": false,
-        "description": "Nullable pair of zero-based half-open offsets for resolved source text.",
-        "properties": {
-          "end": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "End"
-          },
-          "start": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Start"
-          }
-        },
-        "required": [
-          "start",
-          "end"
-        ],
-        "title": "SelectionOffsetRange",
-        "type": "object"
-      },
       "SelectionResolvePageRequest": {
+        "additionalProperties": false,
         "description": "Client selection rectangles for one zero-based PDF page.",
         "properties": {
           "page_index": {
@@ -3379,6 +2805,7 @@
         "type": "object"
       },
       "SelectionResolveRequest": {
+        "additionalProperties": false,
         "description": "Body schema for ``POST /documents/{document_id}/selection/resolve``.\n\n``document_id`` comes from the URL path.",
         "properties": {
           "pages": {
@@ -3403,6 +2830,7 @@
         "type": "object"
       },
       "StrictSelectionRect": {
+        "additionalProperties": false,
         "description": "Client selection rectangle with finite, positive-area PDF coordinates.",
         "properties": {
           "x0": {
@@ -3519,17 +2947,6 @@
             "title": "Registryselectionpresent",
             "type": "boolean"
           },
-          "remoteModelId": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Remotemodelid"
-          },
           "source": {
             "enum": [
               "registry",
@@ -3553,7 +2970,6 @@
           "modelId",
           "providerDisplayName",
           "modelDisplayName",
-          "remoteModelId",
           "reasoningEffort"
         ],
         "title": "TaskSelectionRead",
@@ -5479,7 +4895,7 @@
     },
     "/api/v1/documents/{document_id}/selection/resolve": {
       "post": {
-        "description": "Resolve an EmbedPDF selection against current alignment shards.\n\nThe request uses zero-based page indices and PDF rectangles; the response\nexposes resolved OCR markdown plus final PDF geometry and compact source\nanchors. Missing or stale shards become document-alignment API errors.",
+        "description": "Resolve an EmbedPDF selection against current alignment shards.\n\nThe request uses zero-based page indices and PDF rectangles; the response\nexposes resolved OCR markdown plus final drawable PDF geometry. Missing or\nstale shards become document-alignment API errors.",
         "operationId": "resolveDocumentSelection",
         "parameters": [
           {

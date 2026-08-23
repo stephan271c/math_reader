@@ -13,35 +13,22 @@ import { ExternalSourceSettingsPanel } from "./external-source-settings-panel";
 const apiUrl = "http://external-source-settings.test";
 
 function settings(): ExternalSourceSettingResponse[] {
-  const createdAt = "2026-08-14T12:00:00Z";
   return [
     {
       source: "nlab",
       enabled: true,
-      preference_version: 1,
-      created_at: createdAt,
-      updated_at: createdAt,
     },
     {
       source: "stacks",
       enabled: true,
-      preference_version: 1,
-      created_at: createdAt,
-      updated_at: createdAt,
     },
     {
       source: "arxiv",
       enabled: true,
-      preference_version: 1,
-      created_at: createdAt,
-      updated_at: createdAt,
     },
     {
       source: "wikipedia",
       enabled: false,
-      preference_version: 1,
-      created_at: createdAt,
-      updated_at: createdAt,
     },
   ];
 }
@@ -100,8 +87,6 @@ test("keyboard toggles use the committed server response", async (t) => {
     return Response.json({
       ...settings()[3],
       enabled: body.enabled,
-      preference_version: 2,
-      updated_at: "2026-08-14T12:01:00Z",
     });
   };
   t.after(() => {
@@ -139,7 +124,6 @@ test("only the pending card is locked and a failed mutation rolls it back", asyn
     return Response.json({
       ...settings().find((setting) => setting.source === source)!,
       enabled: false,
-      preference_version: 2,
     });
   };
   t.after(() => {

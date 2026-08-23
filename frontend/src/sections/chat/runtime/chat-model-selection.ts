@@ -77,7 +77,7 @@ function taskDefaultOption(task: TaskSelectionRead): ChatModelOption {
   return {
     available: task.available && task.configured,
     key: chatModelRouteKey(route),
-    modelName: task.modelDisplayName ?? task.remoteModelId ?? "Default model",
+    modelName: task.modelDisplayName ?? "Default model",
     providerId: null,
     providerName:
       task.providerDisplayName ??

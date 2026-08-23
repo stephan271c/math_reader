@@ -9,9 +9,6 @@ import {
 } from "@/lib/api-client/sdk.gen";
 import type {
   ChatForkRequest,
-  ChatAssistantHistoryMessageRead,
-  ChatHistoryPageRead,
-  ChatHumanHistoryMessageRead,
   ChatThreadCreate,
   ChatThreadDetailRead,
   ChatThreadSummaryRead,
@@ -36,7 +33,11 @@ import {
 } from "@/lib/chat/canonical-thread-id";
 import { backendClient } from "@/lib/api/client";
 import { ApiError, toApiError } from "@/lib/api/errors";
-import { publicUiPartsToPdfChatParts } from "@/lib/chat/metadata";
+import {
+  chatHistoryPageIngressSchema,
+  type ValidatedChatHistoryMessage,
+} from "@/lib/chat/history-ingress";
+import { validatedAssistantHistoryToPdfChatParts } from "@/lib/chat/metadata";
 import { type CanonicalChatHistoryPage } from "@/lib/chat/threads/history-cache";
 
 export type ChatThreadWorkspaceStateForApi = ChatThreadWorkspaceStateRead;
@@ -71,10 +72,7 @@ function projectThreadListQuery(
   };
 }
 
-type ChatHistoryMessageWire =
-  ChatHumanHistoryMessageRead | ChatAssistantHistoryMessageRead;
-
-function toMessage(message: ChatHistoryMessageWire): PdfChatMessage {
+function toMessage(message: ValidatedChatHistoryMessage): PdfChatMessage {
   if (message.role === "human") {
     return {
       id: message.id,
@@ -99,11 +97,8 @@ function toMessage(message: ChatHistoryMessageWire): PdfChatMessage {
       ...(assistantCitationContext
         ? { citation_context: assistantCitationContext }
         : {}),
-      ...(message.duration_seconds === undefined
-        ? {}
-        : { duration_seconds: message.duration_seconds }),
     },
-    parts: publicUiPartsToPdfChatParts(message.parts),
+    parts: validatedAssistantHistoryToPdfChatParts(message),
   };
 }
 
@@ -283,13 +278,6 @@ export type ChatHistoryPageRequestOptions = Pick<
     limit?: number;
   }>;
 
-function requireCanonicalRevision(value: number): number {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new ApiError("Failed to load messages: invalid canonical revision.");
-  }
-  return value;
-}
-
 export async function getChatThreadHistoryPageForApi(
   apiUrl: string,
   threadId: CanonicalThreadId,
@@ -297,19 +285,21 @@ export async function getChatThreadHistoryPageForApi(
 ): Promise<CanonicalChatHistoryPage> {
   const { before, limit, ...transportOptions } = requestOptions;
   try {
-    const page: ChatHistoryPageRead = await listChatThreadMessages({
-      client: backendClient(apiUrl),
-      path: {
-        thread_id: threadId,
-      } satisfies ListChatThreadMessagesData["path"],
-      query: {
-        ...(before === undefined ? {} : { before }),
-        ...(limit === undefined ? {} : { limit }),
-      },
-      ...transportOptions,
-    });
+    const page = chatHistoryPageIngressSchema.parse(
+      await listChatThreadMessages({
+        client: backendClient(apiUrl),
+        path: {
+          thread_id: threadId,
+        } satisfies ListChatThreadMessagesData["path"],
+        query: {
+          ...(before === undefined ? {} : { before }),
+          ...(limit === undefined ? {} : { limit }),
+        },
+        ...transportOptions,
+      }),
+    );
     return {
-      canonicalRevision: requireCanonicalRevision(page.canonical_revision),
+      canonicalRevision: page.canonical_revision,
       hasMore: page.has_more,
       messages: page.messages.map(toMessage),
       nextCursor: page.next_cursor,

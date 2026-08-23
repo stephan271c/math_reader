@@ -33,7 +33,12 @@ function projectFixture(id: string): ProjectRead {
 function documentFixture(id: string): ProjectDocumentSummaryRead {
   return {
     id,
-    status: "indexed",
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: "ready",
+      total: null,
+    },
     title: `${id}.pdf`,
   };
 }

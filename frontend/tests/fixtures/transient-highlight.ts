@@ -35,10 +35,12 @@ export async function openTransientHighlightFixture(page: Page): Promise<void> {
     document_id: DOC_INDEXED_ID,
     name: "Lemma 1",
     statement_index: 0,
-    target: {
-      kind: "lines",
-      regions: [{ bbox_2d: [72, 132, 480, 158], page_index: 0 }],
-    },
+    regions: [
+      {
+        page_index: 0,
+        rect: { x0: 72, y0: 132, x1: 480, y1: 158 },
+      },
+    ],
   };
   await page.route(
     `${API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/statements/0/citation-target`,
@@ -55,8 +57,6 @@ export async function openTransientHighlightFixture(page: Page): Promise<void> {
         rects: [{ x0: 72, y0: 132, x1: 480, y1: 158 }],
       },
     ],
-    sentence_indices: [],
-    source_offsets: { end: TRANSIENT_SELECTION_TEXT.length, start: 0 },
     text: TRANSIENT_SELECTION_TEXT,
   };
   await page.route(

@@ -35,8 +35,6 @@ from app.llm_registry.schemas import LlmModelRefSchema
 from app.llm_registry.task_routing import LlmRouteRef
 from app.core.schemas import ORMModel
 from doc_processing.llm_io.reasoning import ReasoningEffort
-from app.selection.contracts import SelectionOffsetRange
-from app.selection.sentence_indices import SentenceIndex
 
 ThreadTitle = Annotated[str, Field(min_length=1, max_length=255)]
 PositivePageNumber = Annotated[int, Field(strict=True, ge=1)]
@@ -119,7 +117,6 @@ class ChatAssistantHistoryMessageRead(BaseModel):
     role: Literal["ai"]
     parts: list[PublicUiPart]
     citation_context: PublicCitationContext | MISSING = MISSING
-    duration_seconds: Annotated[int, Field(ge=0)] | MISSING = MISSING
 
 
 ChatHistoryMessageRead = Annotated[
@@ -164,8 +161,6 @@ class ActiveSelectionRequest(BaseModel):
     document_id: UUID
     pages: list[ActiveSelectionPageRequest] = Field(min_length=1)
     text: str = Field(min_length=1, max_length=MAX_SELECTION_TEXT_CHARS)
-    source_offsets: SelectionOffsetRange | None = None
-    sentence_indices: list[SentenceIndex] | None = None
 
     @field_validator("text")
     @classmethod

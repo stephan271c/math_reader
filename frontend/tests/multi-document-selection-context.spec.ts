@@ -131,8 +131,6 @@ async function setupSelectionFixture(page: Page): Promise<SelectionFixture> {
         const response: ResolvedSelectionResponse = {
           document_id: documentId,
           pages: body.pages,
-          sentence_indices: [],
-          source_offsets: { end: body.text.length, start: 0 },
           text: body.text,
         };
         await fulfillJson(route, response);

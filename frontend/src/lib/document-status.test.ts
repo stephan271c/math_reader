@@ -1,131 +1,64 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { DocumentStatus } from "@/lib/api/backend";
+import type { ProjectDocumentProcessingStatusRead } from "@/lib/api-client/types.gen";
 import {
-  documentStatusLabel,
   documentStatusLabelForDocument,
   isDocumentProcessing,
   isDocumentRetryableFailure,
 } from "./document-status";
 
-const EXPECTED_DOCUMENT_STATUS_BEHAVIOR = {
-  uploaded: {
-    label: "Uploaded",
-    processing: false,
-    retryable: false,
-  },
-  ocr_pending: {
-    label: "OCR pending",
-    processing: true,
-    retryable: false,
-  },
-  ocr_ready: {
-    label: "OCR complete",
-    processing: false,
-    retryable: false,
-  },
-  statements_pending: {
-    label: "Extracting statements",
-    processing: true,
-    retryable: false,
-  },
-  statements_ready: {
-    label: "Statements ready",
-    processing: false,
-    retryable: false,
-  },
-  indexing_pending: {
-    label: "Indexing",
-    processing: true,
-    retryable: false,
-  },
-  chunks_pending: {
-    label: "Indexing",
-    processing: true,
-    retryable: false,
-  },
-  indexed: {
-    label: "Ready",
-    processing: false,
-    retryable: false,
-  },
-  failed: {
-    label: "OCR failed",
-    processing: false,
-    retryable: true,
-  },
-  statement_failed: {
-    label: "Statement extraction failed",
-    processing: false,
-    retryable: true,
-  },
-  indexing_failed: {
-    label: "Indexing failed",
-    processing: false,
-    retryable: true,
-  },
-} satisfies Record<
-  DocumentStatus,
-  { label: string; processing: boolean; retryable: boolean }
->;
+function status(
+  overrides: Partial<ProjectDocumentProcessingStatusRead> = {},
+): ProjectDocumentProcessingStatusRead {
+  return {
+    completed: 0,
+    failure: null,
+    phase: "uploaded",
+    total: null,
+    ...overrides,
+  };
+}
 
-test("document status helpers use explicit metadata for every backend status", () => {
-  for (const status of Object.keys(
-    EXPECTED_DOCUMENT_STATUS_BEHAVIOR,
-  ) as DocumentStatus[]) {
-    const expected = EXPECTED_DOCUMENT_STATUS_BEHAVIOR[status];
+test("document status helpers classify compact processing states", () => {
+  const cases = [
+    [status(), false, false],
+    [status({ phase: "ocr" }), true, false],
+    [status({ phase: "ocr", completed: 5, total: 5 }), false, false],
+    [status({ phase: "statement_extraction" }), true, false],
+    [status({ phase: "embedding" }), true, false],
+    [status({ phase: "ready" }), false, false],
+    [status({ phase: "ocr", failure: "failed" }), false, true],
+    [status({ phase: "statement_extraction", failure: "failed" }), false, true],
+    [status({ phase: "embedding", failure: "failed" }), false, true],
+    [status({ phase: "embedding", failure: "interrupted" }), false, false],
+  ] as const;
 
-    assert.equal(documentStatusLabel(status), expected.label);
-    assert.equal(
-      isDocumentProcessing({ status, rag_indexing_state: null }),
-      expected.processing,
-    );
-    assert.equal(isDocumentRetryableFailure({ status }), expected.retryable);
-  }
-});
-
-test("isDocumentProcessing follows the authoritative indexing lifecycle", () => {
-  for (const status of ["indexing_pending", "chunks_pending"] as const) {
-    assert.equal(
-      isDocumentProcessing({ status, rag_indexing_state: "interrupted" }),
-      false,
-    );
-    assert.equal(
-      isDocumentProcessing({ status, rag_indexing_state: "queued" }),
-      true,
-    );
-    assert.equal(
-      isDocumentProcessing({ status, rag_indexing_state: "active" }),
-      true,
-    );
-    assert.equal(
-      isDocumentProcessing({ status, rag_indexing_state: null }),
-      true,
-    );
+  for (const [processingStatus, processing, retryable] of cases) {
+    const document = { processing_status: processingStatus };
+    assert.equal(isDocumentProcessing(document), processing);
+    assert.equal(isDocumentRetryableFailure(document), retryable);
   }
 });
 
 test("documentStatusLabelForDocument renders statement extraction progress", () => {
   assert.equal(
     documentStatusLabelForDocument({
-      status: "statements_pending",
-      processing_progress: {
+      processing_status: status({
         phase: "statement_extraction",
         completed: 0,
         total: 15,
-      },
+      }),
     }),
     "Extracting statements 0/15 parts",
   );
   assert.equal(
     documentStatusLabelForDocument({
-      status: "statements_pending",
-      processing_progress: {
+      processing_status: status({
         phase: "statement_extraction",
         completed: 5,
         total: 15,
-      },
+      }),
     }),
     "Extracting statements 5/15 parts",
   );
@@ -134,37 +67,24 @@ test("documentStatusLabelForDocument renders statement extraction progress", () 
 test("documentStatusLabelForDocument renders missing and failed progress", () => {
   assert.equal(
     documentStatusLabelForDocument({
-      status: "statements_pending",
-      processing_progress: null,
+      processing_status: status({ phase: "statement_extraction" }),
     }),
     "Preparing statement extraction",
   );
   assert.equal(
     documentStatusLabelForDocument({
-      status: "statements_pending",
-      processing_progress: {
-        phase: "statement_extraction",
-        completed: 5,
-        total: null,
-      },
-    }),
-    "Preparing statement extraction",
-  );
-  assert.equal(
-    documentStatusLabelForDocument({
-      status: "statement_failed",
-      processing_progress: {
+      processing_status: status({
         phase: "statement_extraction",
         completed: 5,
         total: 15,
-      },
+        failure: "failed",
+      }),
     }),
     "Statement extraction failed after 5/15 parts",
   );
   assert.equal(
     documentStatusLabelForDocument({
-      status: "indexed",
-      processing_progress: null,
+      processing_status: status({ phase: "ready" }),
     }),
     "Ready",
   );
@@ -173,101 +93,58 @@ test("documentStatusLabelForDocument renders missing and failed progress", () =>
 test("documentStatusLabelForDocument renders embedding progress as completed chunks", () => {
   assert.equal(
     documentStatusLabelForDocument({
-      status: "indexing_pending",
-      rag_indexing_state: "active",
-      processing_progress: {
+      processing_status: status({
         phase: "embedding",
         completed: 5,
         total: 20,
-      },
+      }),
     }),
     "Embedding 5/20 chunks",
   );
   assert.equal(
     documentStatusLabelForDocument({
-      status: "chunks_pending",
-      rag_indexing_state: "queued",
-      processing_progress: {
+      processing_status: status({
         phase: "embedding",
         completed: 19,
         total: 20,
-      },
+      }),
     }),
     "Embedding 19/20 chunks",
   );
   assert.equal(
     documentStatusLabelForDocument({
-      status: "indexing_failed",
-      processing_progress: {
+      processing_status: status({
         phase: "embedding",
         completed: 5,
         total: 20,
-      },
+        failure: "failed",
+      }),
     }),
     "Embedding failed after 5/20 chunks",
   );
 });
 
-test("documentStatusLabelForDocument distinguishes ready, interrupted, and unknown indexing", () => {
+test("documentStatusLabelForDocument distinguishes complete and interrupted phases", () => {
   assert.equal(
     documentStatusLabelForDocument({
-      status: "ocr_ready",
-      rag_indexing_state: null,
-      processing_progress: {
-        phase: "embedding",
-        completed: 0,
-        total: 0,
-      },
+      processing_status: status({ phase: "ocr", completed: 2, total: 2 }),
     }),
     "OCR complete",
   );
   assert.equal(
     documentStatusLabelForDocument({
-      status: "indexing_pending",
-      rag_indexing_state: "interrupted",
-      processing_progress: {
+      processing_status: status({
         phase: "embedding",
         completed: 5,
         total: 20,
-      },
+        failure: "interrupted",
+      }),
     }),
     "Embedding interrupted after 5/20 chunks",
   );
   assert.equal(
     documentStatusLabelForDocument({
-      status: "indexing_pending",
-      rag_indexing_state: null,
-      processing_progress: {
-        phase: "embedding",
-        completed: 0,
-        total: 0,
-      },
-    }),
-    "Indexing status unknown",
-  );
-});
-
-test("documentStatusLabelForDocument ignores progress for unrelated statuses", () => {
-  assert.equal(
-    documentStatusLabelForDocument({
-      status: "failed",
-      processing_progress: {
-        phase: "statement_extraction",
-        completed: 5,
-        total: 15,
-      },
-    }),
-    "OCR failed",
-  );
-  assert.equal(
-    documentStatusLabelForDocument({
-      status: "indexing_pending",
-      rag_indexing_state: "active",
-      processing_progress: {
-        phase: "statement_extraction",
-        completed: 5,
-        total: 15,
-      },
+      processing_status: status({ phase: "embedding" }),
     }),
     "Indexing",
   );

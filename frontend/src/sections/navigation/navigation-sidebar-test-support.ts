@@ -74,7 +74,12 @@ function documentFixture(
 ): ProjectDocumentSummaryRead {
   return {
     id,
-    status: "indexed",
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: "ready",
+      total: null,
+    },
     title,
   };
 }

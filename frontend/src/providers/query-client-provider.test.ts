@@ -194,7 +194,12 @@ test("a failed server document prefetch is fetched by the ordinary client hook",
   const clientDocuments: ProjectDocumentSummaryRead[] = [
     {
       id: "doc-1",
-      status: "indexed",
+      processing_status: {
+        completed: 0,
+        failure: null,
+        phase: "ready",
+        total: null,
+      },
       title: "Document 1",
     },
   ];

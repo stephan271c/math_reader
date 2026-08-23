@@ -98,14 +98,14 @@ function retryingDocumentIds(controls: LiveRetryControls): string[] {
 test("useDocumentProcessingRetry dispatches success paths from retry intents", async (t) => {
   const cases: Array<{
     intent: DocumentProcessingRetryIntent;
-    expectedStatus: string;
+    expectedPhase: "ocr" | "statement_extraction" | "embedding";
     expectedBody: unknown;
     expectedToast: string;
     expectedUrl: string;
   }> = [
     {
       intent: { type: "resume-statements", documentId: "doc-1" },
-      expectedStatus: "statements_pending",
+      expectedPhase: "statement_extraction",
       expectedBody: undefined,
       expectedToast: "Statement extraction queued",
       expectedUrl: `http://api.test${buildApiPath(
@@ -115,7 +115,7 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
     },
     {
       intent: { type: "retry-ocr", documentId: "doc-1" },
-      expectedStatus: "ocr_pending",
+      expectedPhase: "ocr",
       expectedBody: undefined,
       expectedToast: "OCR queued",
       expectedUrl: `http://api.test${buildApiPath(apiRoutes.retryDocumentOcr, {
@@ -124,7 +124,7 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
     },
     {
       intent: { type: "resume-indexing", documentId: "doc-1" },
-      expectedStatus: "chunks_pending",
+      expectedPhase: "embedding",
       expectedBody: undefined,
       expectedToast: "Indexing resumed",
       expectedUrl: `http://api.test${buildApiPath(apiRoutes.retryDocumentRag, {
@@ -143,9 +143,12 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
           [
             {
               id: retryCase.intent.documentId,
-              processing_progress: null,
-              rag_indexing_state: null,
-              status: "failed",
+              processing_status: {
+                completed: 0,
+                failure: "failed",
+                phase: "ocr",
+                total: null,
+              },
               title: "Doc",
             },
           ],
@@ -165,9 +168,12 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
           return jsonResponse([
             {
               id: retryCase.intent.documentId,
-              processing_progress: null,
-              rag_indexing_state: null,
-              status: retryCase.expectedStatus,
+              processing_status: {
+                completed: 0,
+                failure: null,
+                phase: retryCase.expectedPhase,
+                total: null,
+              },
             },
           ]);
         }
@@ -199,7 +205,7 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
     const cached = queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
       queryKeys.projectDocuments("http://api.test", "project-1"),
     );
-    assert.equal(cached?.[0].status, retryCase.expectedStatus);
+    assert.equal(cached?.[0].processing_status.phase, retryCase.expectedPhase);
     assert.deepEqual(activeProjectDocumentIds(cached), [
       retryCase.intent.documentId,
     ]);
@@ -210,16 +216,22 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
 test("successful retry patches a continuation-tail summary in place for polling", async () => {
   const firstPage = Array.from({ length: 50 }, (_, index) => ({
     id: `doc-${index}`,
-    processing_progress: null,
-    rag_indexing_state: null,
-    status: "indexed" as const,
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: "ready" as const,
+      total: null,
+    },
     title: `Document ${index}`,
   }));
   const tail = {
     id: "doc-tail",
-    processing_progress: null,
-    rag_indexing_state: null,
-    status: "failed" as const,
+    processing_status: {
+      completed: 0,
+      failure: "failed" as const,
+      phase: "ocr" as const,
+      total: null,
+    },
     title: "Tail",
   };
   const otherProjectDocument = { ...tail, title: "Other project tail" };
@@ -243,13 +255,12 @@ test("successful retry patches a continuation-tail summary in place for polling"
         return jsonResponse([
           {
             id: tail.id,
-            processing_progress: {
+            processing_status: {
               completed: 0,
+              failure: null,
               phase: "ocr",
               total: 1,
             },
-            rag_indexing_state: null,
-            status: "ocr_pending",
           },
         ]);
       }
@@ -272,7 +283,7 @@ test("successful retry patches a continuation-tail summary in place for polling"
     cached?.map((document) => document.id),
     [...firstPage.map((document) => document.id), tail.id],
   );
-  assert.equal(cached?.at(-1)?.status, "ocr_pending");
+  assert.equal(cached?.at(-1)?.processing_status.phase, "ocr");
   assert.deepEqual(activeProjectDocumentIds(cached), [tail.id]);
   assert.deepEqual(
     queryClient.getQueryData(
@@ -299,9 +310,12 @@ test("useDocumentProcessingRetry exposes concurrent pending document ids and cle
         return jsonResponse(
           body.document_ids.map((id) => ({
             id,
-            processing_progress: null,
-            rag_indexing_state: null,
-            status: id === "doc-1" ? "statements_pending" : "ocr_pending",
+            processing_status: {
+              completed: 0,
+              failure: null,
+              phase: id === "doc-1" ? "statement_extraction" : "ocr",
+              total: null,
+            },
           })),
         );
       }
@@ -377,9 +391,12 @@ test("useDocumentProcessingRetry suppresses duplicate pending-statement resumes"
         return jsonResponse([
           {
             id: "doc-1",
-            processing_progress: null,
-            rag_indexing_state: "queued",
-            status: "indexed",
+            processing_status: {
+              completed: 0,
+              failure: null,
+              phase: "statement_extraction",
+              total: null,
+            },
           },
         ]);
       }
@@ -425,9 +442,12 @@ test("useDocumentProcessingRetry shows a failure toast and clears the pending do
   const toastCount = toast.getToasts().length;
   const failedSummary = {
     id: "doc-1",
-    processing_progress: null,
-    rag_indexing_state: null,
-    status: "indexing_failed" as const,
+    processing_status: {
+      completed: 0,
+      failure: "failed" as const,
+      phase: "embedding" as const,
+      total: null,
+    },
     title: "Failed document",
   };
   const { controls, queryClient } = renderRetryHarness({

@@ -11,7 +11,6 @@ import {
   annotateMarkdownWithCitationIndexForProjection,
   explicitCitationTargetIds,
 } from "@/sections/chat/citations/markdown-internal";
-import { statementMentionAnnotationsDataSchema } from "@/sections/chat/citations/contracts";
 import {
   highlightsFromSearchSource,
   citationTargetFromStatementMention,
@@ -127,9 +126,7 @@ function statementMentionsFromMessage(
       "Completed assistant message is missing statement annotations",
     );
   }
-  const data = annotationParts[0]
-    ? statementMentionAnnotationsDataSchema.parse(annotationParts[0].data)
-    : { occurrences: [] };
+  const data = annotationParts[0]?.data ?? { occurrences: [] };
   if (annotationParts.length && !documentId) {
     throw new Error("Statement mention annotations require a current document");
   }

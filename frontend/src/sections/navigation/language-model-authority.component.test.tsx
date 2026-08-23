@@ -56,16 +56,14 @@ test("task routes deliberately enter and leave environment authority", async (t)
       return Response.json([
         {
           id: providerId,
-          slug: "openai",
           display_name: "OpenAI",
           default_base_url: "https://api.openai.com/v1",
-          discovery_capability: "remote",
+          supports_manual_models: false,
         },
       ]);
     }
     if (request.url.endsWith(`/llm/providers/${providerId}/connection`)) {
       return Response.json({
-        provider_id: providerId,
         base_url_override: null,
         enabled: true,
         configured: true,
@@ -73,11 +71,9 @@ test("task routes deliberately enter and leave environment authority", async (t)
     }
     if (request.url.endsWith(`/llm/providers/${providerId}/models`)) {
       return Response.json({
-        provider_id: providerId,
         models: [
           {
             id: modelId,
-            provider_id: providerId,
             remote_model_id: "registry-model",
             display_name: "Registry model",
             editable: false,
@@ -199,8 +195,6 @@ function taskSelection(
     providerDisplayName: "OpenAI",
     modelDisplayName:
       authority === "registry" ? "Registry model" : "Environment model",
-    remoteModelId:
-      authority === "registry" ? "registry-model" : "environment-model",
   };
 }
 
@@ -214,7 +208,6 @@ function unconfiguredSelection(taskKind: string) {
     modelId: null,
     providerDisplayName: null,
     modelDisplayName: null,
-    remoteModelId: null,
     reasoningEffort: null,
   };
 }

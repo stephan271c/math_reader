@@ -194,12 +194,8 @@ class ChatSelection(BaseModel):
             document_title=document_title,
             pages=tuple(request.pages),
             text=request.text,
-            source_offsets=request.source_offsets,
-            sentence_indices=(
-                tuple(request.sentence_indices)
-                if request.sentence_indices is not None
-                else None
-            ),
+            source_offsets=None,
+            sentence_indices=None,
         )
 
 

@@ -113,8 +113,6 @@ function projectDocumentRetryActions(options: {
   return documentProcessingRetryIntentsForDocument(options.document).map(
     (intent) =>
       retryActionForIntent(intent, {
-        statementExtractionActive:
-          options.document.statement_extraction_active === true,
         retrying: options.retrying,
         onRetryProcessing: options.onRetryProcessing,
       }),
@@ -124,7 +122,6 @@ function projectDocumentRetryActions(options: {
 function retryActionForIntent(
   intent: DocumentProcessingRetryIntent,
   options: {
-    statementExtractionActive: boolean;
     retrying: boolean;
     onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
   },
@@ -132,7 +129,7 @@ function retryActionForIntent(
   switch (intent.type) {
     case "resume-statements":
       return {
-        disabled: options.retrying || options.statementExtractionActive,
+        disabled: options.retrying,
         id: `${intent.documentId}:resume-extraction`,
         label: "Resume extraction",
         loading: options.retrying,

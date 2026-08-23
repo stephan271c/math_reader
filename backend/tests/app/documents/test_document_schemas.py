@@ -12,10 +12,10 @@ from app.documents.schemas import (
     DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS,
     DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES,
     DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
+    CitationRegionRead,
     DocumentAnnotationSnapshot,
+    DocumentStatementCitationTargetRead,
     SaveDocumentAnnotationsRequest,
-    DocumentStatementLinesCitationTarget,
-    DocumentStatementPdfCitationTarget,
 )
 from app.selection.contracts import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
@@ -85,9 +85,7 @@ def _snapshot_with_serialized_size(
         field_bytes = min(text_bytes, field_capacity)
         unit_count, ascii_padding = divmod(field_bytes, unit_bytes)
         assert unit_count + ascii_padding <= DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH
-        native[f"field-{index:04d}"] = (text_unit * unit_count) + (
-            "x" * ascii_padding
-        )
+        native[f"field-{index:04d}"] = (text_unit * unit_count) + ("x" * ascii_padding)
         text_bytes -= field_bytes
 
     assert text_bytes == 0
@@ -248,33 +246,45 @@ def test_annotation_save_request_rejects_non_db_safe_revisions(
 
 
 def _region(index: int) -> dict[str, object]:
-    return {"page_index": index, "bbox_2d": [0, 0, 1, 1]}
+    return {
+        "page_index": index,
+        "rect": {"x0": 0, "y0": 0, "x1": 1, "y1": 1},
+    }
 
 
-def test_statement_lines_citation_target_rejects_more_than_64_regions() -> None:
+def test_statement_citation_target_rejects_more_than_64_regions() -> None:
     with pytest.raises(ValidationError):
-        DocumentStatementLinesCitationTarget.model_validate(
-            {"kind": "lines", "regions": [_region(index) for index in range(65)]}
+        DocumentStatementCitationTargetRead.model_validate(
+            {
+                "document_id": "00000000-0000-0000-0000-000000000001",
+                "statement_index": 1,
+                "name": "Theorem 1",
+                "regions": [_region(index) for index in range(65)],
+            }
         )
 
 
-@pytest.mark.parametrize("oversized_field", ["pageIndices", "regions"])
-def test_statement_pdf_citation_target_rejects_more_than_64_geometry_entries(
-    oversized_field: str,
+@pytest.mark.parametrize(
+    "region",
+    [
+        {"page_index": -1, "rect": {"x0": 0, "y0": 0, "x1": 1, "y1": 1}},
+        {"page_index": 1, "rect": {"x0": 0, "y0": 0, "x1": 0, "y1": 1}},
+        {
+            "page_index": 1,
+            "rect": {"x0": 0, "y0": 0, "x1": 1, "y1": 1},
+            "kind": "pdf",
+        },
+        {
+            "page_index": 1,
+            "rect": {"x0": 0, "y0": 0, "x1": 1, "y1": 1, "legacy": True},
+        },
+    ],
+)
+def test_citation_region_rejects_invalid_or_legacy_geometry(
+    region: dict[str, object],
 ) -> None:
-    payload: dict[str, object] = {
-        "kind": "pdf",
-        "pageIndices": [],
-        "regions": [],
-    }
-    payload[oversized_field] = (
-        list(range(65))
-        if oversized_field == "pageIndices"
-        else [_region(index) for index in range(65)]
-    )
-
     with pytest.raises(ValidationError):
-        DocumentStatementPdfCitationTarget.model_validate(payload)
+        CitationRegionRead.model_validate(region)
 
 
 def test_strict_selection_rect_accepts_valid_int_and_float_geometry() -> None:

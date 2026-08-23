@@ -18,7 +18,12 @@ export function createRef<T>(current: T): RefObject<T> {
 export function documentFixture(id: string): ProjectDocumentSummaryRead {
   return {
     id,
-    status: "indexed",
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: "ready",
+      total: null,
+    },
     title: `${id}.pdf`,
   };
 }

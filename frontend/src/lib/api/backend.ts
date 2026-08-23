@@ -10,7 +10,6 @@ import type {
   ChatAnchorOverlayRead,
   ChatAnchorOverlayTargetRead,
   ProjectDocumentSummaryRead,
-  DocumentStatus,
   ExtractionPipelineConfig,
   UploadProjectDocumentData,
   ProjectRead,
@@ -21,7 +20,7 @@ import type {
 import { backendClient } from "@/lib/api/client";
 import { toApiError } from "@/lib/api/errors";
 
-export type { ProjectDocumentSummaryRead, DocumentStatus, ProjectRead };
+export type { ProjectDocumentSummaryRead, ProjectRead };
 export type {
   ChatAnchorOverlayPageRead,
   ChatAnchorOverlayRead,

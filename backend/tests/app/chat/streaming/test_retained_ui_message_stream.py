@@ -202,7 +202,8 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
                         "chunkId": "private-chunk",
                         "citationId": "private-document:chunk:private-chunk",
                         "title": "Private document",
-                        "target": None,
+                        "regions": [],
+                        "companions": [],
                         "snippet": None,
                     }
                 ],

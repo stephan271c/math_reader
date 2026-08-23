@@ -34,7 +34,6 @@ export type ToolPresentation =
       source: StatementSearchSourceData | null;
       target: CitationTarget | null;
       documentLabel: string | null;
-      resolutionCaveat: string | null;
     }>
   | Readonly<{
       kind: "documents";
@@ -96,7 +95,6 @@ export function buildToolPresentation(
         source: null,
         target: null,
         documentLabel: null,
-        resolutionCaveat: null,
       };
     }
     const source = sourcePart.data;
@@ -110,7 +108,6 @@ export function buildToolPresentation(
       )
         ? source.title
         : null,
-      resolutionCaveat: resolutionCaveat(source),
     };
   }
 
@@ -172,19 +169,4 @@ function shouldLabelDocuments(
     return sources.some((source) => source.documentId !== currentDocumentId);
   }
   return new Set(sources.map((source) => source.documentId)).size > 1;
-}
-
-function resolutionCaveat(source: StatementSearchSourceData): string | null {
-  const resolution = source.name_resolution;
-  if (!resolution) return null;
-  if (resolution.ambiguous) {
-    return `Matched the first of ${resolution.candidate_count} candidates.`;
-  }
-  if (
-    resolution.method === "exact" &&
-    (!resolution.type_match_method || resolution.type_match_method === "exact")
-  ) {
-    return null;
-  }
-  return `Resolved using ${resolution.method.replaceAll("_", " ")}.`;
 }

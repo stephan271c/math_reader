@@ -104,12 +104,15 @@ async def test_upload_persists_document_and_artifact(
     assert set(document) == {
         "id",
         "title",
-        "status",
-        "processing_progress",
-        "rag_indexing_state",
+        "processing_status",
     }
     assert document["title"] == "paper.pdf"
-    assert document["status"] == "ocr_pending"
+    assert document["processing_status"] == {
+        "phase": "ocr",
+        "completed": 0,
+        "total": None,
+        "failure": None,
+    }
     assert len(captured_document_tasks.ocr_calls) == 1
     config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
     assert config_id is None
@@ -200,13 +203,16 @@ async def test_upload_request_uses_app_owned_settings_and_session_factory(
     assert successful_response.status_code == 201
     document = successful_response.json()
     assert document["title"] == "paper.pdf"
-    assert document["status"] == DocumentStatus.ocr_pending.value
+    assert document["processing_status"] == {
+        "phase": "ocr",
+        "completed": 0,
+        "total": None,
+        "failure": None,
+    }
     assert set(document) == {
         "id",
         "title",
-        "status",
-        "processing_progress",
-        "rag_indexing_state",
+        "processing_status",
     }
     assert session_calls == 3
     assert _count_delta(
@@ -405,13 +411,16 @@ async def test_upload_queue_failure_returns_persisted_failed_document(
 
     assert response.status_code == 201
     body = response.json()
-    assert body["status"] == DocumentStatus.failed.value
+    assert body["processing_status"] == {
+        "phase": "ocr",
+        "completed": 0,
+        "total": None,
+        "failure": "failed",
+    }
     assert set(body) == {
         "id",
         "title",
-        "status",
-        "processing_progress",
-        "rag_indexing_state",
+        "processing_status",
     }
     async with session_factory() as session:
         document = await session.get(Document, UUID(body["id"]))

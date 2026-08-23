@@ -13,6 +13,7 @@ export function chunkCitationTarget(options: {
   pageIndices?: number[];
   snippet?: string | null;
 }): ChunkCitationTarget {
+  const pageIndices = options.pageIndices ?? [];
   return {
     id: `${options.documentId}:chunk:${options.chunkId}`,
     kind: "chunk",
@@ -21,8 +22,11 @@ export function chunkCitationTarget(options: {
     documentTitle: options.documentTitle,
     chunkId: options.chunkId,
     ...(options.sourceRef ? { sourceRef: options.sourceRef } : {}),
-    pageIndices: options.pageIndices ?? [],
-    regions: [],
+    pageIndices,
+    regions: pageIndices.map((page_index) => ({
+      page_index,
+      bbox_2d: [1, 2, 3, 4] as [number, number, number, number],
+    })),
     snippet: options.snippet ?? null,
   };
 }
@@ -35,6 +39,7 @@ export function statementCitationTarget(options: {
   pageIndices?: number[];
   snippet?: string | null;
 }): StatementCitationTarget {
+  const pageIndices = options.pageIndices ?? [];
   return {
     id: `${options.documentId}:statement:${options.statementIndex}`,
     kind: "statement",
@@ -43,8 +48,11 @@ export function statementCitationTarget(options: {
     documentTitle: options.documentTitle,
     statementIndex: options.statementIndex,
     name: options.name,
-    pageIndices: options.pageIndices ?? [],
-    regions: [],
+    pageIndices,
+    regions: pageIndices.map((page_index) => ({
+      page_index,
+      bbox_2d: [1, 2, 3, 4] as [number, number, number, number],
+    })),
     snippet: options.snippet ?? null,
   };
 }
@@ -99,10 +107,17 @@ function ragSourceDataFromTarget(target: CitationTarget): RagSourceData | null {
     documentId: target.documentId,
     title: target.documentTitle ?? "",
     chunkId: target.chunkId,
-    target: target.pageIndices.length
-      ? { kind: "pdf", pageIndices: [...target.pageIndices], regions: [] }
-      : null,
+    regions: target.regions.map(({ page_index, bbox_2d }) => ({
+      page_index,
+      rect: {
+        x0: bbox_2d[0],
+        y0: bbox_2d[1],
+        x1: bbox_2d[2],
+        y1: bbox_2d[3],
+      },
+    })),
     snippet: target.snippet ?? null,
+    companions: [],
   };
 }
 

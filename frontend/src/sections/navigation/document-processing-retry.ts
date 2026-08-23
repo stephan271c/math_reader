@@ -44,33 +44,28 @@ interface DocumentProcessingRetryMutationVariables {
 }
 
 export function documentProcessingRetryIntentsForDocument(
-  document: Pick<
-    ProjectDocumentSummaryRead,
-    "id" | "status" | "processing_progress"
-  > &
-    Pick<ProjectDocumentSummaryRead, "rag_indexing_state">,
+  document: Pick<ProjectDocumentSummaryRead, "id" | "processing_status">,
 ): DocumentProcessingRetryIntent[] {
-  if (
-    document.rag_indexing_state === "queued" ||
-    document.rag_indexing_state === "active" ||
-    document.rag_indexing_state === "interrupted"
-  ) {
+  const status = document.processing_status;
+  if (status.phase === "embedding" && status.failure === "interrupted") {
     return [{ type: "resume-indexing", documentId: document.id }];
   }
   if (
-    document.status === "indexing_pending" &&
-    document.processing_progress?.phase === "embedding"
+    status.phase === "statement_extraction" &&
+    status.failure === "interrupted"
   ) {
-    return [];
-  }
-  if (document.status === "statements_pending") {
     return [{ type: "resume-statements", documentId: document.id }];
   }
-  if (document.status === "ocr_ready") {
+  if (
+    status.phase === "ocr" &&
+    status.failure === null &&
+    status.total !== null &&
+    status.completed >= status.total
+  ) {
     return [{ type: "resume-statements", documentId: document.id }];
   }
 
-  switch (documentStatusRetryCategory(document.status)) {
+  switch (documentStatusRetryCategory(document)) {
     case "statements":
       return [{ type: "resume-statements", documentId: document.id }];
     case "ocr":

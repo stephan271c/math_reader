@@ -151,8 +151,9 @@ function lifecycleStreamBody(): Readonly<{
             documentId: "doc-1",
             title: "Notes",
             chunkId: "chunk-1",
-            target: { kind: "pdf", pageIndices: [0], regions: [] },
+            regions: [{ page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
             snippet: "Lifecycle source",
+            companions: [],
           },
         ],
       },
@@ -330,11 +331,12 @@ test(
                   title: "Notes",
                   chunkId: "chunk-1",
                   companions: [],
-                  target: {
-                    kind: "pdf" as const,
-                    pageIndices: [0],
-                    regions: [],
-                  },
+                  regions: [
+                    {
+                      page_index: 0,
+                      rect: { x0: 1, y0: 2, x1: 3, y1: 4 },
+                    },
+                  ],
                   snippet: "Lifecycle source",
                 },
               ],
@@ -502,10 +504,12 @@ test(
                       title: "Notes",
                       chunkId: "chunk-1",
                       companions: [],
-                      target: {
-                        kind: "lines",
-                        regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
-                      },
+                      regions: [
+                        {
+                          page_index: 0,
+                          rect: { x0: 1, y0: 2, x1: 3, y1: 4 },
+                        },
+                      ],
                       snippet: "Lemma source",
                     },
                   ],

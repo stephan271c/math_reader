@@ -80,8 +80,9 @@ selection/alignment policy inside route and worker callers.
 - OCR markdown, OCR blocks, PDF line geometry, and alignment rows are fenced by
   pipeline generation, OCR revision, and applicable format versions; derived data
   from different revisions must not mix.
-- Persisted `DocumentStatus` and related enum values are database/API compatibility
-  values, so renaming them is not a local refactor.
+- Persisted `DocumentStatus` and related enum values are database compatibility
+  values. Public project reads derive a bounded phase/progress/failure projection
+  rather than exposing those lifecycle states.
 - PDF page, block, and line indices are zero-based. Markdown source offsets are
   zero-based half-open spans; user-facing markdown line numbers are one-based.
 - Current app-owned persisted JSON is validated before use. Malformed current data is

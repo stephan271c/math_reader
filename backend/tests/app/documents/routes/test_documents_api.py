@@ -9,8 +9,9 @@ from uuid import UUID, uuid4
 from sqlalchemy import event
 
 import app.documents.routes.statements as statement_routes
+from app.documents.alignment.reader import AlignmentUnavailableError
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
-from app.documents.enums import DocumentStatus
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.projects.models import Project, ProjectDocument
@@ -40,6 +41,22 @@ def _mock_alignment_geometry(
                 line_regions=line_regions,
             )
             for span in spans
+        )
+
+    monkeypatch.setattr(
+        statement_routes,
+        "resolve_geometry_for_markdown_spans",
+        resolve,
+    )
+
+
+def _mock_alignment_unavailable(monkeypatch) -> None:
+    async def resolve(document_id, spans, *, session):
+        del document_id, spans, session
+        raise AlignmentUnavailableError(
+            requested_page_indices=[0],
+            missing_page_indices=[0],
+            stale_page_indices=[],
         )
 
     monkeypatch.setattr(
@@ -123,14 +140,20 @@ async def test_project_document_listing_selects_only_summary_scalars(
     assert "project_documents.created_at" in summary_select
 
 
-async def test_get_document_statement_citation_target_prefers_line_geometry(
+async def test_get_document_statement_citation_target_projects_exact_and_inferred_geometry_identically_and_rejects_malformed(
     client,
     session_factory,
     monkeypatch,
 ) -> None:
     _mock_alignment_geometry(
         monkeypatch,
-        line_regions=(AppLineRegion(page_index=2, bbox_2d=(2, 3, 4, 5)),),
+        line_regions=(
+            AppLineRegion(
+                page_index=2,
+                bbox_2d=(2, 3, 4, 5),
+                global_line_index=9,
+            ),
+        ),
     )
     statement_text = "Theorem 4.5. A useful result."
     async with session_factory() as session:
@@ -201,11 +224,35 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
         "document_id": str(document_id),
         "statement_index": 4,
         "name": "Theorem 4.5",
-        "target": {
-            "kind": "lines",
-            "regions": [{"page_index": 2, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}],
-        },
+        "regions": [
+            {
+                "page_index": 2,
+                "rect": {"x0": 2.0, "y0": 3.0, "x1": 4.0, "y1": 5.0},
+            }
+        ],
     }
+
+    _mock_alignment_geometry(
+        monkeypatch,
+        line_regions=(AppLineRegion(page_index=2, bbox_2d=(2, 3, 4, 5)),),
+    )
+    inferred_response = await client.get(
+        f"/api/v1/documents/{document_id}/statements/4/citation-target"
+    )
+    assert inferred_response.status_code == 200
+    assert inferred_response.json() == payload
+
+    _mock_alignment_geometry(
+        monkeypatch,
+        line_regions=(AppLineRegion(page_index=2, bbox_2d=(2, 3, 2, 5)),),
+    )
+    malformed_response = await client.get(
+        f"/api/v1/documents/{document_id}/statements/4/citation-target"
+    )
+    assert malformed_response.status_code == 409
+    assert (
+        malformed_response.json()["error"]["code"] == "document_alignment_unavailable"
+    )
 
 
 async def test_get_document_statement_citation_target_bounds_line_geometry(
@@ -249,7 +296,7 @@ async def test_get_document_statement_citation_target_bounds_line_geometry(
     )
 
     assert response.status_code == 200
-    regions = response.json()["target"]["regions"]
+    regions = response.json()["regions"]
     assert len(regions) == 64
     assert [region["page_index"] for region in regions] == list(range(64))
 
@@ -297,15 +344,16 @@ async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry
         "document_id": str(document_id),
         "statement_index": 2,
         "name": "Lemma 2",
-        "target": {
-            "kind": "pdf",
-            "pageIndices": [1],
-            "regions": [{"page_index": 1, "bbox_2d": [10.0, 20.0, 30.0, 40.0]}],
-        },
+        "regions": [
+            {
+                "page_index": 1,
+                "rect": {"x0": 10.0, "y0": 20.0, "x1": 30.0, "y1": 40.0},
+            }
+        ],
     }
 
 
-async def test_get_document_statement_citation_target_keeps_page_only_fallback_for_identity_only_lines(
+async def test_get_document_statement_citation_target_rejects_identity_only_lines(
     client,
     session_factory,
     monkeypatch,
@@ -349,25 +397,21 @@ async def test_get_document_statement_citation_target_keeps_page_only_fallback_f
         f"/api/v1/documents/{document_id}/statements/3/citation-target"
     )
 
-    assert response.status_code == 200
-    assert response.json() == {
-        "document_id": str(document_id),
-        "statement_index": 3,
-        "name": "Lemma 3",
-        "target": {
-            "kind": "pdf",
-            "pageIndices": [4],
-            "regions": [],
-        },
+    assert response.status_code == 409
+    assert response.json()["error"] == {
+        "code": "document_alignment_unavailable",
+        "message": "Document alignment is not yet available.",
+        "details": {"reason": "citation_geometry_unavailable"},
+        "request_id": response.json()["error"]["request_id"],
     }
 
 
-async def test_get_document_statement_citation_target_is_null_when_unlocated(
+async def test_get_document_statement_citation_target_translates_unavailable_alignment(
     client,
     session_factory,
     monkeypatch,
 ) -> None:
-    _mock_alignment_geometry(monkeypatch)
+    _mock_alignment_unavailable(monkeypatch)
     async with session_factory() as session:
         document = Document(
             title="Unlocated Statement",
@@ -395,12 +439,10 @@ async def test_get_document_statement_citation_target_is_null_when_unlocated(
         f"/api/v1/documents/{document_id}/statements/0/citation-target"
     )
 
-    assert response.status_code == 200
-    assert response.json() == {
-        "document_id": str(document_id),
-        "statement_index": 0,
-        "name": "Theorem 1",
-        "target": None,
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "document_alignment_unavailable"
+    assert response.json()["error"]["details"] == {
+        "reason": "citation_geometry_unavailable"
     }
 
 
@@ -440,13 +482,8 @@ async def test_get_document_statement_citation_target_does_not_fallback_to_proof
         f"/api/v1/documents/{document_id}/statements/9/citation-target"
     )
 
-    assert response.status_code == 200
-    assert response.json() == {
-        "document_id": str(document_id),
-        "statement_index": 9,
-        "name": "Theorem 9",
-        "target": None,
-    }
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "document_alignment_unavailable"
 
 
 async def test_get_document_statement_citation_target_does_not_fallback_to_location_atoms(
@@ -485,13 +522,8 @@ async def test_get_document_statement_citation_target_does_not_fallback_to_locat
         f"/api/v1/documents/{document_id}/statements/10/citation-target"
     )
 
-    assert response.status_code == 200
-    assert response.json() == {
-        "document_id": str(document_id),
-        "statement_index": 10,
-        "name": "Theorem 10",
-        "target": None,
-    }
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "document_alignment_unavailable"
 
 
 async def test_geometry_free_coarse_location_does_not_inherit_row_geometry(
@@ -527,8 +559,8 @@ async def test_geometry_free_coarse_location_does_not_inherit_row_geometry(
         f"/api/v1/documents/{document_id}/statements/11/citation-target"
     )
 
-    assert response.status_code == 200
-    assert response.json()["target"] is None
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "document_alignment_unavailable"
 
 
 async def test_get_document_statement_citation_target_returns_404_for_missing_statement(
@@ -581,13 +613,12 @@ async def test_project_document_listing_includes_processing_progress(
         {
             "id": str(document_id),
             "title": "Processing Document",
-            "status": "statements_pending",
-            "processing_progress": {
+            "processing_status": {
                 "phase": "statement_extraction",
                 "completed": 5,
                 "total": 15,
+                "failure": "interrupted",
             },
-            "rag_indexing_state": None,
         }
     ]
 
@@ -615,7 +646,12 @@ async def test_project_document_listing_marks_live_statement_extraction_active(
     response = await client.get(f"/api/v1/projects/{project_id}/documents")
 
     assert response.status_code == 200
-    assert response.json()["items"][0]["statement_extraction_active"] is True
+    assert response.json()["items"][0]["processing_status"] == {
+        "phase": "statement_extraction",
+        "completed": 0,
+        "total": None,
+        "failure": None,
+    }
 
 
 async def test_project_document_listing_default_max_and_stable_keyset_pages(
@@ -785,19 +821,21 @@ async def test_project_document_statuses_are_owned_bounded_and_deduplicated(
     assert response.json() == [
         {
             "id": str(second.id),
-            "status": "ocr_ready",
-            "processing_progress": None,
-            "rag_indexing_state": None,
+            "processing_status": {
+                "phase": "ocr",
+                "completed": 1,
+                "total": 1,
+                "failure": None,
+            },
         },
         {
             "id": str(first.id),
-            "status": "statements_pending",
-            "processing_progress": {
+            "processing_status": {
                 "phase": "statement_extraction",
                 "completed": 2,
                 "total": 4,
+                "failure": "interrupted",
             },
-            "rag_indexing_state": None,
         },
     ]
     status_select = next(
@@ -856,9 +894,7 @@ async def test_project_document_summaries_hydrate_owned_ids_in_request_order(
         == {
             "id",
             "title",
-            "status",
-            "processing_progress",
-            "rag_indexing_state",
+            "processing_status",
         }
         for item in response.json()
     )
@@ -889,15 +925,16 @@ async def test_project_document_listing_compact_progress_has_no_message(
 
     response = await client.get(f"/api/v1/projects/{project_id}/documents")
     assert response.status_code == 200
-    progress = response.json()["items"][0]["processing_progress"]
-    assert progress == {
+    processing_status = response.json()["items"][0]["processing_status"]
+    assert processing_status == {
         "phase": "statement_extraction",
         "completed": 5,
         "total": 15,
+        "failure": "interrupted",
     }
 
 
-async def test_project_document_listing_uses_persisted_embedding_progress_without_recount(
+async def test_project_document_listing_projects_embedding_state_pairs_without_recount(
     client,
     session_factory,
 ) -> None:
@@ -912,13 +949,25 @@ async def test_project_document_listing_uses_persisted_embedding_progress_withou
             title="Partially indexed",
             original_filename="partial.pdf",
             status=DocumentStatus.indexing_failed,
+            rag_indexing_state=RAGIndexingState.interrupted,
             processing_progress_json={
                 "phase": "embedding",
                 "completed": 1,
                 "total": 2,
             },
         )
-        session.add_all([project, empty_document, partial_document])
+        failed_document = Document(
+            title="Failed indexing",
+            original_filename="failed.pdf",
+            status=DocumentStatus.indexing_failed,
+            rag_indexing_state=RAGIndexingState.active,
+            processing_progress_json={
+                "phase": "embedding",
+                "completed": 0,
+                "total": 2,
+            },
+        )
+        session.add_all([project, empty_document, partial_document, failed_document])
         await session.flush()
         session.add_all(
             [
@@ -929,6 +978,10 @@ async def test_project_document_listing_uses_persisted_embedding_progress_withou
                 ProjectDocument(
                     project_id=project.id,
                     document_id=partial_document.id,
+                ),
+                ProjectDocument(
+                    project_id=project.id,
+                    document_id=failed_document.id,
                 ),
                 DocumentChunk(
                     document_id=partial_document.id,
@@ -956,6 +1009,7 @@ async def test_project_document_listing_uses_persisted_embedding_progress_withou
         project_id = project.id
         empty_document_id = empty_document.id
         partial_document_id = partial_document.id
+        failed_document_id = failed_document.id
 
     statements: list[str] = []
     engine = session_factory.kw["bind"]
@@ -972,10 +1026,22 @@ async def test_project_document_listing_uses_persisted_embedding_progress_withou
 
     assert response.status_code == 200
     payload_by_id = {item["id"]: item for item in response.json()["items"]}
-    assert payload_by_id[str(empty_document_id)]["processing_progress"] is None
-    assert payload_by_id[str(partial_document_id)]["processing_progress"] == {
+    assert payload_by_id[str(empty_document_id)]["processing_status"] == {
+        "phase": "ocr",
+        "completed": 1,
+        "total": 1,
+        "failure": None,
+    }
+    assert payload_by_id[str(partial_document_id)]["processing_status"] == {
         "phase": "embedding",
         "completed": 1,
         "total": 2,
+        "failure": "interrupted",
+    }
+    assert payload_by_id[str(failed_document_id)]["processing_status"] == {
+        "phase": "embedding",
+        "completed": 0,
+        "total": 2,
+        "failure": "failed",
     }
     assert not any("from document_chunks" in statement for statement in statements)

@@ -43,7 +43,16 @@ const emptyViewerSnapshot: PdfViewerRuntimeSnapshot = {
 };
 
 function documentFixture(id: string): ProjectDocumentSummaryRead {
-  return { id, status: "indexed", title: `${id}.pdf` };
+  return {
+    id,
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: "ready",
+      total: null,
+    },
+    title: `${id}.pdf`,
+  };
 }
 
 function createQueryClient(): QueryClient {

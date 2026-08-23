@@ -18,6 +18,7 @@ import {
   chunkCitationTarget,
   messageWithRagSources,
 } from "@/sections/chat/citations/test-fixtures";
+import { aiSdkPdfChatDataPartSchemas } from "@/lib/chat/ai-sdk-data-part-schemas";
 import type { CitationTarget } from "@/sections/chat/citations/targets";
 import type { AssistantChatMessage, PdfChatMessage } from "@/lib/chat/types";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
@@ -102,21 +103,16 @@ test("restored Wikipedia evidence visibly retains contributor attribution", () =
         type: "data-external-source-tool-result",
         id: "wikipedia-fetch",
         data: {
-          result_kind: "fetch",
           source_statuses: [],
           entries: [
             {
               source: "wikipedia",
-              article_id: "wikipedia:signed",
-              upstream_source_key: "A/Zeta_widget_(fixture)",
+              source_key: "A/Zeta_widget_(fixture)",
               title: "Zeta widget (fixture)",
               canonical_url:
                 "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
-              section_label_or_tag: "Definition",
-              exact_model_visible_text: "A model has an identity $e$.",
-              canonical_text: "A model has an identity $e$.",
-              result_kind: "fetch",
-              renderer: null,
+              section: "Definition",
+              content: "A model has an identity $e$.",
             },
           ],
         },
@@ -142,7 +138,7 @@ test("restored Wikipedia evidence visibly retains contributor attribution", () =
   assert.ok(view.getByText("A model has an identity $e$."));
 });
 
-test("restored arXiv evidence shows exact text, canonical link, and renderer", () => {
+test("restored arXiv evidence shows exact text and canonical link", () => {
   const message: AssistantChatMessage = {
     id: "assistant-arxiv",
     role: "assistant",
@@ -158,20 +154,15 @@ test("restored arXiv evidence shows exact text, canonical link, and renderer", (
         type: "data-external-source-tool-result",
         id: "arxiv-read",
         data: {
-          result_kind: "fetch",
           source_statuses: [],
           entries: [
             {
               source: "arxiv",
-              article_id: "2012.40076v2",
-              upstream_source_key: "2012.40076v2",
+              source_key: "2012.40076v2",
               title: "Exact Paper",
               canonical_url: "https://arxiv.org/abs/2012.40076v2",
-              section_label_or_tag: "Main theorem",
-              exact_model_visible_text: "Exact $x+y$ source window.",
-              canonical_text: "Exact $x+y$ source window.",
-              result_kind: "fetch",
-              renderer: "ar5iv",
+              section: "Main theorem",
+              content: "Exact $x+y$ source window.",
             },
           ],
         },
@@ -192,7 +183,6 @@ test("restored arXiv evidence shows exact text, canonical link, and renderer", (
     "https://arxiv.org/abs/2012.40076v2",
   );
   assert.ok(view.getByText("Exact $x+y$ source window."));
-  assert.ok(view.getByText("Renderer: ar5iv HTML"));
 });
 
 test("running assistant messages leave the unfinished indicator to the thread renderer", async () => {
@@ -246,7 +236,7 @@ function assistantMessagesElement(
   );
 }
 
-test("activity opens while running, then collapses with the persisted duration", async () => {
+test("activity opens while running, then collapses with a duration-free completed label", async () => {
   const running: AssistantChatMessage = {
     id: "assistant-activity",
     role: "assistant",
@@ -286,7 +276,6 @@ test("activity opens while running, then collapses with the persisted duration",
 
   const completed: AssistantChatMessage = {
     ...running,
-    metadata: { duration_seconds: 83 },
     parts: running.parts.map((part) =>
       part.type === "reasoning" ? { ...part, state: "done" } : part,
     ),
@@ -297,9 +286,7 @@ test("activity opens while running, then collapses with the persisted duration",
     ]),
   );
 
-  const worked = view
-    .getByText("Worked for 1 minute 23 seconds")
-    .closest("details");
+  const worked = view.getByText("Worked").closest("details");
   assert.ok(worked instanceof HTMLElement);
   assert.equal(worked.tagName, "DETAILS");
   assert.equal((worked as HTMLDetailsElement).open, false);
@@ -399,9 +386,12 @@ test("completed retrieval cards keep the query and navigate tool-local sources",
               documentId: "doc-1",
               title: "Category Notes",
               chunkId: "chunk-1",
-              target: { kind: "pdf", pageIndices: [3], regions: [] },
+              regions: [
+                { page_index: 3, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } },
+              ],
               snippet:
                 "A category is locally small when each hom-class is a set.",
+              companions: [],
             },
           ],
         },
@@ -474,24 +464,24 @@ test("one RAG source click highlights companions while navigating to the primary
               documentId: "doc-1",
               title: "Category Notes",
               chunkId: "chunk-45",
-              target: { kind: "pdf", pageIndices: [3], regions: [] },
+              regions: [
+                { page_index: 3, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } },
+              ],
               snippet: "Theorem 4.5 statement",
               companions: [
                 {
                   statementIndex: 45,
                   name: "Theorem 4.5",
                   partKind: "proof",
-                  target: {
-                    kind: "pdf",
-                    pageIndices: [9],
-                    regions: [{ page_index: 9, bbox_2d: [5, 6, 7, 8] }],
-                  },
+                  regions: [
+                    { page_index: 9, rect: { x0: 5, y0: 6, x1: 7, y1: 8 } },
+                  ],
                 },
                 {
                   statementIndex: 46,
                   name: "Lemma 4.6",
                   partKind: "statement",
-                  target: null,
+                  regions: [],
                 },
               ],
             },
@@ -528,9 +518,12 @@ test("one RAG source click highlights companions while navigating to the primary
   await waitFor(() =>
     assert.deepEqual(highlightCalls, [
       {
-        regions: [{ page_index: 9, bbox_2d: [5, 6, 7, 8] }],
+        regions: [
+          { page_index: 3, bbox_2d: [1, 2, 3, 4] },
+          { page_index: 9, bbox_2d: [5, 6, 7, 8] },
+        ],
         pageIndices: [3, 9],
-        navigationRegions: [],
+        navigationRegions: [{ page_index: 3, bbox_2d: [1, 2, 3, 4] }],
         navigationPageIndices: [3],
       },
     ]),
@@ -561,14 +554,8 @@ test("statement tool markers hydrate missing geometry before navigation", async 
           title: "Category Notes",
           statementIndex: 4,
           name: "Theorem 4.5",
-          target: null,
+          regions: [],
           snippet: "Every locally small category has the stated property.",
-          name_resolution: {
-            method: "exact",
-            type_match_method: null,
-            ambiguous: false,
-            candidate_count: 1,
-          },
         },
       },
     ],
@@ -587,7 +574,11 @@ test("statement tool markers hydrate missing geometry before navigation", async 
         message,
         hydrateCitationTarget: async (target) => {
           hydratedTargetId = target.id;
-          return { ...target, pageIndices: [4] };
+          return {
+            ...target,
+            pageIndices: [4],
+            regions: [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }],
+          };
         },
       },
     ],
@@ -665,8 +656,9 @@ test("read and document-list cards render bounded result summaries", async () =>
               documentId: "doc-1",
               title: "Notes",
               chunkId: "chunk-no-target",
-              target: null,
+              regions: [],
               snippet: "Overlapping indexed chunk",
+              companions: [],
             },
           ],
         },
@@ -746,7 +738,7 @@ test("read and document-list cards render bounded result summaries", async () =>
   );
 });
 
-test("read-file overlapping chunk markers navigate region and page-only sources", async () => {
+test("read-file overlapping chunk markers navigate direct regions", async () => {
   const highlighted: unknown[] = [];
   const message: AssistantChatMessage = {
     id: "assistant-read-source",
@@ -785,13 +777,12 @@ test("read-file overlapping chunk markers navigate region and page-only sources"
               documentId: "doc-other",
               title: "Other Notes",
               chunkId: "chunk-1",
-              target: {
-                kind: "pdf",
-                pageIndices: [],
-                regions: [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }],
-              },
+              regions: [
+                { page_index: 4, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } },
+              ],
               snippet:
                 "A drawable indexed chunk overlapping the requested lines.",
+              companions: [],
             },
             {
               citationId: "doc-other:chunk:chunk-2",
@@ -799,9 +790,12 @@ test("read-file overlapping chunk markers navigate region and page-only sources"
               documentId: "doc-other",
               title: "Other Notes",
               chunkId: "chunk-2",
-              target: { kind: "pdf", pageIndices: [5], regions: [] },
+              regions: [
+                { page_index: 5, rect: { x0: 5, y0: 6, x1: 7, y1: 8 } },
+              ],
               snippet:
                 "A larger indexed chunk overlapping the requested lines.",
+              companions: [],
             },
           ],
         },
@@ -850,12 +844,16 @@ test("read-file overlapping chunk markers navigate region and page-only sources"
         regions: [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }],
         pageIndices: [4],
       },
-      { documentId: "doc-other", regions: [], pageIndices: [5] },
+      {
+        documentId: "doc-other",
+        regions: [{ page_index: 5, bbox_2d: [5, 6, 7, 8] }],
+        pageIndices: [5],
+      },
     ]),
   );
 });
 
-test("valid-JSON malformed source parts survive the wire parser and render safe text", async () => {
+test("malformed source parts are rejected at stream ingestion", async () => {
   const stream = [
     'data: {"type":"start","messageId":"assistant-malformed"}',
     'data: {"type":"text-start","id":"text-malformed"}',
@@ -867,6 +865,7 @@ test("valid-JSON malformed source parts survive the wire parser and render safe 
     "",
   ].join("\n\n");
   const chat = new Chat<PdfChatMessage>({
+    dataPartSchemas: aiSdkPdfChatDataPartSchemas,
     id: "thread-malformed",
     transport: new DefaultChatTransport<PdfChatMessage>({
       api: "/unused",
@@ -887,17 +886,15 @@ test("valid-JSON malformed source parts survive the wire parser and render safe 
   });
   const parsedAssistant = chat.messages.at(-1);
   assert.ok(parsedAssistant?.role === "assistant");
-  const view = renderAssistantMessages(
-    {
-      clearTransientHighlightOwner: () => true,
-      highlightBackendDocumentRegions: async () => true,
-      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
-    },
-    [{ message: parsedAssistant }],
+  assert.equal(chat.status, "error");
+  assert.match(
+    chat.error?.message ?? "",
+    /validation failed[\s\S]*data-rag-sources/i,
   );
-
-  assert.ok(await view.findByText("Safe answer"));
-  assert.equal(view.queryByRole("button", { name: /source/i }), null);
+  assert.equal(
+    parsedAssistant.parts.some((part) => part.type === "data-rag-sources"),
+    false,
+  );
 });
 
 test("running prefixes keep explicit sources live and defer full citation annotation until settlement", async () => {

@@ -356,7 +356,7 @@ function ConnectionRow({
             </Button>
           </div>
         </div>
-        {provider.discovery_capability === "manual" ? (
+        {provider.supports_manual_models ? (
           <ManualModelManager
             apiUrl={apiUrl}
             connection={connection}
@@ -522,9 +522,7 @@ function ManualModelManager({
       <div>
         <p className="text-sm font-medium">Manual models</p>
         <p className="text-xs text-muted-foreground">
-          {provider.slug === "openai-compatible"
-            ? "If this server does not expose /models, add its exact model ID here."
-            : "Add the exact model ID accepted by this provider."}
+          Add the exact model ID accepted by this provider.
         </p>
       </div>
       <form

@@ -18,7 +18,7 @@ data: {"type":"tool-input-available","toolCallId":"tool-1","toolName":"statement
 
 data: {"type":"tool-output-available","toolCallId":"tool-1","output":null}
 
-data: {"type":"data-rag-sources","id":"tool-1","data":{"sources":[{"citationId":"doc-1:chunk:chunk-1","sourceRef":"chunk-1","documentId":"doc-1","title":"Notes","chunkId":"chunk-1","target":{"kind":"lines","regions":[{"page_index":0,"bbox_2d":[1.0,2.0,3.0,4.0]}]},"snippet":"Lemma source"}]}}
+data: {"type":"data-rag-sources","id":"tool-1","data":{"sources":[{"citationId":"doc-1:chunk:chunk-1","sourceRef":"chunk-1","documentId":"doc-1","title":"Notes","chunkId":"chunk-1","regions":[{"page_index":0,"rect":{"x0":1.0,"y0":2.0,"x1":3.0,"y1":4.0}}],"companions":[],"snippet":"Lemma source"}]}}
 
 data: {"type":"finish-step"}
 

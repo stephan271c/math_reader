@@ -13,7 +13,7 @@ import type {
   StatementSearchSourceData,
 } from "@/lib/chat/types";
 
-test("RAG line targets retain one identity/title and preferred geometry", () => {
+test("RAG sources derive page indexes from direct drawable regions", () => {
   const parts: AssistantChatMessage["parts"] = [
     {
       type: "data-rag-sources",
@@ -26,14 +26,12 @@ test("RAG line targets retain one identity/title and preferred geometry", () => 
             documentId: "doc-1",
             title: "Alpha Notes",
             chunkId: "chunk_001",
-            target: {
-              kind: "lines",
-              regions: [
-                { page_index: 0, bbox_2d: [5, 6, 7, 8] },
-                { page_index: 1, bbox_2d: null, global_line_index: 10 },
-              ],
-            },
+            regions: [
+              { page_index: 0, rect: { x0: 5, y0: 6, x1: 7, y1: 8 } },
+              { page_index: 1, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } },
+            ],
             snippet: "Chunk one text",
+            companions: [],
           },
         ],
       },
@@ -50,13 +48,16 @@ test("RAG line targets retain one identity/title and preferred geometry", () => 
       chunkId: "chunk_001",
       sourceRef: "chunk_001",
       pageIndices: [0, 1],
-      regions: [{ page_index: 0, bbox_2d: [5, 6, 7, 8] }],
+      regions: [
+        { page_index: 0, bbox_2d: [5, 6, 7, 8] },
+        { page_index: 1, bbox_2d: [1, 2, 3, 4] },
+      ],
       snippet: "Chunk one text",
     },
   ]);
 });
 
-test("RAG PDF targets use explicit pages and ignore unlocated sources", () => {
+test("RAG sources ignore entries without drawable regions", () => {
   const parts: AssistantChatMessage["parts"] = [
     {
       type: "data-rag-sources",
@@ -69,8 +70,9 @@ test("RAG PDF targets use explicit pages and ignore unlocated sources", () => {
             documentId: "doc-1",
             title: "Alpha Notes",
             chunkId: "chunk_002",
-            target: { kind: "pdf", pageIndices: [3], regions: [] },
+            regions: [{ page_index: 3, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
             snippet: null,
+            companions: [],
           },
           {
             citationId: "unlocated",
@@ -78,8 +80,9 @@ test("RAG PDF targets use explicit pages and ignore unlocated sources", () => {
             documentId: "doc-1",
             title: "Alpha Notes",
             chunkId: "chunk_003",
-            target: null,
+            regions: [],
             snippet: null,
+            companions: [],
           },
         ],
       },
@@ -106,28 +109,22 @@ test("one RAG target keeps its identity and separate noncontiguous companion tar
             documentId: "doc-1",
             title: "Alpha Notes",
             chunkId: "chunk_002",
-            target: {
-              kind: "pdf",
-              pageIndices: [2],
-              regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
-            },
+            regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
             snippet: "Theorem statement",
             companions: [
               {
                 statementIndex: 45,
                 name: "Theorem 4.5",
                 partKind: "proof",
-                target: {
-                  kind: "pdf",
-                  pageIndices: [8],
-                  regions: [{ page_index: 8, bbox_2d: [5, 6, 7, 8] }],
-                },
+                regions: [
+                  { page_index: 8, rect: { x0: 5, y0: 6, x1: 7, y1: 8 } },
+                ],
               },
               {
                 statementIndex: 46,
                 name: "Lemma 4.6",
                 partKind: "statement",
-                target: null,
+                regions: [],
               },
             ],
           },
@@ -177,11 +174,7 @@ test("statement-search citation and highlight share the preferred target", () =>
     title: "Alpha Notes",
     statementIndex: 4,
     name: "Lemma 4.4",
-    target: {
-      kind: "pdf" as const,
-      pageIndices: [2],
-      regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
-    },
+    regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
   };
   const parts: AssistantChatMessage["parts"] = [
     {
@@ -236,16 +229,13 @@ test("statement mentions remain minimal until citation-target hydration", () => 
   );
 });
 
-test("compact statement citation-target adapter handles lines and PDF variants", () => {
+test("compact statement citation-target adapter derives drawable geometry", () => {
   assert.deepEqual(
     citationTargetFromStatementCitationTarget({
       document_id: "doc-current",
       statement_index: 4,
       name: "Theorem 4.5",
-      target: {
-        kind: "lines",
-        regions: [{ page_index: 7, bbox_2d: null, global_line_index: 20 }],
-      },
+      regions: [{ page_index: 7, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
     }),
     {
       id: "doc-current:statement:4",
@@ -255,47 +245,19 @@ test("compact statement citation-target adapter handles lines and PDF variants",
       statementIndex: 4,
       name: "Theorem 4.5",
       pageIndices: [7],
-      regions: [],
+      regions: [{ page_index: 7, bbox_2d: [1, 2, 3, 4] }],
       snippet: null,
     },
   );
 
-  const pdfTarget = citationTargetFromStatementCitationTarget({
+  const secondTarget = citationTargetFromStatementCitationTarget({
     document_id: "doc-current",
     statement_index: 4,
     name: "Theorem 4.5",
-    target: {
-      kind: "pdf",
-      pageIndices: [],
-      regions: [{ page_index: 3, bbox_2d: [1, 2, 3, 4] }],
-    },
+    regions: [{ page_index: 3, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
   });
-  assert.deepEqual(pdfTarget.pageIndices, [3]);
-  assert.deepEqual(pdfTarget.regions, [
+  assert.deepEqual(secondTarget.pageIndices, [3]);
+  assert.deepEqual(secondTarget.regions, [
     { page_index: 3, bbox_2d: [1, 2, 3, 4] },
   ]);
-});
-
-test("compact statement citation-target adapter rejects broad or malformed payloads", () => {
-  assert.throws(
-    () =>
-      citationTargetFromStatementCitationTarget({
-        document_id: " ",
-        statement_index: 4,
-        name: "Theorem 4.5",
-        target: null,
-      }),
-    /Invalid statement citation target payload/,
-  );
-  assert.throws(
-    () =>
-      citationTargetFromStatementCitationTarget({
-        document_id: "doc-current",
-        statement_index: 4,
-        name: "Theorem 4.5",
-        target: null,
-        statement_text: "Broad detail data is rejected.",
-      }),
-    /Invalid statement citation target payload/,
-  );
 });

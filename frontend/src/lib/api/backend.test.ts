@@ -39,7 +39,16 @@ test("uploadProjectDocument sends file-only multipart for untouched settings", a
   await withMockFetch(
     async (input) => {
       calls.push(await captureFetchRequest(input));
-      return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
+      return jsonResponse({
+        id: "doc-1",
+        processing_status: {
+          completed: 0,
+          failure: null,
+          phase: "ocr",
+          total: null,
+        },
+        title: "Doc",
+      });
     },
     async () => {
       const file = new File(["pdf"], "paper.pdf", { type: "application/pdf" });
@@ -68,8 +77,13 @@ test("importArxivProjectDocument omits extraction config when untouched", async 
       calls.push(await captureFetchRequest(input));
       return jsonResponse({
         id: "doc-arxiv",
+        processing_status: {
+          completed: 0,
+          failure: null,
+          phase: "ocr",
+          total: null,
+        },
         title: "Paper",
-        status: "ocr_pending",
       });
     },
     async () => {

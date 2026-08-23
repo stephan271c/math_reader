@@ -645,8 +645,6 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
                 ],
             }
         ],
-        "sentence_indices": [0, 1, 2, 3],
-        "source_offsets": {"start": 0, "end": len(markdown)},
     }
 
 
@@ -850,6 +848,4 @@ async def test_selection_expansion_does_not_require_graph_edges(
                 "rects": [{"x0": 0.0, "y0": 0.0, "x1": 100.0, "y1": 20.0}],
             }
         ],
-        "sentence_indices": [0, 1],
-        "source_offsets": {"start": 0, "end": len(statement)},
     }

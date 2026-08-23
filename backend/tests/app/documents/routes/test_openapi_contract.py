@@ -4,8 +4,6 @@ import pytest
 
 from app.documents.schemas import CHAT_ANCHOR_OVERLAY_PAGE_INDEX_MAX
 from tests.app.openapi_contract_support import (
-    assert_non_negative_sentence_indices,
-    assert_selection_offset_range,
     get_operation,
     schema_properties,
 )
@@ -76,30 +74,25 @@ def test_openapi_project_document_contracts_are_bounded_and_compact(
     components = openapi_schema["components"]["schemas"]
     summary = components["ProjectDocumentSummaryRead"]
     status = components["ProjectDocumentStatusRead"]
-    progress = components["ProjectDocumentProcessingProgress"]
+    processing_status = components["ProjectDocumentProcessingStatusRead"]
     page = components["ProjectDocumentSummaryPageRead"]
 
-    assert set(summary["properties"]) == {
-        "id",
-        "title",
-        "status",
-        "processing_progress",
-        "rag_indexing_state",
-        "statement_extraction_active",
-    }
-    assert set(status["properties"]) == {
-        "id",
-        "status",
-        "processing_progress",
-        "rag_indexing_state",
-        "statement_extraction_active",
-    }
-    assert set(progress["properties"]) == {
+    assert set(summary["properties"]) == {"id", "title", "processing_status"}
+    assert set(status["properties"]) == {"id", "processing_status"}
+    assert processing_status["additionalProperties"] is False
+    assert set(processing_status["properties"]) == {
         "phase",
         "completed",
         "total",
-        "unit",
+        "failure",
     }
+    assert processing_status["properties"]["phase"]["enum"] == [
+        "uploaded",
+        "ocr",
+        "statement_extraction",
+        "embedding",
+        "ready",
+    ]
     assert set(page["properties"]) == {"items", "next_cursor"}
     assert page["properties"]["items"]["maxItems"] == 100
 
@@ -165,33 +158,11 @@ def test_openapi_processing_commands_are_empty_202(
     assert "content" not in responses["202"]
 
 
-@pytest.mark.parametrize(
-    ("schema_name", "field_name"),
-    [
-        ("ActiveSelectionRequest", "source_offsets"),
-    ],
-)
-def test_openapi_selection_source_offsets_use_typed_schema(
-    openapi_schema: dict,
-    schema_name: str,
-    field_name: str,
-) -> None:
-    assert_selection_offset_range(
-        schema_properties(openapi_schema, schema_name)[field_name]
-    )
-
-
 def test_openapi_selection_contracts_expose_only_compact_resolved_fields(
     openapi_schema: dict,
 ) -> None:
     components = openapi_schema["components"]["schemas"]
-    expected_fields = {
-        "document_id",
-        "pages",
-        "text",
-        "source_offsets",
-        "sentence_indices",
-    }
+    expected_fields = {"document_id", "pages", "text"}
     chat_selection = components["ActiveSelectionRequest"]
     resolved_selection = components["ResolvedSelectionResponse"]
 
@@ -210,19 +181,21 @@ def test_openapi_selection_contracts_expose_only_compact_resolved_fields(
     assert resolved_pages["rects"]["items"] == {
         "$ref": "#/components/schemas/StrictSelectionRect"
     }
+    assert components["StrictSelectionRect"]["additionalProperties"] is False
 
 
-def test_openapi_statement_citation_target_is_compact_and_discriminated(
+def test_openapi_statement_citation_target_uses_drawable_regions(
     openapi_schema: dict,
 ) -> None:
     components = openapi_schema["components"]["schemas"]
     statement = components["DocumentStatementCitationTargetRead"]
 
+    assert statement["additionalProperties"] is False
     assert set(statement["properties"]) == {
         "document_id",
         "statement_index",
         "name",
-        "target",
+        "regions",
     }
     assert set(statement["required"]) == set(statement["properties"])
     assert {
@@ -231,47 +204,17 @@ def test_openapi_statement_citation_target_is_compact_and_discriminated(
         "DocumentStatementNameIdentifier",
     }.isdisjoint(components)
 
-    target_union = next(
-        candidate
-        for candidate in statement["properties"]["target"]["anyOf"]
-        if "oneOf" in candidate
-    )
-    assert target_union["discriminator"] == {
-        "propertyName": "kind",
-        "mapping": {
-            "lines": "#/components/schemas/DocumentStatementLinesCitationTarget",
-            "pdf": "#/components/schemas/DocumentStatementPdfCitationTarget",
-        },
+    assert statement["properties"]["regions"]["maxItems"] == 64
+    assert statement["properties"]["regions"]["items"] == {
+        "$ref": "#/components/schemas/CitationRegionRead"
     }
-    assert target_union["oneOf"] == [
-        {"$ref": "#/components/schemas/DocumentStatementLinesCitationTarget"},
-        {"$ref": "#/components/schemas/DocumentStatementPdfCitationTarget"},
-    ]
-
-    lines = components["DocumentStatementLinesCitationTarget"]
-    pdf = components["DocumentStatementPdfCitationTarget"]
-    assert set(lines["properties"]) == {"kind", "regions"}
-    assert lines["properties"]["regions"]["minItems"] == 1
-    assert lines["properties"]["regions"]["maxItems"] == 64
-    assert set(pdf["properties"]) == {"kind", "pageIndices", "regions"}
-    assert pdf["properties"]["pageIndices"]["maxItems"] == 64
-    assert pdf["properties"]["regions"]["maxItems"] == 64
-
-
-@pytest.mark.parametrize(
-    ("schema_name", "field_name"),
-    [
-        ("ActiveSelectionRequest", "sentence_indices"),
-    ],
-)
-def test_openapi_selection_sentence_indices_are_non_negative_integers(
-    openapi_schema: dict,
-    schema_name: str,
-    field_name: str,
-) -> None:
-    assert_non_negative_sentence_indices(
-        schema_properties(openapi_schema, schema_name)[field_name]
-    )
+    region = components["CitationRegionRead"]
+    assert region["additionalProperties"] is False
+    assert set(region["properties"]) == {"page_index", "rect"}
+    assert {
+        "DocumentStatementLinesCitationTarget",
+        "DocumentStatementPdfCitationTarget",
+    }.isdisjoint(components)
 
 
 def test_openapi_chat_anchor_overlay_is_bounded_compact_and_read_only(

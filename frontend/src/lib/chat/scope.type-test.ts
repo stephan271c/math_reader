@@ -4,7 +4,12 @@ import {
   reidentifyPendingSelection,
   type PendingSelection,
 } from "@/lib/chat/scope";
-import type { ActiveSelectionRequest } from "@/lib/api-client/types.gen";
+import type {
+  ActiveSelectionRequest,
+  ChatAssistantHistoryMessageRead,
+  PublicChatSelection,
+  ResolvedSelectionResponse,
+} from "@/lib/api-client/types.gen";
 
 type Assert<T extends true> = T;
 
@@ -99,6 +104,32 @@ type _ApiSelectionWithPendingIdentityStillHasDocumentId = Assert<
 >;
 type _ApiSelectionHasNoDocumentTitle = Assert<
   "document_title" extends keyof ActiveSelectionRequest ? false : true
+>;
+type _ApiSelectionHasNoSentenceIndices = Assert<
+  "sentence_indices" extends keyof ActiveSelectionRequest ? false : true
+>;
+type _ApiSelectionHasNoSourceOffsets = Assert<
+  "source_offsets" extends keyof ActiveSelectionRequest ? false : true
+>;
+type _ResolvedSelectionHasNoSentenceIndices = Assert<
+  "sentence_indices" extends keyof ResolvedSelectionResponse ? false : true
+>;
+type _ResolvedSelectionHasNoSourceOffsets = Assert<
+  "source_offsets" extends keyof ResolvedSelectionResponse ? false : true
+>;
+type _PendingSelectionHasNoSentenceIndices = Assert<
+  "sentence_indices" extends keyof PendingSelection ? false : true
+>;
+type _PendingSelectionHasNoSourceOffsets = Assert<
+  "source_offsets" extends keyof PendingSelection ? false : true
+>;
+type _HistoricalSelectionHasRequiredNullableTitle = Assert<
+  PublicChatSelection extends { document_title: string | null } ? true : false
+>;
+type _AssistantHistoryHasNoDuration = Assert<
+  "duration_seconds" extends keyof ChatAssistantHistoryMessageRead
+    ? false
+    : true
 >;
 
 if (false) {

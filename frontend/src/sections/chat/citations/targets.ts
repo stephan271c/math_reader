@@ -1,11 +1,9 @@
-import { citationPreferredTargetSchema } from "@/sections/chat/citations/contracts";
-import { z } from "zod";
 import type {
   AssistantChatMessage,
-  CitationPreferredTarget,
   RagSourceData,
   StatementSearchSourceData,
 } from "@/lib/chat/types";
+import type { DocumentStatementCitationTargetRead } from "@/lib/api-client/types.gen";
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 
 type CitationTargetBase = Readonly<{
@@ -85,26 +83,27 @@ function uniquePageIndicesFromRegions(
   return output;
 }
 
-function targetGeometry(target: CitationPreferredTarget | null): {
+function targetGeometry(
+  sourceRegions: readonly {
+    page_index: number;
+    rect: { x0: number; y0: number; x1: number; y1: number };
+  }[],
+): {
   pageIndices: number[];
   regions: DrawableHighlightRegion[];
 } {
-  if (!target) return { pageIndices: [], regions: [] };
-  if (target.kind === "lines") {
-    return {
-      pageIndices: uniquePageIndicesFromRegions(target.regions),
-      regions: target.regions.flatMap((region) =>
-        region.bbox_2d
-          ? [{ page_index: region.page_index, bbox_2d: region.bbox_2d }]
-          : [],
-      ),
-    };
-  }
+  const regions = sourceRegions.map(({ page_index, rect }) => ({
+    page_index,
+    bbox_2d: [rect.x0, rect.y0, rect.x1, rect.y1] as [
+      number,
+      number,
+      number,
+      number,
+    ],
+  }));
   return {
-    pageIndices: target.pageIndices.length
-      ? [...target.pageIndices]
-      : uniquePageIndicesFromRegions(target.regions),
-    regions: [...target.regions],
+    pageIndices: uniquePageIndicesFromRegions(regions),
+    regions,
   };
 }
 
@@ -136,10 +135,10 @@ export function highlightGeometryForCitationTarget(
 export function citationTargetFromRagSource(
   payload: RagSourceData,
 ): ChunkCitationTarget | null {
-  const geometry = targetGeometry(payload.target);
+  const geometry = targetGeometry(payload.regions);
   if (!geometry.pageIndices.length && !geometry.regions.length) return null;
-  const companionTargets = (payload.companions ?? []).flatMap((companion) => {
-    const companionGeometry = targetGeometry(companion.target);
+  const companionTargets = payload.companions.flatMap((companion) => {
+    const companionGeometry = targetGeometry(companion.regions);
     return companionGeometry.pageIndices.length ||
       companionGeometry.regions.length
       ? [
@@ -177,7 +176,7 @@ export function citationTargetFromStatementSearchSource(
     documentTitle: source.title,
     statementIndex: source.statementIndex,
     name: stringValue(source.name),
-    ...targetGeometry(source.target),
+    ...targetGeometry(source.regions),
     snippet: null,
   };
 }
@@ -206,15 +205,13 @@ export function citationTargetsFromMessageParts(
 export function pageIndicesForCitationTarget(
   target: CitationTarget,
 ): readonly number[] {
-  return target.pageIndices.length
-    ? target.pageIndices
-    : uniquePageIndicesFromRegions(target.regions);
+  return uniquePageIndicesFromRegions(target.regions);
 }
 
 export function highlightsFromSearchSource(
   source: StatementSearchSourceData,
 ): CitationHighlightTarget[] {
-  const geometry = targetGeometry(source.target);
+  const geometry = targetGeometry(source.regions);
   if (!geometry.regions.length && !geometry.pageIndices.length) return [];
   return [
     {
@@ -244,26 +241,14 @@ export function citationTargetFromStatementMention(options: {
 }
 
 export function citationTargetFromStatementCitationTarget(
-  payload: unknown,
+  payload: DocumentStatementCitationTargetRead,
 ): StatementCitationTarget {
-  const parsed = z
-    .object({
-      document_id: z.string().trim().min(1),
-      statement_index: z.number().int().min(0),
-      name: z.string().trim().min(1),
-      target: citationPreferredTargetSchema.nullable(),
-    })
-    .strict()
-    .safeParse(payload);
-  if (!parsed.success) {
-    throw new Error("Invalid statement citation target payload");
-  }
   const {
     document_id: documentId,
     statement_index: statementIndex,
     name,
-    target,
-  } = parsed.data;
+    regions,
+  } = payload;
 
   return {
     id: `${documentId}:statement:${statementIndex}`,
@@ -272,7 +257,7 @@ export function citationTargetFromStatementCitationTarget(
     documentId,
     statementIndex,
     name,
-    ...targetGeometry(target),
+    ...targetGeometry(regions),
     snippet: null,
   };
 }

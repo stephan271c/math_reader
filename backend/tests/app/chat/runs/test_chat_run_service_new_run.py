@@ -234,16 +234,13 @@ def test_canonical_run_base_rejects_clean_root_as_canonical_reference() -> None:
         )
 
 
-async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
+async def test_compact_selection_without_offsets_survives_edit_regeneration(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-    null_offsets = {"start": None, "end": None}
-    selection = _selection_for(document_id, text_value="offset-free selection") | {
-        "source_offsets": null_offsets
-    }
+    selection = _selection_for(document_id, text_value="offset-free selection")
     checkpoint_history = _FakeCheckpointHistory()
 
     async with session_factory() as session:
@@ -269,7 +266,7 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
 
     assert message is not None
     assert message.metadata_json is not None
-    assert message.metadata_json["selections"][0]["source_offsets"] == null_offsets
+    assert "source_offsets" not in message.metadata_json["selections"][0]
     assert anchor is not None
     assert anchor.source_offsets_json is None
 
@@ -309,9 +306,7 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
 
     assert edited_message is not None
     assert edited_message.metadata_json is not None
-    assert (
-        edited_message.metadata_json["selections"][0]["source_offsets"] == null_offsets
-    )
+    assert "source_offsets" not in edited_message.metadata_json["selections"][0]
     assert edited_anchor is not None
     assert edited_anchor.source_offsets_json is None
     regenerated_system = regenerated.agent_input["messages"][0]
@@ -1042,28 +1037,20 @@ async def test_prepare_new_run_persists_compact_selection_anchors(
         "document_id": str(document_id),
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
-        "source_offsets": {"start": 10, "end": 23},
-        "sentence_indices": [2, 3],
     }
     expected_selection = {
         "document_id": str(document_id),
         "document_title": "Scoped document",
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
-        "source_offsets": {"start": 10, "end": 23},
-        "sentence_indices": [2, 3],
     }
     second_selection = {
         **selection,
         "text": "second selected text",
-        "source_offsets": {"start": 30, "end": 50},
-        "sentence_indices": [5],
     }
     expected_second_selection = {
         **expected_selection,
         "text": "second selected text",
-        "source_offsets": {"start": 30, "end": 50},
-        "sentence_indices": [5],
     }
     async with session_factory() as session:
         await ChatRunService(

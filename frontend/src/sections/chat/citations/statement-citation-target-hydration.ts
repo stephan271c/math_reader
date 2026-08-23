@@ -15,11 +15,7 @@ export function useStatementCitationTargetHydration(apiUrl: string) {
 
   return useCallback(
     async (target: CitationTarget): Promise<CitationTarget> => {
-      if (
-        target.kind !== "statement" ||
-        target.regions.length > 0 ||
-        target.pageIndices.length > 0
-      ) {
+      if (target.kind !== "statement" || target.regions.length > 0) {
         return target;
       }
 

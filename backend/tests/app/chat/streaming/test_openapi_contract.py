@@ -221,7 +221,6 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "role",
         "parts",
         "citation_context",
-        "duration_seconds",
     }
     assert set(assistant["required"]) == {"id", "role", "parts"}
     assert human["properties"]["role"]["const"] == "human"
@@ -367,7 +366,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "documentId",
         "title",
         "chunkId",
-        "target",
+        "regions",
         "companions",
         "snippet",
     }
@@ -381,13 +380,13 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "statementIndex",
         "name",
         "partKind",
-        "target",
+        "regions",
     }
     assert set(companion["required"]) == {
         "statementIndex",
         "name",
         "partKind",
-        "target",
+        "regions",
     }
     assert companion["properties"]["partKind"]["enum"] == ["statement", "proof"]
     statement_source = components["PublicStatementSearchSourceData"]
@@ -397,13 +396,48 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "title",
         "statementIndex",
         "name",
-        "target",
+        "regions",
         "snippet",
-        "name_resolution",
     }
     assert statement_source["properties"]["snippet"]["anyOf"][0]["maxLength"] == 800
     assert statement_source["properties"]["title"]["maxLength"] == 160
     assert statement_source["properties"]["name"]["maxLength"] == 160
+    citation_region = components["CitationRegionRead"]
+    assert citation_region["additionalProperties"] is False
+    assert set(citation_region["properties"]) == {"page_index", "rect"}
+    assert set(citation_region["required"]) == {"page_index", "rect"}
+    assert citation_region["properties"]["rect"]["$ref"].endswith(
+        "/StrictSelectionRect"
+    )
+    assert components["StrictSelectionRect"]["additionalProperties"] is False
+    assert {
+        "PublicCitationLineTarget",
+        "PublicCitationPdfTarget",
+        "AppLineRegionPayload",
+        "AppPdfRegionPayload",
+    }.isdisjoint(components)
+
+    external_entry = components["PublicExternalSourceArtifactEntry"]
+    assert external_entry["additionalProperties"] is False
+    assert set(external_entry["properties"]) == {
+        "source",
+        "source_key",
+        "title",
+        "canonical_url",
+        "section",
+        "content",
+    }
+    assert {
+        "article_id",
+        "upstream_source_key",
+        "canonical_text",
+        "exact_model_visible_text",
+        "result_kind",
+        "renderer",
+    }.isdisjoint(external_entry["properties"])
+    external_display = components["PublicExternalSourceToolDisplayData"]
+    assert external_display["additionalProperties"] is False
+    assert set(external_display["properties"]) == {"entries", "source_statuses"}
     read_display = components["PublicReadFileDisplayData"]
     assert read_display["properties"]["preview"]["maxLength"] == 800
     project_documents_display = components["PublicProjectDocumentsDisplayData"]

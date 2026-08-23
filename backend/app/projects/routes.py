@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Query, Request, status
@@ -27,12 +27,12 @@ from app.core.config import PipelineDiagnosticDetail
 from app.core.error_responses import error_response_metadata
 from app.core.request_id import get_request_id
 from app.documents.exceptions import DocumentNotFoundError
-from app.documents.enums import DocumentStatus
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.progress import DocumentProcessingProgress
 from app.documents.models import Document, statement_extraction_lease_is_active
 from app.documents.schemas import (
-    ProjectDocumentProcessingProgress,
+    ProjectDocumentProcessingStatusRead,
     PROJECT_DOCUMENT_PAGE_DEFAULT,
     PROJECT_DOCUMENT_PAGE_MAX,
     ProjectDocumentStatusRead,
@@ -69,11 +69,86 @@ async def _require_project(repository: ProjectsRepository, project_id: UUID):
     return project
 
 
-def _compact_progress(value: object) -> ProjectDocumentProcessingProgress | None:
+def _compact_progress(value: object) -> DocumentProcessingProgress | None:
     if value is None:
         return None
-    progress = DocumentProcessingProgress.model_validate(value)
-    return ProjectDocumentProcessingProgress.model_validate(progress.model_dump())
+    return DocumentProcessingProgress.model_validate(value)
+
+
+def _processing_status(
+    source: Document | ProjectDocumentSummaryRow | ProjectDocumentStatusRow,
+) -> ProjectDocumentProcessingStatusRead:
+    status = source.status
+    progress = _compact_progress(source.processing_progress_json)
+    phase: Literal["uploaded", "ocr", "statement_extraction", "embedding", "ready"]
+    failure: Literal["failed", "interrupted"] | None = None
+    completed = 0
+    total: int | None = None
+
+    if status is DocumentStatus.uploaded:
+        phase = "uploaded"
+    elif status in {
+        DocumentStatus.ocr_pending,
+        DocumentStatus.ocr_ready,
+        DocumentStatus.failed,
+    }:
+        phase = "ocr"
+        if status is DocumentStatus.ocr_ready:
+            completed, total = 1, 1
+        elif status is DocumentStatus.failed:
+            failure = "failed"
+    elif status in {
+        DocumentStatus.statements_pending,
+        DocumentStatus.statements_ready,
+        DocumentStatus.statement_failed,
+    }:
+        phase = "statement_extraction"
+        if status is DocumentStatus.statements_ready:
+            completed, total = 1, 1
+        elif status is DocumentStatus.statement_failed:
+            failure = "failed"
+        elif status is DocumentStatus.statements_pending and not _statement_work_active(
+            source
+        ):
+            failure = "interrupted"
+    elif status in {
+        DocumentStatus.indexing_pending,
+        DocumentStatus.chunks_pending,
+        DocumentStatus.indexing_failed,
+    }:
+        phase = "embedding"
+        if status is DocumentStatus.indexing_failed:
+            failure = (
+                "interrupted"
+                if source.rag_indexing_state is RAGIndexingState.interrupted
+                else "failed"
+            )
+        elif source.rag_indexing_state is RAGIndexingState.interrupted:
+            failure = "interrupted"
+    else:
+        phase = "ready"
+        completed, total = 1, 1
+
+    if progress is not None and progress.phase == phase:
+        completed, total = progress.completed, progress.total
+    return ProjectDocumentProcessingStatusRead(
+        phase=phase,
+        completed=completed,
+        total=total,
+        failure=failure,
+    )
+
+
+def _statement_work_active(
+    source: Document | ProjectDocumentSummaryRow | ProjectDocumentStatusRow,
+) -> bool:
+    if isinstance(source, Document):
+        return source.statement_extraction_active
+    return statement_extraction_lease_is_active(
+        status=source.status,
+        celery_task_id=source.statement_extraction_task_id,
+        expires_at=source.statement_extraction_lease_expires_at,
+    )
 
 
 def _document_summary(
@@ -82,35 +157,14 @@ def _document_summary(
     return ProjectDocumentSummaryRead(
         id=source.id,
         title=source.title,
-        status=source.status,
-        processing_progress=_compact_progress(source.processing_progress_json),
-        rag_indexing_state=source.rag_indexing_state,
-        statement_extraction_active=_statement_extraction_active(source),
+        processing_status=_processing_status(source),
     )
 
 
 def _document_status(source: ProjectDocumentStatusRow) -> ProjectDocumentStatusRead:
     return ProjectDocumentStatusRead(
         id=source.id,
-        status=source.status,
-        processing_progress=_compact_progress(source.processing_progress_json),
-        rag_indexing_state=source.rag_indexing_state,
-        statement_extraction_active=_statement_extraction_active(source),
-    )
-
-
-def _statement_extraction_active(source: object) -> bool:
-    if isinstance(source, Document):
-        return source.statement_extraction_active
-    task_id = getattr(source, "statement_extraction_task_id", None)
-    expires_at = getattr(source, "statement_extraction_lease_expires_at", None)
-    status_value = getattr(source, "status", None)
-    if not isinstance(status_value, DocumentStatus):
-        return False
-    return statement_extraction_lease_is_active(
-        status=status_value,
-        celery_task_id=task_id,
-        expires_at=expires_at,
+        processing_status=_processing_status(source),
     )
 
 

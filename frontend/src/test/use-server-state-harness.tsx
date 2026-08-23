@@ -213,16 +213,16 @@ export function threadSummaryFixture(index: number): ChatThreadSummary {
 
 export function summaryFixture(
   id: string,
-  status: ProjectDocumentSummaryRead["status"] = "indexed",
-  ragIndexingState?: ProjectDocumentSummaryRead["rag_indexing_state"],
+  status: "indexed" | "statements_pending" = "indexed",
 ): ProjectDocumentSummaryRead {
   return {
     id,
-    processing_progress: null,
-    ...(ragIndexingState === undefined
-      ? {}
-      : { rag_indexing_state: ragIndexingState }),
-    status,
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: status === "indexed" ? "ready" : "statement_extraction",
+      total: null,
+    },
     title: id,
   };
 }

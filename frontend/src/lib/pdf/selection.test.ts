@@ -303,8 +303,6 @@ test("builds pending selection from resolved OCR markdown", () => {
     {
       document_id: "doc-1",
       text: "resolved markdown",
-      sentence_indices: [2],
-      source_offsets: { start: 10, end: 30 },
       pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] }],
     },
   );
@@ -318,8 +316,6 @@ test("builds pending selection from resolved OCR markdown", () => {
     document_title: "Active Paper.pdf",
     pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] }],
     text: "resolved markdown",
-    sentence_indices: [2],
-    source_offsets: { start: 10, end: 30 },
   });
   assert.deepEqual(rawSelection, rawSnapshot);
   assert.deepEqual(pendingSelectionHighlightRegions(resolvedSelection), [
@@ -342,15 +338,13 @@ test("rejects resolved selection document mismatch at the conversion boundary", 
       pendingSelectionFromResolvedSelection(rawSelection, "expected-doc", {
         document_id: "different-doc",
         text: " ",
-        sentence_indices: [2],
-        source_offsets: { start: 10, end: 30 },
         pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 4, y1: 7 }] }],
       }),
     /document identity mismatch: expected expected-doc, received different-doc/,
   );
 });
 
-test("applies resolved empty source anchors", () => {
+test("replaces raw selection text and geometry with resolved values", () => {
   const rawSelection = createPendingSelection({
     identity: {
       type: "viewer" as const,
@@ -359,16 +353,12 @@ test("applies resolved empty source anchors", () => {
     document_title: "Active Paper.pdf",
     pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
     text: "raw pdf text",
-    sentence_indices: [1],
-    source_offsets: { start: 0, end: 12 },
   });
 
   assert.deepEqual(
     pendingSelectionFromResolvedSelection(rawSelection, "doc-1", {
       document_id: "doc-1",
       text: "resolved markdown",
-      sentence_indices: [],
-      source_offsets: { start: null, end: null },
       pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
     }),
     {
@@ -380,8 +370,6 @@ test("applies resolved empty source anchors", () => {
       document_title: "Active Paper.pdf",
       pages: rawSelection.pages,
       text: "resolved markdown",
-      sentence_indices: [],
-      source_offsets: { start: null, end: null },
     },
   );
 });
@@ -399,8 +387,6 @@ test("rejects invalid resolved OCR pending selection payloads", () => {
   const validResolved = {
     document_id: "doc-1",
     text: "resolved markdown",
-    sentence_indices: [],
-    source_offsets: { start: null, end: null },
     pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] }],
   };
 

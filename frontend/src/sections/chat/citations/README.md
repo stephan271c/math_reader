@@ -88,8 +88,8 @@ contract, transformation, or component.
   requires exactly one statement-mention annotation part; annotations without
   that document context are invalid. Incomplete messages without annotations
   use the reduced projection instead.
-- Line regions must include a usable locator. `block_index` and `line_index`
-  must appear together, and all page, line, and statement indexes are
-  non-negative integers.
+- Transport geometry is one list of drawable `{page_index, rect}` regions.
+  Page indexes are derived from that list after decoding; storage and alignment
+  identities never enter the browser contract.
 - Targets with existing pages or drawable regions are already hydrated; only
   location-less statement targets trigger the compact citation-target query.

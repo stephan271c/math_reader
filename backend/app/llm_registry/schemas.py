@@ -26,12 +26,11 @@ def _trimmed_non_blank(value: str) -> str:
 
 
 class ProviderRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
     id: UUID
-    slug: str
     display_name: str
     default_base_url: str | None
-    discovery_capability: str
+    supports_manual_models: bool
 
 
 class ConnectionUpsert(BaseModel):
@@ -77,8 +76,7 @@ class ConnectionUpdate(BaseModel):
 
 
 class ConnectionStatusRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    provider_id: UUID
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
     base_url_override: str | None
     enabled: bool
     configured: bool
@@ -111,14 +109,17 @@ class ManualModelUpdate(BaseModel):
 
 
 class ReasoningControlRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     kind: Literal["effort", "toggle"]
     options: list[ReasoningEffort]
     default: ReasoningEffort
 
 
 class ModelRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: UUID
-    provider_id: UUID
     remote_model_id: str
     display_name: str
     editable: bool
@@ -127,7 +128,8 @@ class ModelRead(BaseModel):
 
 
 class CatalogRead(BaseModel):
-    provider_id: UUID
+    model_config = ConfigDict(extra="forbid")
+
     models: list[ModelRead]
 
 
@@ -160,7 +162,6 @@ class TaskSelectionRead(BaseModel):
     model_id: UUID | None = Field(alias="modelId")
     provider_display_name: str | None = Field(alias="providerDisplayName")
     model_display_name: str | None = Field(alias="modelDisplayName")
-    remote_model_id: str | None = Field(alias="remoteModelId")
     reasoning_effort: ReasoningEffort | None = Field(alias="reasoningEffort")
 
 

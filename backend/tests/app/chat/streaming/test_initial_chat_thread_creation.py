@@ -38,8 +38,6 @@ def _selection_payload(document_id: UUID) -> dict[str, object]:
                 "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
             }
         ],
-        "source_offsets": {"start": 0, "end": 13},
-        "sentence_indices": [0],
     }
 
 
@@ -65,8 +63,6 @@ def _named_selection_payload(
                 ],
             }
         ],
-        "source_offsets": {"start": 0, "end": len(text)},
-        "sentence_indices": [page_index],
     }
 
 

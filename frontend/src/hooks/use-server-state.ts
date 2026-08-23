@@ -29,6 +29,7 @@ import type {
   DocumentStatementCitationTargetRead,
   ProjectDocumentStatusRead,
 } from "@/lib/api-client/types.gen";
+import { documentStatementCitationTargetIngressSchema } from "@/sections/chat/citations/contracts";
 import { backendClient } from "@/lib/api/client";
 import {
   getChatThreadHistoryPageForApi,
@@ -565,15 +566,17 @@ export function documentStatementCitationTargetQueryOptions(
       documentId,
       statementIndex,
     ),
-    queryFn: ({ signal }) =>
-      getDocumentStatementCitationTarget({
-        client: backendClient(apiUrl),
-        path: {
-          document_id: documentId,
-          statement_index: statementIndex,
-        },
-        signal,
-      }),
+    queryFn: async ({ signal }) =>
+      documentStatementCitationTargetIngressSchema.parse(
+        await getDocumentStatementCitationTarget({
+          client: backendClient(apiUrl),
+          path: {
+            document_id: documentId,
+            statement_index: statementIndex,
+          },
+          signal,
+        }),
+      ),
     staleTime: STATEMENT_CITATION_TARGET_STALE_TIME_MS,
   });
 }

@@ -36,14 +36,15 @@ export function mergeProjectDocumentPage(
   ];
 }
 
-function sameProcessingProgress(
-  left: ProjectDocumentSummaryRead["processing_progress"],
-  right: ProjectDocumentStatusRead["processing_progress"],
+function sameProcessingStatus(
+  left: ProjectDocumentSummaryRead["processing_status"],
+  right: ProjectDocumentStatusRead["processing_status"],
 ): boolean {
   return (
-    left?.phase === right?.phase &&
-    left?.completed === right?.completed &&
-    left?.total === right?.total
+    left.phase === right.phase &&
+    left.completed === right.completed &&
+    left.total === right.total &&
+    left.failure === right.failure
   );
 }
 
@@ -58,24 +59,14 @@ export function patchProjectDocumentStatuses(
     const status = statusById.get(document.id);
     if (
       !status ||
-      (document.status === status.status &&
-        document.rag_indexing_state === status.rag_indexing_state &&
-        document.statement_extraction_active ===
-          status.statement_extraction_active &&
-        sameProcessingProgress(
-          document.processing_progress,
-          status.processing_progress,
-        ))
+      sameProcessingStatus(document.processing_status, status.processing_status)
     ) {
       return document;
     }
     changed = true;
     return {
       ...document,
-      processing_progress: status.processing_progress,
-      rag_indexing_state: status.rag_indexing_state,
-      statement_extraction_active: status.statement_extraction_active,
-      status: status.status,
+      processing_status: status.processing_status,
     };
   });
   return changed ? patched : documents;

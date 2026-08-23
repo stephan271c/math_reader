@@ -229,14 +229,10 @@ async def test_selection_resolution_keeps_compact_geometry_without_expansion(
             "rects": [{"x0": 0.0, "y0": 0.0, "x1": 100.0, "y1": 20.0}],
         }
     ]
-    assert result["source_offsets"] == {"start": 0, "end": len(statement)}
-    assert result["sentence_indices"] == [0, 1]
     assert set(result) == {
         "document_id",
         "text",
         "pages",
-        "source_offsets",
-        "sentence_indices",
     }
 
 
@@ -329,8 +325,6 @@ async def test_selection_resolution_expands_statement_and_proof(
     result = result.model_dump(mode="python")
 
     assert result["text"] == markdown
-    assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
-    assert result["sentence_indices"] == [0, 1, 2, 3]
     assert result["pages"] == [
         {
             "page_index": 0,
@@ -344,8 +338,6 @@ async def test_selection_resolution_expands_statement_and_proof(
         "document_id",
         "text",
         "pages",
-        "source_offsets",
-        "sentence_indices",
     }
 
 
@@ -533,7 +525,6 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
     result = result.model_dump(mode="python")
 
     assert result["text"] == "Raw EmbedPDF text"
-    assert result["source_offsets"] == {"start": None, "end": None}
     assert result["pages"] == [
         {
             "page_index": 0,

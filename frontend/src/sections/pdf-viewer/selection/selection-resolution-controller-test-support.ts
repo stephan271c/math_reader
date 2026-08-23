@@ -46,8 +46,6 @@ function resolvedSelection(
   return {
     document_id: documentId,
     pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
-    sentence_indices: [2],
-    source_offsets: { end: 30, start: 10 },
     text,
   };
 }

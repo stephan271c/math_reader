@@ -952,4 +952,17 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
     data_part = chunks[1]
     assert isinstance(data_part, dict)
     assert data_part["id"] == "call-statement"
-    assert data_part["data"]["citationId"] == "doc-1:statement:4"
+    assert data_part["data"] == {
+        "citationId": "doc-1:statement:4",
+        "documentId": "doc-1",
+        "title": "Doc One",
+        "statementIndex": 4,
+        "name": "Lemma 4.4",
+        "regions": [
+            {
+                "page_index": 2,
+                "rect": {"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0},
+            }
+        ],
+        "snippet": "A lemma.",
+    }

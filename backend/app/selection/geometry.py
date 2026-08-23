@@ -5,11 +5,13 @@ from __future__ import annotations
 from math import isfinite
 from typing import Self
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 
 class StrictSelectionRect(BaseModel):
     """Client selection rectangle with finite, positive-area PDF coordinates."""
+
+    model_config = ConfigDict(extra="forbid")
 
     x0: float
     y0: float

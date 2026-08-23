@@ -162,7 +162,6 @@ class LlmRegistryService:
             )
         ).all()
         return CatalogRead(
-            provider_id=provider_id,
             models=[self._model_read(model) for model in rows],
         )
 
@@ -353,7 +352,6 @@ class LlmRegistryService:
                 modelId=None,
                 providerDisplayName=None,
                 modelDisplayName=None,
-                remoteModelId=None,
                 reasoningEffort=None,
             )
         provider, connection, model = await self._model_records(
@@ -375,7 +373,6 @@ class LlmRegistryService:
             modelId=model.id,
             providerDisplayName=provider.display_name,
             modelDisplayName=model.display_name,
-            remoteModelId=model.remote_model_id,
             reasoningEffort=validate_reasoning_effort(selection.reasoning_effort),
         )
 
@@ -570,7 +567,6 @@ class LlmRegistryService:
             modelId=None,
             providerDisplayName=None if route is None else route.provider_slug,
             modelDisplayName=None if route is None else route.remote_model_id,
-            remoteModelId=None if route is None else route.remote_model_id,
             reasoningEffort=None if route is None else route.reasoning_effort,
         )
 
@@ -585,7 +581,6 @@ class LlmRegistryService:
             modelId=None,
             providerDisplayName=None,
             modelDisplayName=None,
-            remoteModelId=None,
             reasoningEffort=None,
         )
 
@@ -781,7 +776,6 @@ class LlmRegistryService:
         connection: LlmProviderConnection,
     ) -> ConnectionStatusRead:
         return ConnectionStatusRead(
-            provider_id=connection.provider_id,
             base_url_override=_valid_base_url_or_none(connection.base_url_override),
             enabled=connection.enabled,
             configured=self._has_valid_secret(connection)
@@ -831,7 +825,6 @@ class LlmRegistryService:
         )
         return ModelRead(
             id=model.id,
-            provider_id=model.provider_id,
             remote_model_id=model.remote_model_id,
             display_name=model.display_name,
             editable=model.discovery_source == "manual",
