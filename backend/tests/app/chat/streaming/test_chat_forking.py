@@ -1447,7 +1447,7 @@ async def test_failed_fork_cleanup_error_preserves_original_failure_and_logs_tar
     message, args, kwargs = warning_calls[0]
     assert "failed chat Fork target" in message
     assert str(copied_target_id) in message % args
-    assert kwargs == {"exc_info": True}
+    assert kwargs == {}
 
 
 async def test_invalid_fork_workspace_leaves_no_clone_or_checkpoint_residue(

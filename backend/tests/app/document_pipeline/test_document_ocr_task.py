@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
 
 import app.document_pipeline.tasks as document_pipeline_tasks
 from app.core.config import PipelineDiagnosticDetail
@@ -33,7 +32,6 @@ from app.ingestion.ocr_providers.mineru_runtime import (
     UnavailableMineruRuntime,
 )
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.models import ObservabilityEvent
 from app.observability.pipeline import PipelineTaskOutcome
 from app.settings.application_preferences import (
     get_process_boot_ocr_preference,
@@ -56,10 +54,6 @@ def _patch_task_session_factory_context(monkeypatch, session_factory) -> None:
 
     monkeypatch.setattr(
         "app.document_pipeline.tasks.task_session_factory_context",
-        fake_context,
-    )
-    monkeypatch.setattr(
-        "app.observability.pipeline.task_session_factory_context",
         fake_context,
     )
 
@@ -332,13 +326,6 @@ def test_unavailable_mineru_task_fails_inside_ocr_service_boundary(
     app_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        document_pipeline_tasks,
-        "settings",
-        document_pipeline_tasks.settings.model_copy(
-            update={"diagnostic_event_persistence_enabled": True}
-        ),
-    )
     document_id = asyncio.run(app_factory.create_ocr_pending_document())
     preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
     readiness = UnavailableMineruRuntime(
@@ -406,22 +393,6 @@ def test_unavailable_mineru_task_fails_inside_ocr_service_boundary(
             document = await session.get(Document, document_id)
             assert document is not None
             assert document.status == DocumentStatus.failed
-            failures = (
-                await session.scalars(
-                    select(ObservabilityEvent).where(
-                        ObservabilityEvent.correlation_json["document_id"].as_string()
-                        == str(document_id),
-                        ObservabilityEvent.event_type
-                        == "document_pipeline.ocr.runtime_ensure.failed",
-                    )
-                )
-            ).all()
-            assert len(failures) == 1
-            failure = failures[0]
-            assert failure.error_type == "OcrProviderUnavailableError"
-            assert failure.payload_json is not None
-            assert failure.payload_json["ocr_provider"] == "mineru"
-            assert "ocr_provider_version" not in failure.payload_json
 
     asyncio.run(assert_failure())
 

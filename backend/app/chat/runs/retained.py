@@ -664,7 +664,7 @@ class RetainedChatRunManager:
             _ = run.execution.select_delivery_cancellation(type(exc).__name__)
         except Exception as exc:
             _ = run.execution.select_delivery_failure(type(exc).__name__)
-            logger.exception(
+            logger.error(
                 "Retained chat lifecycle failed. thread_id=%s project_id=%s "
                 "stream_id=%s producer_request_id=%s error_type=%s",
                 run.thread_id,
@@ -799,10 +799,9 @@ class RetainedChatRunManager:
                         run.project_id,
                         run.stream_id,
                         run.request_id,
-                        exc_info=True,
                     )
                 except Exception:
-                    logger.exception(
+                    logger.error(
                         "Retained chat producer stream cleanup failed. "
                         "thread_id=%s project_id=%s stream_id=%s "
                         "producer_request_id=%s",
@@ -1131,13 +1130,12 @@ def _consume_task_exception(
     try:
         exception = task.exception()
     except Exception:
-        logger.exception("Retained chat lifecycle exception retrieval failed.")
+        logger.error("Retained chat lifecycle exception retrieval failed.")
         return
     if exception is not None:
         logger.error(
             "Retained chat lifecycle escaped unexpectedly. error_type=%s",
             type(exception).__name__,
-            exc_info=exception,
         )
 
 

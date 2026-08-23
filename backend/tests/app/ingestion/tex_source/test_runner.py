@@ -3,16 +3,16 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 import io
+import logging
 from pathlib import Path
 import tarfile
 from threading import Event
 
 import pytest
-from sqlalchemy import select
 
 import app.ingestion.tex_source as tex_source_module
 import doc_processing.tex_source.extraction as tex_extraction_module
-from app.core.config import Settings
+from app.core.config import PipelineDiagnosticDetail, Settings
 from app.documents.models import Document
 from app.documents.enums import DocumentStatus
 from app.ingestion.statements import StatementExtractionService
@@ -25,7 +25,7 @@ from app.ingestion.tex_source import (
     PersistedTexSourceInvariantError,
     load_document_tex_result,
 )
-from app.observability.models import ObservabilityEvent
+from tests.app.observability.recording import diagnostic_events
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.tex_source import (
     TexCompilationArtifacts,
@@ -640,7 +640,6 @@ async def test_tex_extraction_failure_is_bounded_and_fatal(
             session_factory,
             settings=Settings(
                 _env_file=None,
-                diagnostic_event_persistence_enabled=True,
             ),
         ).run_statement_extraction(
             document_id=document_id,
@@ -648,21 +647,16 @@ async def test_tex_extraction_failure_is_bounded_and_fatal(
             config=StatementPipelineConfig(),
         )
 
-    async with session_factory() as session:
-        events = list(
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.correlation_json["document_id"].as_string()
-                    == str(document_id),
-                    ObservabilityEvent.event_type.in_(
-                        [
-                            "document_pipeline.statement_extraction.tex_extract.failed",
-                            "document_pipeline.statement_extraction.tex_aux.skipped",
-                        ]
-                    ),
-                )
-            )
-        )
+    events = [
+        event
+        for event in diagnostic_events
+        if event.correlation.document_id == document_id
+        and event.event_name
+        in {
+            "document_pipeline.statement_extraction.tex_extract.failed",
+            "document_pipeline.statement_extraction.tex_aux.skipped",
+        }
+    ]
     assert {(event.status, event.error_type) for event in events} == {
         ("failed", "RuntimeError"),
         ("skipped", None),
@@ -729,7 +723,6 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
         session_factory,
         settings=Settings(
             _env_file=None,
-            diagnostic_event_persistence_enabled=True,
         ),
     ).run_statement_extraction(
         document_id=document_id,
@@ -738,25 +731,20 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
     )
 
     assert statement_count == 1
-    async with session_factory() as session:
-        events = list(
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.correlation_json["document_id"].as_string()
-                    == str(document_id),
-                    ObservabilityEvent.event_type.in_(
-                        [
-                            "document_pipeline.statement_extraction.tex_extract.degraded",
-                            "document_pipeline.statement_extraction.tex_aux.skipped",
-                            "document_pipeline.statement_extraction.tex_reconcile.skipped",
-                            "document_pipeline.statement_extraction.tex_reference_projection.skipped",
-                        ]
-                    ),
-                )
-            )
-        )
+    events = [
+        event
+        for event in diagnostic_events
+        if event.correlation.document_id == document_id
+        and event.event_name
+        in {
+            "document_pipeline.statement_extraction.tex_extract.degraded",
+            "document_pipeline.statement_extraction.tex_aux.skipped",
+            "document_pipeline.statement_extraction.tex_reconcile.skipped",
+            "document_pipeline.statement_extraction.tex_reference_projection.skipped",
+        }
+    ]
     assert {
-        (event.event_type.rsplit(".", 2)[-2], event.status) for event in events
+        (event.event_name.rsplit(".", 2)[-2], event.status) for event in events
     } == {
         ("tex_extract", "degraded"),
         ("tex_aux", "skipped"),
@@ -766,10 +754,79 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
     [degradation] = [event for event in events if event.status == "degraded"]
     assert degradation.error_type is None
     assert degradation.error_message is None
-    assert degradation.payload_json == {
+    assert degradation.fields == {
         "stage": "tex_extract",
         "tex_degraded_to_ocr_llm_only_count": 1,
         "tex_optional_failure_reason": "invalid_source",
         "tex_source_status": "invalid",
         "tex_source_diagnostic_codes": ["archive_invalid"],
     }
+
+
+async def test_optional_tex_failure_off_mode_log_omits_source_payload(
+    session_factory,
+    app_factory,
+    monkeypatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    markdown = "LLM-only extraction remains available."
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown=markdown,
+        ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
+    )
+
+    async def fail_optional_load(*args, **kwargs):
+        failure = OptionalTexSourceFailure(
+            "invalid_source",
+            source_status="invalid",
+            diagnostic_codes=("archive_invalid",),
+        )
+        failure.add_note("provider-source-secret")
+        raise failure
+
+    async def fake_pipeline(**kwargs):
+        assert kwargs["tex_result"] is None
+        return build_statement_pipeline_result(
+            {
+                "chunking": {"chunk_count": 1},
+                "extraction": {"processed": 1},
+                "enrichment": {"statements_total": 0},
+                "resolved_statements": {"statements": [], "summary": {}},
+            }
+        )
+
+    monkeypatch.setattr(
+        "app.ingestion.statements.load_document_tex_result", fail_optional_load
+    )
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async", fake_pipeline
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        expected_generation_id = document.pipeline_generation_id
+        document.status = DocumentStatus.statements_pending
+        await session.commit()
+
+    caplog.set_level(logging.WARNING, logger="app.ingestion.statements")
+    statement_count = await StatementExtractionService(
+        session_factory,
+        settings=Settings(
+            _env_file=None,
+            pipeline_diagnostic_detail=PipelineDiagnosticDetail.OFF,
+        ),
+    ).run_statement_extraction(
+        document_id=document_id,
+        expected_generation_id=expected_generation_id,
+        config=StatementPipelineConfig(),
+    )
+
+    assert statement_count == 0
+    assert "provider-source-secret" not in caplog.text
+    [warning] = [
+        record
+        for record in caplog.records
+        if record.message
+        == "Optional TeX extraction failed; continuing with OCR statements."
+    ]
+    assert warning.exc_info is None

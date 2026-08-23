@@ -274,7 +274,6 @@ async def delete_project_chat_thread(
             "Failed to delete LangGraph checkpoint history for chat thread %s "
             "after its SQL deletion.",
             thread_id,
-            exc_info=True,
         )
 
 
@@ -593,7 +592,6 @@ async def fork_chat_thread_at_message(
                     "Failed to delete LangGraph checkpoint history for failed "
                     "chat Fork target %s after its SQL rollback.",
                     target_thread_id,
-                    exc_info=True,
                 )
         raise
 

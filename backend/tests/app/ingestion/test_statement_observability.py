@@ -5,10 +5,8 @@ import logging
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
 
-from app.core.config import PipelineDiagnosticDetail, Settings
+from app.core.config import PipelineDiagnosticDetail
 from app.ingestion.statement_observability import (
     StatementLlmUsageRecorder,
     StatementPipelineTelemetryAdapter,
@@ -18,8 +16,9 @@ from app.observability.contracts import (
     LlmUsageMetrics,
     LlmUsageTelemetry,
 )
-from app.observability.models import LlmUsageEvent
 from app.observability.diagnostics import DiagnosticRecorder
+from app.observability.llm_usage import NormalizedLlmUsageRecorder
+from app.observability.metrics import MetricSample
 from app.observability.stage_recorder import PipelineStageRecorder
 from doc_processing.extraction.observability import (
     StatementPipelineTelemetryRecord,
@@ -29,16 +28,24 @@ from doc_processing.extraction.observability import (
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
-async def test_statement_pipeline_adapter_keeps_db_persistence_best_effort(
+class _RecordingMetrics:
+    def __init__(self) -> None:
+        self.samples: list[MetricSample] = []
+
+    def emit(self, sample: MetricSample) -> None:
+        self.samples.append(sample)
+
+
+async def test_statement_pipeline_adapter_keeps_metrics_best_effort(
     caplog,
 ) -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise OperationalError("connect", {}, RuntimeError("db unavailable"))
+    class BrokenMetrics:
+        def emit(self, sample: MetricSample) -> None:
+            del sample
+            raise RuntimeError("metrics unavailable")
 
-    settings = Settings(_env_file=None, diagnostic_event_persistence_enabled=True)
     recorder = PipelineStageRecorder(
-        DiagnosticRecorder(BrokenSessionFactory(), settings),
+        DiagnosticRecorder(BrokenMetrics()),
         detail=PipelineDiagnosticDetail.STANDARD,
         document_id=uuid4(),
         correlation=CorrelationSnapshot(pipeline_phase="statement_extraction"),
@@ -55,15 +62,14 @@ async def test_statement_pipeline_adapter_keeps_db_persistence_best_effort(
             )
         )
 
-    assert "Failed to persist diagnostic event" in caplog.text
+    assert "Failed to emit diagnostic metrics" in caplog.text
 
 
 async def test_statement_pipeline_adapter_translates_records_directly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    settings = Settings(_env_file=None)
     recorder = PipelineStageRecorder(
-        DiagnosticRecorder(None, settings),
+        DiagnosticRecorder(),
         detail=PipelineDiagnosticDetail.STANDARD,
         document_id=uuid4(),
         correlation=CorrelationSnapshot(pipeline_phase="statement_extraction"),
@@ -109,13 +115,9 @@ async def test_statement_pipeline_adapter_translates_records_directly(
     }
 
 
-async def test_statement_recorder_persists_llm_usage_with_statement_context(
-    session_factory,
-) -> None:
+async def test_statement_recorder_emits_llm_metrics_with_statement_context() -> None:
     document_id = uuid4()
     recorder = StatementLlmUsageRecorder(
-        session_factory,
-        Settings(_env_file=None),
         document_id=document_id,
         operation="statement_extraction",
         correlation=CorrelationSnapshot(
@@ -125,6 +127,8 @@ async def test_statement_recorder_persists_llm_usage_with_statement_context(
             pipeline_phase="statement_extraction",
         ),
     )
+    metrics = _RecordingMetrics()
+    recorder._usage_recorder = NormalizedLlmUsageRecorder(metrics)
 
     await recorder.record_llm_usage(
         LlmUsageTelemetry(
@@ -145,28 +149,15 @@ async def test_statement_recorder_persists_llm_usage_with_statement_context(
         )
     )
 
-    async with session_factory() as session:
-        event = (
-            await session.scalars(
-                select(LlmUsageEvent).where(LlmUsageEvent.document_id == document_id)
-            )
-        ).one()
-
-    assert event.operation == "statement_extraction"
-    assert event.pipeline_phase == "statement_extraction"
-    assert event.celery_task_id == "statement-task-id"
-    assert event.parent_request_id == "req_parent"
-    assert event.llm_call_id == "llm-call-id"
-    assert event.provider == "openrouter"
-    assert event.model == "provider/model"
-    assert event.input_tokens == 10
-    assert event.cached_input_tokens == 4
-    assert event.output_tokens == 6
-    assert event.reasoning_tokens == 2
-    assert event.total_tokens == 16
-    assert event.cost == Decimal("0.00120000")
-    assert event.cost_source == "litellm_response"
-    assert not hasattr(event, "raw_usage_json")
+    samples = {sample.name: sample for sample in metrics.samples}
+    assert samples["math_reader_llm_input_tokens_total"].value == 10
+    assert samples["math_reader_llm_cached_input_tokens_total"].value == 4
+    assert samples["math_reader_llm_output_tokens_total"].value == 6
+    assert samples["math_reader_llm_reasoning_tokens_total"].value == 2
+    assert samples["math_reader_llm_cost_total"].value == Decimal("0.0012")
+    assert all(
+        tuple(sample.labels) == ("operation", "outcome") for sample in metrics.samples
+    )
 
 
 @pytest.mark.parametrize(
@@ -177,20 +168,13 @@ async def test_statement_recorder_persists_llm_usage_with_statement_context(
         PipelineDiagnosticDetail.VERBOSE,
     ],
 )
-async def test_statement_usage_persists_without_redundant_info_log(
-    session_factory,
+async def test_statement_usage_emits_without_redundant_info_log(
     caplog: pytest.LogCaptureFixture,
     pipeline_diagnostic_detail: PipelineDiagnosticDetail,
 ) -> None:
     document_id = uuid4()
     llm_call_id = f"llm-{pipeline_diagnostic_detail.value}-call-id"
     recorder = StatementLlmUsageRecorder(
-        session_factory,
-        Settings(
-            _env_file=None,
-            pipeline_diagnostic_detail=pipeline_diagnostic_detail,
-            llm_usage_logging_enabled=True,
-        ),
         document_id=document_id,
         operation="statement_extraction",
     )
@@ -206,11 +190,3 @@ async def test_statement_usage_persists_without_redundant_info_log(
         )
 
     assert "Statement extraction LiteLLM call recorded." not in caplog.text
-    async with session_factory() as session:
-        event = (
-            await session.scalars(
-                select(LlmUsageEvent).where(LlmUsageEvent.document_id == document_id)
-            )
-        ).one()
-    assert event.llm_call_id == llm_call_id
-    assert event.total_tokens == 3

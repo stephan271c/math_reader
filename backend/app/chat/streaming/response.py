@@ -157,7 +157,6 @@ class ReaderStreamingResponse(StreamingResponse):
         except BaseException:
             logger.warning(
                 "Retained chat response reader cleanup failed.",
-                exc_info=True,
             )
 
 
@@ -174,7 +173,6 @@ async def _record_timing_bounded(awaitable: Awaitable[None]) -> None:
     except Exception:
         logger.warning(
             "Chat run diagnostic settlement failed.",
-            exc_info=True,
         )
 
 
@@ -190,11 +188,11 @@ async def _close_agent_stream_best_effort(agent_stream: object) -> None:
     except asyncio.CancelledError:
         if task is not None and task.cancelling() > cancelling_before:
             raise
-        logger.warning("Agent stream close failed.", exc_info=True)
+        logger.warning("Agent stream close failed.")
     except TimeoutError:
-        logger.warning("Agent stream close timed out.", exc_info=True)
+        logger.warning("Agent stream close timed out.")
     except Exception:
-        logger.warning("Agent stream close failed.", exc_info=True)
+        logger.warning("Agent stream close failed.")
 
 
 async def stream_chat_run(
@@ -369,7 +367,6 @@ async def stream_chat_run(
                 raise
             logger.warning(
                 "Chat run cleanup was cancelled while preserving the primary failure.",
-                exc_info=True,
             )
 
 

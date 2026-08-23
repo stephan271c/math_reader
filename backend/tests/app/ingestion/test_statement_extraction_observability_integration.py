@@ -15,7 +15,6 @@ from app.documents.repositories.artifacts import (
 )
 from app.document_pipeline.state import StatementPublicationSourceStaleError
 from app.ingestion.statements import StatementExtractionService
-from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig,
@@ -35,6 +34,12 @@ from tests.app.statement_pipeline_fakes import (
     install_statement_litellm_transport,
 )
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
+from tests.app.observability.recording import (
+    CapturedDiagnostic,
+    CapturedUsage,
+    diagnostic_events,
+    llm_usage_records,
+)
 
 
 def _persistent_settings(
@@ -43,7 +48,6 @@ def _persistent_settings(
     return Settings(
         _env_file=None,
         pipeline_diagnostic_detail=detail,
-        diagnostic_event_persistence_enabled=True,
     )
 
 
@@ -85,18 +89,14 @@ async def _seed_document(
 async def _statement_observability_events(
     session_factory,
     document_id,
-) -> list[ObservabilityEvent]:
-    async with session_factory() as session:
-        return (
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.correlation_json["document_id"].as_string()
-                    == str(document_id),
-                    ObservabilityEvent.correlation_json["pipeline_phase"].as_string()
-                    == "statement_extraction",
-                )
-            )
-        ).all()
+) -> list[CapturedDiagnostic]:
+    del session_factory
+    return [
+        CapturedDiagnostic(event)
+        for event in diagnostic_events
+        if event.correlation.document_id == document_id
+        and event.correlation.pipeline_phase == "statement_extraction"
+    ]
 
 
 async def _generation(session_factory, document_id: UUID) -> UUID:
@@ -108,16 +108,16 @@ async def _generation(session_factory, document_id: UUID) -> UUID:
     return generation_id
 
 
-async def _llm_usage_events(session_factory, document_id) -> list[LlmUsageEvent]:
-    async with session_factory() as session:
-        return (
-            await session.scalars(
-                select(LlmUsageEvent).where(LlmUsageEvent.document_id == document_id)
-            )
-        ).all()
+async def _llm_usage_events(session_factory, document_id) -> list[CapturedUsage]:
+    del session_factory
+    return [
+        CapturedUsage(record)
+        for record in llm_usage_records
+        if record.correlation.document_id == document_id
+    ]
 
 
-def _chunk_events(events: list[ObservabilityEvent]) -> list[ObservabilityEvent]:
+def _chunk_events(events: list[CapturedDiagnostic]) -> list[CapturedDiagnostic]:
     return [
         event
         for event in events
@@ -128,14 +128,14 @@ def _chunk_events(events: list[ObservabilityEvent]) -> list[ObservabilityEvent]:
 
 
 def _output_attempt_events(
-    events: list[ObservabilityEvent],
-) -> list[ObservabilityEvent]:
+    events: list[CapturedDiagnostic],
+) -> list[CapturedDiagnostic]:
     return [event for event in events if ".output_attempt." in event.event_type]
 
 
 def _single_terminal_chunk_event(
-    events: list[ObservabilityEvent],
-) -> ObservabilityEvent:
+    events: list[CapturedDiagnostic],
+) -> CapturedDiagnostic:
     terminal_events = [
         event for event in _chunk_events(events) if event.status == "completed"
     ]
@@ -146,8 +146,8 @@ def _single_terminal_chunk_event(
 
 def _persisted_payload_text(
     *,
-    usage_events: list[LlmUsageEvent],
-    stage_events: list[ObservabilityEvent],
+    usage_events: list[CapturedUsage],
+    stage_events: list[CapturedDiagnostic],
 ) -> str:
     values = []
     for usage_event in usage_events:
@@ -160,6 +160,7 @@ def _persisted_payload_text(
 async def test_statement_extraction_trusts_application_written_persisted_ocr_blocks(
     session_factory,
     monkeypatch,
+    caplog,
 ) -> None:
     document_id = uuid4()
     source_text = "Theorem 1. Every test document has a statement."
@@ -171,6 +172,7 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
     )
 
     calls = install_statement_litellm_transport(monkeypatch)
+    caplog.set_level("INFO", logger="app.observability.metrics")
     await StatementExtractionService(
         session_factory,
         settings=_persistent_settings(),
@@ -195,6 +197,20 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
         == "alignment_unavailable"
     )
     assert len(calls) == 1
+    progress_logs = [
+        record.message
+        for record in caplog.records
+        if '"metric":"math_reader_pipeline_progress_units"' in record.message
+    ]
+    assert progress_logs
+    assert any(
+        '"measure":"completed","phase":"statement_extraction"' in message
+        for message in progress_logs
+    )
+    assert any(
+        '"measure":"total","phase":"statement_extraction"' in message
+        for message in progress_logs
+    )
 
 
 async def test_stale_statement_storage_is_observed_as_skipped(
@@ -269,7 +285,6 @@ async def test_statement_extraction_service_persists_joinable_observability(
         settings=Settings(
             _env_file=None,
             pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
-            diagnostic_event_persistence_enabled=True,
         ),
     ).run_statement_extraction(
         document_id=document_id,
@@ -446,7 +461,6 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
         settings=Settings(
             _env_file=None,
             pipeline_diagnostic_detail=detail,
-            diagnostic_event_persistence_enabled=True,
         ),
     ).run_statement_extraction(
         document_id=document_id,
@@ -663,7 +677,6 @@ async def test_statement_extraction_off_keeps_llm_usage_without_stage_events(
         settings=Settings(
             _env_file=None,
             pipeline_diagnostic_detail=PipelineDiagnosticDetail.OFF,
-            llm_usage_logging_enabled=True,
         ),
     ).run_statement_extraction(
         document_id=document_id,
@@ -696,7 +709,6 @@ async def test_statement_extraction_standard_keeps_safe_attempt_without_chunks(
         settings=Settings(
             _env_file=None,
             pipeline_diagnostic_detail=PipelineDiagnosticDetail.STANDARD,
-            diagnostic_event_persistence_enabled=True,
         ),
     ).run_statement_extraction(
         document_id=document_id,

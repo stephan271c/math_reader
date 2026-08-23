@@ -404,7 +404,6 @@ async def _heartbeat_statement_extraction_task(
         except Exception:
             logger.warning(
                 "Failed to renew statement extraction task lease.",
-                exc_info=True,
                 extra={"document_id": str(document_id)},
             )
             continue

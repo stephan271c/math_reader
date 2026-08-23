@@ -153,7 +153,7 @@ class DocumentOcrService:
             else self.provider.identity.diagnostic_fields()
         )
         return PipelineStageRecorder(
-            DiagnosticRecorder(self.session_factory, self.settings),
+            DiagnosticRecorder(),
             detail=detail,
             document_id=document_id,
             correlation=correlation
@@ -329,7 +329,6 @@ class DocumentOcrService:
                     stage="alignment_build_or_replace",
                     status="started",
                     message="OCR alignment build-or-replace started.",
-                    session=session,
                 )
             try:
                 await AlignmentIndexRebuilder().rebuild_alignment_from_source(
@@ -348,7 +347,6 @@ class DocumentOcrService:
                     logger.warning(
                         "Source does not support alignment for document %s; storing OCR without alignment.",
                         document_id,
-                        exc_info=True,
                     )
                 else:
                     await recorder.record(
@@ -362,12 +360,10 @@ class DocumentOcrService:
                         duration_ms=_duration_ms(alignment_start),
                         error_type=type(exc).__name__,
                         fields={"alignment_pages_built_or_replaced": False},
-                        session=session,
                         exception=exc,
                     )
             except Exception as exc:
-                # End the canonical transaction before persisting the failure event,
-                # otherwise the event would be rolled back with the OCR write.
+                # End the canonical transaction before emitting the failure signal.
                 await session.rollback()
                 if alignment_observed:
                     await recorder.record(
@@ -388,7 +384,6 @@ class DocumentOcrService:
                         message="OCR alignment build-or-replace completed.",
                         duration_ms=_duration_ms(alignment_start),
                         fields={"alignment_pages_built_or_replaced": True},
-                        session=session,
                     )
             await session.commit()
             return alignment_pages_available

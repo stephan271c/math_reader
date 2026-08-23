@@ -10,18 +10,15 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatResult
 from langgraph.runtime import Runtime
-from sqlalchemy import select
 
 from app.chat.agent.pdf_chat import RecordPdfChatModelCallMiddleware
 from app.chat.observability import ChatObservabilityRecorder, record_chat_stream_timing
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.response import _agent_context_with_correlation
-from app.core.config import Settings
 from app.observability.contracts import (
     CorrelationSnapshot,
     DiagnosticEvent,
 )
-from app.observability.models import LlmUsageEvent
 from tests.app.chat_agent_helpers import (
     _pdf_chat_model_call_context,
     _prepared_pdf_chat_context,
@@ -162,51 +159,16 @@ async def test_chat_stream_timing_records_event_shape() -> None:
     assert record.error_message is None
 
 
-async def test_chat_llm_usage_middleware_disabled_invokes_provider_directly(
-    monkeypatch: pytest.MonkeyPatch,
-    session_factory,
-) -> None:
-    def fail_optional_work(*_args, **_kwargs):
-        raise AssertionError("Disabled usage logging performed optional work.")
-
-    monkeypatch.setattr("app.chat.agent.pdf_chat.perf_counter", fail_optional_work)
-    monkeypatch.setattr("app.chat.agent.pdf_chat.new_llm_call_id", fail_optional_work)
-    monkeypatch.setattr(
-        "app.chat.agent.pdf_chat.ChatObservabilityRecorder",
-        fail_optional_work,
-    )
-    middleware = RecordPdfChatModelCallMiddleware(
-        session_factory=session_factory,
-        settings=Settings(_env_file=None, llm_usage_logging_enabled=False),
-    )
-    request = ModelRequest(
-        model=_UsageChatModel(),
-        messages=[],
-        runtime=Runtime(context=None),
-    )
-    expected = ModelResponse(result=[AIMessage(content="Provider response.")])
-    handled: list[ModelRequest] = []
-
-    async def handle(actual: ModelRequest) -> ModelResponse:
-        handled.append(actual)
-        return expected
-
-    response = await middleware.awrap_model_call(request, handle)
-
-    assert response is expected
-    assert handled == [request]
-
-
-async def test_chat_llm_observability_db_failure_does_not_raise() -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise RuntimeError("db unavailable")
+async def test_chat_llm_observability_sink_failure_does_not_raise() -> None:
+    class BrokenUsageRecorder:
+        async def record(self, record) -> None:
+            del record
+            raise RuntimeError("metrics unavailable")
 
     recorder = ChatObservabilityRecorder(
-        BrokenSessionFactory(),
-        Settings(_env_file=None),
         correlation=CorrelationSnapshot(),
     )
+    recorder._usage_recorder = BrokenUsageRecorder()  # type: ignore[assignment]
 
     await recorder.record_model_success(
         model=_UsageChatModel(),
@@ -250,13 +212,9 @@ async def test_chat_llm_observability_db_failure_does_not_raise() -> None:
 )
 async def test_chat_middleware_returns_provider_success_when_accounting_is_invalid(
     caplog: pytest.LogCaptureFixture,
-    session_factory,
     response_metadata: dict[str, object],
 ) -> None:
-    middleware = RecordPdfChatModelCallMiddleware(
-        session_factory=session_factory,
-        settings=Settings(_env_file=None, llm_usage_logging_enabled=True),
-    )
+    middleware = RecordPdfChatModelCallMiddleware()
     request = ModelRequest(
         model=_UsageChatModel(),
         messages=[],
@@ -283,14 +241,11 @@ async def test_chat_middleware_returns_provider_success_when_accounting_is_inval
         if record.message == "Failed to record chat LLM usage accounting."
     ]
     assert len(warnings) == 1
-    assert warnings[0].exc_info is not None
-    async with session_factory() as session:
-        assert (await session.scalars(select(LlmUsageEvent))).all() == []
+    assert warnings[0].exc_info is None
 
 
 async def test_chat_failure_accounting_does_not_replace_provider_exception(
     caplog: pytest.LogCaptureFixture,
-    session_factory,
 ) -> None:
     class _ProviderError(Exception):
         pass
@@ -300,10 +255,7 @@ async def test_chat_failure_accounting_does_not_replace_provider_exception(
         def custom_llm_provider(self) -> str:
             raise RuntimeError("provider metadata failed")
 
-    middleware = RecordPdfChatModelCallMiddleware(
-        session_factory=session_factory,
-        settings=Settings(_env_file=None, llm_usage_logging_enabled=True),
-    )
+    middleware = RecordPdfChatModelCallMiddleware()
     request = ModelRequest(
         model=_BrokenAccountingModel(),
         messages=[],
@@ -329,15 +281,15 @@ async def test_chat_failure_accounting_does_not_replace_provider_exception(
 
 
 async def test_chat_accounting_does_not_swallow_cancellation() -> None:
-    class _CancelledSessionFactory:
-        def __call__(self):
+    class _CancelledUsageRecorder:
+        async def record(self, record) -> None:
+            del record
             raise asyncio.CancelledError
 
     recorder = ChatObservabilityRecorder(
-        _CancelledSessionFactory(),
-        Settings(_env_file=None),
         correlation=CorrelationSnapshot(),
     )
+    recorder._usage_recorder = _CancelledUsageRecorder()  # type: ignore[assignment]
 
     with pytest.raises(asyncio.CancelledError):
         await recorder.record_model_success(

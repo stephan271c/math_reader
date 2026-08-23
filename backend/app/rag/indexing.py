@@ -72,7 +72,7 @@ class RAGIndexingService:
         """Build and persist RAG chunks, returning the pre-embedding result."""
 
         recorder = PipelineStageRecorder(
-            DiagnosticRecorder(self.session_factory, self.settings),
+            DiagnosticRecorder(),
             detail=self.settings.pipeline_diagnostic_detail,
             document_id=fence.document_id,
             correlation=correlation or CorrelationSnapshot(),
@@ -255,6 +255,7 @@ class RAGIndexingService:
                 embedding_batch_size=embedding_batch_size,
                 collect_diagnostics=collect_diagnostics,
                 fence=fence,
+                recorder=recorder,
             ),
             started_fields=started_fields,
             completed_fields=lambda embedded_result: {
@@ -329,6 +330,7 @@ class RAGIndexingService:
         embedding_batch_size: int,
         collect_diagnostics: bool,
         fence: RAGExecutionFence,
+        recorder: PipelineStageRecorder | None = None,
     ) -> RagEmbeddedIndexingResult:
         """Attach embeddings without changing chunk ordering or metadata."""
 
@@ -344,6 +346,8 @@ class RAGIndexingService:
             stored_embeddings[chunk.chunk_id] for chunk in result.chunks
         ]
         completed = sum(embedding is not None for embedding in embeddings)
+        if recorder is not None:
+            await recorder.record_progress(completed=completed, total=total)
         pending_indices = [
             index for index, embedding in enumerate(embeddings) if embedding is None
         ]
@@ -391,6 +395,8 @@ class RAGIndexingService:
             ):
                 embeddings[index] = embedding
             completed += len(batch_embeddings)
+            if recorder is not None:
+                await recorder.record_progress(completed=completed, total=total)
         if any(embedding is None for embedding in embeddings):
             raise RuntimeError("RAG embedding completed with missing chunk embeddings.")
         completed_embeddings = [

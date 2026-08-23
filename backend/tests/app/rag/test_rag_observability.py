@@ -12,9 +12,8 @@ from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.artifacts import DocumentPdfLineIndexUnavailableError
-from app.observability.models import ObservabilityEvent
+from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
 from app.observability.pipeline import PipelineTaskOutcome
-from app.observability.contracts import CorrelationSnapshot
 from app.observability.diagnostics import DiagnosticRecorder
 from app.observability.stage_recorder import PipelineStageRecorder
 from app.rag.indexing import RAGIndexingService
@@ -42,6 +41,7 @@ from app.rag.chunking.rag_chunking import RAGChunkBuildResult
 from tests.app.factories import default_ocr_source_pdf
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
+from tests.app.observability.recording import diagnostic_events
 
 
 _DEFAULT_BLOCKS = object()
@@ -60,7 +60,6 @@ def _rag_service(
         embedding_model_name=embedding_model_name,
         embedding_batch_size=embedding_batch_size,
         pipeline_diagnostic_detail=diagnostic_detail,
-        diagnostic_event_persistence_enabled=True,
     )
     return RAGIndexingService(
         session_factory,
@@ -119,6 +118,7 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
         embed_texts=fake_embed_texts,
     )
     caplog.set_level("INFO", logger="app.observability.diagnostics")
+    caplog.set_level("INFO", logger="app.observability.metrics")
     result = await service.run_rag_chunking(
         config=config,
         fence=fence,
@@ -141,7 +141,7 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
     assert getattr(layout_context, "bbox_index", None) is not None
 
     events = await _events_for_document(session_factory, document_id)
-    event_by_type = {event.event_type: event for event in events}
+    event_by_type = {event.event_name: event for event in events}
 
     for stage in ("input_load", "chunking", "embedding", "vector_write"):
         assert f"document_pipeline.rag.{stage}.started" in event_by_type
@@ -149,40 +149,54 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
 
     chunking_completed = event_by_type["document_pipeline.rag.chunking.completed"]
     assert chunking_completed.duration_ms is not None
-    assert chunking_completed.payload_json["stage"] == "chunking"
+    assert chunking_completed.fields["stage"] == "chunking"
     assert chunking_completed.status == "completed"
-    assert chunking_completed.payload_json["chunk_count"] == 2
-    assert chunking_completed.payload_json["oversized_chunk_count"] == 1
+    assert chunking_completed.fields["chunk_count"] == 2
+    assert chunking_completed.fields["oversized_chunk_count"] == 1
 
     embedding_started = event_by_type["document_pipeline.rag.embedding.started"]
     embedding_completed = event_by_type["document_pipeline.rag.embedding.completed"]
-    assert embedding_started.payload_json["chunk_count"] == 2
-    assert embedding_started.payload_json["embedding_model"] == "test-embedding-model"
-    assert embedding_started.payload_json["embedding_device"] == "cpu"
-    assert embedding_started.payload_json["embedding_backend"] == "torch"
-    assert embedding_started.payload_json["embedding_batch_size"] == 32
-    assert embedding_completed.payload_json["embedding_count"] == 2
-    assert embedding_completed.payload_json["embedding_model"] == "test-embedding-model"
-    assert embedding_completed.payload_json["embedding_device"] == "cpu"
-    assert embedding_completed.payload_json["embedding_backend"] == "torch"
-    assert embedding_completed.payload_json["embedding_batch_size"] == 32
+    assert embedding_started.fields["chunk_count"] == 2
+    assert embedding_started.fields["embedding_model"] == "test-embedding-model"
+    assert embedding_started.fields["embedding_device"] == "cpu"
+    assert embedding_started.fields["embedding_backend"] == "torch"
+    assert embedding_started.fields["embedding_batch_size"] == 32
+    assert embedding_completed.fields["embedding_count"] == 2
+    assert embedding_completed.fields["embedding_model"] == "test-embedding-model"
+    assert embedding_completed.fields["embedding_device"] == "cpu"
+    assert embedding_completed.fields["embedding_backend"] == "torch"
+    assert embedding_completed.fields["embedding_batch_size"] == 32
 
     vector_completed = event_by_type["document_pipeline.rag.vector_write.completed"]
-    assert vector_completed.payload_json["chunk_count"] == 2
-    assert vector_completed.payload_json["embedding_count"] == 2
-    assert vector_completed.payload_json["vector_write_count"] == 2
-    assert vector_completed.payload_json["upsert_count"] == 2
+    assert vector_completed.fields["chunk_count"] == 2
+    assert vector_completed.fields["embedding_count"] == 2
+    assert vector_completed.fields["vector_write_count"] == 2
+    assert vector_completed.fields["upsert_count"] == 2
 
-    assert all(event.correlation_json["pipeline_phase"] == "rag" for event in events)
-    assert all(
-        event.correlation_json["document_id"] == str(document_id) for event in events
-    )
+    assert all(event.correlation.pipeline_phase == "rag" for event in events)
+    assert all(event.correlation.document_id == document_id for event in events)
     assert not [event for event in events if event.status == "failed"]
     assert any(
         '"event":"document_pipeline.rag.chunking.completed"' in record.message
-        and '"chunk_count":2' in record.message
         for record in caplog.records
     )
+    assert all(
+        "test-embedding-model" not in record.message for record in caplog.records
+    )
+    progress_logs = [
+        record.message
+        for record in caplog.records
+        if '"metric":"math_reader_pipeline_progress_units"' in record.message
+    ]
+    assert any(
+        '"measure":"completed","phase":"rag"' in message and '"value":"0"' in message
+        for message in progress_logs
+    )
+    assert any(
+        '"measure":"completed","phase":"rag"' in message and '"value":"2"' in message
+        for message in progress_logs
+    )
+    assert all('"kind":"histogram"' in message for message in progress_logs)
 
 
 async def test_rag_embedding_diagnostics_report_executed_model(
@@ -224,16 +238,16 @@ async def test_rag_embedding_diagnostics_report_executed_model(
     )
 
     events = await _events_for_document(session_factory, document_id)
-    event_by_type = {event.event_type: event for event in events}
+    event_by_type = {event.event_name: event for event in events}
     assert executed_configs == [("injected-model", "cpu", "torch", 32, True)]
     assert (
-        event_by_type["document_pipeline.rag.embedding.started"].payload_json[
+        event_by_type["document_pipeline.rag.embedding.started"].fields[
             "embedding_model"
         ]
         == executed_configs[0][0]
     )
     assert (
-        event_by_type["document_pipeline.rag.embedding.completed"].payload_json[
+        event_by_type["document_pipeline.rag.embedding.completed"].fields[
             "embedding_model"
         ]
         == executed_configs[0][0]
@@ -269,18 +283,16 @@ async def test_standard_rag_observability_keeps_terminal_counts_without_detail(
     )
 
     events = await _events_for_document(session_factory, document_id)
-    event_by_type = {event.event_type: event for event in events}
+    event_by_type = {event.event_name: event for event in events}
     assert diagnostic_flags == [False]
     assert not [event for event in events if event.status == "started"]
     for stage in ("input_load", "chunking", "embedding", "vector_write"):
         assert f"document_pipeline.rag.{stage}.completed" in event_by_type
-    input_payload = event_by_type[
-        "document_pipeline.rag.input_load.completed"
-    ].payload_json
+    input_payload = event_by_type["document_pipeline.rag.input_load.completed"].fields
     assert input_payload["ocr_layout_cache_hit"] is False
     assert "ocr_layout_database_hydration_ms" not in input_payload
     assert (
-        event_by_type["document_pipeline.rag.embedding.completed"].payload_json[
+        event_by_type["document_pipeline.rag.embedding.completed"].fields[
             "embedding_count"
         ]
         == 2
@@ -356,7 +368,6 @@ async def test_mid_batch_embedding_failure_resumes_missing_chunks_and_publishes_
         embedding_model_name="test-embedding-model",
         embedding_batch_size=1,
         pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
-        diagnostic_event_persistence_enabled=True,
     )
     embedding_runtime = StubEmbeddingRuntime(embed_texts=fail_second_batch_once)
 
@@ -443,7 +454,7 @@ async def test_mid_batch_embedding_failure_resumes_missing_chunks_and_publishes_
     events = await _events_for_document(session_factory, document_id)
     assert (
         sum(
-            event.event_type == "document_pipeline.rag.vector_write.completed"
+            event.event_name == "document_pipeline.rag.vector_write.completed"
             for event in events
         )
         == 1
@@ -486,13 +497,13 @@ async def test_rag_input_load_precondition_failures_record_stage_failure(
         )
 
     events = await _events_for_document(session_factory, document_id)
-    event_by_type = {event.event_type: event for event in events}
+    event_by_type = {event.event_name: event for event in events}
     failed = event_by_type["document_pipeline.rag.input_load.failed"]
     assert failed.level == "error"
     assert failed.status == "failed"
     assert failed.error_type == "ValueError"
     assert failed.error_message is None
-    assert failed.payload_json["stage"] == "input_load"
+    assert failed.fields["stage"] == "input_load"
     assert "document_pipeline.rag.chunking.started" not in event_by_type
     assert "document_pipeline.rag.embedding.started" not in event_by_type
     assert "document_pipeline.rag.vector_write.started" not in event_by_type
@@ -541,7 +552,7 @@ async def test_rag_input_load_trusts_persisted_ocr_blocks_without_provider_repar
 
     assert result.chunk_count == 2
     events = await _events_for_document(session_factory, document_id)
-    event_by_type = {event.event_type: event for event in events}
+    event_by_type = {event.event_name: event for event in events}
     assert "document_pipeline.rag.input_load.started" in event_by_type
     assert "document_pipeline.rag.input_load.completed" in event_by_type
     assert "document_pipeline.rag.chunking.started" in event_by_type
@@ -579,7 +590,7 @@ async def test_rag_input_load_rejects_unopenable_source_pdf_before_chunking(
         )
 
     events = await _events_for_document(session_factory, document_id)
-    event_by_type = {event.event_type: event for event in events}
+    event_by_type = {event.event_name: event for event in events}
     assert "document_pipeline.rag.input_load.started" in event_by_type
     failed = event_by_type["document_pipeline.rag.input_load.failed"]
     assert failed.error_type == "DocumentPdfLineIndexUnavailableError"
@@ -603,7 +614,7 @@ async def test_rag_input_load_missing_document_records_skipped_not_failed(
     )
 
     recorder = PipelineStageRecorder(
-        DiagnosticRecorder(session_factory, service.settings),
+        DiagnosticRecorder(),
         detail=service.settings.pipeline_diagnostic_detail,
         document_id=document_id,
         correlation=CorrelationSnapshot(),
@@ -617,13 +628,13 @@ async def test_rag_input_load_missing_document_records_skipped_not_failed(
         )
 
     events = await _events_for_document(session_factory, document_id)
-    event_by_type = {event.event_type: event for event in events}
+    event_by_type = {event.event_name: event for event in events}
     skipped = event_by_type["document_pipeline.rag.input_load.skipped"]
     assert skipped.level == "info"
     assert skipped.status == "skipped"
     assert skipped.error_type is None
     assert skipped.error_message is None
-    assert skipped.payload_json["missing_document"] is True
+    assert skipped.fields["missing_document"] is True
     assert not [event for event in events if event.level == "error"]
     assert not [event for event in events if event.status == "failed"]
 
@@ -665,18 +676,18 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
         )
 
     events = await _events_for_document(session_factory, document_id)
-    event_by_type = {event.event_type: event for event in events}
+    event_by_type = {event.event_name: event for event in events}
     skipped = event_by_type["document_pipeline.rag.vector_write.skipped"]
     assert skipped.level == "info"
     assert skipped.status == "skipped"
     assert skipped.error_type is None
     assert skipped.error_message is None
-    assert skipped.payload_json["missing_document"] is True
-    assert skipped.payload_json["vector_write_count"] == 2
+    assert skipped.fields["missing_document"] is True
+    assert skipped.fields["vector_write_count"] == 2
     assert not [
         event
         for event in events
-        if event.event_type.startswith("document_pipeline.rag.")
+        if event.event_name.startswith("document_pipeline.rag.")
         and event.status == "failed"
     ]
 
@@ -716,18 +727,18 @@ async def test_rag_vector_write_stale_source_records_skipped_not_failed(
         )
 
     events = await _events_for_document(session_factory, document_id)
-    event_by_type = {event.event_type: event for event in events}
+    event_by_type = {event.event_name: event for event in events}
     skipped = event_by_type["document_pipeline.rag.vector_write.skipped"]
     assert skipped.level == "info"
     assert skipped.status == "skipped"
     assert skipped.error_type is None
     assert skipped.error_message is None
-    assert skipped.payload_json["stale_source"] is True
-    assert skipped.payload_json["vector_write_count"] == 2
+    assert skipped.fields["stale_source"] is True
+    assert skipped.fields["vector_write_count"] == 2
     assert not [
         event
         for event in events
-        if event.event_type.startswith("document_pipeline.rag.")
+        if event.event_name.startswith("document_pipeline.rag.")
         and event.status == "failed"
     ]
 
@@ -770,13 +781,13 @@ async def test_rag_vector_write_failure_records_stage_error(
     failed = next(
         event
         for event in events
-        if event.event_type == "document_pipeline.rag.vector_write.failed"
+        if event.event_name == "document_pipeline.rag.vector_write.failed"
     )
     assert failed.level == "error"
     assert failed.status == "failed"
     assert failed.error_type == "RuntimeError"
     assert failed.error_message is None
-    assert failed.payload_json["stage"] == "vector_write"
+    assert failed.fields["stage"] == "vector_write"
     assert failed.error_type == "RuntimeError"
 
 
@@ -927,15 +938,10 @@ def _provider_rejected_persisted_blocks(content: str) -> OcrBlocksPayload:
 async def _events_for_document(
     session_factory,
     document_id: UUID,
-) -> list[ObservabilityEvent]:
-    async with session_factory() as session:
-        return (
-            await session.scalars(
-                select(ObservabilityEvent)
-                .where(
-                    ObservabilityEvent.correlation_json["document_id"].as_string()
-                    == str(document_id)
-                )
-                .order_by(ObservabilityEvent.created_at, ObservabilityEvent.id)
-            )
-        ).all()
+) -> list[DiagnosticEvent]:
+    del session_factory
+    return [
+        event
+        for event in diagnostic_events
+        if event.correlation.document_id == document_id
+    ]

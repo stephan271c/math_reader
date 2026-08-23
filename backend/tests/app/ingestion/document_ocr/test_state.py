@@ -17,8 +17,6 @@ from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.factories import default_ocr_source_pdf
 from tests.app.ingestion.document_ocr.scenarios import (
-    _event_by_type,
-    _events_for_document,
     _FakeProvider,
     _PausedParseProvider,
     _SuccessfulAlignmentIndexRebuilder,
@@ -114,9 +112,7 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
         DocumentOcrService(
             session_factory,
             provider=provider,
-            settings=get_settings().model_copy(
-                update={"diagnostic_event_persistence_enabled": True}
-            ),
+            settings=get_settings().model_copy(update={}),
         ).process_document(
             document_id,
             expected_generation_id=generation_id,
@@ -168,12 +164,6 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
     assert artifact.ocr_blocks_json == replacement_blocks
     assert artifact.rag_manifest_json == {"revision": "newer"}
     assert alignment_pages == []
-    storage_event = await _event_by_type(
-        session_factory,
-        document_id,
-        "document_pipeline.ocr.storage.skipped",
-    )
-    assert storage_event.payload_json["stale_generation"] is True
 
 
 async def test_document_ocr_service_suppresses_publication_after_source_removal(
@@ -243,7 +233,7 @@ async def test_document_ocr_service_suppresses_publication_after_source_removal(
     assert pages == []
 
 
-async def test_document_ocr_service_skips_missing_document_without_events(
+async def test_document_ocr_service_skips_missing_document(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -258,4 +248,3 @@ async def test_document_ocr_service_skips_missing_document_without_events(
     )
 
     assert outcome == PipelineTaskOutcome.SKIPPED
-    assert await _events_for_document(session_factory, document_id) == []

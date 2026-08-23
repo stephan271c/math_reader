@@ -25,7 +25,6 @@ from app.ingestion.extraction_cache import (
     DocumentStatementExtractionCache,
     DocumentStatementExtractionCacheInvariantError,
 )
-from app.observability.models import ObservabilityEvent
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index import repository as statement_index_repository
@@ -274,7 +273,6 @@ async def test_document_pipeline_service_stores_statement_outputs(
         session_factory,
         settings=Settings(
             _env_file=None,
-            diagnostic_event_persistence_enabled=True,
         ),
     )
     result = await service.run_statement_extraction(
@@ -331,16 +329,6 @@ async def test_document_pipeline_service_stores_statement_outputs(
             document_id=document_id
         )
         assert stored_statements[0].statement_text == "Statement text."
-        stored_event = await session.scalar(
-            select(ObservabilityEvent).where(
-                ObservabilityEvent.correlation_json["document_id"].as_string()
-                == str(document_id),
-                ObservabilityEvent.event_type
-                == "document_pipeline.statement_extraction.resolved_statements.stored",
-            )
-        )
-        assert stored_event is not None
-        assert stored_event.payload_json["statement_count"] == 1
 
 
 async def test_document_pipeline_service_rejects_malformed_statements_before_replacement(

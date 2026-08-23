@@ -1,26 +1,15 @@
-"""Log-first diagnostic recording with optional direct database persistence."""
+"""Best-effort structured logs and low-cardinality diagnostic metrics."""
 
 from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
 from uuid import UUID
 
 from fastapi import Request
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings
-from app.observability.contracts import (
-    DiagnosticEvent,
-    JsonScalar,
-    JsonValue,
-    snapshot_diagnostic_fields,
-)
-from app.observability.models import ObservabilityEvent
-
+from app.observability.contracts import DiagnosticEvent, JsonScalar
+from app.observability.metrics import DEFAULT_METRIC_SINK, MetricSample, MetricSink
 
 logger = logging.getLogger(__name__)
 _LOG_LEVELS = {
@@ -29,24 +18,13 @@ _LOG_LEVELS = {
     "warning": logging.WARNING,
     "error": logging.ERROR,
 }
-SessionFactoryContext = Callable[
-    [], AbstractAsyncContextManager[async_sessionmaker[AsyncSession]]
-]
 
 
 class DiagnosticRecorder:
-    """Emit one diagnostic to Python logging and, when enabled, one ORM row."""
+    """Project one diagnostic intent into a safe log and aggregate metrics."""
 
-    def __init__(
-        self,
-        session_factory: async_sessionmaker[AsyncSession] | None,
-        settings: Settings,
-        *,
-        session_factory_context: SessionFactoryContext | None = None,
-    ) -> None:
-        self.session_factory = session_factory
-        self.settings = settings
-        self.session_factory_context = session_factory_context
+    def __init__(self, metrics: MetricSink = DEFAULT_METRIC_SINK) -> None:
+        self.metrics = metrics
 
     async def record(
         self,
@@ -54,62 +32,49 @@ class DiagnosticRecorder:
         *,
         exception: BaseException | None = None,
     ) -> None:
-        fields = _event_fields_snapshot(event)
-        correlation = _json_correlation(event)
-        _log_event(
-            event,
-            fields=fields,
-            correlation=correlation,
-            exception=exception,
-        )
-        if not self.settings.diagnostic_event_persistence_enabled:
-            return
+        """Emit telemetry without exposing exception text or changing outcomes."""
 
-        row = _event_row(event, fields=fields, correlation=correlation)
+        del exception
         try:
-            session_factory = self.session_factory
-            if session_factory is not None:
-                await _persist_row(session_factory, row)
-                return
-            session_factory_context = self.session_factory_context
-            if session_factory_context is None:
-                raise AssertionError(
-                    "diagnostic persistence requires an async session factory"
-                )
-            async with session_factory_context() as task_session_factory:
-                await _persist_row(task_session_factory, row)
-        except SQLAlchemyError:
-            _log_persistence_failure(event)
+            _log_event(event, correlation=_json_correlation(event))
+        except Exception:  # noqa: BLE001
+            _log_telemetry_failure("structured log", event.event_name)
+        try:
+            _emit_metrics(self.metrics, event)
+        except Exception:  # noqa: BLE001
+            _log_telemetry_failure("metrics", event.event_name)
 
-    async def record_in_session(
+    async def record_pipeline_progress(
         self,
         *,
-        session: AsyncSession,
-        event: DiagnosticEvent,
-        exception: BaseException | None = None,
+        phase: str,
+        completed: int,
+        total: int,
     ) -> None:
-        fields = _event_fields_snapshot(event)
-        correlation = _json_correlation(event)
-        _log_event(
-            event,
-            fields=fields,
-            correlation=correlation,
-            exception=exception,
-        )
-        if not self.settings.diagnostic_event_persistence_enabled:
-            return
+        """Observe one aggregate-safe completed/total progress milestone."""
 
-        row = _event_row(event, fields=fields, correlation=correlation)
-        # SQLAlchemy flushes pending caller state before opening a nested
-        # transaction. Keep that domain flush outside the diagnostic failure
-        # boundary so its errors cannot be mistaken for best-effort telemetry.
-        await session.flush()
         try:
-            async with session.begin_nested():
-                session.add(row)
-                await session.flush()
-        except SQLAlchemyError:
-            _log_persistence_failure(event)
+            if (
+                isinstance(completed, bool)
+                or isinstance(total, bool)
+                or not isinstance(completed, int)
+                or not isinstance(total, int)
+                or not 0 <= completed <= total
+            ):
+                raise ValueError(
+                    "pipeline progress must satisfy 0 <= completed <= total"
+                )
+            for measure, value in (("completed", completed), ("total", total)):
+                self.metrics.emit(
+                    MetricSample(
+                        name="math_reader_pipeline_progress_units",
+                        kind="histogram",
+                        value=value,
+                        labels={"phase": phase, "measure": measure},
+                    )
+                )
+        except Exception:  # noqa: BLE001
+            _log_telemetry_failure("progress metrics", "document_pipeline")
 
 
 def require_diagnostic_recorder(request: Request) -> DiagnosticRecorder:
@@ -119,47 +84,26 @@ def require_diagnostic_recorder(request: Request) -> DiagnosticRecorder:
     return recorder
 
 
-async def _persist_row(
-    session_factory: async_sessionmaker[AsyncSession],
-    row: ObservabilityEvent,
-) -> None:
-    async with session_factory() as session:
-        session.add(row)
-        await session.flush()
-        await session.commit()
-
-
 def _log_event(
     event: DiagnosticEvent,
     *,
-    fields: dict[str, JsonValue] | None,
     correlation: dict[str, JsonScalar],
-    exception: BaseException | None,
 ) -> None:
-    diagnostic: dict[str, JsonValue] = {
+    diagnostic: dict[str, JsonScalar | dict[str, JsonScalar]] = {
         "event": event.event_name,
         "correlation": correlation,
     }
     for key, value in (
-        ("status", event.status),
+        ("outcome", event.status),
         ("duration_ms", event.duration_ms),
-        ("error_type", event.error_type),
-        ("error_message", event.error_message),
-        ("fields", fields),
+        ("error_code", event.error_type),
     ):
         if value is not None:
             diagnostic[key] = value
-    exc_info = (
-        None
-        if exception is None
-        else (type(exception), exception, exception.__traceback__)
-    )
     logger.log(
         _LOG_LEVELS[event.level],
-        "%s diagnostic=%s",
-        event.message,
+        "diagnostic=%s",
         json.dumps(diagnostic, sort_keys=True, separators=(",", ":")),
-        exc_info=exc_info,
     )
 
 
@@ -170,36 +114,33 @@ def _json_correlation(event: DiagnosticEvent) -> dict[str, JsonScalar]:
     }
 
 
-def _event_row(
-    event: DiagnosticEvent,
-    *,
-    fields: dict[str, JsonValue] | None,
-    correlation: dict[str, JsonScalar],
-) -> ObservabilityEvent:
-    return ObservabilityEvent(
-        level=event.level,
-        event_type=event.event_name,
-        message=event.message,
-        status=event.status,
-        duration_ms=event.duration_ms,
-        error_type=event.error_type,
-        error_message=event.error_message,
-        correlation_json=correlation,
-        payload_json=fields or {},
+def _emit_metrics(metrics: MetricSink, event: DiagnosticEvent) -> None:
+    labels = {
+        "operation": event.event_name,
+        "outcome": event.status or "observed",
+    }
+    metrics.emit(
+        MetricSample(
+            name="math_reader_operations_total",
+            kind="counter",
+            value=1,
+            labels=labels,
+        )
     )
+    if event.duration_ms is not None:
+        metrics.emit(
+            MetricSample(
+                name="math_reader_operation_duration_ms",
+                kind="histogram",
+                value=event.duration_ms,
+                labels=labels,
+            )
+        )
 
 
-def _event_fields_snapshot(
-    event: DiagnosticEvent,
-) -> dict[str, JsonValue] | None:
-    if event.fields is None:
-        return None
-    return snapshot_diagnostic_fields(event.fields)
-
-
-def _log_persistence_failure(event: DiagnosticEvent) -> None:
+def _log_telemetry_failure(sink: str, event_name: str) -> None:
     logger.warning(
-        "Failed to persist diagnostic event %s.",
-        event.event_name,
-        exc_info=True,
+        "Failed to emit diagnostic %s for %s.",
+        sink,
+        event_name,
     )

@@ -1340,7 +1340,7 @@ async def test_thread_checkpoint_cleanup_failure_keeps_committed_sql_deletion(
     message, args, kwargs = warning_calls[0]
     assert "Failed to delete LangGraph checkpoint history" in message
     assert str(thread_id) in message % args
-    assert kwargs == {"exc_info": True}
+    assert kwargs == {}
 
 
 async def test_delete_retains_consumed_creation_key(

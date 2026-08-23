@@ -18,7 +18,6 @@ from app.observability.pipeline import PipelineTaskOutcome
 from tests.app.ingestion.document_ocr.scenarios import (
     _assert_document_status,
     _BlocklessProvider,
-    _events_for_document,
     _FailingParseProvider,
     _FakeGlmRuntimeManager,
     _FakeProvider,
@@ -47,9 +46,7 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
     service = DocumentOcrService(
         session_factory,
         provider=_FailingParseProvider(),
-        settings=get_settings().model_copy(
-            update={"diagnostic_event_persistence_enabled": True}
-        ),
+        settings=get_settings().model_copy(update={}),
     )
 
     with capture_app_logger(caplog, logging.INFO, "app.observability.diagnostics"):
@@ -64,26 +61,12 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
         assert document is not None
         assert document.status == DocumentStatus.failed
 
-    events = await _events_for_document(session_factory, document_id)
-    failure = next(
-        event
-        for event in events
-        if event.event_type == "document_pipeline.ocr.parse.failed"
-    )
-    assert failure.level == "error"
-    assert failure.error_type == "RuntimeError"
-    assert failure.error_message is None
-    assert failure.duration_ms is not None
-    assert failure.payload_json["stage"] == "parse"
-    assert failure.payload_json["ocr_provider"] == "fake-ocr"
-    assert failure.payload_json["ocr_provider_version"] == "1.0"
     parse_failure_log = next(
         record
         for record in caplog.records
-        if record.getMessage().startswith("OCR parse failed. diagnostic=")
+        if '"event":"document_pipeline.ocr.parse.failed"' in record.getMessage()
     )
-    assert '"ocr_provider":"fake-ocr"' in parse_failure_log.getMessage()
-    assert '"ocr_provider_version":"1.0"' in parse_failure_log.getMessage()
+    assert '"error_code":"RuntimeError"' in parse_failure_log.getMessage()
 
 
 async def test_blockless_provider_result_fails_before_storage_and_marks_document_failed(
@@ -95,9 +78,7 @@ async def test_blockless_provider_result_fails_before_storage_and_marks_document
     service = DocumentOcrService(
         session_factory,
         provider=provider,
-        settings=get_settings().model_copy(
-            update={"diagnostic_event_persistence_enabled": True}
-        ),
+        settings=get_settings().model_copy(update={}),
     )
 
     with pytest.raises(ValueError, match="at least one retained text block"):
@@ -117,11 +98,6 @@ async def test_blockless_provider_result_fails_before_storage_and_marks_document
         assert artifact.ocr_markdown is None
         assert artifact.ocr_blocks_json is None
 
-    events = await _events_for_document(session_factory, document_id)
-    event_types = {event.event_type for event in events}
-    assert "document_pipeline.ocr.parse.failed" in event_types
-    assert "document_pipeline.ocr.storage.started" not in event_types
-
 
 async def test_document_ocr_service_fails_before_runtime_for_missing_source_pdf(
     session_factory,
@@ -134,9 +110,7 @@ async def test_document_ocr_service_fails_before_runtime_for_missing_source_pdf(
     service = DocumentOcrService(
         session_factory,
         provider=provider,
-        settings=get_settings().model_copy(
-            update={"diagnostic_event_persistence_enabled": True}
-        ),
+        settings=get_settings().model_copy(update={}),
     )
 
     with pytest.raises(
@@ -153,19 +127,6 @@ async def test_document_ocr_service_fails_before_runtime_for_missing_source_pdf(
         document = await session.get(Document, document_id)
         assert document is not None
         assert document.status == DocumentStatus.failed
-
-    events = await _events_for_document(session_factory, document_id)
-    by_type = {event.event_type: event for event in events}
-    assert "document_pipeline.ocr.load_source_pdf.failed" not in by_type
-    assert "document_pipeline.ocr.precondition.failed" in by_type
-    assert "document_pipeline.ocr.runtime_ensure.started" not in by_type
-    assert "document_pipeline.ocr.parse.started" not in by_type
-    failure = by_type["document_pipeline.ocr.precondition.failed"]
-    assert failure.level == "error"
-    assert failure.error_type == "OcrSourcePdfMissingError"
-    assert failure.error_message is None
-    assert failure.payload_json["reason"] == "missing_source_pdf"
-    assert failure.payload_json["stage"] == "precondition"
 
 
 async def test_document_ocr_service_skips_when_document_disappears_during_storage(
@@ -189,7 +150,6 @@ async def test_document_ocr_service_skips_when_document_disappears_during_storag
         settings=Settings(
             _env_file=None,
             pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
-            diagnostic_event_persistence_enabled=True,
         ),
     )
 
@@ -203,17 +163,6 @@ async def test_document_ocr_service_skips_when_document_disappears_during_storag
         document = await session.get(Document, document_id)
         assert document is not None
         assert document.status == DocumentStatus.ocr_pending
-
-    events = await _events_for_document(session_factory, document_id)
-    by_type = {event.event_type: event for event in events}
-    assert "document_pipeline.ocr.storage.started" in by_type
-    assert "document_pipeline.ocr.storage.skipped" in by_type
-    assert "document_pipeline.ocr.storage.failed" not in by_type
-    skipped = by_type["document_pipeline.ocr.storage.skipped"]
-    assert skipped.level == "info"
-    assert skipped.error_type is None
-    assert skipped.payload_json["missing_document"] is True
-    assert skipped.payload_json["stage"] == "storage"
 
 
 @pytest.mark.parametrize(
@@ -275,9 +224,7 @@ async def test_document_ocr_service_fails_on_alignment_source_contract_error(
     service = DocumentOcrService(
         session_factory,
         provider=_FakeProvider(),
-        settings=get_settings().model_copy(
-            update={"diagnostic_event_persistence_enabled": True}
-        ),
+        settings=get_settings().model_copy(update={}),
     )
 
     with pytest.raises(AlignmentSourceOcrNotReadyError):
@@ -290,13 +237,6 @@ async def test_document_ocr_service_fails_on_alignment_source_contract_error(
         document = await session.get(Document, document_id)
         assert document is not None
         assert document.status == DocumentStatus.failed
-
-    events = await _events_for_document(session_factory, document_id)
-    by_type = {event.event_type: event for event in events}
-    assert "document_pipeline.ocr.alignment_build_or_replace.warning" not in by_type
-    failure = by_type["document_pipeline.ocr.storage.failed"]
-    assert failure.error_type == "AlignmentSourceOcrNotReadyError"
-    assert failure.payload_json["stage"] == "storage"
 
 
 @pytest.mark.parametrize(

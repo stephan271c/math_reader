@@ -348,7 +348,6 @@ async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
     app,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    app.state.settings.diagnostic_event_persistence_enabled = True
     thread = await _new_thread(client, "Direct retry")
     diagnostic_failure = "diagnostic sentinel api_key=private-observability-key"
     original_agent = app.state.pdf_chat_agent
@@ -407,7 +406,6 @@ async def test_pre_commit_retained_delivery_limit_and_timing_settle_as_failed(
     app,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    app.state.settings.diagnostic_event_persistence_enabled = True
     await app.state.retained_chat_run_manager.shutdown()
     failure_contract = (
         encode_ui_sse_chunk(ErrorChunk(errorText="The assistant response failed."))
@@ -466,7 +464,6 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    app.state.settings.diagnostic_event_persistence_enabled = True
     thread = await _new_thread(client, "Post-commit retained delivery limit")
     thread_id = UUID(thread["id"])
     prompt = "private prompt sentinel"
@@ -697,6 +694,7 @@ async def test_stream_rejects_foreign_and_stale_explicit_reload_target(
     )
     assert stale.status_code == 409
     assert await _messages(client, thread["id"]) == replaced_messages
+
 
 @pytest.mark.parametrize(
     "command",

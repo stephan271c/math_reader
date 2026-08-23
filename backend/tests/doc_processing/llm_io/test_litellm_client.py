@@ -557,7 +557,7 @@ async def test_send_llm_request_returns_success_when_accounting_metadata_is_inva
         if record.message == "Failed to record LiteLLM usage accounting."
     ]
     assert len(warnings) == 1
-    assert warnings[0].exc_info is not None
+    assert warnings[0].exc_info is None
 
 
 async def test_send_llm_request_returns_success_when_usage_observer_fails(
@@ -569,7 +569,7 @@ async def test_send_llm_request_returns_success_when_usage_observer_fails(
 
         async def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None:
             del telemetry
-            raise RuntimeError("observer failed")
+            raise RuntimeError("observer-secret")
 
     completion_dump = {"choices": [], "usage": {"prompt_tokens": 1}}
 
@@ -598,6 +598,8 @@ async def test_send_llm_request_returns_success_when_usage_observer_fails(
         )
         == 1
     )
+    assert "observer-secret" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 async def test_send_llm_request_does_not_swallow_accounting_cancellation(
@@ -879,6 +881,7 @@ async def test_send_llm_request_does_not_retry_local_completion_conversion_failu
 )
 async def test_send_llm_request_retries_retryable_provider_errors_until_success(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     error_kind: str,
     success_at_call: int,
     max_retries: int,
@@ -900,7 +903,7 @@ async def test_send_llm_request_retries_retryable_provider_errors_until_success(
             self.response = type(
                 "_Response",
                 (),
-                {"headers": {"retry-after": "2"}},
+                {"headers": {"retry-after": "provider-header-secret"}},
             )()
 
     calls = 0
@@ -913,10 +916,10 @@ async def test_send_llm_request_retries_retryable_provider_errors_until_success(
         if calls >= success_at_call:
             return completion_payload
         if error_kind == "api-error-500":
-            raise _FakeAPIError("temporary provider failure", 500)
+            raise _FakeAPIError("provider-error-secret", 500)
         if error_kind == "rate-limit":
-            raise _FakeRateLimitError("too many requests")
-        raise _FakeAPIConnectionError("temporary connection failure")
+            raise _FakeRateLimitError("provider-error-secret")
+        raise _FakeAPIConnectionError("provider-error-secret")
 
     async def fake_sleep(delay: float) -> None:
         sleeps.append(delay)
@@ -935,6 +938,7 @@ async def test_send_llm_request_retries_retryable_provider_errors_until_success(
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client.asyncio.sleep", fake_sleep
     )
+    caplog.set_level(logging.WARNING, logger="doc_processing.llm_io.litellm_client")
 
     client = get_client(api_key="key", base_url="https://example.test")
     completion = await send_llm_request(
@@ -948,6 +952,9 @@ async def test_send_llm_request_retries_retryable_provider_errors_until_success(
     assert completion == completion_payload
     assert calls == success_at_call
     assert sleeps == expected_sleeps
+    assert "provider-error-secret" not in caplog.text
+    assert "provider-header-secret" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
     if observer is not None:
         assert len(observer.records) == 1
         assert observer.records[0].success is True

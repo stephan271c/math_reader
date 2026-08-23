@@ -10,8 +10,6 @@ from time import perf_counter
 from typing import TypeVar, cast, overload
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.config import PipelineDiagnosticDetail
 from app.observability.contracts import (
     STAGE_EVENT_RESERVED_FIELD_KEYS,
@@ -32,6 +30,7 @@ _STAGE_LOG_LEVELS = {
     "warning": logging.WARNING,
     "error": logging.ERROR,
 }
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,23 +62,30 @@ class PipelineStageRecorder:
     ) -> None:
         self.detail = detail
         self.document_id = document_id
-        self.correlation = correlation.merge(
-            document_id=document_id,
-            pipeline_phase=pipeline_phase,
-        )
-        validate_diagnostic_event_token("event_name_prefix", event_name_prefix)
-        self.event_name_prefix = event_name_prefix
-        self.static_fields = (
-            snapshot_diagnostic_fields(static_fields)
-            if static_fields is not None
-            else {}
-        )
         self.diagnostic_recorder = diagnostic_recorder
+        self._configuration_valid = True
+        try:
+            self.correlation = correlation.merge(
+                document_id=document_id,
+                pipeline_phase=pipeline_phase,
+            )
+            validate_diagnostic_event_token("event_name_prefix", event_name_prefix)
+            self.static_fields = (
+                snapshot_diagnostic_fields(static_fields)
+                if static_fields is not None
+                else {}
+            )
+        except Exception:  # noqa: BLE001
+            self._configuration_valid = False
+            self.correlation = CorrelationSnapshot(document_id=document_id)
+            self.static_fields = {}
+            _log_stage_telemetry_failure()
+        self.event_name_prefix = event_name_prefix
 
     def event_enabled(self, *, status: str) -> bool:
         """Return whether this stage event belongs to the configured level."""
 
-        if self.detail is PipelineDiagnosticDetail.OFF:
+        if not self._configuration_valid or self.detail is PipelineDiagnosticDetail.OFF:
             return False
         if self.detail is PipelineDiagnosticDetail.STANDARD:
             return status not in {"attempted", "started"}
@@ -96,47 +102,56 @@ class PipelineStageRecorder:
         error_type: str | None = None,
         error_message: str | None = None,
         fields: DiagnosticFields | None = None,
-        session: AsyncSession | None = None,
         exception: BaseException | None = None,
     ) -> None:
-        if not self.event_enabled(status=status):
-            return
+        try:
+            if not self.event_enabled(status=status):
+                return
 
-        event_fields = _merge_static_fields(
-            self.static_fields,
-            fields,
-            destination="stage diagnostic fields",
-        )
-        validate_diagnostic_event_token("stage", stage)
-        validate_diagnostic_event_token("status", status)
-        caller_fields = dict(event_fields or {})
-        reserved_collisions = STAGE_EVENT_RESERVED_FIELD_KEYS.intersection(
-            caller_fields
-        )
-        if reserved_collisions:
-            raise ValueError(
-                "Stage diagnostic fields cannot override reserved field(s): "
-                + ", ".join(sorted(reserved_collisions))
+            event_fields = _merge_static_fields(
+                self.static_fields,
+                fields,
+                destination="stage diagnostic fields",
             )
-        event = DiagnosticEvent(
-            event_name=f"{self.event_name_prefix}.{stage}.{status}",
-            message=message,
-            correlation=self.correlation,
-            level=level,
-            status=status,
-            duration_ms=duration_ms,
-            error_type=error_type,
-            error_message=error_message,
-            fields={"stage": stage, **caller_fields},
-        )
-        if session is not None:
-            await self.diagnostic_recorder.record_in_session(
-                session=session,
-                event=event,
-                exception=exception,
+            validate_diagnostic_event_token("stage", stage)
+            validate_diagnostic_event_token("status", status)
+            caller_fields = dict(event_fields or {})
+            reserved_collisions = STAGE_EVENT_RESERVED_FIELD_KEYS.intersection(
+                caller_fields
             )
+            if reserved_collisions:
+                raise ValueError(
+                    "Stage diagnostic fields cannot override reserved field(s): "
+                    + ", ".join(sorted(reserved_collisions))
+                )
+            event = DiagnosticEvent(
+                event_name=f"{self.event_name_prefix}.{stage}.{status}",
+                message=message,
+                correlation=self.correlation,
+                level=level,
+                status=status,
+                duration_ms=duration_ms,
+                error_type=error_type,
+                error_message=error_message,
+                fields={"stage": stage, **caller_fields},
+            )
+            await self.diagnostic_recorder.record(event, exception=exception)
+        except Exception:  # noqa: BLE001
+            _log_stage_telemetry_failure()
+
+    async def record_progress(self, *, completed: int, total: int) -> None:
+        """Emit a real phase milestone independently of stage payload snapshots."""
+
+        if not self._configuration_valid or self.detail is PipelineDiagnosticDetail.OFF:
             return
-        await self.diagnostic_recorder.record(event, exception=exception)
+        try:
+            await self.diagnostic_recorder.record_pipeline_progress(
+                phase=self.correlation.pipeline_phase or "unknown",
+                completed=completed,
+                total=total,
+            )
+        except Exception:  # noqa: BLE001
+            _log_stage_telemetry_failure()
 
 
 T = TypeVar("T")
@@ -211,13 +226,16 @@ async def run_observed_stage(
             return await cast(Awaitable[T], maybe_result)
         return cast(T, maybe_result)
 
-    if recorder.event_enabled(status=started_status):
-        await recorder.record(
-            stage=stage,
-            status=started_status,
-            message=started_message,
-            fields=_fields_snapshot(started_fields),
-        )
+    try:
+        if recorder.event_enabled(status=started_status):
+            await recorder.record(
+                stage=stage,
+                status=started_status,
+                message=started_message,
+                fields=started_fields,
+            )
+    except Exception:  # noqa: BLE001
+        _log_stage_telemetry_failure()
     # The duration intentionally excludes the started event write so completed
     # and failed timings describe only the observed operation body.
     started_at = perf_counter()
@@ -229,44 +247,49 @@ async def run_observed_stage(
         else:
             result = cast(T, maybe_result)
     except Exception as exc:
-        policy = _exception_status(exception_statuses, exc)
-        if policy is not None:
-            if recorder.event_enabled(status=policy.status):
-                _log_level(policy.level)
-                fields = _policy_fields(policy, exc)
-                elapsed_ms = duration_ms(started_at, perf_counter())
+        try:
+            policy = _exception_status(exception_statuses, exc)
+            if policy is not None:
+                if recorder.event_enabled(status=policy.status):
+                    _log_level(policy.level)
+                    fields = _policy_fields(policy, exc)
+                    elapsed_ms = duration_ms(started_at, perf_counter())
+                    await recorder.record(
+                        stage=stage,
+                        status=policy.status,
+                        message=policy.message,
+                        level=policy.level,
+                        duration_ms=elapsed_ms,
+                        fields=fields,
+                    )
+            elif recorder.event_enabled(status="failed"):
                 await recorder.record(
                     stage=stage,
-                    status=policy.status,
-                    message=policy.message,
-                    level=policy.level,
-                    duration_ms=elapsed_ms,
-                    fields=fields,
+                    status="failed",
+                    message=failed_message
+                    or f"{started_message.removesuffix(' started.')} failed.",
+                    level="error",
+                    duration_ms=duration_ms(started_at, perf_counter()),
+                    error_type=type(exc).__name__,
+                    fields=failed_fields,
+                    exception=exc,
                 )
-            raise
-        if recorder.event_enabled(status="failed"):
-            await recorder.record(
-                stage=stage,
-                status="failed",
-                message=failed_message
-                or f"{started_message.removesuffix(' started.')} failed.",
-                level="error",
-                duration_ms=duration_ms(started_at, perf_counter()),
-                error_type=type(exc).__name__,
-                fields=_fields_snapshot(failed_fields),
-                exception=exc,
-            )
+        except Exception:  # noqa: BLE001
+            _log_stage_telemetry_failure()
         raise
 
     if recorder.event_enabled(status=completed_status):
-        fields = _completed_fields(completed_fields, result)
-        await recorder.record(
-            stage=stage,
-            status=completed_status,
-            message=completed_message,
-            duration_ms=duration_ms(started_at, perf_counter()),
-            fields=fields,
-        )
+        try:
+            fields = _completed_fields(completed_fields, result)
+            await recorder.record(
+                stage=stage,
+                status=completed_status,
+                message=completed_message,
+                duration_ms=duration_ms(started_at, perf_counter()),
+                fields=fields,
+            )
+        except Exception:  # noqa: BLE001
+            _log_stage_telemetry_failure()
     return result
 
 
@@ -339,3 +362,7 @@ def _log_level(level: str) -> int:
     raise ValueError(
         f"Unsupported stage log level {level!r}; expected one of: {supported_levels}."
     )
+
+
+def _log_stage_telemetry_failure() -> None:
+    logger.warning("Failed to emit pipeline stage telemetry.")

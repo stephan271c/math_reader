@@ -1,8 +1,8 @@
 """Application logging configuration.
 
 This module configures normal Python logging and correlation formatting only.
-Diagnostic and normalized LLM-usage persistence belong to their focused
-recorders.
+Focused recorders project diagnostic and normalized LLM-usage intents into
+structured logs and aggregate metrics.
 """
 
 from __future__ import annotations

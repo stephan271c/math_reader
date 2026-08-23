@@ -59,7 +59,7 @@ async def observe_arxiv_acquisition_best_effort(
             exception=exception,
         )
     except Exception:
-        logger.warning("Failed to record arXiv acquisition diagnostic.", exc_info=True)
+        logger.warning("Failed to record arXiv acquisition diagnostic.")
 
 
 class ArxivAcquisitionDiagnosticAdapter:

@@ -1,8 +1,7 @@
 """Task-level pipeline diagnostic helpers.
 
-run_pipeline_task_lifecycle() and enqueue recording helpers emit normal log
-lines and optional diagnostic rows for Celery task lifecycle events. Use
-PipelineStageRecorder for finer user-visible pipeline stages.
+Lifecycle and enqueue helpers emit safe structured logs and low-cardinality
+metrics. Use PipelineStageRecorder for finer user-visible pipeline stages.
 """
 
 from __future__ import annotations
@@ -11,13 +10,9 @@ from collections.abc import Awaitable, Callable, Mapping
 from enum import StrEnum
 import logging
 from time import perf_counter
-from typing import Any
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
 from app.core.config import PipelineDiagnosticDetail, Settings
-from app.db.session import task_session_factory_context
 import app.document_pipeline.publication as pipeline_publication
 from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
 from app.observability.diagnostics import DiagnosticRecorder
@@ -126,11 +121,10 @@ async def run_pipeline_task_lifecycle(
         try:
             outcome = await operation(correlation)
             return _pipeline_task_outcome_status(outcome)
-        except Exception:
-            logger.exception(
-                "%s task failed.",
-                pipeline_phase,
-                extra=_log_correlation(correlation),
+        except Exception as exc:
+            logger.error(
+                "Pipeline task failed.",
+                extra={"error_code": _bounded_error_code(exc)},
             )
             raise
 
@@ -206,14 +200,7 @@ async def record_pipeline_lifecycle_event(
         error_type=error_type,
         fields=(None if retry_attempt is None else {"retry_attempt": retry_attempt}),
     )
-    if settings.diagnostic_event_persistence_enabled:
-        await DiagnosticRecorder(
-            None,
-            settings,
-            session_factory_context=task_session_factory_context,
-        ).record(event, exception=exception)
-        return
-    await DiagnosticRecorder(None, settings).record(event, exception=exception)
+    await DiagnosticRecorder().record(event, exception=exception)
 
 
 async def async_record_pipeline_enqueue_event(
@@ -221,7 +208,6 @@ async def async_record_pipeline_enqueue_event(
     *,
     retry_attempt: int | None = None,
     settings: Settings,
-    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     if settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.OFF:
         return
@@ -240,15 +226,15 @@ async def async_record_pipeline_enqueue_event(
         status="enqueued",
         fields=(None if retry_attempt is None else {"retry_attempt": retry_attempt}),
     )
-    await DiagnosticRecorder(session_factory, settings).record(event)
+    await DiagnosticRecorder().record(event)
 
 
-def _log_correlation(correlation: CorrelationSnapshot) -> dict[str, Any]:
-    return correlation.to_logger_extra(
-        allowed_fields=(
-            "document_id",
-            "celery_task_id",
-            "parent_request_id",
-            "pipeline_phase",
-        )
-    )
+def _bounded_error_code(exc: Exception) -> str:
+    error_code = type(exc).__name__
+    if (
+        error_code.isascii()
+        and len(error_code) <= 128
+        and error_code.replace("_", "a").isalnum()
+    ):
+        return error_code
+    return "Exception"

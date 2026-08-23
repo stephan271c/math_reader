@@ -11,7 +11,6 @@ from app.documents.alignment.rebuild import AlignmentIndexRebuilder
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage
 from app.ingestion.statements import StatementExtractionService
-from app.observability.models import ObservabilityEvent
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.ownership import (
@@ -51,7 +50,6 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
     )
     settings = Settings(
         _env_file=None,
-        diagnostic_event_persistence_enabled=True,
     )
 
     async with session_factory() as session:
@@ -155,14 +153,6 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
                 .order_by(DocumentChunk.chunk_id)
             )
         )
-        events = list(
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.correlation_json["document_id"].as_string()
-                    == str(document_id)
-                )
-            )
-        )
 
     assert statement_count == 1
     assert len(transport_calls) == 1
@@ -175,13 +165,4 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
         0,
         1,
     }
-    event_by_type = {event.event_type: event for event in events}
-    statement_source_event = event_by_type[
-        "document_pipeline.statement_extraction.source_ocr.loaded"
-    ]
-    rag_source_event = event_by_type["document_pipeline.rag.input_load.completed"]
-    assert statement_source_event.payload_json["alignment_mode"] == "persisted"
-    assert statement_source_event.payload_json["alignment_fallback_reason"] is None
-    assert rag_source_event.payload_json["alignment_mode"] == "persisted"
-    assert rag_source_event.payload_json["alignment_fallback_reason"] is None
     assert dynamic_build_calls == 0

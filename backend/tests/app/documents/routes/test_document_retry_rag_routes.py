@@ -13,7 +13,6 @@ from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ingest import record_rag_admission
-from app.observability.models import ObservabilityEvent
 from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
 from app.rag.models import DocumentChunk
 from app.rag.ownership import RAGWorkRepository
@@ -35,10 +34,7 @@ async def test_record_rag_admission_off_skips_event_construction(
         "app.ingestion.ingest.DiagnosticEvent",
         event_factory,
     )
-    session_factory = Mock()
-
     await record_rag_admission(
-        session_factory,
         Mock(pipeline_diagnostic_detail=PipelineDiagnosticDetail.OFF),
         document_id=uuid4(),
         request_id="req-off",
@@ -47,7 +43,6 @@ async def test_record_rag_admission_off_skips_event_construction(
     )
 
     event_factory.assert_not_called()
-    session_factory.assert_not_called()
 
 
 async def test_retry_document_rag_requeues_failed_indexing_once(
@@ -91,9 +86,6 @@ async def test_retry_document_rag_explicitly_replaces_existing_admission(
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
-    app.state.settings = app.state.settings.model_copy(
-        update={"diagnostic_event_persistence_enabled": True}
-    )
     _, document_id = await _rag_failed_document_for_retry(
         app_factory, session_factory, pdf_bytes
     )
@@ -113,28 +105,6 @@ async def test_retry_document_rag_explicitly_replaces_existing_admission(
         str(document_id),
         str(document_id),
     ]
-    async with session_factory() as session:
-        events = list(
-            await session.scalars(
-                select(ObservabilityEvent)
-                .where(
-                    ObservabilityEvent.correlation_json["document_id"].as_string()
-                    == str(document_id),
-                    ObservabilityEvent.event_type.like(
-                        "document_pipeline.rag.admission.%"
-                    ),
-                )
-                .order_by(ObservabilityEvent.created_at)
-            )
-        )
-    assert [
-        (event.status, event.correlation_json.get("request_id")) for event in events
-    ] == [
-        ("resumed", "req-rag-resumed"),
-        ("resumed", "req-rag-joined"),
-    ]
-    assert events[0].payload_json is not None
-    assert events[0].payload_json["run_token"] != events[1].payload_json["run_token"]
     assert captured_document_tasks.rag_calls[0].run_token != (
         captured_document_tasks.rag_calls[1].run_token
     )

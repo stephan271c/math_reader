@@ -20,7 +20,6 @@ from app.documents.models import (
     DocumentStatementExtractionPart,
 )
 from app.ingestion.statements import StatementExtractionService
-from app.observability.models import ObservabilityEvent
 from app.rag.config import app_rag_chunking_config
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
@@ -273,8 +272,6 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
     settings = Settings(
         _env_file=None,
         tex_aux_compilation_enabled=False,
-        llm_usage_logging_enabled=False,
-        diagnostic_event_persistence_enabled=True,
         pipeline_diagnostic_detail=PipelineDiagnosticDetail.STANDARD,
         pgvector_dimensions=2,
     )
@@ -301,18 +298,6 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
         rag_sources = await StatementIndexQueries(session).list_rag_sources_by_document(
             document_id=document_id
         )
-        cache_event = await session.scalar(
-            select(ObservabilityEvent)
-            .where(
-                ObservabilityEvent.event_type
-                == "document_pipeline.statement_extraction.cache_summary.completed"
-            )
-            .order_by(ObservabilityEvent.created_at.desc())
-        )
-
-    assert cache_event is not None
-    assert cache_event.payload_json["cached_chunk_count"] == 1
-    assert cache_event.payload_json["uncached_chunk_count"] == 0
     assert [record.statement_index for record in records] == [0, 1, 2]
     assert [record.statement_type for record in records] == [
         "Definition",

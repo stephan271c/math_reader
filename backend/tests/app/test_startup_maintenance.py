@@ -212,24 +212,13 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
     caplog,
     monkeypatch,
 ) -> None:
-    cleanup_called = False
-
-    async def fail_observability_prune(*args, **kwargs):
+    async def fail_extraction_cleanup(*args, **kwargs):
         raise RuntimeError("database unavailable")
 
-    async def succeed_extraction_cleanup(*args, **kwargs):
-        nonlocal cleanup_called
-        cleanup_called = True
-
-    monkeypatch.setattr(
-        main_module,
-        "prune_expired_diagnostic_events",
-        fail_observability_prune,
-    )
     monkeypatch.setattr(
         main_module,
         "run_daily_extraction_config_prune",
-        succeed_extraction_cleanup,
+        fail_extraction_cleanup,
     )
 
     app = FastAPI()
@@ -243,10 +232,9 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
             run_at=datetime(2026, 2, 1, tzinfo=UTC),
         )
 
-    assert cleanup_called is True
     assert [
         record.message for record in caplog.records if record.name == "app.main"
-    ] == ["Startup maintenance step failed: diagnostic event retention."]
+    ] == ["Startup maintenance step failed: extraction pipeline config cleanup."]
 
 
 async def test_lifespan_does_not_wait_for_startup_maintenance(
@@ -349,20 +337,12 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
     assert shutdown_order == ["producer-settled", "retained-runs", "agent"]
 
 
-async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(
+async def test_startup_maintenance_calls_extraction_prune_with_app_dependencies(
     monkeypatch,
 ) -> None:
     session_factory = object()
     run_at = datetime(2026, 2, 1, 0, 0, tzinfo=UTC)
     calls: list[tuple[str, object, object | None, datetime]] = []
-
-    async def prune_diagnostic_events(
-        received_session_factory,
-        settings,
-        *,
-        run_at,
-    ) -> None:
-        calls.append(("observability", received_session_factory, settings, run_at))
 
     async def prune_extraction_pipeline_configs_once_per_day(
         received_session_factory,
@@ -374,18 +354,13 @@ async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(
 
     monkeypatch.setattr(
         main_module,
-        "prune_expired_diagnostic_events",
-        prune_diagnostic_events,
-    )
-    monkeypatch.setattr(
-        main_module,
         "run_daily_extraction_config_prune",
         prune_extraction_pipeline_configs_once_per_day,
     )
 
     app = FastAPI()
     app.state.session_factory = session_factory
-    settings = Settings(_env_file=None, diagnostic_event_retention_days=30)
+    settings = Settings(_env_file=None)
     app.state.settings = settings
     extraction_gate = DailyRunGate()
     app.state.extraction_config_prune_gate = extraction_gate
@@ -393,6 +368,5 @@ async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(
     await main_module._run_startup_maintenance(app, run_at=run_at)
 
     assert calls == [
-        ("observability", session_factory, settings, run_at),
         ("extraction", session_factory, extraction_gate, run_at),
     ]

@@ -21,12 +21,8 @@ from app.db.types import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
-from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
-from app.observability.diagnostics import DiagnosticRecorder
-from app.observability.models import ObservabilityEvent
 from app.projects.models import Project
 from doc_processing.arxiv import ArxivSourceMagicType
-from tests.safety import test_settings as make_test_settings
 
 
 pytestmark = pytest.mark.postgres
@@ -242,46 +238,6 @@ async def test_production_commit_is_rolled_back_by_outer_test_transaction(
                 select(sa.func.count())
                 .select_from(Project)
                 .where(Project.id == project_id)
-            )
-        ) == 0
-
-
-async def test_observability_savepoint_failure_preserves_domain_transaction(
-    monkeypatch: pytest.MonkeyPatch,
-    postgres_session_factory,
-) -> None:
-    project_id = uuid4()
-
-    def invalid_diagnostic_row(*_args, **_kwargs) -> Project:
-        return Project(id=uuid4(), name=None)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(
-        "app.observability.diagnostics._event_row",
-        invalid_diagnostic_row,
-    )
-    recorder = DiagnosticRecorder(
-        postgres_session_factory,
-        make_test_settings(diagnostic_event_persistence_enabled=True),
-    )
-
-    async with postgres_session_factory() as session:
-        session.add(Project(id=project_id, name="domain transaction survives"))
-        await session.flush()
-        await recorder.record_in_session(
-            session=session,
-            event=DiagnosticEvent(
-                event_name="test.savepoint",
-                message="this insert fails inside the savepoint",
-                correlation=CorrelationSnapshot(project_id=project_id),
-            ),
-        )
-        await session.commit()
-
-    async with postgres_session_factory() as verification_session:
-        assert await verification_session.get(Project, project_id) is not None
-        assert (
-            await verification_session.scalar(
-                select(sa.func.count()).select_from(ObservabilityEvent)
             )
         ) == 0
 

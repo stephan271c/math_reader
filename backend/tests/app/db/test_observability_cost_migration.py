@@ -8,10 +8,6 @@ from alembic import command
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import inspect, select, text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
-from app.observability.contracts import LlmUsageMetrics
-from app.observability.models import LlmUsageEvent
 from tests.app.db.migration_test_support import migration_database
 
 
@@ -267,48 +263,3 @@ def test_observability_cost_downgrade_and_reupgrade_preserve_costs(
         assert _column_names(engine).intersection({"cost", "cost_usd", "currency"}) == {
             "cost"
         }
-
-
-async def test_normalized_llm_usage_model_works_after_cost_migration(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with migration_database(
-        tmp_path, monkeypatch, "observability-cost-repository.sqlite3"
-    ) as (database_path, config, _):
-        command.upgrade(config, REPAIR_REVISION)
-        async_engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
-        session_factory = async_sessionmaker(async_engine, expire_on_commit=False)
-        try:
-            async with session_factory() as session:
-                metrics = LlmUsageMetrics(
-                    input_tokens=2,
-                    output_tokens=3,
-                    cost=Decimal("0.01000001"),
-                )
-                event = LlmUsageEvent(
-                    operation="post_migration_check",
-                    success=True,
-                    request_id="req_post_migration",
-                    provider="test",
-                    model="free-test-model",
-                    **metrics.to_db_kwargs(),
-                )
-                session.add(event)
-                await session.flush()
-                event_id = event.id
-                await session.commit()
-
-            async with session_factory() as session:
-                stored = await session.scalar(
-                    select(LlmUsageEvent).where(LlmUsageEvent.id == event_id)
-                )
-        finally:
-            await async_engine.dispose()
-
-    assert stored is not None
-    assert stored.cost == Decimal("0.01000001")
-    assert stored.request_id == "req_post_migration"
-    assert stored.input_tokens == 2
-    assert stored.output_tokens == 3
-    assert stored.total_tokens == 5

@@ -156,7 +156,6 @@ class ExtractionConfigHandoffDispatcher:
             logger.warning(
                 "Failed to delete extraction config %s after dispatch failure.",
                 reference.newly_created_config_id,
-                exc_info=True,
             )
 
     async def _create_extraction_config_handoff(

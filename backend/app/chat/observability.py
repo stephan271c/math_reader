@@ -14,9 +14,6 @@ from uuid import uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-from app.core.config import Settings
 from app.observability.contracts import (
     CorrelationSnapshot,
     DiagnosticEvent,
@@ -52,16 +49,10 @@ class ChatObservabilityRecorder:
 
     def __init__(
         self,
-        session_factory: async_sessionmaker[AsyncSession],
-        settings: Settings,
         *,
         correlation: CorrelationSnapshot,
     ) -> None:
-        self._usage_recorder = (
-            NormalizedLlmUsageRecorder(session_factory, enabled=True)
-            if settings.llm_usage_logging_enabled
-            else None
-        )
+        self._usage_recorder = NormalizedLlmUsageRecorder()
         self.correlation = correlation
 
     async def record_model_success(
@@ -72,10 +63,6 @@ class ChatObservabilityRecorder:
         llm_call_id: str,
         duration_ms: int,
     ) -> None:
-        recorder = self._usage_recorder
-        if recorder is None:
-            return
-
         def build_record() -> LlmUsageRecord:
             message = _response_ai_message(response)
             raw_usage = _message_raw_usage(message)
@@ -108,10 +95,6 @@ class ChatObservabilityRecorder:
         duration_ms: int,
         exc: BaseException,
     ) -> None:
-        recorder = self._usage_recorder
-        if recorder is None:
-            return
-
         await self._attempt_usage_accounting(
             lambda: LlmUsageRecord(
                 operation=CHAT_LLM_OPERATION,
@@ -129,15 +112,12 @@ class ChatObservabilityRecorder:
         self,
         build_record: Callable[[], LlmUsageRecord],
     ) -> None:
-        """Own provider-derived accounting construction, persistence, and logging."""
+        """Own provider-derived accounting construction, logging, and metrics."""
 
-        recorder = self._usage_recorder
-        if recorder is None:
-            return
         try:
-            await recorder.record(build_record())
+            await self._usage_recorder.record(build_record())
         except Exception:  # noqa: BLE001
-            logger.warning("Failed to record chat LLM usage accounting.", exc_info=True)
+            logger.warning("Failed to record chat LLM usage accounting.")
 
     def _llm_correlation(self, llm_call_id: str) -> CorrelationSnapshot:
         """Attach the per-provider call id without mutating request correlation."""

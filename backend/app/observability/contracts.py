@@ -1,8 +1,4 @@
-"""Typed diagnostic and LLM-accounting contracts shared by emitters and storage.
-
-These records carry correlation and telemetry metadata only. Domain state stays
-with the owning domain service or repository and is referenced here by stable IDs.
-"""
+"""Typed diagnostic and LLM-accounting contracts shared by telemetry emitters."""
 
 from __future__ import annotations
 
@@ -20,8 +16,7 @@ type JsonValue = JsonScalar | list[JsonValue] | Mapping[str, JsonValue]
 type DiagnosticFields = Mapping[str, JsonValue]
 
 
-# Correlation fields are the shared vocabulary copied into logs and DB rows.
-# Additions here become a cross-boundary diagnostic/accounting contract.
+# Correlation fields are the bounded shared vocabulary copied into logs.
 CORRELATION_FIELDS = (
     "request_id",
     "parent_request_id",
@@ -42,6 +37,7 @@ STAGE_EVENT_RESERVED_FIELD_KEYS = frozenset(
 )
 
 _DIAGNOSTIC_EVENT_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$")
+_ERROR_CODE_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
 _DIAGNOSTIC_LEVELS = frozenset(("debug", "info", "warning", "error"))
 
 
@@ -115,9 +111,6 @@ class CorrelationSnapshot:
         }
         return values
 
-    def to_llm_usage_db_kwargs(self) -> dict[str, Any]:
-        return self.to_mapping(allowed_fields=CORRELATION_FIELDS, include_none=True)
-
     def to_logger_extra(
         self,
         *,
@@ -128,7 +121,7 @@ class CorrelationSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class DiagnosticEvent:
-    """One generic diagnostic intent shared by developer logs and persistence."""
+    """One generic diagnostic intent shared by structured logs and metrics."""
 
     event_name: str
     message: str
@@ -150,7 +143,8 @@ class DiagnosticEvent:
         if self.status is not None:
             validate_diagnostic_event_token("status", self.status)
         _validate_optional_non_negative_int("duration_ms", self.duration_ms)
-        _validate_optional_str("error_type", self.error_type)
+        if self.error_type is not None:
+            validate_diagnostic_event_token("error_type", self.error_type)
         if self.error_message is not None and not isinstance(self.error_message, str):
             raise TypeError("error_message must be str or None.")
         if self.fields is not None:
@@ -201,7 +195,7 @@ def _snapshot_json_value(value: JsonValue, *, path: str) -> JsonValue:
 
 @dataclass(frozen=True, slots=True)
 class LlmUsageMetrics:
-    """Validated non-negative LLM accounting values for persistence and summaries."""
+    """Validated non-negative LLM accounting values for aggregate metrics."""
 
     input_tokens: int | None = None
     cached_input_tokens: int | None = None
@@ -246,21 +240,10 @@ class LlmUsageMetrics:
         object.__setattr__(self, "duration_ms", duration_ms)
         object.__setattr__(self, "cost", cost)
 
-    def to_db_kwargs(self) -> dict[str, Any]:
-        return {
-            "input_tokens": self.input_tokens,
-            "cached_input_tokens": self.cached_input_tokens,
-            "output_tokens": self.output_tokens,
-            "reasoning_tokens": self.reasoning_tokens,
-            "total_tokens": self.total_tokens,
-            "cost": self.cost,
-            "duration_ms": self.duration_ms,
-        }
-
 
 @dataclass(frozen=True, slots=True)
 class LlmUsageRecord:
-    """Persistence-ready LLM usage event with normalized correlation context."""
+    """Normalized LLM usage intent with bounded correlation context."""
 
     operation: str
     success: bool
@@ -271,6 +254,11 @@ class LlmUsageRecord:
     cost_source: str | None = None
     error_type: str | None = None
     error_message: str | None = None
+
+    def __post_init__(self) -> None:
+        validate_diagnostic_event_token("operation", self.operation)
+        if self.error_type is not None:
+            validate_diagnostic_event_token("error_type", self.error_type)
 
 
 @dataclass(frozen=True, slots=True)
@@ -384,6 +372,8 @@ def _validate_optional_str(field_name: str, value: object) -> None:
         raise TypeError(f"{field_name} must be str or None.")
     if value.strip() == "":
         raise ValueError(f"{field_name} must be a non-empty string or None.")
+    if len(value) > 255:
+        raise ValueError(f"{field_name} must contain at most 255 characters.")
 
 
 def _validate_optional_uuid(field_name: str, value: object) -> None:
@@ -394,7 +384,12 @@ def _validate_optional_uuid(field_name: str, value: object) -> None:
 def validate_diagnostic_event_token(field_name: str, value: object) -> None:
     if not isinstance(value, str):
         raise TypeError(f"diagnostic event {field_name} must be a string.")
-    if _DIAGNOSTIC_EVENT_TOKEN_PATTERN.fullmatch(value) is None:
+    pattern = (
+        _ERROR_CODE_PATTERN
+        if field_name == "error_type"
+        else _DIAGNOSTIC_EVENT_TOKEN_PATTERN
+    )
+    if pattern.fullmatch(value) is None:
         raise ValueError(
             f"diagnostic event {field_name} must be a non-empty safe event-name token."
         )

@@ -683,7 +683,7 @@ async def test_project_checkpoint_cleanup_failure_isolated_per_thread(
     message, args, kwargs = warning_calls[0]
     assert "Failed to delete LangGraph checkpoint history" in message
     assert str(failed_thread_id) in message % args
-    assert kwargs == {"exc_info": True}
+    assert kwargs == {}
 
 
 async def test_delete_project_without_threads_skips_checkpoint_cleanup(

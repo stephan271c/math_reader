@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from fastapi import Body, FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel, Field
@@ -155,12 +157,14 @@ async def test_http_exception_handler_returns_method_not_allowed_error_response(
 async def test_unexpected_exception_handler_returns_safe_error(
     handler_app,
     handler_client,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     @handler_app.get("/unexpected-error-test")
     async def raise_unexpected_error() -> None:
         raise RuntimeError("provider secret leaked")
 
-    response = await handler_client.get("/unexpected-error-test")
+    with caplog.at_level(logging.ERROR, logger="app.core.exception_handlers"):
+        response = await handler_client.get("/unexpected-error-test")
 
     assert response.status_code == 500
     assert "provider secret leaked" not in response.text
@@ -168,6 +172,14 @@ async def test_unexpected_exception_handler_returns_safe_error(
     assert error["code"] == "internal_server_error"
     assert error["message"] == "Internal server error."
     assert error["details"] == {}
+    assert "provider secret leaked" not in caplog.text
+    [failure_log] = [
+        record
+        for record in caplog.records
+        if record.message.startswith("Unhandled request exception.")
+    ]
+    assert failure_log.exc_info is None
+    assert "error_type=RuntimeError" in failure_log.message
 
 
 async def test_create_app_wires_public_exception_contract() -> None:

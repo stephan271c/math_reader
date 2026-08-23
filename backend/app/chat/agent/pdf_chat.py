@@ -342,10 +342,7 @@ def _compile_pdf_chat_agent(
             ExternalSourceToolAuthorizationMiddleware(
                 session_factory=session_factory,
             ),
-            RecordPdfChatModelCallMiddleware(
-                session_factory=session_factory,
-                settings=settings,
-            ),
+            RecordPdfChatModelCallMiddleware(),
         ],
         context_schema=PdfChatModelCallContext,
         checkpointer=checkpointer,
@@ -396,15 +393,8 @@ class RecordPdfChatModelCallMiddleware(
 ):
     """Record every underlying model call with the turn correlation context."""
 
-    def __init__(
-        self,
-        *,
-        session_factory: async_sessionmaker[AsyncSession],
-        settings: Settings,
-    ) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self._session_factory = session_factory
-        self._settings = settings
 
     async def awrap_model_call(
         self,
@@ -414,16 +404,11 @@ class RecordPdfChatModelCallMiddleware(
             Awaitable[ModelResponse[Any]],
         ],
     ) -> ModelResponse[Any]:
-        if not self._settings.llm_usage_logging_enabled:
-            return await handler(request)
-
         context = _require_model_call_context(request.runtime.context)
         model = request.model
         llm_call_id = new_llm_call_id()
         started_at = perf_counter()
         recorder = ChatObservabilityRecorder(
-            self._session_factory,
-            self._settings,
             correlation=_model_call_correlation(context),
         )
         try:

@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 import pytest
 import pytest_asyncio
 
+from tests.app.observability.recording import install_telemetry_capture
+
 if TYPE_CHECKING:
     from datetime import datetime
     from pathlib import Path
@@ -361,3 +363,8 @@ def _enable_sqlite_foreign_keys(dbapi_connection, connection_record) -> None:
         cursor.execute("PRAGMA foreign_keys=ON")
     finally:
         cursor.close()
+
+
+@pytest.fixture(autouse=True)
+def _capture_application_telemetry(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_telemetry_capture(monkeypatch)

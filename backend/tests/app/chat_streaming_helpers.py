@@ -12,8 +12,6 @@ from fastapi import Request
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpoint_forking import PdfChatCheckpointForker
@@ -26,11 +24,11 @@ from app.chat.schemas import ChatStreamRequest
 from app.chat.streaming.protocol import StreamChunk
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.db.session import get_session_factory
-from app.observability.models import ObservabilityEvent
 from tests.app.chat_agent_helpers import (
     _prepared_pdf_chat_context,
     create_test_pdf_chat_agent,
 )
+from tests.app.observability.recording import CapturedDiagnostic, diagnostic_events
 
 
 _EMPTY_SUCCESS_CHUNK_TYPES = ("start", "finish", "[DONE]")
@@ -174,19 +172,18 @@ async def _messages(client, thread_id: str) -> list[dict]:
 
 
 async def _chat_stream_timing_events(
-    session_factory: async_sessionmaker[AsyncSession],
+    session_factory,
     thread_id: UUID,
-) -> list[ObservabilityEvent]:
-    async with session_factory() as session:
-        return list(
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.event_type == "chat.stream",
-                    ObservabilityEvent.correlation_json["thread_id"].as_string()
-                    == str(thread_id),
-                )
-            )
-        )
+) -> list[CapturedDiagnostic]:
+    """Return captured stream diagnostics through the former query helper seam."""
+
+    del session_factory
+    return [
+        CapturedDiagnostic(event)
+        for event in diagnostic_events
+        if event.event_name == "chat.stream"
+        and event.correlation.thread_id == thread_id
+    ]
 
 
 async def _cancel_unsettled_task(task: asyncio.Task[Any] | None) -> None:

@@ -104,7 +104,6 @@ class DocumentPipelineFlow:
                     "Failed to record %s handoff failure for document %s.",
                     PipelinePhase.STATEMENT_EXTRACTION.value,
                     document_id,
-                    exc_info=True,
                 )
             else:
                 if not marked_failed:

@@ -3,9 +3,9 @@
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Literal, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DOCUMENT_PIPELINE_QUEUE_NAME = "math_reader.ocr"
@@ -44,10 +44,7 @@ class Settings(BaseSettings):
     pipeline_diagnostic_detail: PipelineDiagnosticDetail = (
         PipelineDiagnosticDetail.STANDARD
     )
-    diagnostic_event_persistence_enabled: bool = False
-    llm_usage_logging_enabled: bool = True
     slow_request_threshold_ms: int = Field(default=1000, ge=0)
-    diagnostic_event_retention_days: int | None = Field(default=30, ge=1)
     pgvector_dimensions: int = 1024
     embedding_model_name: str = "microsoft/harrier-oss-v1-0.6b"
     embedding_query_prompt_name: str | None = "web_search_query"
@@ -189,15 +186,6 @@ class Settings(BaseSettings):
     @property
     def ocr_build_script_path(self) -> Path:
         return _REPOSITORY_ROOT / "scripts" / "build_glmocr_image.sh"
-
-    @field_validator("diagnostic_event_retention_days", mode="before")
-    @classmethod
-    def _parse_optional_retention_days(cls, value: Any) -> Any:
-        """Allow env files to disable diagnostic-event retention explicitly."""
-
-        if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
-            return None
-        return value
 
     @model_validator(mode="after")
     def _validate_ocr_task_time_limits(self) -> Self:

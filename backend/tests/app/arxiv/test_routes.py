@@ -29,7 +29,6 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
-from app.observability.models import ObservabilityEvent
 from app.projects.models import ProjectDocument
 
 
@@ -113,9 +112,9 @@ async def _count(session, model) -> int:
 
 def _captured_diagnostics(caplog) -> list[dict[str, object]]:
     return [
-        json.loads(record.getMessage().split(" diagnostic=", 1)[1])
+        json.loads(record.getMessage().split("diagnostic=", 1)[1])
         for record in caplog.records
-        if " diagnostic=" in record.getMessage()
+        if "diagnostic=" in record.getMessage()
     ]
 
 
@@ -212,7 +211,7 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
         if str(diagnostic["event"]).startswith("document_pipeline.arxiv_import.")
     ]
     assert {
-        diagnostic["event"]: diagnostic["status"] for diagnostic in arxiv_diagnostics
+        diagnostic["event"]: diagnostic["outcome"] for diagnostic in arxiv_diagnostics
     } == {
         "document_pipeline.arxiv_import.arxiv_metadata.resolved": "resolved",
         "document_pipeline.arxiv_import.arxiv_pdf.downloaded": "downloaded",
@@ -293,17 +292,6 @@ async def test_arxiv_import_off_skips_observability_wiring(
     )
 
     assert response.status_code == 201
-    document_id = UUID(response.json()["id"])
-    async with session_factory() as session:
-        event_count = await session.scalar(
-            select(func.count())
-            .select_from(ObservabilityEvent)
-            .where(
-                ObservabilityEvent.correlation_json["document_id"].as_string()
-                == str(document_id)
-            )
-        )
-    assert event_count == 0
     require_recorder.assert_not_called()
 
 
@@ -521,7 +509,6 @@ async def test_pdf_validation_failure_survives_observer_failure(
     assert exc_info.value is validation_error
     warning.assert_called_once_with(
         "Failed to record arXiv acquisition diagnostic.",
-        exc_info=True,
     )
 
 
@@ -725,14 +712,16 @@ async def test_invalid_arxiv_pdf_persists_nothing(
             "document_pipeline.arxiv_import.arxiv_pdf."
         )
     ]
-    assert {diagnostic["status"] for diagnostic in pdf_diagnostics} == {
+    assert {diagnostic["outcome"] for diagnostic in pdf_diagnostics} == {
         "downloaded",
         "failed",
     }
     failed = next(
-        diagnostic for diagnostic in pdf_diagnostics if diagnostic["status"] == "failed"
+        diagnostic
+        for diagnostic in pdf_diagnostics
+        if diagnostic["outcome"] == "failed"
     )
-    assert failed["error_type"] == "InvalidPdfUploadError"
+    assert failed["error_code"] == "InvalidPdfUploadError"
     assert "error_message" not in failed
 
 

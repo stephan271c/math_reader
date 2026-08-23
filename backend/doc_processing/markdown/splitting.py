@@ -273,11 +273,13 @@ def _process_single_file(
         print(f"Wrote {len(written_files)} files to {target_dir}")
         return len(written_files), 0
     except FileNotFoundError:
-        logger.error("File not found: %s", input_path)
+        logger.error("Markdown splitting input was not found.")
     except ValueError as exc:
-        logger.error("%s: %s", input_path, exc)
-    except Exception:
-        logger.exception("Failed to split markdown: %s", input_path)
+        logger.error(
+            "Markdown splitting rejected input. error_type=%s", type(exc).__name__
+        )
+    except Exception as exc:
+        logger.error("Failed to split markdown. error_type=%s", type(exc).__name__)
     return 0, 1
 
 

@@ -38,9 +38,6 @@ from app.ingestion.maintenance import (
 )
 from app.llm_registry.maintenance import LlmCatalogRefresher
 from app.observability.logging import configure_logging
-from app.observability.maintenance import (
-    prune_expired_diagnostic_events,
-)
 from app.observability.middleware import request_timing_middleware
 from app.observability.diagnostics import DiagnosticRecorder
 from app.rag.embeddings import EmbeddingModelCache
@@ -61,14 +58,6 @@ async def _run_startup_maintenance(app: FastAPI, *, run_at: datetime) -> None:
 
     session_factory = app.state.session_factory
     await _run_startup_maintenance_step(
-        "diagnostic event retention",
-        prune_expired_diagnostic_events(
-            session_factory,
-            app.state.settings,
-            run_at=run_at,
-        ),
-    )
-    await _run_startup_maintenance_step(
         "extraction pipeline config cleanup",
         run_daily_extraction_config_prune(
             session_factory,
@@ -88,7 +77,7 @@ async def _run_startup_maintenance_step(
     try:
         await awaitable
     except Exception:
-        logger.warning("Startup maintenance step failed: %s.", name, exc_info=True)
+        logger.warning("Startup maintenance step failed: %s.", name)
 
 
 @asynccontextmanager
@@ -175,10 +164,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.retained_chat_run_manager = RetainedChatRunManager(
         app.state.chat_mutation_authority
     )
-    app.state.diagnostic_recorder = DiagnosticRecorder(
-        session_factory,
-        settings,
-    )
+    app.state.diagnostic_recorder = DiagnosticRecorder()
     app.middleware("http")(request_timing_middleware)
     # Registered after timing so request logs and handlers observe the same
     # request ID that will be echoed in the response header.

@@ -21,7 +21,6 @@ from app.llm_registry.models import (
     LlmProviderModel,
     LlmTaskSelection,
 )
-from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
 from app.external_sources.models import (
@@ -52,8 +51,6 @@ __all__ = [
     "LlmTaskSelection",
     "DocumentStatement",
     "DocumentStatementLabel",
-    "LlmUsageEvent",
-    "ObservabilityEvent",
     "Project",
     "ProjectDocument",
     "ExternalSourceSyncState",

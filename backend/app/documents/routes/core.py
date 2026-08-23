@@ -110,7 +110,6 @@ async def retry_document_rag(
         raise DocumentRagEnqueueError(document_id) from exc
 
     await record_rag_admission(
-        request.app.state.session_factory,
         request.app.state.settings,
         document_id=document_id,
         request_id=request_id,

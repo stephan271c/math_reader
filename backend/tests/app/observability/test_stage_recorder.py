@@ -4,13 +4,10 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
-
 from app.core.config import PipelineDiagnosticDetail, Settings
 from app.observability.contracts import CorrelationSnapshot, DiagnosticFields
 from app.observability.diagnostics import DiagnosticRecorder
-from app.observability.models import ObservabilityEvent
+from app.observability.metrics import MetricSample
 from app.observability.stage_recorder import (
     ObservedStageExceptionStatus,
     PipelineStageRecorder,
@@ -18,14 +15,25 @@ from app.observability.stage_recorder import (
 )
 
 
-def _recorder(session_factory, *, settings: Settings | None = None):
+class _RecordingMetrics:
+    def __init__(self) -> None:
+        self.samples: list[MetricSample] = []
+
+    def emit(self, sample: MetricSample) -> None:
+        self.samples.append(sample)
+
+
+def _recorder(
+    session_factory=None,
+    *,
+    settings: Settings | None = None,
+    metrics: _RecordingMetrics | None = None,
+):
+    del session_factory
     document_id = uuid4()
     resolved_settings = settings or Settings(_env_file=None)
     return PipelineStageRecorder(
-        DiagnosticRecorder(
-            session_factory,
-            resolved_settings,
-        ),
+        DiagnosticRecorder(metrics or _RecordingMetrics()),
         detail=resolved_settings.pipeline_diagnostic_detail,
         document_id=document_id,
         correlation=CorrelationSnapshot(
@@ -38,15 +46,11 @@ def _recorder(session_factory, *, settings: Settings | None = None):
     )
 
 
-async def test_stage_recorder_logs_and_persists_canonical_stage_event(
-    session_factory,
-) -> None:
+async def test_stage_recorder_emits_canonical_stage_metrics() -> None:
+    metrics = _RecordingMetrics()
     recorder = _recorder(
-        session_factory,
-        settings=Settings(
-            _env_file=None,
-            diagnostic_event_persistence_enabled=True,
-        ),
+        settings=Settings(_env_file=None),
+        metrics=metrics,
     )
 
     await recorder.record(
@@ -57,23 +61,19 @@ async def test_stage_recorder_logs_and_persists_canonical_stage_event(
         fields={"page_count": 2},
     )
 
-    async with session_factory() as session:
-        row = (
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.event_type
-                    == "document_pipeline.ocr.parse.completed"
-                )
-            )
-        ).one()
-    assert row.status == "completed"
-    assert row.duration_ms == 8
-    assert row.payload_json == {
-        "stage": "parse",
-        "provider": "test",
-        "page_count": 2,
-    }
-    assert row.correlation_json["request_id"] == "req_stage"
+    assert [sample.name for sample in metrics.samples] == [
+        "math_reader_operations_total",
+        "math_reader_operation_duration_ms",
+    ]
+
+    await recorder.record_progress(completed=2, total=5)
+    assert [sample.name for sample in metrics.samples[-2:]] == [
+        "math_reader_pipeline_progress_units",
+        "math_reader_pipeline_progress_units",
+    ]
+    assert metrics.samples[-2].kind == "histogram"
+    assert metrics.samples[-2].labels == {"phase": "ocr", "measure": "completed"}
+    assert metrics.samples[-1].labels == {"phase": "ocr", "measure": "total"}
 
 
 async def test_stage_recorder_off_returns_before_event_or_session_work() -> None:
@@ -105,23 +105,23 @@ async def test_stage_recorder_off_returns_before_event_or_session_work() -> None
         {"error_message": "other"},
     ),
 )
-async def test_stage_recorder_rejects_reserved_fields(
+async def test_stage_recorder_isolates_reserved_fields(
     session_factory,
     fields: DiagnosticFields,
 ) -> None:
-    with pytest.raises(ValueError, match="reserved field"):
-        await _recorder(session_factory).record(
-            stage="parse",
-            status="completed",
-            message="invalid",
-            fields=fields,
-        )
+    await _recorder(session_factory).record(
+        stage="parse",
+        status="completed",
+        message="invalid",
+        fields=fields,
+    )
 
 
-async def test_database_failure_cannot_replace_stage_operation_failure() -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise OperationalError("connect", {}, RuntimeError("unavailable"))
+async def test_metric_failure_cannot_replace_stage_operation_failure() -> None:
+    class BrokenMetrics:
+        def emit(self, sample: MetricSample) -> None:
+            del sample
+            raise RuntimeError("metrics unavailable")
 
     expected = RuntimeError("operation failed")
 
@@ -129,11 +129,8 @@ async def test_database_failure_cannot_replace_stage_operation_failure() -> None
         raise expected
 
     recorder = _recorder(
-        BrokenSessionFactory(),
-        settings=Settings(
-            _env_file=None,
-            diagnostic_event_persistence_enabled=True,
-        ),
+        settings=Settings(_env_file=None),
+        metrics=BrokenMetrics(),  # type: ignore[arg-type]
     )
     with pytest.raises(RuntimeError) as exc_info:
         await run_observed_stage(
@@ -228,3 +225,90 @@ async def test_run_observed_stage_keeps_failure_text_in_traceback_only() -> None
     assert failed["error_type"] == "RuntimeError"
     assert "error_message" not in failed
     assert failed["exception"] is expected
+
+
+async def test_completed_field_projection_failure_preserves_domain_success() -> None:
+    recorder = _CallRecorder()
+
+    def fail_projection(_value: int):
+        raise ValueError("private projection failure")
+
+    result = await run_observed_stage(
+        recorder=recorder,  # type: ignore[arg-type]
+        stage="parse",
+        started_message="started",
+        completed_message="completed",
+        operation=lambda: 42,
+        completed_fields=fail_projection,
+    )
+
+    assert result == 42
+    assert [call["status"] for call in recorder.calls] == ["started"]
+
+
+async def test_failure_field_projection_preserves_original_exception() -> None:
+    class ExpectedSkip(Exception):
+        pass
+
+    recorder = _CallRecorder()
+    expected = ExpectedSkip("domain failure")
+
+    def operation() -> None:
+        raise expected
+
+    def fail_projection(_exc: Exception):
+        raise ValueError("private projection failure")
+
+    with pytest.raises(ExpectedSkip) as raised:
+        await run_observed_stage(
+            recorder=recorder,  # type: ignore[arg-type]
+            stage="parse",
+            started_message="started",
+            completed_message="completed",
+            operation=operation,
+            exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=ExpectedSkip,
+                    status="skipped",
+                    message="skipped",
+                    fields=fail_projection,
+                ),
+            ),
+        )
+
+    assert raised.value is expected
+    assert [call["status"] for call in recorder.calls] == ["started"]
+
+
+async def test_invalid_stage_event_validation_is_best_effort() -> None:
+    recorder = _recorder()
+    await recorder.record(
+        stage="private stage text",
+        status="completed",
+        message="invalid telemetry only",
+    )
+
+
+async def test_started_event_failure_does_not_prevent_domain_operation() -> None:
+    class BrokenRecorder(_CallRecorder):
+        async def record(self, **kwargs: Any) -> None:
+            del kwargs
+            raise ValueError("private telemetry failure")
+
+    called = False
+
+    def operation() -> int:
+        nonlocal called
+        called = True
+        return 42
+
+    result = await run_observed_stage(
+        recorder=BrokenRecorder(),  # type: ignore[arg-type]
+        stage="parse",
+        started_message="started",
+        completed_message="completed",
+        operation=operation,
+    )
+
+    assert called is True
+    assert result == 42

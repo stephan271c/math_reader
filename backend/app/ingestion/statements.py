@@ -82,7 +82,7 @@ class StatementExtractionService:
         verbose = detail is PipelineDiagnosticDetail.VERBOSE
         diagnostics_enabled = detail is not PipelineDiagnosticDetail.OFF
         stage_recorder = PipelineStageRecorder(
-            DiagnosticRecorder(self.session_factory, self.settings),
+            DiagnosticRecorder(),
             detail=detail,
             document_id=document_id,
             correlation=correlation
@@ -93,16 +93,10 @@ class StatementExtractionService:
             pipeline_phase="statement_extraction",
             event_name_prefix="document_pipeline.statement_extraction",
         )
-        usage_recorder = (
-            StatementLlmUsageRecorder(
-                self.session_factory,
-                self.settings,
-                document_id=document_id,
-                operation="statement_extraction",
-                correlation=correlation,
-            )
-            if self.settings.llm_usage_logging_enabled
-            else None
+        usage_recorder = StatementLlmUsageRecorder(
+            document_id=document_id,
+            operation="statement_extraction",
+            correlation=correlation,
         )
         source_ocr = await run_observed_stage(
             recorder=stage_recorder,
@@ -130,7 +124,6 @@ class StatementExtractionService:
             if not diagnostics_enabled:
                 logger.warning(
                     "Optional TeX extraction failed; continuing with OCR statements.",
-                    exc_info=True,
                     extra={"document_id": str(document_id)},
                 )
             if diagnostics_enabled:
@@ -181,6 +174,7 @@ class StatementExtractionService:
                 completed=completed,
                 total=total,
             )
+            await stage_recorder.record_progress(completed=completed, total=total)
             try:
                 async with self.session_factory() as progress_session:
                     await DocumentPipelineStateService(
@@ -198,7 +192,6 @@ class StatementExtractionService:
             except Exception:
                 logger.warning(
                     "Failed to persist statement extraction progress milestone.",
-                    exc_info=True,
                     extra={
                         "document_id": str(document_id),
                         "completed": completed,

@@ -123,7 +123,6 @@ class CeleryDocumentPipelinePublisher:
             logger.warning(
                 "Failed to record published statement task %s ownership.",
                 dispatch.celery_task_id,
-                exc_info=True,
             )
 
     async def dispatch_statements(
@@ -183,14 +182,12 @@ class CeleryDocumentPipelinePublisher:
             await pipeline_observability.async_record_pipeline_enqueue_event(
                 enqueued_task=dispatch,
                 settings=self.settings,
-                session_factory=self.session_factory,
             )
         except Exception:
             logger.warning(
                 "Failed to observe published %s task %s enqueue.",
                 dispatch.pipeline_phase,
                 dispatch.celery_task_id,
-                exc_info=True,
             )
 
 

@@ -42,7 +42,6 @@ from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.ingestion.document_ocr.scenarios import (
     _SOURCE_PDF_SELECT_RE,
     _assert_document_status,
-    _events_for_document,
     _FakeGlmRuntimeManager,
     _FakeProvider,
     _SuccessfulAlignmentIndexRebuilder,
@@ -408,7 +407,6 @@ async def test_glm_provider_service_preserves_artifacts_and_alignment_fixture(
         settings=Settings(
             _env_file=None,
             pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
-            diagnostic_event_persistence_enabled=True,
         ),
     )
 
@@ -436,30 +434,6 @@ async def test_glm_provider_service_preserves_artifacts_and_alignment_fixture(
             "rag_manifest_json": None,
         }
 
-    runtime_events = {
-        event.event_type: event
-        for event in await _events_for_document(session_factory, document_id)
-    }
-    runtime_payload = {
-        "ocr_provider": "glmocr",
-        "ocr_provider_version": "0.1.5",
-        "ocr_api_host": "127.0.0.1",
-        "ocr_api_port": 8080,
-        "ocr_manage_container": True,
-        "verify_generation": False,
-    }
-    assert runtime_events[
-        "document_pipeline.ocr.runtime_ensure.started"
-    ].payload_json == {
-        "stage": "runtime_ensure",
-        **runtime_payload,
-    }
-    assert runtime_events[
-        "document_pipeline.ocr.runtime_ensure.ready"
-    ].payload_json == {
-        "stage": "runtime_ensure",
-        **runtime_payload,
-    }
     assert runtime_manager.calls == 1
     assert alignment_inputs == {
         "document_id": document_id,

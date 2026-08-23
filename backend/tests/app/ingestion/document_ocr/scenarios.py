@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.documents.alignment.rebuild import (
@@ -26,9 +25,9 @@ from app.ingestion.ocr_providers.contracts import (
     OcrProviderIdentity,
     OcrProviderMetadata,
 )
-from app.observability.models import ObservabilityEvent
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from tests.ocr_fixtures import canonical_ocr_payload
+from tests.app.observability.recording import CapturedDiagnostic, diagnostic_events
 
 _SOURCE_PDF_SELECT_RE = re.compile(r"\bdocument_artifacts(?:_\d+)?\.source_pdf\b")
 
@@ -181,15 +180,12 @@ class _FakeGlmRuntimeManager:
 
 
 async def _events_for_document(session_factory, document_id: UUID):
-    async with session_factory() as session:
-        return (
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.correlation_json["document_id"].as_string()
-                    == str(document_id)
-                )
-            )
-        ).all()
+    del session_factory
+    return [
+        CapturedDiagnostic(event)
+        for event in diagnostic_events
+        if event.correlation.document_id == document_id
+    ]
 
 
 async def _event_by_type(session_factory, document_id: UUID, event_type: str):

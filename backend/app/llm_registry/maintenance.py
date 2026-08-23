@@ -70,7 +70,6 @@ class LlmCatalogRefresher:
             except Exception:
                 logger.warning(
                     "Failed to enumerate remote LLM catalogs for refresh.",
-                    exc_info=True,
                 )
 
             try:
@@ -111,7 +110,6 @@ async def refresh_remote_catalogs(
             logger.warning(
                 "Failed to refresh remote LLM catalog for provider %s.",
                 provider_id,
-                exc_info=True,
             )
 
 

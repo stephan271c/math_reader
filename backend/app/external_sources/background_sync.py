@@ -254,9 +254,7 @@ async def dispatch_due_external_sources(
                         failure_session
                     ).record_failure(source, token, "publish_failed", now=timestamp)
                     await failure_session.commit()
-                logger.exception(
-                    "Failed to publish external-source sync task: %s", source
-                )
+                logger.error("Failed to publish external-source sync task: %s", source)
                 continue
             admitted.append(admission)
     return tuple(admitted)

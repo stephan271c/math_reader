@@ -213,10 +213,7 @@ def test_diagnostic_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for env_name in (
         "LOG_LEVEL",
         "PIPELINE_DIAGNOSTIC_DETAIL",
-        "DIAGNOSTIC_EVENT_PERSISTENCE_ENABLED",
-        "LLM_USAGE_LOGGING_ENABLED",
         "SLOW_REQUEST_THRESHOLD_MS",
-        "DIAGNOSTIC_EVENT_RETENTION_DAYS",
     ):
         monkeypatch.delenv(env_name, raising=False)
 
@@ -224,28 +221,19 @@ def test_diagnostic_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert settings.log_level == "INFO"
     assert settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.STANDARD
-    assert settings.diagnostic_event_persistence_enabled is False
-    assert settings.llm_usage_logging_enabled is True
     assert settings.slow_request_threshold_ms == 1000
-    assert settings.diagnostic_event_retention_days == 30
 
 
 def test_diagnostic_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
     monkeypatch.setenv("PIPELINE_DIAGNOSTIC_DETAIL", "verbose")
-    monkeypatch.setenv("DIAGNOSTIC_EVENT_PERSISTENCE_ENABLED", "true")
-    monkeypatch.setenv("LLM_USAGE_LOGGING_ENABLED", "false")
     monkeypatch.setenv("SLOW_REQUEST_THRESHOLD_MS", "250")
-    monkeypatch.setenv("DIAGNOSTIC_EVENT_RETENTION_DAYS", "14")
 
     settings = Settings(_env_file=None)
 
     assert settings.log_level == "DEBUG"
     assert settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.VERBOSE
-    assert settings.diagnostic_event_persistence_enabled is True
-    assert settings.llm_usage_logging_enabled is False
     assert settings.slow_request_threshold_ms == 250
-    assert settings.diagnostic_event_retention_days == 14
 
 
 @pytest.mark.parametrize("env_value", ("off", "standard", "verbose"))
@@ -274,20 +262,6 @@ def test_pipeline_diagnostic_detail_rejects_blank_or_unknown_values(
         Settings(_env_file=None)
 
 
-@pytest.mark.parametrize(
-    ("env_value", "expected"),
-    [("true", True), ("1", True), ("false", False), ("0", False)],
-)
-def test_llm_usage_logging_enabled_parses_boolean_env_values(
-    monkeypatch: pytest.MonkeyPatch,
-    env_value: str,
-    expected: bool,
-) -> None:
-    monkeypatch.setenv("LLM_USAGE_LOGGING_ENABLED", env_value)
-
-    assert Settings(_env_file=None).llm_usage_logging_enabled is expected
-
-
 def test_removed_observability_fields_and_env_names_do_not_participate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -297,6 +271,9 @@ def test_removed_observability_fields_and_env_names_do_not_participate(
         "_".join(("statement", "matcher", "diagnostics", "enabled")),
         "_".join(("embedding", "verbose", "diagnostics")),
         "_".join(("observability", "level")),
+        "diagnostic_event_persistence_enabled",
+        "diagnostic_event_retention_days",
+        "llm_usage_logging_enabled",
     )
     for field_name in removed_names:
         monkeypatch.setenv(field_name.upper(), "false")
@@ -305,7 +282,6 @@ def test_removed_observability_fields_and_env_names_do_not_participate(
 
     assert not (set(removed_names) & set(Settings.model_fields))
     assert settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.STANDARD
-    assert settings.llm_usage_logging_enabled is True
 
 
 def test_embedding_execution_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -339,18 +315,6 @@ def test_embedding_execution_settings_use_env(monkeypatch: pytest.MonkeyPatch) -
 def test_embedding_batch_size_must_be_positive(batch_size: int) -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, embedding_batch_size=batch_size)
-
-
-@pytest.mark.parametrize("env_value", ["", "none", "null", "None", "NULL"])
-def test_diagnostic_event_retention_can_be_disabled_from_env(
-    monkeypatch: pytest.MonkeyPatch,
-    env_value: str,
-) -> None:
-    monkeypatch.setenv("DIAGNOSTIC_EVENT_RETENTION_DAYS", env_value)
-
-    settings = Settings(_env_file=None)
-
-    assert settings.diagnostic_event_retention_days is None
 
 
 def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:

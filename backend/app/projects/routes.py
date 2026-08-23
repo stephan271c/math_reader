@@ -220,7 +220,6 @@ async def delete_project(
                 "after project %s was deleted from SQL.",
                 thread_id,
                 project_id,
-                exc_info=True,
             )
 
 

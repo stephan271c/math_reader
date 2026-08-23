@@ -9,9 +9,6 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-from app.core.config import Settings
 from app.observability.contracts import (
     CorrelationSnapshot,
     LlmUsageRecord,
@@ -52,18 +49,12 @@ class StatementLlmUsageRecorder:
 
     def __init__(
         self,
-        session_factory: async_sessionmaker[AsyncSession],
-        settings: Settings,
         *,
         document_id: UUID,
         operation: str,
         correlation: CorrelationSnapshot | None = None,
     ) -> None:
-        self._usage_recorder = (
-            NormalizedLlmUsageRecorder(session_factory, enabled=True)
-            if settings.llm_usage_logging_enabled
-            else None
-        )
+        self._usage_recorder = NormalizedLlmUsageRecorder()
         self.document_id = document_id
         self._operation = operation
         self.correlation = (
@@ -82,11 +73,8 @@ class StatementLlmUsageRecorder:
         return self._operation
 
     async def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None:
-        recorder = self._usage_recorder
-        if recorder is None:
-            return
         correlation = self.correlation.merge(llm_call_id=telemetry.llm_call_id)
-        await recorder.record(
+        await self._usage_recorder.record(
             LlmUsageRecord(
                 operation=telemetry.operation,
                 success=telemetry.success,

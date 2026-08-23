@@ -45,12 +45,17 @@ from app.chat.streaming.protocol import (
     encode_ui_sse_chunk,
 )
 from app.chat.streaming.response import stream_chat_run
-from app.core.config import PipelineDiagnosticDetail, Settings
+from app.core.config import PipelineDiagnosticDetail
 from app.observability.contracts import (
     CorrelationSnapshot,
     DiagnosticEvent,
 )
-from app.observability.models import LlmUsageEvent, ObservabilityEvent
+from tests.app.observability.recording import (
+    CapturedDiagnostic,
+    CapturedUsage,
+    diagnostic_events,
+    llm_usage_records,
+)
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.chat_streaming_helpers import (
     _FailingAgent,
@@ -155,7 +160,6 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     app,
     session_factory,
 ) -> None:
-    app.state.settings.diagnostic_event_persistence_enabled = True
     _install_test_pdf_chat_agent(app, model=_UsageStreamingChatModel())
     project = (
         await client.post("/api/v1/projects", json={"name": "Chat observability"})
@@ -190,14 +194,12 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
         assert assistant_row is not None
         assert assistant_row.turn_id is not None
         turn_id = str(assistant_row.turn_id)
-        usage_events = (await session.scalars(select(LlmUsageEvent))).all()
-        timing_events = (
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.event_type == "chat.stream"
-                )
-            )
-        ).all()
+        usage_events = [CapturedUsage(record) for record in llm_usage_records]
+        timing_events = [
+            CapturedDiagnostic(event)
+            for event in diagnostic_events
+            if event.event_name == "chat.stream"
+        ]
 
     assert len(usage_events) == 1
     usage_event = usage_events[0]
@@ -231,33 +233,13 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     assert timing_event.duration_ms is not None
 
 
-@pytest.mark.parametrize(
-    (
-        "diagnostic_detail",
-        "usage_enabled",
-        "persistence_enabled",
-        "usage_count",
-        "timing_count",
-    ),
-    (
-        (PipelineDiagnosticDetail.OFF, True, True, 1, 1),
-        (PipelineDiagnosticDetail.VERBOSE, False, True, 0, 1),
-        (PipelineDiagnosticDetail.STANDARD, True, False, 1, 0),
-    ),
-)
+@pytest.mark.parametrize("diagnostic_detail", tuple(PipelineDiagnosticDetail))
 async def test_retained_chat_usage_and_stream_observability_are_independent(
     client,
     app,
-    session_factory,
     diagnostic_detail: PipelineDiagnosticDetail,
-    usage_enabled: bool,
-    persistence_enabled: bool,
-    usage_count: int,
-    timing_count: int,
 ) -> None:
     app.state.settings.pipeline_diagnostic_detail = diagnostic_detail
-    app.state.settings.diagnostic_event_persistence_enabled = persistence_enabled
-    app.state.settings.llm_usage_logging_enabled = usage_enabled
     _install_test_pdf_chat_agent(app, model=_UsageStreamingChatModel())
     project = (
         await client.post(
@@ -283,29 +265,20 @@ async def test_retained_chat_usage_and_stream_observability_are_independent(
     )
 
     assert streamed.status_code == 200
-    async with session_factory() as session:
-        usage_events = (await session.scalars(select(LlmUsageEvent))).all()
-        timing_events = (
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.event_type == "chat.stream"
-                )
-            )
-        ).all()
-    assert len(usage_events) == usage_count
-    assert len(timing_events) == timing_count
+    assert len(llm_usage_records) == 1
+    assert (
+        len([event for event in diagnostic_events if event.event_name == "chat.stream"])
+        == 1
+    )
 
 
-@pytest.mark.parametrize("persistence_enabled", (False, True))
 async def test_pipeline_detail_off_preserves_failed_stream_diagnostic(
     client,
     app,
     session_factory,
     caplog,
-    persistence_enabled: bool,
 ) -> None:
     app.state.settings.pipeline_diagnostic_detail = PipelineDiagnosticDetail.OFF
-    app.state.settings.diagnostic_event_persistence_enabled = persistence_enabled
     project = (
         await client.post(
             "/api/v1/projects",
@@ -337,32 +310,27 @@ async def test_pipeline_detail_off_preserves_failed_stream_diagnostic(
         record
         for record in caplog.records
         if record.name == "app.observability.diagnostics"
-        and "PDF chat stream delivery failed" in record.message
+        and '"event":"chat.stream"' in record.message
     ]
     assert len(logs) == 1
     async with session_factory() as session:
-        timings = (
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.event_type == "chat.stream"
-                )
-            )
-        ).all()
+        timings = [
+            CapturedDiagnostic(event)
+            for event in diagnostic_events
+            if event.event_name == "chat.stream"
+        ]
         messages = (
             await session.scalars(
                 select(ChatMessage).where(ChatMessage.thread_id == UUID(thread["id"]))
             )
         ).all()
-    assert len(timings) == int(persistence_enabled)
-    if timings:
-        assert timings[0].status == "failed"
-        assert timings[0].error_type == "RuntimeError"
+    assert len(timings) == 1
+    assert timings[0].status == "failed"
+    assert timings[0].error_type == "RuntimeError"
     assert [message.role.value for message in messages] == ["human"]
 
 
-async def test_model_repr_in_failure_observability_does_not_expose_credential(
-    session_factory,
-) -> None:
+async def test_model_repr_in_failure_observability_does_not_expose_credential() -> None:
     credential = "observability-model-credential-sentinel"
     model = ProviderRetryChatLiteLLM(
         model="openai/observability-model",
@@ -372,8 +340,6 @@ async def test_model_repr_in_failure_observability_does_not_expose_credential(
     model.client = SimpleNamespace()
     model._create_message_dicts([HumanMessage(content="test")], stop=None)
     recorder = ChatObservabilityRecorder(
-        session_factory,
-        Settings(_env_file=None),
         correlation=CorrelationSnapshot(request_id="repr-safe-model-failure"),
     )
 
@@ -384,14 +350,7 @@ async def test_model_repr_in_failure_observability_does_not_expose_credential(
         exc=RuntimeError(f"Provider failed for {model!r}"),
     )
 
-    async with session_factory() as session:
-        event = (
-            await session.scalars(
-                select(LlmUsageEvent).where(
-                    LlmUsageEvent.request_id == "repr-safe-model-failure"
-                )
-            )
-        ).one()
+    event = CapturedUsage(llm_usage_records[-1])
     assert event.success is False
     assert event.error_type == "RuntimeError"
     assert event.error_message is None
@@ -899,7 +858,7 @@ async def test_provider_failure_survives_nested_close_cancellation(
     )
 
 
-async def test_stop_during_cleanup_preserves_provider_failure_traceback(
+async def test_stop_during_cleanup_logs_provider_failure_safely(
     monkeypatch: pytest.MonkeyPatch,
     response_caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -926,9 +885,9 @@ async def test_stop_during_cleanup_preserves_provider_failure_traceback(
         for record in response_caplog.records
         if record.getMessage().startswith("Retained chat lifecycle failed.")
     )
-    assert retained_failure.exc_info is not None
-    assert retained_failure.exc_info[0] is RuntimeError
-    assert "diagnostic sentinel" in response_caplog.text
+    assert retained_failure.exc_info is None
+    assert "Traceback" not in response_caplog.text
+    assert "diagnostic sentinel" not in response_caplog.text
     assert "producer_request_id=req-managed-timing" in response_caplog.text
 
 
@@ -1017,7 +976,7 @@ async def test_observability_failure_or_timeout_cannot_block_settlement(
     assert recorder.records == []
 
 
-async def test_agent_close_logging_includes_traceback_context(
+async def test_agent_close_logging_omits_provider_failure_payload(
     response_caplog: pytest.LogCaptureFixture,
 ) -> None:
     sentinels = (
@@ -1034,9 +993,9 @@ async def test_agent_close_logging_includes_traceback_context(
     await response_module._close_agent_stream_best_effort(_SensitiveCloseFailure())
 
     assert "Agent stream close failed." in response_caplog.text
-    assert "Traceback" in response_caplog.text
+    assert "Traceback" not in response_caplog.text
     for sentinel in sentinels:
-        assert sentinel in response_caplog.text
+        assert sentinel not in response_caplog.text
 
 
 async def test_external_cancellation_during_agent_close_is_not_suppressed() -> None:

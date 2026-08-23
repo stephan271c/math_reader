@@ -673,15 +673,10 @@ async def test_lifecycle_logs_report_bounded_counts_and_request_correlation(
 
 
 @pytest.mark.parametrize(
-    ("failure", "expected_message"),
-    (
-        (RuntimeError("diagnostic sentinel"), "diagnostic sentinel"),
-        (RuntimeError(), ""),
-    ),
+    "failure", (RuntimeError("diagnostic sentinel"), RuntimeError())
 )
-async def test_lifecycle_failure_logs_one_traceback_and_correlation(
+async def test_lifecycle_failure_logs_safe_error_code_and_correlation(
     failure: RuntimeError,
-    expected_message: str,
     retained_caplog: pytest.LogCaptureFixture,
 ) -> None:
     manager = RetainedChatRunManager(_PreparationAuthority())
@@ -715,17 +710,15 @@ async def test_lifecycle_failure_logs_one_traceback_and_correlation(
         if record.getMessage().startswith("Retained chat lifecycle failed.")
     }
     assert len(failure_records) == 1
-    assert failure_record.exc_info is not None
-    assert failure_record.exc_info[0] is RuntimeError
+    assert failure_record.exc_info is None
     rendered = retained_caplog.text
-    assert "Traceback" in rendered
+    assert "Traceback" not in rendered
     assert "error_type=RuntimeError" in rendered
     assert f"thread_id={prepared.thread_id}" in rendered
     assert f"project_id={prepared.context.project_id}" in rendered
     assert f"stream_id={admitted.stream_id}" in rendered
     assert f"producer_request_id=req-{prepared.thread_id}" in rendered
-    if expected_message:
-        assert expected_message in rendered
+    assert "diagnostic sentinel" not in rendered
     await manager.shutdown()
 
 

@@ -78,6 +78,7 @@ def _empty_pipeline_result() -> StatementPipelineResult:
 async def test_statement_progress_persistence_failure_is_best_effort(
     session_factory,
     monkeypatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     document_id = uuid4()
     generation_id = await _seed_ocr_ready_document(session_factory, document_id)
@@ -86,7 +87,7 @@ async def test_statement_progress_persistence_failure_is_best_effort(
         self, *, document_id, progress, expected_generation_id
     ):
         del expected_generation_id
-        raise RuntimeError("progress persistence failed")
+        raise RuntimeError("progress-persistence-secret")
 
     async def fake_acompletion(**kwargs):
         class _Completion:
@@ -118,6 +119,7 @@ async def test_statement_progress_persistence_failure_is_best_effort(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
         lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
     )
+    caplog.set_level(logging.WARNING, logger="app.ingestion.statements")
 
     statement_count = await StatementExtractionService(
         session_factory,
@@ -158,6 +160,15 @@ async def test_statement_progress_persistence_failure_is_best_effort(
         ).all()
         assert len(cached_parts) == 1
         assert cached_parts[0].payload_json["response"] == []
+    progress_warnings = [
+        record
+        for record in caplog.records
+        if record.message
+        == "Failed to persist statement extraction progress milestone."
+    ]
+    assert progress_warnings
+    assert all(record.exc_info is None for record in progress_warnings)
+    assert "progress-persistence-secret" not in caplog.text
 
 
 async def test_statement_resume_after_paid_parts_recreates_only_cheap_tail(

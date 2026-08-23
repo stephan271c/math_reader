@@ -123,7 +123,6 @@ class DurableAdmittedRAGPhaseDispatcher:
                 logger.warning(
                     "Failed to record RAG dispatch failure for document %s.",
                     document_id,
-                    exc_info=True,
                 )
             raise
         await self.publisher.observe_enqueue_best_effort(dispatch)

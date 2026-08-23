@@ -104,23 +104,13 @@ async def send_llm_request(
                 and status_code >= 500
             )
             if retryable and attempt < MAX_RETRIES - 1:
-                retry_after = None
-                if isinstance(exc, RateLimitError):
-                    response = getattr(exc, "response", None)
-                    headers = getattr(response, "headers", None)
-                    if headers is not None:
-                        retry_after = headers.get("retry-after") or headers.get(
-                            "Retry-After"
-                        )
-                retry_info = f" (Retry-After: {retry_after})" if retry_after else ""
                 logger.warning(
-                    "Retryable %s error %s (attempt %d/%d). Retrying in %.1fs...%s",
+                    "Retryable %s error %s (attempt %d/%d). Retrying in %.1fs.",
                     "API" if isinstance(exc, APIError) else "provider",
                     type(exc).__name__,
                     attempt + 1,
                     MAX_RETRIES,
                     retry_delay,
-                    retry_info,
                 )
                 await asyncio.sleep(retry_delay)
                 retry_delay *= 2
@@ -248,7 +238,7 @@ async def _attempt_litellm_accounting(
     try:
         await usage_observer.record_llm_usage(build_telemetry())
     except Exception:  # noqa: BLE001
-        logger.warning("Failed to record LiteLLM usage accounting.", exc_info=True)
+        logger.warning("Failed to record LiteLLM usage accounting.")
 
 
 def _validate_usage_observer(usage_observer: LlmUsageObserver) -> None:

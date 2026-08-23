@@ -27,7 +27,6 @@ from app.rag.repository import (
     RAGCheckpointRepository,
     RAGIndexingCheckpointMismatchError,
 )
-from app.observability.models import ObservabilityEvent
 from app.statement_index.models import DocumentStatement
 from app.statement_index.location_evidence import (
     StatementLocationEvidence,
@@ -47,6 +46,7 @@ from app.rag.chunking.contracts import (
 from app.rag.chunking.rag_chunking import RAGChunkBuildResult
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
+from tests.app.observability.recording import diagnostic_events
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.ocr_fixtures import canonical_ocr_payload
 from tests.rag_fixtures import rag_chunking_source_fixture
@@ -77,13 +77,8 @@ def _rag_service(
     session_factory,
     *,
     embed_texts=None,
-    persist_diagnostics: bool = False,
 ) -> RAGIndexingService:
     settings = get_settings()
-    if persist_diagnostics:
-        settings = settings.model_copy(
-            update={"diagnostic_event_persistence_enabled": True}
-        )
     return RAGIndexingService(
         session_factory,
         settings=settings,
@@ -185,7 +180,7 @@ async def test_document_pipeline_service_stores_rag_chunks(
         source_pdf=source_fixture.source_pdf,
     )
 
-    service = _rag_service(session_factory, persist_diagnostics=True)
+    service = _rag_service(session_factory)
     config = RAGChunkingConfig(max_chars=120, min_chunk_chars=20)
     fence = await _claim_fence(session_factory, document_id)
     result = await service.run_rag_chunking(
@@ -280,30 +275,28 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert statement_chunk.line_regions_json == [
             source_fixture.expected_line_region
         ]
-        input_load_event = await session.scalar(
-            select(ObservabilityEvent).where(
-                ObservabilityEvent.correlation_json["document_id"].as_string()
-                == str(document_id),
-                ObservabilityEvent.event_type
-                == "document_pipeline.rag.input_load.completed",
-            )
-        )
-        assert input_load_event is not None
-        assert input_load_event.payload_json["alignment_mode"] == "dynamic"
-        assert (
-            input_load_event.payload_json["alignment_fallback_reason"]
-            == "alignment_unavailable"
-        )
-        assert input_load_event.payload_json["ocr_layout_cache_hit"] is False
-        for field_name in (
-            "ocr_layout_database_hydration_ms",
-            "ocr_layout_alignment_hydration_ms",
-            "ocr_layout_context_construction_ms",
-            "ocr_layout_cache_build_duration_ms",
-            "ocr_layout_cache_entry_count",
-            "ocr_layout_cache_eviction_count",
-        ):
-            assert field_name not in input_load_event.payload_json
+
+    input_load_event = next(
+        event
+        for event in diagnostic_events
+        if event.correlation.document_id == document_id
+        and event.event_name == "document_pipeline.rag.input_load.completed"
+    )
+    assert input_load_event.fields is not None
+    assert input_load_event.fields["alignment_mode"] == "dynamic"
+    assert (
+        input_load_event.fields["alignment_fallback_reason"] == "alignment_unavailable"
+    )
+    assert input_load_event.fields["ocr_layout_cache_hit"] is False
+    for field_name in (
+        "ocr_layout_database_hydration_ms",
+        "ocr_layout_alignment_hydration_ms",
+        "ocr_layout_context_construction_ms",
+        "ocr_layout_cache_build_duration_ms",
+        "ocr_layout_cache_entry_count",
+        "ocr_layout_cache_eviction_count",
+    ):
+        assert field_name not in input_load_event.fields
 
 
 async def test_rag_chunking_allows_empty_statement_rows(

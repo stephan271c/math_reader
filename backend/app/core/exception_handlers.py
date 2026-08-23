@@ -128,10 +128,10 @@ async def unexpected_exception_handler(
     """Hide internal exception details while preserving request correlation."""
 
     request_id = get_request_id(request)
-    logger.exception(
-        "Unhandled request exception. request_id=%s",
+    logger.error(
+        "Unhandled request exception. request_id=%s error_type=%s",
         request_id,
-        exc_info=exc,
+        type(exc).__name__,
         extra={"request_id": request_id},
     )
     response = _error_response(

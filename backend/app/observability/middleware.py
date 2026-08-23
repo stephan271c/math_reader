@@ -1,7 +1,7 @@
-"""HTTP request timing middleware for logs and slow/failed event rows.
+"""HTTP request timing middleware for logs and slow/failed diagnostics.
 
 Every timed request is logged with request correlation. Only slow or failed
-requests are optionally persisted as diagnostic events for manual inspection.
+requests emit safe structured diagnostic logs and aggregate metrics.
 """
 
 from __future__ import annotations
@@ -64,27 +64,48 @@ async def request_timing_middleware(
                 extra={"request_id": get_request_id(request)},
             )
         else:
-            recorder = require_diagnostic_recorder(request)
-            await recorder.record(
-                DiagnosticEvent(
-                    event_name="http.request",
-                    message=(
-                        f"{request.method} {route_label} completed with {status_code}"
-                    ),
-                    level="error" if failed else "warning",
-                    status=str(status_code),
-                    duration_ms=duration_ms,
-                    error_type=error_type,
-                    correlation=CorrelationSnapshot(request_id=get_request_id(request)),
-                    fields={
-                        "method": request.method,
-                        "route_path": route_label,
-                        "status_code": status_code,
-                        "failed": failed,
-                        "slow": slow,
-                    },
-                ),
+            await _record_request_diagnostic_best_effort(
+                request=request,
+                route_label=route_label,
+                status_code=status_code,
+                duration_ms=duration_ms,
+                error_type=error_type,
+                failed=failed,
+                slow=slow,
             )
+
+
+async def _record_request_diagnostic_best_effort(
+    *,
+    request: Request,
+    route_label: str,
+    status_code: int,
+    duration_ms: int,
+    error_type: str | None,
+    failed: bool,
+    slow: bool,
+) -> None:
+    try:
+        recorder = require_diagnostic_recorder(request)
+        event = DiagnosticEvent(
+            event_name="http.request",
+            message=f"{request.method} {route_label} completed with {status_code}",
+            level="error" if failed else "warning",
+            status=str(status_code),
+            duration_ms=duration_ms,
+            error_type=error_type,
+            correlation=CorrelationSnapshot(request_id=get_request_id(request)),
+            fields={
+                "method": request.method,
+                "route_path": route_label,
+                "status_code": status_code,
+                "failed": failed,
+                "slow": slow,
+            },
+        )
+        await recorder.record(event)
+    except Exception:  # noqa: BLE001
+        logger.warning("Failed to emit HTTP request telemetry.")
 
 
 def _route_path(request: Request) -> str | None:

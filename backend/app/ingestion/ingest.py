@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from fastapi import UploadFile
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import PipelineDiagnosticDetail, Settings
 from app.document_pipeline.state import DocumentPipelineStateService
@@ -145,9 +145,7 @@ class DocumentIngestService:
             DocumentStatus.failed,
             expected_generation_id=expected_generation_id,
         )
-        logger.exception(
-            "Document %s was saved, but OCR could not be queued.", document_id
-        )
+        logger.error("Document %s was saved, but OCR could not be queued.", document_id)
         return document
 
     async def mark_statement_extraction_pending_for_resume(
@@ -252,7 +250,7 @@ class DocumentIngestService:
         document = await self.documents.get(document_id)
         if document is None:
             raise DocumentNotFoundError()
-        logger.exception(
+        logger.error(
             "RAG indexing for document %s could not be queued.",
             document_id,
         )
@@ -273,7 +271,7 @@ class DocumentIngestService:
             DocumentStatus.statement_failed,
             expected_generation_id=expected_generation_id,
         )
-        logger.exception(
+        logger.error(
             "Statement extraction for document %s could not be queued.",
             document_id,
         )
@@ -281,7 +279,6 @@ class DocumentIngestService:
 
 
 async def record_rag_admission(
-    session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
     *,
     document_id: UUID,
@@ -289,13 +286,13 @@ async def record_rag_admission(
     admission: RAGWorkAdmission,
     celery_task_id: str | None,
 ) -> None:
-    """Persist bounded, RAG-specific retry admission diagnostics."""
+    """Emit bounded, RAG-specific retry admission diagnostics."""
 
     if settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.OFF:
         return
 
     outcome = admission.outcome.value
-    await DiagnosticRecorder(session_factory, settings).record(
+    await DiagnosticRecorder().record(
         DiagnosticEvent(
             event_name=f"document_pipeline.rag.admission.{outcome}",
             message=f"RAG retry admission {outcome}.",

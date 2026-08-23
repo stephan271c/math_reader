@@ -385,7 +385,14 @@ async def test_rag_compensation_failure_preserves_publication_exception(
     assert f"Failed to record RAG dispatch failure for document {document_id}." in (
         caplog.text
     )
-    assert "compensation database unavailable" in caplog.text
+    assert "compensation database unavailable" not in caplog.text
+    [warning] = [
+        record
+        for record in caplog.records
+        if record.message
+        == f"Failed to record RAG dispatch failure for document {document_id}."
+    ]
+    assert warning.exc_info is None
 
 
 async def test_automatic_handoff_delivers_exact_durable_token_to_bound_worker(
@@ -1040,9 +1047,7 @@ async def test_cancelled_statement_task_stops_heartbeat_and_releases_lease(
         process_document_statements(
             document_id,
             ExtractionConfigReference.environment().to_task_arg(),
-            correlation=CorrelationSnapshot(
-                celery_task_id="statement-cancelled-owner"
-            ),
+            correlation=CorrelationSnapshot(celery_task_id="statement-cancelled-owner"),
             expected_generation_id=generation_id,
             settings=pipeline_tasks.settings,
             session_factory=session_factory,

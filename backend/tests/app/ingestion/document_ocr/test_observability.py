@@ -49,7 +49,6 @@ async def test_document_ocr_service_records_success_stage_events(
         settings=Settings(
             _env_file=None,
             pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
-            diagnostic_event_persistence_enabled=True,
         ),
     )
 
@@ -115,12 +114,8 @@ async def test_document_ocr_service_records_success_stage_events(
         if record.name == "app.observability.diagnostics"
     ]
     assert stage_logs
-    assert all(
-        '"ocr_provider":"fake-ocr"' in record.getMessage() for record in stage_logs
-    )
-    assert all(
-        '"ocr_provider_version":"1.0"' in record.getMessage() for record in stage_logs
-    )
+    assert all("fake-ocr" not in record.getMessage() for record in stage_logs)
+    assert all("ocr_provider" not in record.getMessage() for record in stage_logs)
 
 
 async def test_document_ocr_service_standard_retains_terminal_stage_events(
@@ -146,7 +141,6 @@ async def test_document_ocr_service_standard_retains_terminal_stage_events(
         settings=Settings(
             _env_file=None,
             pipeline_diagnostic_detail=PipelineDiagnosticDetail.STANDARD,
-            diagnostic_event_persistence_enabled=True,
         ),
     )
 
@@ -195,9 +189,15 @@ async def test_document_ocr_service_standard_retains_terminal_stage_events(
         for record in caplog.records
         if record.name == "app.observability.diagnostics"
     ]
-    assert any("OCR runtime ready." in message for message in messages)
-    assert any("OCR parse succeeded." in message for message in messages)
-    assert not any('"status":"started"' in message for message in messages)
+    assert any(
+        '"event":"document_pipeline.ocr.runtime_ensure.ready"' in message
+        for message in messages
+    )
+    assert any(
+        '"event":"document_pipeline.ocr.parse.succeeded"' in message
+        for message in messages
+    )
+    assert not any('"outcome":"started"' in message for message in messages)
     assert not any('"ocr_api_host"' in message for message in messages)
 
 
@@ -222,7 +222,6 @@ async def test_document_ocr_service_standard_retains_failed_alignment_event(
         settings=Settings(
             _env_file=None,
             pipeline_diagnostic_detail=PipelineDiagnosticDetail.STANDARD,
-            diagnostic_event_persistence_enabled=True,
         ),
     )
 
@@ -347,7 +346,6 @@ async def test_document_ocr_service_records_load_failure_for_unexpected_source_p
         provider=provider,
         settings=get_settings(),
     )
-    service.settings.diagnostic_event_persistence_enabled = True
 
     with pytest.raises(RuntimeError, match="load failed"):
         await service.process_document(
@@ -390,7 +388,6 @@ async def test_document_ocr_service_records_runtime_ensure_failure(
         settings=Settings(
             _env_file=None,
             pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
-            diagnostic_event_persistence_enabled=True,
         ),
     )
 
@@ -420,10 +417,11 @@ async def test_document_ocr_service_records_runtime_ensure_failure(
     readiness_failure_log = next(
         record
         for record in caplog.records
-        if record.getMessage().startswith("OCR runtime_ensure failed. diagnostic=")
+        if '"event":"document_pipeline.ocr.runtime_ensure.failed"'
+        in record.getMessage()
     )
-    assert '"ocr_provider":"fake-ocr"' in readiness_failure_log.getMessage()
-    assert '"ocr_provider_version":"1.0"' in readiness_failure_log.getMessage()
+    assert readiness_failure_log.exc_info is None
+    assert "fake-ocr" not in readiness_failure_log.getMessage()
 
 
 async def test_document_ocr_service_records_storage_failure(
@@ -447,7 +445,6 @@ async def test_document_ocr_service_records_storage_failure(
         settings=Settings(
             _env_file=None,
             pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
-            diagnostic_event_persistence_enabled=True,
         ),
     )
 
@@ -495,7 +492,6 @@ async def test_document_ocr_service_records_expected_unsupported_alignment_warni
         alignment_rebuild=reject_unsupported_source,
     )
     service.settings.pipeline_diagnostic_detail = diagnostic_detail
-    service.settings.diagnostic_event_persistence_enabled = True
 
     with capture_app_logger(caplog, logging.WARNING, "app"):
         await service.process_document(
@@ -519,14 +515,14 @@ async def test_document_ocr_service_records_expected_unsupported_alignment_warni
     warning_logs = [
         record
         for record in caplog.records
-        if record.name in {"app.ingestion.ocr", "app.observability.diagnostics"}
-        and "support alignment" in record.message
+        if record.name == "app.observability.diagnostics"
+        and '"event":"document_pipeline.ocr.alignment_build_or_replace.warning"'
+        in record.message
     ]
     assert len(warning_logs) == 1
-    assert warning_logs[0].name == "app.observability.diagnostics"
-    assert warning_logs[0].exc_info is not None
-    assert warning_logs[0].exc_info[0] is AlignmentSourceUnsupportedError
-    assert '"ocr_provider":"fake-ocr"' in warning_logs[0].getMessage()
+    assert warning_logs[0].exc_info is None
+    assert "fake-ocr" not in warning_logs[0].getMessage()
+    assert "source geometry" not in warning_logs[0].getMessage()
 
 
 async def test_document_ocr_service_off_retains_unsupported_alignment_warning(
@@ -586,5 +582,4 @@ async def test_document_ocr_service_off_retains_unsupported_alignment_warning(
         "storing OCR without alignment."
     ]
     assert warning_logs[0].name == "app.ingestion.ocr"
-    assert warning_logs[0].exc_info is not None
-    assert warning_logs[0].exc_info[0] is AlignmentSourceUnsupportedError
+    assert warning_logs[0].exc_info is None

@@ -57,7 +57,7 @@ async def best_effort_prune_expired_extraction_configs(
             cutoff=cutoff,
         )
     except Exception:
-        logger.warning("Failed to prune extraction pipeline configs.", exc_info=True)
+        logger.warning("Failed to prune extraction pipeline configs.")
         return None
 
     logger.info(

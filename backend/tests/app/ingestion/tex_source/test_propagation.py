@@ -16,7 +16,7 @@ from app.documents.models import Document
 from app.ingestion.statement_observability import StatementPipelineTelemetryAdapter
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import load_document_tex_result
-from app.observability.models import ObservabilityEvent
+from tests.app.observability.recording import diagnostic_events
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
 from doc_processing.extraction.contracts import StatementPipelineConfig
@@ -361,7 +361,6 @@ async def test_statement_service_keeps_tex_intermediates_transient(
             _env_file=None,
             tex_aux_compilation_enabled=False,
             pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
-            diagnostic_event_persistence_enabled=True,
         ),
     ).run_statement_extraction(
         document_id=document_id,
@@ -374,23 +373,19 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         assert stored is not None
         assert statement_count == 1
 
-        events = list(
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.correlation_json["document_id"].as_string()
-                    == str(document_id),
-                    ObservabilityEvent.event_type.in_(
-                        [
-                            "document_pipeline.statement_extraction.tex_extract.completed",
-                            "document_pipeline.statement_extraction.tex_aux.available",
-                            "document_pipeline.statement_extraction.tex_reconcile.completed",
-                            "document_pipeline.statement_extraction.tex_reference_projection.completed",
-                        ]
-                    ),
-                )
-            )
-        )
-        assert {(event.event_type, event.status) for event in events} == {
+        events = [
+            event
+            for event in diagnostic_events
+            if event.correlation.document_id == document_id
+            and event.event_name
+            in {
+                "document_pipeline.statement_extraction.tex_extract.completed",
+                "document_pipeline.statement_extraction.tex_aux.available",
+                "document_pipeline.statement_extraction.tex_reconcile.completed",
+                "document_pipeline.statement_extraction.tex_reference_projection.completed",
+            }
+        ]
+        assert {(event.event_name, event.status) for event in events} == {
             (
                 "document_pipeline.statement_extraction.tex_extract.completed",
                 "completed",
@@ -408,11 +403,11 @@ async def test_statement_service_keeps_tex_intermediates_transient(
                 "completed",
             ),
         }
-        persisted_payloads = " ".join(str(event.payload_json) for event in events)
+        persisted_payloads = " ".join(str(event.fields) for event in events)
         assert "raw-tex-secret" not in persisted_payloads
         assert "compiler_trace" in persisted_payloads
         assert all(
-            set(event.payload_json).isdisjoint(
+            set(event.fields).isdisjoint(
                 {
                     "aux_attempt_count",
                     "aux_successful_engine",
@@ -422,16 +417,16 @@ async def test_statement_service_keeps_tex_intermediates_transient(
             )
             for event in events
         )
-        events_by_type = {event.event_type: event for event in events}
+        events_by_type = {event.event_name: event for event in events}
         assert events_by_type[
             "document_pipeline.statement_extraction.tex_reconcile.completed"
-        ].payload_json == {
+        ].fields == {
             "stage": "tex_reconcile",
             **reconciliation.reconciliation_diagnostic_fields(),
         }
         assert events_by_type[
             "document_pipeline.statement_extraction.tex_reference_projection.completed"
-        ].payload_json == {
+        ].fields == {
             "stage": "tex_reference_projection",
             **reconciliation.reference_projection_diagnostic_fields(),
         }
@@ -539,7 +534,6 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
         session_factory,
         settings=Settings(
             _env_file=None,
-            diagnostic_event_persistence_enabled=True,
         ),
     ).run_statement_extraction(
         document_id=document_id,
@@ -570,21 +564,16 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
                 )
             )
         )
-        diagnostic_events = list(
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.correlation_json["document_id"].as_string()
-                    == str(document_id)
-                )
-            )
-        )
-        reconciliation_event = await session.scalar(
-            select(ObservabilityEvent).where(
-                ObservabilityEvent.correlation_json["document_id"].as_string()
-                == str(document_id),
-                ObservabilityEvent.event_type
-                == "document_pipeline.statement_extraction.tex_reconcile.completed",
-            )
+        document_diagnostics = [
+            event
+            for event in diagnostic_events
+            if event.correlation.document_id == document_id
+        ]
+        reconciliation_event = next(
+            event
+            for event in document_diagnostics
+            if event.event_name
+            == "document_pipeline.statement_extraction.tex_reconcile.completed"
         )
     persisted_projection = [
         {
@@ -640,7 +629,7 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
         },
     ]
     assert reconciliation_event is not None
-    assert reconciliation_event.payload_json["statement_pair_count"] == 1
+    assert reconciliation_event.fields["statement_pair_count"] == 1
     public_persistence = repr(
         (
             [
@@ -658,7 +647,7 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
                 )
                 for label in persisted_labels
             ],
-            [event.payload_json for event in diagnostic_events],
+            [event.fields for event in document_diagnostics],
         )
     )
     assert "[lemma]" not in public_persistence
@@ -712,21 +701,16 @@ async def test_missing_projection_summary_records_no_completed_resolution_event(
             config=StatementPipelineConfig(),
         )
 
-    async with session_factory() as session:
-        completed = list(
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.correlation_json["document_id"].as_string()
-                    == str(document_id),
-                    ObservabilityEvent.event_type.in_(
-                        [
-                            "document_pipeline.statement_extraction.tex_reconcile.completed",
-                            "document_pipeline.statement_extraction.tex_reference_projection.completed",
-                            "document_pipeline.statement_extraction.tex_reconcile.failed",
-                            "document_pipeline.statement_extraction.tex_reference_projection.failed",
-                        ]
-                    ),
-                )
-            )
-        )
+    completed = [
+        event
+        for event in diagnostic_events
+        if event.correlation.document_id == document_id
+        and event.event_name
+        in {
+            "document_pipeline.statement_extraction.tex_reconcile.completed",
+            "document_pipeline.statement_extraction.tex_reference_projection.completed",
+            "document_pipeline.statement_extraction.tex_reconcile.failed",
+            "document_pipeline.statement_extraction.tex_reference_projection.failed",
+        }
+    ]
     assert completed == []

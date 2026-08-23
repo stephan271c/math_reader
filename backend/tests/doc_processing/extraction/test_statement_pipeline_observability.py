@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 import json
+import logging
 
 import pymupdf
 import pytest
@@ -773,13 +774,14 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
 
 async def test_completed_chunk_survives_diagnostic_event_failure(
     monkeypatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     stored_chunks: list[str] = []
 
     class _FailingChunkObserver:
         async def record(self, record: StatementPipelineTelemetryRecord) -> None:
             if record.stage == StatementTelemetryStage.CHUNK_COMPLETED:
-                raise RuntimeError("diagnostic database unavailable")
+                raise RuntimeError("diagnostic-observer-secret")
 
     class _FakeCache:
         async def load_parts(self, *, run_key, chunks):
@@ -808,6 +810,9 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
     )
 
     cache = _FakeCache()
+    caplog.set_level(
+        logging.WARNING, logger="doc_processing.extraction.extraction_runner"
+    )
     parts = await _run_llm_extraction(
         [MarkdownChunk("chunk_001", "First chunk.", 0, 12, {})],
         ExtractionConfig(
@@ -825,6 +830,8 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
 
     assert stored_chunks == ["chunk_001"]
     assert len(parts) == 1
+    assert "diagnostic-observer-secret" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 async def test_output_attempt_telemetry_failure_does_not_change_retry_or_cache(
@@ -1479,6 +1486,7 @@ async def test_cache_failure_records_accepted_attempt_before_aggregate_failure(
 
 async def test_provider_failure_emits_only_aggregate_failure(
     monkeypatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     observer = _RecordingObserver()
     transport_calls: list[dict[str, object]] = []
@@ -1494,7 +1502,7 @@ async def test_provider_failure_emits_only_aggregate_failure(
 
     async def fail_acompletion(**kwargs):
         transport_calls.append(kwargs)
-        raise _ProviderFailure("provider failed")
+        raise _ProviderFailure("provider-secret-payload")
 
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
@@ -1506,7 +1514,10 @@ async def test_provider_failure_emits_only_aggregate_failure(
         ),
     )
 
-    with pytest.raises(RuntimeError, match="provider failed"):
+    caplog.set_level(
+        logging.ERROR, logger="doc_processing.extraction.extraction_runner"
+    )
+    with pytest.raises(RuntimeError, match="provider-secret-payload"):
         markdown = "Theorem 1. Test."
         ocr_blocks = [[_ocr_block(1, markdown)]]
         await run_statement_pipeline_async(
@@ -1527,3 +1538,11 @@ async def test_provider_failure_emits_only_aggregate_failure(
     event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
     assert not _terminal_chunk_events(observer.events)
     assert "extraction_pipeline.failed" in event_types
+    assert "provider-secret-payload" not in caplog.text
+    chunk_failure = next(
+        record
+        for record in caplog.records
+        if record.message == "Statement extraction chunk failed."
+    )
+    assert chunk_failure.exc_info is None
+    assert getattr(chunk_failure, "error_code") == "_ProviderFailure"

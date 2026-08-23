@@ -282,13 +282,7 @@ async def _notify_output_attempt(
         )
     except Exception:
         logger.warning(
-            "Failed to record statement extraction output-attempt telemetry.",
-            exc_info=True,
-            extra={
-                "chunk_id": fields["chunk_id"],
-                "output_attempt": fields["output_attempt"],
-                "llm_call_id": fields["llm_call_id"],
-            },
+            "Failed to record statement extraction output-attempt telemetry."
         )
 
 
@@ -432,22 +426,13 @@ async def _extract_markdown_chunk(
                         include_verbose_details=include_diagnostic_details,
                     ),
                 )
-    except Exception:
-        logger.exception(
+    except Exception as exc:
+        logger.error(
             "Statement extraction chunk failed.",
             extra={
-                **(
-                    chunk_fields
-                    if chunk_fields is not None
-                    else _chunk_identity_diagnostic_fields(
-                        chunk=chunk,
-                        idx=idx,
-                        total=total,
-                    )
-                ),
-                "llm_call_id": llm_call_id,
-                "llm_model": model,
-                "llm_provider": provider,
+                "chunk_index": idx,
+                "chunk_total": total,
+                "error_code": _safe_error_code(exc),
             },
         )
         raise
@@ -484,14 +469,20 @@ async def _extract_markdown_chunk(
         # Diagnostics are best effort after the paid call and durable cache
         # write; a telemetry failure must not force that chunk to run again.
         logger.warning(
-            "Failed to record completed statement extraction chunk telemetry.",
-            exc_info=True,
-            extra={
-                **chunk_fields,
-                "llm_call_id": llm_call_id,
-            },
+            "Failed to record completed statement extraction chunk telemetry."
         )
     return payload
+
+
+def _safe_error_code(exc: Exception) -> str:
+    error_code = type(exc).__name__
+    if (
+        error_code.isascii()
+        and len(error_code) <= 128
+        and error_code.replace("_", "a").isalnum()
+    ):
+        return error_code
+    return "Exception"
 
 
 async def _run_llm_extraction(

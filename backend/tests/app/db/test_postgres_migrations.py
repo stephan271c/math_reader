@@ -74,10 +74,6 @@ def test_postgres_empty_database_to_current_head_matches_application_schema(
             column["name"]: str(column["type"])
             for column in inspector.get_columns("chat_messages")
         }
-        usage_columns = {
-            column["name"]: column
-            for column in inspector.get_columns("llm_usage_events")
-        }
         document_checks = {
             constraint["name"]
             for constraint in inspector.get_check_constraints("documents")
@@ -176,10 +172,9 @@ def test_postgres_empty_database_to_current_head_matches_application_schema(
             "document_statement_labels",
             "document_statement_extraction_parts",
             "arxiv_document_sources",
-            "observability_events",
-            "llm_usage_events",
             "extraction_pipeline_configs",
         }.issubset(tables)
+        assert {"observability_events", "llm_usage_events"}.isdisjoint(tables)
         assert artifact_columns["ocr_blocks_json"] == "JSONB"
         assert chunk_columns["embedding"].startswith("VECTOR")
         assert (
@@ -191,12 +186,6 @@ def test_postgres_empty_database_to_current_head_matches_application_schema(
             is False
         )
         assert message_columns["turn_context_json"] == "JSONB"
-        assert set(usage_columns).intersection({"cost", "cost_usd", "currency"}) == {
-            "cost"
-        }
-        assert usage_columns["cost"]["nullable"] is True
-        assert usage_columns["cost"]["type"].precision == 18
-        assert usage_columns["cost"]["type"].scale == 8
         assert "ck_documents_statement_extraction_lease_pair" in document_checks
         assert creation_uniques["uq_chat_thread_creation_requests_project_key"] == {
             "project_id",

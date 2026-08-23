@@ -132,7 +132,6 @@ async def test_stop_route_is_idempotent_and_targets_active_run_at_handling_time(
     app,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    app.state.settings.diagnostic_event_persistence_enabled = True
     thread = await _new_thread(client, "Thread-owned Stop")
     agent = _ControlledGateAgent()
     app.state.pdf_chat_agent = agent
@@ -287,7 +286,6 @@ async def test_stop_during_canonical_persistence_commits_one_complete_assistant(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch,
 ) -> None:
-    app.state.settings.diagnostic_event_persistence_enabled = True
     thread = await _new_thread(client, "Stop persistence race")
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     persistence_started = asyncio.Event()
