@@ -1434,6 +1434,20 @@
         "title": "ExtractionPipelineConfig",
         "type": "object"
       },
+      "ExtractionSettingsRead": {
+        "properties": {
+          "chunk_limit": {
+            "minimum": 1.0,
+            "title": "Chunk Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chunk_limit"
+        ],
+        "title": "ExtractionSettingsRead",
+        "type": "object"
+      },
       "GlmOcrPreference": {
         "additionalProperties": false,
         "description": "Select the application-owned GLM-OCR runtime.",
@@ -8812,6 +8826,97 @@
           }
         },
         "summary": "Update External Source Setting",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/extraction": {
+      "get": {
+        "operationId": "getExtractionSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractionSettingsRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Extraction Settings",
         "tags": [
           "settings"
         ]

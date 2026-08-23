@@ -96,6 +96,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
             "get",
             "/api/v1/chat/threads/{thread_id}/observation",
         ): "observeChatThread",
+        ("get", "/api/v1/settings/extraction"): "getExtractionSettings",
         ("get", "/api/v1/settings/ocr"): "getOcrSettings",
         ("put", "/api/v1/settings/ocr"): "updateOcrSettings",
         (
@@ -164,7 +165,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 50
+    assert len(actual) == 51
 
 
 def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> None:

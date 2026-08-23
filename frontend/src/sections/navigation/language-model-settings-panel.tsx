@@ -1,15 +1,25 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
+import { LoaderCircle, Pencil, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { getExtractionSettings } from "@/lib/api/extraction-settings";
 import {
   createManualLlmModel,
   deleteLlmProviderConnection,
@@ -17,8 +27,6 @@ import {
   listLlmModels,
   listLlmProviders,
   putLlmProviderConnection,
-  refreshLlmModels,
-  tryDiscoverLlmModels,
   updateLlmProviderConnection,
   updateManualLlmModel,
   type ConnectionStatusRead,
@@ -136,121 +144,103 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
     );
   }
 
+  const taskKind: LlmTaskKind = "statement_extraction";
+  const label = "Statement extraction";
   const routeOptions = routes.data;
+  const selection = selections.data.find(
+    (candidate) => candidate.taskKind === taskKind,
+  );
+  const selected = selection?.route
+    ? `${selection.route.providerId}:${selection.route.modelId}`
+    : "";
+  const selectedRoute = routeOptions.find(
+    (candidate) => `${candidate.providerId}:${candidate.modelId}` === selected,
+  );
+  const reasoningControl = selectedRoute?.reasoningControl;
+  const storedReasoning = selection?.reasoningEffort;
+  const selectedReasoning = reasoningControl
+    ? storedReasoning && reasoningControl.options.includes(storedReasoning)
+      ? storedReasoning
+      : reasoningControl.default
+    : null;
+
   return (
-    <div className="space-y-4">
-      <div>
-        <h4 className="text-sm font-medium">Task defaults</h4>
-        <p className="text-sm text-muted-foreground">
-          Chat and statement extraction use independent backend-owned routes.
+    <div className="grid gap-2">
+      <Label htmlFor={`llm-task-${taskKind}`}>{label}</Label>
+      <select
+        id={`llm-task-${taskKind}`}
+        className={SELECT_CLASS_NAME}
+        value={selected}
+        disabled={updateSelection.isPending || routeOptions.length === 0}
+        onChange={(event) => {
+          const route = routeOptions.find(
+            (candidate) =>
+              `${candidate.providerId}:${candidate.modelId}` ===
+              event.currentTarget.value,
+          );
+          if (route) {
+            updateSelection.mutate({
+              taskKind,
+              route,
+              reasoningEffort: route.reasoningControl?.default,
+            });
+          }
+        }}
+      >
+        <option value="" disabled>
+          {selection?.source === "environment"
+            ? `${selection.modelDisplayName} (environment fallback)`
+            : "Choose a connected model"}
+        </option>
+        {routeOptions.map((route) => (
+          <option
+            key={`${taskKind}:${route.providerId}:${route.modelId}`}
+            value={`${route.providerId}:${route.modelId}`}
+            disabled={!route.enabled}
+          >
+            {route.label}
+            {route.enabled ? "" : " (unavailable)"}
+          </option>
+        ))}
+      </select>
+      {selection?.configured && !selection.available ? (
+        <p className="text-xs text-destructive">
+          The selected route is unavailable. Choose another connected model.
         </p>
-      </div>
-      {(
-        [
-          ["agent_chat", "Chat agent"],
-          ["statement_extraction", "Statement extraction"],
-        ] as const
-      ).map(([taskKind, label]) => {
-        const selection = selections.data.find(
-          (candidate) => candidate.taskKind === taskKind,
-        );
-        const selected = selection?.route
-          ? `${selection.route.providerId}:${selection.route.modelId}`
-          : "";
-        const selectedRoute = routeOptions.find(
-          (candidate) =>
-            `${candidate.providerId}:${candidate.modelId}` === selected,
-        );
-        const reasoningControl = selectedRoute?.reasoningControl;
-        const storedReasoning = selection?.reasoningEffort;
-        const selectedReasoning = reasoningControl
-          ? storedReasoning &&
-            reasoningControl.options.includes(storedReasoning)
-            ? storedReasoning
-            : reasoningControl.default
-          : null;
-        return (
-          <div className="grid gap-2" key={taskKind}>
-            <Label htmlFor={`llm-task-${taskKind}`}>{label}</Label>
-            <select
-              id={`llm-task-${taskKind}`}
-              className={SELECT_CLASS_NAME}
-              value={selected}
-              disabled={updateSelection.isPending || routeOptions.length === 0}
-              onChange={(event) => {
-                const route = routeOptions.find(
-                  (candidate) =>
-                    `${candidate.providerId}:${candidate.modelId}` ===
-                    event.currentTarget.value,
-                );
-                if (route) {
-                  updateSelection.mutate({
-                    taskKind,
-                    route,
-                    reasoningEffort: route.reasoningControl?.default,
-                  });
-                }
-              }}
-            >
-              <option value="" disabled>
-                {selection?.source === "environment"
-                  ? `${selection.modelDisplayName} (environment fallback)`
-                  : "Choose a connected model"}
+      ) : null}
+      {reasoningControl && selectedRoute && selectedReasoning ? (
+        <div className="grid gap-2">
+          <Label htmlFor={`llm-task-${taskKind}-reasoning`}>
+            {reasoningControl.kind === "toggle"
+              ? "Thinking"
+              : "Reasoning effort"}
+          </Label>
+          <select
+            id={`llm-task-${taskKind}-reasoning`}
+            aria-label={`${label} ${
+              reasoningControl.kind === "toggle"
+                ? "thinking"
+                : "reasoning effort"
+            }`}
+            className={SELECT_CLASS_NAME}
+            value={selectedReasoning}
+            disabled={updateSelection.isPending}
+            onChange={(event) => {
+              updateSelection.mutate({
+                taskKind,
+                route: selectedRoute,
+                reasoningEffort: event.currentTarget.value as ReasoningEffort,
+              });
+            }}
+          >
+            {reasoningControl.options.map((effort) => (
+              <option value={effort} key={effort}>
+                {reasoningOptionLabel(reasoningControl.kind, effort)}
               </option>
-              {routeOptions.map((route) => (
-                <option
-                  key={`${taskKind}:${route.providerId}:${route.modelId}`}
-                  value={`${route.providerId}:${route.modelId}`}
-                  disabled={!route.enabled}
-                >
-                  {route.label}
-                  {route.enabled ? "" : " (unavailable)"}
-                </option>
-              ))}
-            </select>
-            {selection?.configured && !selection.available ? (
-              <p className="text-xs text-destructive">
-                The selected route is unavailable. Choose another connected
-                model.
-              </p>
-            ) : null}
-            {reasoningControl && selectedRoute && selectedReasoning ? (
-              <div className="grid gap-2">
-                <Label htmlFor={`llm-task-${taskKind}-reasoning`}>
-                  {reasoningControl.kind === "toggle"
-                    ? "Thinking"
-                    : "Reasoning effort"}
-                </Label>
-                <select
-                  id={`llm-task-${taskKind}-reasoning`}
-                  aria-label={`${label} ${
-                    reasoningControl.kind === "toggle"
-                      ? "thinking"
-                      : "reasoning effort"
-                  }`}
-                  className={SELECT_CLASS_NAME}
-                  value={selectedReasoning}
-                  disabled={updateSelection.isPending}
-                  onChange={(event) => {
-                    updateSelection.mutate({
-                      taskKind,
-                      route: selectedRoute,
-                      reasoningEffort: event.currentTarget
-                        .value as ReasoningEffort,
-                    });
-                  }}
-                >
-                  {reasoningControl.options.map((effort) => (
-                    <option value={effort} key={effort}>
-                      {reasoningOptionLabel(reasoningControl.kind, effort)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
+            ))}
+          </select>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -258,13 +248,18 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
 function ConnectionRow({
   apiUrl,
   connection,
+  onDeleted,
+  onEdit,
   provider,
 }: {
   apiUrl: string;
   connection: ConnectionStatusRead;
+  onDeleted: () => void;
+  onEdit: () => void;
   provider: ProviderRead;
 }) {
   const queryClient = useQueryClient();
+  const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false);
   const catalog = useQuery({
     queryKey: queryKeys.llmModels(apiUrl, provider.id),
     queryFn: () => listLlmModels(apiUrl, provider.id),
@@ -275,136 +270,110 @@ function ConnectionRow({
       queryKeys.llmTaskSelections(apiUrl),
     ]);
   };
-  const toggle = useMutation({
-    mutationKey: mutationKeys.llmConnection(apiUrl),
-    mutationFn: () =>
-      updateLlmProviderConnection(apiUrl, provider.id, {
-        enabled: !connection.enabled,
-      }),
-    onSuccess: invalidate,
-    onError: () => toast.error("Unable to update the connection."),
-  });
   const remove = useMutation({
     mutationKey: mutationKeys.llmConnection(apiUrl),
     mutationFn: () => deleteLlmProviderConnection(apiUrl, provider.id),
-    onSuccess: invalidate,
-    onError: () => toast.error("Unable to delete the connection."),
-  });
-  const refresh = useMutation({
-    mutationKey: mutationKeys.llmModelCatalog(apiUrl),
-    mutationFn: () => refreshLlmModels(apiUrl, provider.id),
     onSuccess: async () => {
-      await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmModels(apiUrl, provider.id),
-        queryKeys.llmTaskSelections(apiUrl),
-      ]);
+      setDeleteConfirmationOpen(false);
+      onDeleted();
+      await invalidate();
     },
-    onError: () => {
-      if (provider.slug === "openai-compatible") {
-        toast.error("The server did not provide a /models catalog.", {
-          description: "Your saved and manually added models were kept.",
-        });
-        return;
-      }
-      toast.error("Unable to refresh the model catalog.");
-    },
+    onError: () =>
+      toast.error("Unable to delete the connection.", {
+        description: "Try again. Your saved connection was not changed.",
+      }),
   });
-  const tryDiscovery = useMutation({
-    mutationKey: mutationKeys.llmModelCatalog(apiUrl),
-    mutationFn: () => tryDiscoverLlmModels(apiUrl, provider.id),
-    onSuccess: async () => {
-      await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmModels(apiUrl, provider.id),
-        queryKeys.llmTaskSelections(apiUrl),
-      ]);
-    },
-    onError: () => {
-      toast.error("The server did not provide a /models catalog.", {
-        description: "Your saved and manually added models were kept.",
-      });
-    },
-  });
-  const pending =
-    toggle.isPending ||
-    remove.isPending ||
-    refresh.isPending ||
-    tryDiscovery.isPending;
 
   return (
-    <div className="rounded-lg border p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="text-sm font-medium">{provider.display_name}</p>
-          <p className="text-xs text-muted-foreground">
-            {!connection.enabled
-              ? "Disabled"
-              : connection.configured
+    <>
+      <div className="rounded-lg border p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="truncate text-sm font-medium">
+              {provider.display_name}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {connection.enabled && connection.configured
                 ? "Connected"
-                : "Malformed"}{" "}
-            · {catalog.data?.models.length ?? 0} models
-          </p>
-        </div>
-        <div className="flex items-center gap-1">
-          {provider.discovery_capability === "remote" ? (
+                : "Needs attention"}{" "}
+              · {catalog.data?.models.length ?? 0} models
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
             <Button
               type="button"
-              size="sm"
+              size="icon"
               variant="outline"
-              disabled={
-                pending || !connection.enabled || !connection.configured
-              }
-              onClick={() => refresh.mutate()}
+              aria-label={`Edit ${provider.display_name} connection`}
+              title={`Edit ${provider.display_name} connection`}
+              disabled={remove.isPending}
+              onClick={onEdit}
             >
-              <RefreshCw className={refresh.isPending ? "animate-spin" : ""} />
-              Refresh
+              <Pencil aria-hidden="true" className="h-4 w-4" />
             </Button>
-          ) : null}
-          {provider.slug === "openai-compatible" ? (
             <Button
               type="button"
-              size="sm"
+              size="icon"
               variant="outline"
-              disabled={
-                pending || !connection.enabled || !connection.configured
-              }
-              onClick={() => tryDiscovery.mutate()}
+              aria-label={`Delete ${provider.display_name} connection`}
+              title={`Delete ${provider.display_name} connection`}
+              disabled={remove.isPending}
+              onClick={() => setDeleteConfirmationOpen(true)}
             >
-              <RefreshCw
-                className={tryDiscovery.isPending ? "animate-spin" : ""}
-              />
-              Try /models
+              <Trash2 aria-hidden="true" className="h-4 w-4" />
             </Button>
-          ) : null}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={pending}
-            onClick={() => toggle.mutate()}
-          >
-            {connection.enabled ? "Disable" : "Enable"}
-          </Button>
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            aria-label={`Delete ${provider.display_name} connection`}
-            disabled={pending}
-            onClick={() => remove.mutate()}
-          >
-            <Trash2 className="h-4 w-4" />
-          </Button>
+          </div>
         </div>
+        {provider.discovery_capability === "manual" ? (
+          <ManualModelManager
+            apiUrl={apiUrl}
+            connection={connection}
+            models={catalog.data?.models ?? []}
+            provider={provider}
+          />
+        ) : null}
       </div>
-      {provider.discovery_capability === "manual" ? (
-        <ManualModelManager
-          apiUrl={apiUrl}
-          connection={connection}
-          models={catalog.data?.models ?? []}
-          provider={provider}
-        />
-      ) : null}
-    </div>
+      <Dialog
+        open={deleteConfirmationOpen}
+        onOpenChange={(open) => {
+          if (!remove.isPending) setDeleteConfirmationOpen(open);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              Delete {provider.display_name} Connection?
+            </DialogTitle>
+            <DialogDescription>
+              This permanently deletes the saved API key and URL. Models from
+              this provider will be unavailable until you connect it again.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={remove.isPending}
+              >
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate()}
+            >
+              {remove.isPending ? (
+                <LoaderCircle aria-hidden="true" className="animate-spin" />
+              ) : null}
+              Delete Connection
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
@@ -610,7 +579,10 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
   });
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
   const [baseUrls, setBaseUrls] = useState<Record<string, string>>({});
-  const [isConnecting, setIsConnecting] = useState(false);
+  const [editingProviderId, setEditingProviderId] = useState<string | null>(
+    null,
+  );
+  const [isSaving, setIsSaving] = useState(false);
   const selectedProviderId = selectedProvider?.id ?? "";
   const apiKey = apiKeys[selectedProviderId] ?? "";
   const baseUrl =
@@ -623,17 +595,35 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
     selectedProvider?.default_base_url ??
     "";
   const baseUrlChanged = baseUrl.trim() !== savedBaseUrl;
+  const isEditing =
+    connection.data === null || editingProviderId === selectedProviderId;
 
-  async function connect() {
+  function clearDraft(providerIdToClear: string) {
+    setApiKeys((current) => {
+      const next = { ...current };
+      delete next[providerIdToClear];
+      return next;
+    });
+    setBaseUrls((current) => {
+      const next = { ...current };
+      delete next[providerIdToClear];
+      return next;
+    });
+  }
+
+  async function saveConnection() {
     if (
       !selectedProvider ||
       !baseUrl.trim() ||
-      isConnecting ||
+      isSaving ||
       (!connection.data && !apiKey.trim()) ||
-      (connection.data && !apiKey.trim() && !baseUrlChanged)
+      (connection.data &&
+        connection.data.enabled &&
+        !apiKey.trim() &&
+        !baseUrlChanged)
     )
       return;
-    setIsConnecting(true);
+    setIsSaving(true);
     try {
       const normalizedBaseUrl = baseUrl.trim();
       const baseUrlOverride =
@@ -643,6 +633,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
       if (connection.data && !apiKey.trim()) {
         await updateLlmProviderConnection(apiUrl, selectedProvider.id, {
           base_url_override: baseUrlOverride,
+          enabled: true,
         });
       } else {
         await putLlmProviderConnection(apiUrl, selectedProvider.id, {
@@ -652,20 +643,18 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
           base_url_override: baseUrlOverride,
         });
       }
-      setApiKeys((current) => ({ ...current, [selectedProvider.id]: "" }));
-      setBaseUrls((current) => {
-        const next = { ...current };
-        delete next[selectedProvider.id];
-        return next;
-      });
+      clearDraft(selectedProvider.id);
+      setEditingProviderId(null);
       await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
         queryKeys.llmConnection(apiUrl, selectedProvider.id),
         queryKeys.llmTaskSelections(apiUrl),
       ]);
     } catch {
-      toast.error("Unable to connect the provider.");
+      toast.error("Unable to save the connection.", {
+        description: "Check the API key and URL, then try again.",
+      });
     } finally {
-      setIsConnecting(false);
+      setIsSaving(false);
     }
   }
 
@@ -683,8 +672,12 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
       <div>
         <h4 className="text-sm font-medium">Provider connections</h4>
         <p className="text-sm text-muted-foreground">
-          Connection secrets are stored by the backend and are never returned to
-          this browser.
+          Select a model in Task routes to use its provider&apos;s saved API
+          key. Model lists sync automatically at startup and periodically.
+        </p>
+        <p className="text-sm text-muted-foreground">
+          Secrets are stored by the backend and are never returned to this
+          browser.
         </p>
       </div>
       <div className="grid gap-2">
@@ -693,7 +686,11 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
           id="llm-provider"
           className={SELECT_CLASS_NAME}
           value={selectedProvider.id}
-          onChange={(event) => setProviderId(event.currentTarget.value)}
+          onChange={(event) => {
+            clearDraft(selectedProvider.id);
+            setEditingProviderId(null);
+            setProviderId(event.currentTarget.value);
+          }}
         >
           {enabledProviders.map((provider) => (
             <option value={provider.id} key={provider.id}>
@@ -702,101 +699,156 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
           ))}
         </select>
       </div>
-      <div className="grid gap-3 rounded-lg border p-3">
-        <div className="grid gap-2">
-          <Label htmlFor="llm-connection-secret">API key</Label>
-          <Input
-            id="llm-connection-secret"
-            type="password"
-            autoComplete="off"
-            value={apiKey}
-            onChange={(event) => {
-              const value = event.currentTarget.value;
-              setApiKeys((current) => ({
-                ...current,
-                [selectedProvider.id]: value,
-              }));
-            }}
-          />
-          {connection.data ? (
-            <p className="text-xs text-muted-foreground">
-              Leave blank to keep the current key.
-            </p>
-          ) : null}
-        </div>
-        <div className="grid gap-2">
-          <Label htmlFor="llm-connection-base-url">API URL</Label>
-          <Input
-            id="llm-connection-base-url"
-            inputMode="url"
-            value={baseUrl}
-            placeholder="https://provider.example/v1"
-            onChange={(event) => {
-              const value = event.currentTarget.value;
-              setBaseUrls((current) => ({
-                ...current,
-                [selectedProvider.id]: value,
-              }));
-            }}
-          />
-        </div>
-        <Button
-          type="button"
-          disabled={
-            isConnecting ||
-            !baseUrl.trim() ||
-            (!connection.data && !apiKey.trim()) ||
-            (Boolean(connection.data) && !apiKey.trim() && !baseUrlChanged)
-          }
-          onClick={() => void connect()}
-        >
-          {isConnecting ? <LoaderCircle className="animate-spin" /> : null}
-          {connection.data
-            ? apiKey.trim()
-              ? "Replace connection"
-              : "Save API URL"
-            : "Connect"}
-        </Button>
-      </div>
       <div className="space-y-2">
-        {connection.data ? (
-          <ConnectionRow
-            apiUrl={apiUrl}
-            connection={connection.data}
-            provider={selectedProvider}
-          />
-        ) : connection.isPending ? (
+        {connection.isPending ? (
           <LoaderCircle className="h-4 w-4 animate-spin" />
         ) : connection.isError ? (
           <p className="text-sm text-destructive">
             Unable to load the provider connection.
           </p>
+        ) : connection.data ? (
+          <ConnectionRow
+            apiUrl={apiUrl}
+            connection={connection.data}
+            onDeleted={() => clearDraft(selectedProvider.id)}
+            onEdit={() => {
+              clearDraft(selectedProvider.id);
+              setEditingProviderId(selectedProvider.id);
+            }}
+            provider={selectedProvider}
+          />
         ) : (
           <p className="text-sm text-muted-foreground">Not connected.</p>
         )}
       </div>
+      {!connection.isPending && !connection.isError && isEditing ? (
+        <form
+          className="grid gap-3 rounded-lg border p-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveConnection();
+          }}
+        >
+          <div>
+            <h5 className="text-sm font-medium">
+              {connection.data
+                ? `Edit ${selectedProvider.display_name} Connection`
+                : `Connect ${selectedProvider.display_name}`}
+            </h5>
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="llm-connection-secret">API key</Label>
+            <Input
+              id="llm-connection-secret"
+              name="llm-connection-api-key"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              value={apiKey}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setApiKeys((current) => ({
+                  ...current,
+                  [selectedProvider.id]: value,
+                }));
+              }}
+            />
+            {connection.data ? (
+              <p className="text-xs text-muted-foreground">
+                Leave blank to keep the current key.
+              </p>
+            ) : null}
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="llm-connection-base-url">API URL</Label>
+            <Input
+              id="llm-connection-base-url"
+              name="llm-connection-base-url"
+              type="url"
+              inputMode="url"
+              autoComplete="off"
+              spellCheck={false}
+              value={baseUrl}
+              placeholder="https://provider.example/v1"
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setBaseUrls((current) => ({
+                  ...current,
+                  [selectedProvider.id]: value,
+                }));
+              }}
+            />
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            {connection.data ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isSaving}
+                onClick={() => {
+                  clearDraft(selectedProvider.id);
+                  setEditingProviderId(null);
+                }}
+              >
+                Cancel
+              </Button>
+            ) : null}
+            <Button
+              type="submit"
+              disabled={
+                isSaving ||
+                !baseUrl.trim() ||
+                (!connection.data && !apiKey.trim()) ||
+                (Boolean(connection.data) &&
+                  connection.data?.enabled === true &&
+                  !apiKey.trim() &&
+                  !baseUrlChanged)
+              }
+            >
+              {isSaving ? (
+                <LoaderCircle aria-hidden="true" className="animate-spin" />
+              ) : null}
+              {connection.data ? "Save Changes" : "Connect"}
+            </Button>
+          </div>
+        </form>
+      ) : null}
     </div>
   );
 }
 
-function ExtractionOptions() {
+function ExtractionOptions({ apiUrl }: { apiUrl: string }) {
+  const backendSettings = useQuery({
+    queryKey: queryKeys.extractionSettings(apiUrl),
+    queryFn: () => getExtractionSettings(apiUrl),
+  });
   const chunkLimit = useSettingsStore((state) => state.extractionChunkLimit);
   const setExtractionSettings = useSettingsStore(
     (state) => state.setExtractionSettings,
   );
+  const [draftValue, setDraftValue] = useState<string | null>(null);
+  const resolvedChunkLimit =
+    chunkLimit ?? backendSettings.data?.chunk_limit ?? null;
+  const displayedValue =
+    draftValue ??
+    (resolvedChunkLimit === null ? "" : String(resolvedChunkLimit));
+
   return (
     <div className="grid gap-2 border-t pt-4">
-      <Label htmlFor="extractionChunkLimit">
-        Extraction chunk-size override
-      </Label>
+      <Label htmlFor="extractionChunkLimit">Extraction chunk size</Label>
       <Input
         id="extractionChunkLimit"
+        name="extraction-chunk-size"
         type="number"
         min={1}
         step={1000}
-        value={chunkLimit ?? ""}
-        placeholder="Backend default"
+        value={displayedValue}
+        placeholder={backendSettings.isPending ? "Loading…" : undefined}
+        aria-describedby={
+          backendSettings.isError ? "extraction-chunk-size-error" : undefined
+        }
         onChange={(event) => {
+          setDraftValue(event.currentTarget.value);
           const parsed = Number.parseInt(event.currentTarget.value, 10);
           setExtractionSettings({
             extractionChunkLimit: Number.isFinite(parsed)
@@ -804,11 +856,19 @@ function ExtractionOptions() {
               : undefined,
           });
         }}
+        onBlur={() => {
+          if (!displayedValue) setDraftValue(null);
+        }}
       />
-      <p className="text-xs text-muted-foreground">
-        This non-secret browser preference applies to newly admitted extraction
-        work.
-      </p>
+      {backendSettings.isError ? (
+        <p
+          id="extraction-chunk-size-error"
+          className="text-xs text-destructive"
+        >
+          Unable to load the backend extraction chunk size. Try reopening
+          settings.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -823,7 +883,7 @@ export function LanguageModelSettingsPanel({ apiUrl }: { apiUrl: string }) {
       <ScrollArea className="mt-4 min-h-0 flex-1">
         <TabsContent value="routes" className="mt-0 space-y-6 px-1 pb-4 pr-3">
           <TaskRouteSelectors apiUrl={apiUrl} />
-          <ExtractionOptions />
+          <ExtractionOptions apiUrl={apiUrl} />
         </TabsContent>
         <TabsContent
           value="connections"

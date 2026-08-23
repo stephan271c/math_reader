@@ -5,9 +5,11 @@ from __future__ import annotations
 from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.core.config import Settings
 from app.external_sources.models import ExternalSourcePreferenceSource
 from app.settings.external_sources import (
     ExternalSourceSettingResponse,
@@ -56,6 +58,22 @@ VectorEmbeddingSettingsServiceDependency = Annotated[
     VectorEmbeddingSettingsService,
     Depends(get_vector_embedding_settings_service),
 ]
+
+
+class ExtractionSettingsRead(BaseModel):
+    chunk_limit: int = Field(ge=1)
+
+
+@router.get(
+    "/extraction",
+    response_model=ExtractionSettingsRead,
+    operation_id="getExtractionSettings",
+)
+def get_extraction_settings(request: Request) -> ExtractionSettingsRead:
+    settings = cast(Settings, request.app.state.settings)
+    return ExtractionSettingsRead(
+        chunk_limit=settings.app_extraction_chunk_max_chars,
+    )
 
 
 @router.get(

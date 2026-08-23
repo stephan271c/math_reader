@@ -157,7 +157,7 @@ def test_catalog_refresher_rejects_invalid_durations() -> None:
         )
 
 
-async def test_eligible_connections_are_requeried_and_limited_to_enabled_remote(
+async def test_eligible_connections_include_remote_and_compatible_discovery(
     session_factory,
 ) -> None:
     async with session_factory() as session:
@@ -173,7 +173,9 @@ async def test_eligible_connections_are_requeried_and_limited_to_enabled_remote(
             [
                 LlmProviderConnection(
                     provider_id=provider.id,
-                    base_url_override=None,
+                    base_url_override=(
+                        "http://compatible.test/v1" if provider is manual else None
+                    ),
                     authentication_kind="api_key",
                     secret_json={"api_key": "not-logged"},
                     enabled=provider is not disabled_connection,
@@ -189,10 +191,21 @@ async def test_eligible_connections_are_requeried_and_limited_to_enabled_remote(
         disabled_provider.enabled = False
         await session.commit()
 
-    assert await maintenance._eligible_provider_ids(session_factory) == (remote.id,)
+    assert set(await maintenance._eligible_provider_ids(session_factory)) == {
+        remote.id,
+        manual.id,
+    }
 
     async with session_factory() as session:
         connection = await session.get(LlmProviderConnection, remote.id)
+        assert connection is not None
+        connection.enabled = False
+        await session.commit()
+
+    assert await maintenance._eligible_provider_ids(session_factory) == (manual.id,)
+
+    async with session_factory() as session:
+        connection = await session.get(LlmProviderConnection, manual.id)
         assert connection is not None
         connection.enabled = False
         await session.commit()
@@ -222,7 +235,7 @@ async def test_freshness_guard_skips_recent_success_and_refreshes_stale_catalog(
         def __init__(self, session) -> None:
             del session
 
-        async def refresh_models(self, received_provider_id) -> None:
+        async def try_models(self, received_provider_id) -> None:
             refreshes.append(received_provider_id)
 
     monkeypatch.setattr(maintenance, "LlmRegistryService", RecordingService)

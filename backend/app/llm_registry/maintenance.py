@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import logging
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.llm_registry.models import (
@@ -128,7 +128,10 @@ async def _eligible_provider_ids(
             .where(
                 LlmProvider.enabled.is_(True),
                 LlmProviderConnection.enabled.is_(True),
-                LlmProvider.discovery_capability == "remote",
+                or_(
+                    LlmProvider.discovery_capability == "remote",
+                    LlmProvider.slug == "openai-compatible",
+                ),
             )
             .order_by(LlmProviderConnection.provider_id)
         )
@@ -155,7 +158,7 @@ async def _refresh_provider_if_stale(
             and _database_utc(last_success) >= (run_at - freshness_guard)
         ):
             return False
-        await LlmRegistryService(session).refresh_models(provider_id)
+        await LlmRegistryService(session).try_models(provider_id)
         return True
 
 

@@ -797,6 +797,16 @@ export type ExtractionPipelineConfig = {
 };
 
 /**
+ * ExtractionSettingsRead
+ */
+export type ExtractionSettingsRead = {
+    /**
+     * Chunk Limit
+     */
+    chunk_limit: number;
+};
+
+/**
  * GlmOcrPreference
  *
  * Select the application-owned GLM-OCR runtime.
@@ -4620,6 +4630,55 @@ export type UpdateExternalSourceSettingResponses = {
 };
 
 export type UpdateExternalSourceSettingResponse = UpdateExternalSourceSettingResponses[keyof UpdateExternalSourceSettingResponses];
+
+export type GetExtractionSettingsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/settings/extraction';
+};
+
+export type GetExtractionSettingsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type GetExtractionSettingsError = GetExtractionSettingsErrors[keyof GetExtractionSettingsErrors];
+
+export type GetExtractionSettingsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ExtractionSettingsRead;
+};
+
+export type GetExtractionSettingsResponse = GetExtractionSettingsResponses[keyof GetExtractionSettingsResponses];
 
 export type GetOcrSettingsData = {
     body?: never;

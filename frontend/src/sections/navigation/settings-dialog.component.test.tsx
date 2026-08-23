@@ -42,6 +42,10 @@ function vectorEmbeddingStatus(device: "cpu" | "gpu" = "gpu") {
   };
 }
 
+function extractionSettings(chunkLimit = 30_000) {
+  return { chunk_limit: chunkLimit };
+}
+
 function externalSourceSettings() {
   const timestamp = "2026-08-14T12:00:00Z";
   return [
@@ -97,7 +101,7 @@ function renderDialog(client: QueryClient, dialogApiUrl = apiUrl) {
   );
 }
 
-test("settings dialog uses backend-owned LLM routes and keeps only chunk size locally", async (t) => {
+test("settings dialog shows the backend extraction chunk size", async (t) => {
   const originalFetch = globalThis.fetch;
   const client = createQueryClient();
   t.after(() => {
@@ -108,11 +112,10 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
   });
 
   useSettingsStore.getState().reset();
-  useSettingsStore.getState().setExtractionSettings({
-    extractionChunkLimit: 12000,
-  });
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
+    if (request.url.endsWith("/settings/extraction"))
+      return Response.json(extractionSettings());
     if (request.url.endsWith("/settings/ocr"))
       return Response.json(glmStatus());
     if (request.url.endsWith("/settings/vector-embeddings"))
@@ -179,13 +182,18 @@ test("settings dialog uses backend-owned LLM routes and keeps only chunk size lo
 
   assert.ok(within(languagePanel).getByRole("tab", { name: "Task routes" }));
   await waitFor(() => {
-    assert.ok(within(languagePanel).getByLabelText("Chat agent"));
     assert.ok(within(languagePanel).getByLabelText("Statement extraction"));
   });
+  assert.equal(within(languagePanel).queryByLabelText("Chat agent"), null);
+  assert.equal(within(languagePanel).queryByText("Task defaults"), null);
   const chunkLimit = within(languagePanel).getByLabelText(
-    "Extraction chunk-size override",
+    "Extraction chunk size",
   ) as HTMLInputElement;
-  assert.equal(chunkLimit.value, "12000");
+  await waitFor(() => assert.equal(chunkLimit.value, "30000"));
+  assert.equal(
+    within(languagePanel).queryByText(/non-secret browser preference/),
+    null,
+  );
   await user.clear(chunkLimit);
   await user.type(chunkLimit, "9000");
   assert.equal(useSettingsStore.getState().extractionChunkLimit, 9000);
@@ -326,6 +334,9 @@ test("manual connections use manual models without remote refresh", async (t) =>
     }
     requests.push(recorded);
 
+    if (request.url.endsWith("/settings/extraction")) {
+      return Response.json(extractionSettings());
+    }
     if (request.url.endsWith("/settings/ocr")) {
       return Response.json(glmStatus());
     }
@@ -431,8 +442,16 @@ test("manual connections use manual models without remote refresh", async (t) =>
     null,
   );
   assert.equal(view.queryByRole("button", { name: "Refresh" }), null);
+  assert.equal(view.queryByRole("button", { name: "Try /models" }), null);
+  assert.equal(view.queryByRole("button", { name: "Disable" }), null);
   assert.ok(
     view.getByText(/does not expose \/models, add its exact model ID here/),
+  );
+  assert.equal(view.queryByLabelText("API URL"), null);
+  await user.click(
+    view.getByRole("button", {
+      name: "Edit Compatible server connection",
+    }),
   );
   assert.equal(
     (view.getByLabelText("API URL") as HTMLInputElement).value,
@@ -442,7 +461,7 @@ test("manual connections use manual models without remote refresh", async (t) =>
   await user.type(view.getByLabelText("API key"), "write-only");
   await user.clear(view.getByLabelText("API URL"));
   await user.type(view.getByLabelText("API URL"), "http://localhost:9000/v1");
-  await user.click(view.getByRole("button", { name: "Replace connection" }));
+  await user.click(view.getByRole("button", { name: "Save Changes" }));
   await waitFor(() => {
     assert.ok(
       requests.some(
@@ -497,22 +516,25 @@ test("manual connections use manual models without remote refresh", async (t) =>
   });
 
   await user.selectOptions(view.getByLabelText("Provider"), "provider-openai");
-  assert.ok(await view.findByRole("button", { name: "Refresh" }));
+  assert.equal(view.queryByRole("button", { name: "Refresh" }), null);
   assert.equal(view.queryByLabelText("Remote model ID"), null);
+  await user.click(
+    await view.findByRole("button", { name: "Edit OpenAI connection" }),
+  );
   assert.equal(
     (view.getByLabelText("API URL") as HTMLInputElement).value,
     "https://openai-existing.example/v1",
   );
   assert.equal((view.getByLabelText("API key") as HTMLInputElement).value, "");
-  const saveApiUrl = view.getByRole("button", { name: "Save API URL" });
-  assert.equal((saveApiUrl as HTMLButtonElement).disabled, true);
+  let saveChanges = view.getByRole("button", { name: "Save Changes" });
+  assert.equal((saveChanges as HTMLButtonElement).disabled, true);
 
   await user.clear(view.getByLabelText("API URL"));
   await user.type(
     view.getByLabelText("API URL"),
     "https://openai-proxy.example/v1",
   );
-  await user.click(saveApiUrl);
+  await user.click(saveChanges);
   await waitFor(() => {
     const openaiPatches = requests.filter(
       ({ method, url }) =>
@@ -520,7 +542,12 @@ test("manual connections use manual models without remote refresh", async (t) =>
     );
     assert.deepEqual(
       openaiPatches.map(({ body }) => body),
-      [{ base_url_override: "https://openai-proxy.example/v1" }],
+      [
+        {
+          base_url_override: "https://openai-proxy.example/v1",
+          enabled: true,
+        },
+      ],
     );
   });
   connections["provider-openai"] = {
@@ -532,16 +559,20 @@ test("manual connections use manual models without remote refresh", async (t) =>
     await customUrlSave.promise;
   });
   await waitFor(() => {
-    assert.equal(
-      (view.getByLabelText("API URL") as HTMLInputElement).value,
-      "https://openai-proxy.example/v1",
-    );
-    assert.equal((saveApiUrl as HTMLButtonElement).disabled, true);
+    assert.equal(view.queryByLabelText("API URL"), null);
   });
 
+  await user.click(
+    view.getByRole("button", { name: "Edit OpenAI connection" }),
+  );
+  assert.equal(
+    (view.getByLabelText("API URL") as HTMLInputElement).value,
+    "https://openai-proxy.example/v1",
+  );
   await user.clear(view.getByLabelText("API URL"));
   await user.type(view.getByLabelText("API URL"), "https://api.openai.com/v1");
-  await user.click(saveApiUrl);
+  saveChanges = view.getByRole("button", { name: "Save Changes" });
+  await user.click(saveChanges);
   await waitFor(() => {
     const openaiPatches = requests.filter(
       ({ method, url }) =>
@@ -550,8 +581,11 @@ test("manual connections use manual models without remote refresh", async (t) =>
     assert.deepEqual(
       openaiPatches.map(({ body }) => body),
       [
-        { base_url_override: "https://openai-proxy.example/v1" },
-        { base_url_override: null },
+        {
+          base_url_override: "https://openai-proxy.example/v1",
+          enabled: true,
+        },
+        { base_url_override: null, enabled: true },
       ],
     );
   });
@@ -564,15 +598,7 @@ test("manual connections use manual models without remote refresh", async (t) =>
     await defaultUrlSave.promise;
   });
   await waitFor(() => {
-    assert.equal(
-      (view.getByLabelText("API URL") as HTMLInputElement).value,
-      "https://api.openai.com/v1",
-    );
-    assert.equal(
-      (view.getByLabelText("API key") as HTMLInputElement).value,
-      "",
-    );
-    assert.equal((saveApiUrl as HTMLButtonElement).disabled, true);
+    assert.equal(view.queryByLabelText("API URL"), null);
   });
   assert.equal(
     requests.some(
@@ -580,6 +606,104 @@ test("manual connections use manual models without remote refresh", async (t) =>
     ),
     false,
   );
+});
+
+test("deleting a provider connection requires confirmation", async (t) => {
+  const client = createQueryClient();
+  const originalFetch = globalThis.fetch;
+  let deleted = false;
+  let deleteRequests = 0;
+  const provider = {
+    id: "provider-zai",
+    slug: "zai",
+    display_name: "Z.ai",
+    adapter_family: "zai",
+    default_base_url: "https://api.z.ai/api/paas/v4",
+    discovery_capability: "remote",
+    enabled: true,
+  };
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.url.endsWith("/settings/extraction")) {
+      return Response.json(extractionSettings());
+    }
+    if (request.url.endsWith("/settings/ocr")) {
+      return Response.json(glmStatus());
+    }
+    if (request.url.endsWith("/settings/vector-embeddings")) {
+      return Response.json(vectorEmbeddingStatus());
+    }
+    if (request.url.endsWith("/settings/external-sources")) {
+      return Response.json(externalSourceSettings());
+    }
+    if (request.url.endsWith("/llm/providers")) {
+      return Response.json([provider]);
+    }
+    if (request.url.endsWith("/llm/task-selections")) {
+      return Response.json([]);
+    }
+    if (request.url.endsWith("/models")) {
+      return Response.json({ provider_id: provider.id, models: [] });
+    }
+    if (request.url.endsWith("/connection")) {
+      if (request.method === "DELETE") {
+        deleteRequests += 1;
+        deleted = true;
+        return new Response(null, { status: 204 });
+      }
+      return Response.json(
+        deleted
+          ? null
+          : {
+              provider_id: provider.id,
+              base_url_override: null,
+              authentication_kind: "api_key",
+              enabled: true,
+              configured: true,
+            },
+      );
+    }
+    throw new Error(
+      `Unexpected settings request: ${request.method} ${request.url}`,
+    );
+  };
+  t.after(() => {
+    client.clear();
+    globalThis.fetch = originalFetch;
+  });
+
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  await user.click(view.getByRole("button", { name: "Settings" }));
+  await user.click(view.getByRole("tab", { name: "Connections" }));
+  const deleteConnection = await view.findByRole("button", {
+    name: "Delete Z.ai connection",
+  });
+
+  await user.click(deleteConnection);
+  let confirmation = await view.findByRole("dialog", {
+    name: "Delete Z.ai Connection?",
+  });
+  assert.equal(deleteRequests, 0);
+  await user.click(
+    within(confirmation).getByRole("button", { name: "Cancel" }),
+  );
+  assert.equal(deleteRequests, 0);
+
+  await user.click(deleteConnection);
+  confirmation = await view.findByRole("dialog", {
+    name: "Delete Z.ai Connection?",
+  });
+  await user.click(
+    within(confirmation).getByRole("button", { name: "Delete Connection" }),
+  );
+
+  await waitFor(() => {
+    assert.equal(deleteRequests, 1);
+    assert.ok(view.getByText("Not connected."));
+  });
+  assert.ok(view.getByLabelText("API key"));
 });
 
 test("pending OCR save rejects every dialog dismissal and keeps a failure visible", async (t) => {
@@ -664,6 +788,9 @@ test("successful pending OCR save remains visible and closing resumes after sett
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     if (request.method === "GET") {
+      if (request.url.endsWith("/settings/extraction")) {
+        return Response.json(extractionSettings());
+      }
       return request.url.endsWith("/settings/external-sources")
         ? Response.json(externalSourceSettings())
         : Response.json(glmStatus());
@@ -707,6 +834,9 @@ test("vector settings save CPU and show the restart-required state", async (t) =
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
+    if (request.url.endsWith("/settings/extraction")) {
+      return Response.json(extractionSettings());
+    }
     if (request.url.endsWith("/settings/vector-embeddings")) {
       if (request.method === "GET") {
         return Response.json(vectorEmbeddingStatus());
@@ -763,6 +893,9 @@ test("pending vector save blocks close and a failure remains retryable", async (
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
+    if (request.url.endsWith("/settings/extraction")) {
+      return Response.json(extractionSettings());
+    }
     if (request.url.endsWith("/settings/vector-embeddings")) {
       if (request.method === "GET") {
         return Response.json(vectorEmbeddingStatus());
@@ -934,6 +1067,9 @@ test("a pending OCR save for another API URL does not block ordinary close", asy
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
+    if (request.url.endsWith("/settings/extraction")) {
+      return Response.json(extractionSettings());
+    }
     return request.url.endsWith("/settings/external-sources")
       ? Response.json(externalSourceSettings())
       : Response.json(glmStatus());

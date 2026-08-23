@@ -11,6 +11,8 @@ export const queryKeys = {
     ["backend", apiUrl, "llm", "task-selections"] as const,
   llmChatModelCatalog: (apiUrl: string) =>
     ["backend", apiUrl, "llm", "chat-model-catalog"] as const,
+  extractionSettings: (apiUrl: string) =>
+    ["backend", apiUrl, "settings", "extraction"] as const,
   ocrSettings: (apiUrl: string) =>
     ["backend", apiUrl, "settings", "ocr"] as const,
   vectorEmbeddingSettings: (apiUrl: string) =>
