@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import JSON, and_, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.arxiv.models import ArxivDocumentSource
 from app.db.results import dml_rowcount
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.enums import DocumentStatus
@@ -19,15 +20,16 @@ from app.documents.models import (
     Document,
     DocumentAlignmentPage,
     DocumentArtifact,
-    DocumentStatementExtractionPart,
+    DocumentStatementExtractionCheckpoint,
+    DocumentTexSourceCheckpoint,
     statement_extraction_lease_is_active,
 )
 from app.documents.progress import DocumentProcessingProgress
-from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from core.digests import canonical_json_sha256
 from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     PdfLineIndex,
@@ -53,6 +55,10 @@ class StatementPublicationSourceStaleError(ValueError):
 
 class StatementPublicationStateStaleError(ValueError):
     """Raised when statement output arrives after its pending phase closed."""
+
+
+class StatementExtractionOwnershipLostError(ValueError):
+    """Raised when an older same-generation statement worker lost ownership."""
 
 
 class OcrPublicationSourceStaleError(ValueError):
@@ -85,7 +91,6 @@ def statement_extraction_progress(
     *,
     completed: int,
     total: int | None,
-    message: str | None = None,
 ) -> DocumentProcessingProgress:
     """Build persisted progress for statement extraction parts.
 
@@ -97,8 +102,6 @@ def statement_extraction_progress(
         phase="statement_extraction",
         completed=completed,
         total=total,
-        unit="parts",
-        message=message,
     )
 
 
@@ -106,7 +109,6 @@ def embedding_progress(
     *,
     completed: int,
     total: int,
-    message: str | None = None,
 ) -> DocumentProcessingProgress:
     """Build persisted progress for RAG chunk embedding."""
 
@@ -114,8 +116,6 @@ def embedding_progress(
         phase="embedding",
         completed=completed,
         total=total,
-        unit="chunks",
-        message=message,
     )
 
 
@@ -166,6 +166,36 @@ class DocumentPipelineStateService:
             )
         return document
 
+    async def require_statement_extraction_owner(
+        self,
+        *,
+        document_id: UUID,
+        expected_generation_id: UUID,
+        expected_task_id: str | None,
+        lock: bool = False,
+    ) -> Document:
+        """Fence concurrent checkpoint/progress/publication writes by task owner."""
+
+        document = await self.require_current_generation(
+            document_id=document_id,
+            expected_generation_id=expected_generation_id,
+            lock=lock,
+        )
+        if expected_task_id is not None and (
+            document.status != DocumentStatus.statements_pending
+            or document.statement_extraction_task_id != expected_task_id
+            or not statement_extraction_lease_is_active(
+                status=document.status,
+                celery_task_id=document.statement_extraction_task_id,
+                expires_at=document.statement_extraction_lease_expires_at,
+            )
+        ):
+            raise StatementExtractionOwnershipLostError(
+                f"Statement task {expected_task_id} no longer owns document "
+                f"{document_id}."
+            )
+        return document
+
     async def update_status(
         self,
         document_id: UUID,
@@ -212,6 +242,7 @@ class DocumentPipelineStateService:
         expected_generation_id: UUID,
         celery_task_id: str,
         lease_seconds: int,
+        checkpoint_retention: timedelta = timedelta(hours=24),
         renew_same_task: bool = True,
     ) -> bool:
         """Claim or renew one statement task without stealing a live lease."""
@@ -220,6 +251,8 @@ class DocumentPipelineStateService:
             raise ValueError("celery_task_id must be nonblank.")
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive.")
+        if checkpoint_retention <= timedelta(0):
+            raise ValueError("checkpoint_retention must be positive.")
         document = await self.require_current_generation(
             document_id=document_id,
             expected_generation_id=expected_generation_id,
@@ -250,6 +283,17 @@ class DocumentPipelineStateService:
         document.statement_extraction_lease_expires_at = now + timedelta(
             seconds=lease_seconds
         )
+        checkpoint_expires_at = now + checkpoint_retention
+        await self._renew_processing_checkpoint_expiries(
+            document_id=document_id,
+            expected_generation_id=expected_generation_id,
+            expires_at=checkpoint_expires_at,
+        )
+        await self._ensure_tex_source_checkpoint(
+            document_id=document_id,
+            expected_generation_id=expected_generation_id,
+            expires_at=checkpoint_expires_at,
+        )
         await self.session.flush()
         return True
 
@@ -260,11 +304,15 @@ class DocumentPipelineStateService:
         expected_generation_id: UUID,
         celery_task_id: str,
         lease_seconds: int,
+        checkpoint_retention: timedelta = timedelta(hours=24),
     ) -> bool:
         """Extend the matching live task lease; False means ownership was lost."""
 
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive.")
+        if checkpoint_retention <= timedelta(0):
+            raise ValueError("checkpoint_retention must be positive.")
+        now = datetime.now(UTC)
         result = await self.session.execute(
             update(Document)
             .where(
@@ -272,13 +320,21 @@ class DocumentPipelineStateService:
                 Document.pipeline_generation_id == expected_generation_id,
                 Document.status == DocumentStatus.statements_pending,
                 Document.statement_extraction_task_id == celery_task_id,
+                Document.statement_extraction_lease_expires_at > now,
             )
             .values(
-                statement_extraction_lease_expires_at=datetime.now(UTC)
+                statement_extraction_lease_expires_at=now
                 + timedelta(seconds=lease_seconds)
             )
         )
-        return dml_rowcount(result) == 1
+        if dml_rowcount(result) != 1:
+            return False
+        await self._renew_processing_checkpoint_expiries(
+            document_id=document_id,
+            expected_generation_id=expected_generation_id,
+            expires_at=now + checkpoint_retention,
+        )
+        return True
 
     async def release_statement_extraction_task(
         self,
@@ -395,15 +451,26 @@ class DocumentPipelineStateService:
         document_id: UUID,
         expected_generation_id: UUID,
         progress: DocumentProcessingProgress | None,
+        expected_task_id: str | None = None,
     ) -> None:
         """Update pipeline progress without hydrating an unused document."""
 
+        conditions = [
+            Document.id == document_id,
+            Document.pipeline_generation_id == expected_generation_id,
+        ]
+        if expected_task_id is not None:
+            now = datetime.now(UTC)
+            conditions.extend(
+                [
+                    Document.status == DocumentStatus.statements_pending,
+                    Document.statement_extraction_task_id == expected_task_id,
+                    Document.statement_extraction_lease_expires_at > now,
+                ]
+            )
         result = await self.session.execute(
             update(Document)
-            .where(
-                Document.id == document_id,
-                Document.pipeline_generation_id == expected_generation_id,
-            )
+            .where(*conditions)
             .values(
                 processing_progress_json=(
                     progress.model_dump(mode="json") if progress is not None else None
@@ -411,9 +478,10 @@ class DocumentPipelineStateService:
             )
         )
         if dml_rowcount(result) == 0:
-            await self.require_current_generation(
+            await self.require_statement_extraction_owner(
                 document_id=document_id,
                 expected_generation_id=expected_generation_id,
+                expected_task_id=expected_task_id,
             )
             raise DocumentPipelineStateInvariantError(
                 f"Document {document_id} generation-fenced progress update reported "
@@ -482,6 +550,7 @@ class DocumentPipelineStateService:
         app_resolved_statements: AppResolvedStatements,
         ocr_markdown: str,
         expected_ocr_revision: int,
+        expected_task_id: str | None = None,
         status: DocumentStatus = DocumentStatus.chunks_pending,
     ) -> Document:
         """Store statements only if they match the current OCR artifact.
@@ -491,9 +560,10 @@ class DocumentPipelineStateService:
         caller's transaction.
         """
 
-        document = await self.require_current_generation(
+        document = await self.require_statement_extraction_owner(
             document_id=document_id,
             expected_generation_id=expected_generation_id,
+            expected_task_id=expected_task_id,
             lock=True,
         )
         # Keep final publication strict even though an accepted pending
@@ -517,6 +587,20 @@ class DocumentPipelineStateService:
         await self.session.execute(
             delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
+        await self.session.execute(
+            delete(DocumentStatementExtractionCheckpoint).where(
+                DocumentStatementExtractionCheckpoint.document_id == document_id,
+                DocumentStatementExtractionCheckpoint.pipeline_generation_id
+                == expected_generation_id,
+            )
+        )
+        await self.session.execute(
+            delete(DocumentTexSourceCheckpoint).where(
+                DocumentTexSourceCheckpoint.document_id == document_id,
+                DocumentTexSourceCheckpoint.pipeline_generation_id
+                == expected_generation_id,
+            )
+        )
         document.status = status
         document.processing_progress_json = None
         _clear_statement_extraction_lease(document)
@@ -525,7 +609,12 @@ class DocumentPipelineStateService:
         await self.session.refresh(document)
         return document
 
-    async def begin_fresh_pipeline_generation(self, document_id: UUID) -> UUID:
+    async def begin_fresh_pipeline_generation(
+        self,
+        document_id: UUID,
+        *,
+        checkpoint_retention: timedelta = timedelta(hours=24),
+    ) -> UUID:
         """Atomically clear pipeline-derived state and establish a fresh lineage.
 
         The immutable source PDF, mutable annotated display copy, project links,
@@ -533,6 +622,8 @@ class DocumentPipelineStateService:
         lineage and are intentionally preserved.
         """
 
+        if checkpoint_retention <= timedelta(0):
+            raise ValueError("checkpoint_retention must be positive.")
         document = await self.session.scalar(
             select(Document)
             .where(Document.id == document_id)
@@ -559,8 +650,8 @@ class DocumentPipelineStateService:
             )
         )
         await self.session.execute(
-            delete(DocumentStatementExtractionPart).where(
-                DocumentStatementExtractionPart.document_id == document_id
+            delete(DocumentStatementExtractionCheckpoint).where(
+                DocumentStatementExtractionCheckpoint.document_id == document_id
             )
         )
         await self.session.execute(
@@ -577,8 +668,8 @@ class DocumentPipelineStateService:
             delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
         await self.session.execute(
-            delete(ExtractionPipelineConfigRecord).where(
-                ExtractionPipelineConfigRecord.document_id == document_id
+            delete(DocumentTexSourceCheckpoint).where(
+                DocumentTexSourceCheckpoint.document_id == document_id
             )
         )
 
@@ -588,8 +679,78 @@ class DocumentPipelineStateService:
         document.processing_progress_json = None
         _clear_statement_extraction_lease(document)
         _clear_rag_generation(document)
+        await self._ensure_tex_source_checkpoint(
+            document_id=document_id,
+            expected_generation_id=new_generation_id,
+            expires_at=datetime.now(UTC) + checkpoint_retention,
+        )
         await self.session.flush()
         return new_generation_id
+
+    async def _renew_processing_checkpoint_expiries(
+        self,
+        *,
+        document_id: UUID,
+        expected_generation_id: UUID,
+        expires_at: datetime,
+    ) -> None:
+        for checkpoint_type in (
+            DocumentStatementExtractionCheckpoint,
+            DocumentTexSourceCheckpoint,
+        ):
+            await self.session.execute(
+                update(checkpoint_type)
+                .where(
+                    checkpoint_type.document_id == document_id,
+                    checkpoint_type.pipeline_generation_id == expected_generation_id,
+                )
+                .values(expires_at=expires_at)
+            )
+
+    async def _ensure_tex_source_checkpoint(
+        self,
+        *,
+        document_id: UUID,
+        expected_generation_id: UUID,
+        expires_at: datetime,
+    ) -> None:
+        checkpoint = await self.session.get(
+            DocumentTexSourceCheckpoint,
+            {
+                "document_id": document_id,
+                "pipeline_generation_id": expected_generation_id,
+            },
+        )
+        if checkpoint is not None:
+            checkpoint.expires_at = expires_at
+            return
+        source = await self.session.get(ArxivDocumentSource, document_id)
+        if (
+            source is None
+            or source.source_fetch_status != "downloaded"
+            or source.source_archive is None
+            or source.source_size != len(source.source_archive)
+            or source.source_magic_type is None
+            or source.source_sha256 is None
+        ):
+            return
+        magic_type = source.source_magic_type.value
+        self.session.add(
+            DocumentTexSourceCheckpoint(
+                document_id=document_id,
+                pipeline_generation_id=expected_generation_id,
+                input_fingerprint=canonical_json_sha256(
+                    {
+                        "source_sha256": source.source_sha256,
+                        "source_magic_type": magic_type,
+                    },
+                    ensure_ascii=False,
+                ),
+                source_archive=source.source_archive,
+                source_magic_type=magic_type,
+                expires_at=expires_at,
+            )
+        )
 
     async def _claim_statement_publication_source(
         self,
@@ -677,9 +838,12 @@ def _clear_statement_extraction_lease(document: Document) -> None:
 async def begin_fresh_pipeline_generation(
     session: AsyncSession,
     document_id: UUID,
+    *,
+    checkpoint_retention: timedelta = timedelta(hours=24),
 ) -> UUID:
     """Internal transaction-scoped entry point for a destructive fresh lineage."""
 
     return await DocumentPipelineStateService(session).begin_fresh_pipeline_generation(
-        document_id
+        document_id,
+        checkpoint_retention=checkpoint_retention,
     )

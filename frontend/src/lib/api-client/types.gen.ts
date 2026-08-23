@@ -1036,10 +1036,6 @@ export type ProjectDocumentProcessingProgress = {
      * Total
      */
     total?: number | null;
-    /**
-     * Unit
-     */
-    unit: 'parts' | 'chunks' | 'pages';
 };
 
 /**

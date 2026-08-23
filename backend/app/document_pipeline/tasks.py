@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from contextlib import suppress
+from datetime import timedelta
 import logging
 from uuid import UUID
 
@@ -28,6 +29,7 @@ from app.document_pipeline.state import (
     DocumentPipelineStateService,
     StatementPublicationStateStaleError,
     StatementPublicationSourceStaleError,
+    StatementExtractionOwnershipLostError,
 )
 from app.document_pipeline.task_names import (
     DOCUMENT_OCR_TASK_NAME,
@@ -111,21 +113,29 @@ async def _mark_current_statement_phase_failed(
     session_factory: async_sessionmaker[AsyncSession],
     document_id: UUID,
     expected_generation_id: UUID,
+    expected_task_id: str | None,
 ) -> bool:
-    """Mark statement failure after an exception; False means the document is gone."""
+    """Mark failure only while this generation/task still owns extraction."""
 
     async with session_factory() as session:
         try:
-            await DocumentPipelineStateService(session).update_status(
-                document_id,
-                DocumentStatus.statement_failed,
+            document = await DocumentPipelineStateService(
+                session
+            ).require_statement_extraction_owner(
+                document_id=document_id,
                 expected_generation_id=expected_generation_id,
+                expected_task_id=expected_task_id,
+                lock=True,
             )
         except (
             DocumentPipelineDocumentMissing,
             DocumentPipelineGenerationStaleError,
+            StatementExtractionOwnershipLostError,
         ):
             return False
+        document.status = DocumentStatus.statement_failed
+        document.statement_extraction_task_id = None
+        document.statement_extraction_lease_expires_at = None
         await session.commit()
         return True
 
@@ -309,6 +319,9 @@ async def process_document_statements(
                 expected_generation_id=expected_generation_id,
                 celery_task_id=statement_task_id,
                 lease_seconds=STATEMENT_TASK_LEASE_SECONDS,
+                checkpoint_retention=timedelta(
+                    hours=settings.processing_checkpoint_retention_hours
+                ),
             ):
                 return PipelineTaskOutcome.SKIPPED
             await session.commit()
@@ -319,6 +332,9 @@ async def process_document_statements(
                     document_id=document_id,
                     expected_generation_id=expected_generation_id,
                     celery_task_id=statement_task_id,
+                    checkpoint_retention=timedelta(
+                        hours=settings.processing_checkpoint_retention_hours
+                    ),
                 )
             )
         parsed_config = await ExtractionConfigResolver(
@@ -336,6 +352,7 @@ async def process_document_statements(
             document_id=document_id,
             expected_generation_id=expected_generation_id,
             config=_build_statement_pipeline_config(parsed_config, settings=settings),
+            expected_task_id=statement_task_id,
             correlation=task_correlation,
         )
     except DocumentPipelineDocumentMissing:
@@ -346,6 +363,8 @@ async def process_document_statements(
         return PipelineTaskOutcome.SKIPPED
     except StatementPublicationSourceStaleError:
         return PipelineTaskOutcome.SKIPPED
+    except StatementExtractionOwnershipLostError:
+        return PipelineTaskOutcome.SKIPPED
     except Exception:
         # Preserve lifecycle failure observability by re-raising after the
         # document status records the user-visible statement failure.
@@ -353,6 +372,7 @@ async def process_document_statements(
             session_factory,
             document_id,
             expected_generation_id,
+            statement_task_id,
         ):
             return PipelineTaskOutcome.SKIPPED
         raise
@@ -385,6 +405,7 @@ async def _heartbeat_statement_extraction_task(
     document_id: UUID,
     expected_generation_id: UUID,
     celery_task_id: str,
+    checkpoint_retention: timedelta,
 ) -> None:
     """Renew a live task lease until settlement or ownership loss."""
 
@@ -399,6 +420,7 @@ async def _heartbeat_statement_extraction_task(
                     expected_generation_id=expected_generation_id,
                     celery_task_id=celery_task_id,
                     lease_seconds=STATEMENT_TASK_LEASE_SECONDS,
+                    checkpoint_retention=checkpoint_retention,
                 )
                 await session.commit()
         except Exception:

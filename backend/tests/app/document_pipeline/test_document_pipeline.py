@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from datetime import UTC, datetime, timedelta
 import hashlib
 from pathlib import Path
 from uuid import uuid4
@@ -14,6 +15,7 @@ from app.document_pipeline.state import (
     DocumentPipelineGenerationStaleError,
     DocumentPipelineStateService,
     OcrPublicationSourceStaleError,
+    StatementExtractionOwnershipLostError,
 )
 from app.documents.models import (
     Document,
@@ -485,6 +487,17 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
         await capture_progress()
         await progress_callback(2, 3)
         await capture_progress()
+        await kwargs["extraction_cache"].store_part(
+            run_key="a" * 64,
+            chunk=MarkdownChunk(
+                chunk_id="chunk_001",
+                source_text="Statement text.",
+                start=7,
+                end=22,
+                metadata={},
+            ),
+            payload=_normalized_extraction_payload("Statement text."),
+        )
         return build_statement_pipeline_result(
             {
                 "chunking": {"chunk_count": 3},
@@ -526,15 +539,11 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
             "phase": "statement_extraction",
             "completed": 0,
             "total": 3,
-            "unit": "parts",
-            "message": None,
         },
         {
             "phase": "statement_extraction",
             "completed": 2,
             "total": 3,
-            "unit": "parts",
-            "message": None,
         },
     ]
     async with session_factory() as session:
@@ -542,6 +551,16 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
         assert document is not None
         assert document.status == DocumentStatus.chunks_pending
         assert document.processing_progress_json is None
+        checkpoint_count = len(
+            list(
+                await session.scalars(
+                    select(DocumentStatementExtractionPart).where(
+                        DocumentStatementExtractionPart.document_id == document_id
+                    )
+                )
+            )
+        )
+        assert checkpoint_count == 0
 
 
 async def test_statement_extraction_cache_persists_and_loads_matching_parts(
@@ -574,16 +593,20 @@ async def test_statement_extraction_cache_persists_and_loads_matching_parts(
     )
 
     async with session_factory() as session:
-        row = await session.get(
-            DocumentStatementExtractionPart,
-            (document_id, "a" * 64, "chunk_001"),
+        row = await session.scalar(
+            select(DocumentStatementExtractionPart).where(
+                DocumentStatementExtractionPart.document_id == document_id,
+                DocumentStatementExtractionPart.chunk_id == "chunk_001",
+            )
         )
         assert row is not None
-        assert row.payload_json == updated_payload
+        assert row.normalized_result_json == {"response": updated_payload["response"]}
 
     cached = await cache.load_parts(run_key="a" * 64, chunks=[chunk])
 
-    assert cached == {"chunk_001": updated_payload}
+    assert cached["chunk_001"]["response"] == updated_payload["response"]
+    assert cached["chunk_001"]["reasoning"] == []
+    assert cached["chunk_001"]["usage"] == {}
 
 
 async def test_statement_extraction_cache_keeps_version_one_row_unreachable(
@@ -637,9 +660,11 @@ async def test_statement_extraction_cache_keeps_version_one_row_unreachable(
         chunks=[changed_chunk],
     )
     async with session_factory() as session:
-        version_one_row = await session.get(
-            DocumentStatementExtractionPart,
-            (document_id, version_one_key, "chunk_001"),
+        version_one_row = await session.scalar(
+            select(DocumentStatementExtractionPart).where(
+                DocumentStatementExtractionPart.document_id == document_id,
+                DocumentStatementExtractionPart.chunk_id == "chunk_001",
+            )
         )
 
     assert current_key != version_one_key
@@ -680,12 +705,14 @@ async def test_statement_extraction_cache_ignores_offset_mismatch_before_hydrati
         payload=_normalized_extraction_payload("Statement text."),
     )
     async with session_factory() as session:
-        row = await session.get(
-            DocumentStatementExtractionPart,
-            (document_id, run_key, "chunk_001"),
+        row = await session.scalar(
+            select(DocumentStatementExtractionPart).where(
+                DocumentStatementExtractionPart.document_id == document_id,
+                DocumentStatementExtractionPart.chunk_id == "chunk_001",
+            )
         )
         assert row is not None
-        row.payload_json = ["not", "an", "object"]  # type: ignore[assignment]
+        row.normalized_result_json = ["not", "an", "object"]  # type: ignore[assignment]
         await session.commit()
 
     cached = await cache.load_parts(run_key=run_key, chunks=[changed_chunk])
@@ -719,19 +746,21 @@ async def test_statement_extraction_cache_rejects_non_object_matching_payload(
         payload=_normalized_extraction_payload("Statement text."),
     )
     async with session_factory() as session:
-        row = await session.get(
-            DocumentStatementExtractionPart,
-            (document_id, run_key, "chunk_001"),
+        row = await session.scalar(
+            select(DocumentStatementExtractionPart).where(
+                DocumentStatementExtractionPart.document_id == document_id,
+                DocumentStatementExtractionPart.chunk_id == "chunk_001",
+            )
         )
         assert row is not None
-        row.payload_json = ["not", "an", "object"]  # type: ignore[assignment]
+        row.normalized_result_json = ["not", "an", "object"]  # type: ignore[assignment]
         await session.commit()
 
     with pytest.raises(
         DocumentStatementExtractionCacheInvariantError,
         match=(
-            rf"document_id={document_id}, run_key={'d' * 64}, "
-            r"chunk_id=chunk_001.*must decode to an object; got list"
+            rf"document_id={document_id}, chunk_id=chunk_001.*"
+            r"normalized result must contain only response"
         ),
     ):
         await cache.load_parts(run_key=run_key, chunks=[chunk])
@@ -780,6 +809,90 @@ async def test_statement_extraction_cache_fences_stale_generation_load_and_store
             )
         )
     assert rows == []
+
+
+async def test_statement_extraction_checkpoint_fences_replaced_worker_owner(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="# Doc\n\nStatement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.statements_pending
+        document.statement_extraction_task_id = "new-owner"
+        document.statement_extraction_lease_expires_at = datetime.now(UTC) + timedelta(
+            minutes=1
+        )
+        generation_id = document.pipeline_generation_id
+        await session.commit()
+
+    stale_checkpoint = DocumentStatementExtractionCache(
+        session_factory,
+        document_id=document_id,
+        expected_generation_id=generation_id,
+        expected_task_id="old-owner",
+    )
+    chunk = MarkdownChunk(
+        chunk_id="chunk_001",
+        source_text="Statement text.",
+        start=7,
+        end=22,
+        metadata={},
+    )
+
+    with pytest.raises(StatementExtractionOwnershipLostError):
+        await stale_checkpoint.store_part(
+            run_key="f" * 64,
+            chunk=chunk,
+            payload=_normalized_extraction_payload("Statement text."),
+        )
+    with pytest.raises(StatementExtractionOwnershipLostError):
+        await stale_checkpoint.load_parts(run_key="f" * 64, chunks=[chunk])
+
+
+async def test_statement_extraction_checkpoint_fences_expired_worker_owner(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="# Doc\n\nStatement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.statements_pending
+        document.statement_extraction_task_id = "expired-owner"
+        document.statement_extraction_lease_expires_at = datetime.now(UTC) - timedelta(
+            seconds=1
+        )
+        generation_id = document.pipeline_generation_id
+        await session.commit()
+
+    expired_checkpoint = DocumentStatementExtractionCache(
+        session_factory,
+        document_id=document_id,
+        expected_generation_id=generation_id,
+        expected_task_id="expired-owner",
+    )
+    chunk = MarkdownChunk(
+        chunk_id="chunk_001",
+        source_text="Statement text.",
+        start=7,
+        end=22,
+        metadata={},
+    )
+
+    with pytest.raises(StatementExtractionOwnershipLostError):
+        await expired_checkpoint.store_part(
+            run_key="f" * 64,
+            chunk=chunk,
+            payload=_normalized_extraction_payload("Statement text."),
+        )
 
 
 async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(

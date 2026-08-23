@@ -5,10 +5,10 @@ from uuid import uuid4
 import pytest
 
 from app.ingestion.extraction_config_handoff import (
-    DatabaseExtractionConfigReference,
     EnvironmentExtractionConfigReference,
     ExtractionConfigReferencePayload,
     ExtractionTaskReference,
+    ModelExtractionConfigReference,
 )
 from tests.app.task_captures import CapturedDocumentTasks
 
@@ -21,7 +21,7 @@ _GENERATION_ID = uuid4()
     ("reference", "expected_config_id"),
     [
         pytest.param(
-            DatabaseExtractionConfigReference(_CONFIG_ID),
+            ModelExtractionConfigReference(_CONFIG_ID, chunk_limit=1000),
             str(_CONFIG_ID),
             id="typed database",
         ),
@@ -31,7 +31,7 @@ _GENERATION_ID = uuid4()
             id="typed environment",
         ),
         pytest.param(
-            DatabaseExtractionConfigReference(_CONFIG_ID).to_task_arg(),
+            ModelExtractionConfigReference(_CONFIG_ID, chunk_limit=1000).to_task_arg(),
             str(_CONFIG_ID),
             id="serialized database",
         ),

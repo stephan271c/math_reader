@@ -16,18 +16,19 @@ extraction algorithms belong to `doc_processing`; RAG execution and leases belon
 - `composition.py`: constructs extraction-config and admitted-RAG dispatchers backed
   by the document pipeline publisher.
 - `schemas.py` and `exceptions.py`: extraction setting validation and enqueue errors.
-- `extraction_config_handoff.py`: typed database/environment task references and
+- `extraction_config_handoff.py`: compact model/environment task references and
   worker-side `ExtractionConfigResolver`.
-- `extraction_config_dispatcher.py`, `extraction_config_repository.py`, `models.py`,
-  and `maintenance.py`: transient config persistence, enqueue compensation, and pruning.
+- `extraction_config_dispatcher.py`: generation-fenced lowering and publication of
+  non-secret worker references.
+- `maintenance.py`: bounded expiry cleanup for temporary processing checkpoints.
 - `ocr.py`: `DocumentOcrService`, which runs the selected provider and atomically
   stores canonical OCR, PDF line geometry, hashes, and alignment pages.
 - `ocr_providers/`: GLM-OCR and MinerU adapters and runtime management. See
   `ocr_providers/README.md`.
 - `statements.py`: `StatementExtractionService`, which loads OCR/layout input, runs
   extraction, optionally reconciles TeX evidence, and publishes app-valid statements.
-- `extraction_cache.py`: durable normalized per-chunk LLM results fenced by run,
-  chunk identity, and source offsets.
+- `extraction_cache.py`: temporary normalized per-chunk LLM results fenced by
+  document generation and an exact input fingerprint.
 - `tex_source.py`, `tex_observability.py`, and `statement_observability.py`: optional
   arXiv TeX/AUX enrichment, bounded caches, diagnostics, and LLM usage adapters.
 
@@ -37,7 +38,7 @@ extraction algorithms belong to `doc_processing`; RAG execution and leases belon
 HTTP admission
   -> validate source/config and stage document status
   -> commit worker-visible state
-  -> persist config reference when needed and publish Celery task
+  -> publish compact model/environment reference with the Celery task
   -> OCR provider -> canonical OCR + PDF line index + alignment cache
   -> statement runner -> cached chunks + optional TeX reconciliation
   -> source-fenced statement publication
@@ -45,9 +46,10 @@ HTTP admission
 ```
 
 Request handlers resolve extraction settings and ask `DocumentIngestService` whether
-work should be enqueued. `ExtractionConfigHandoffDispatcher` creates a short-lived
-database or environment reference, then calls the pipeline publisher. Task runners in
-`app.document_pipeline.tasks` resolve it before invoking the services here.
+work should be enqueued. `ExtractionConfigHandoffDispatcher` lowers that resolution to
+a compact model identity or explicit environment variant, then calls the pipeline
+publisher. Task runners in `app.document_pipeline.tasks` resolve current routing and
+credentials before invoking the services here.
 
 OCR loads the source PDF after a current-generation preflight. It admits provider
 output as `CanonicalOcrContent`, builds the PDF line index, and stores OCR artifacts
@@ -75,9 +77,9 @@ their own sessions.
   Initial admission and OCR/RAG retries avoid duplicate work. Statement resume
   republishes `statements_pending` work only after its renewable task lease is
   absent or expired, under the ownership contract in `app.document_pipeline`.
-- Request credentials cross the task boundary only through a short-lived,
-  document-scoped database row. Environment references resolve credentials from the
-  worker's settings rather than serializing them into task arguments.
+- Request credentials never cross the task boundary. Registry references resolve the
+  model's current route and secret at worker execution time; environment references
+  resolve credentials from the worker's settings.
 - A failed enqueue triggers best-effort deletion of any newly created handoff row;
   consumed and expired rows remain governed by retention pruning.
 - OCR publication is conditional on the pipeline generation still being current and

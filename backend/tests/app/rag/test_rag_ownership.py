@@ -187,8 +187,6 @@ async def test_explicit_resume_replaces_every_recoverable_state_and_keeps_checkp
         "phase": "embedding",
         "completed": 1,
         "total": 2,
-        "unit": "chunks",
-        "message": None,
     }
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -267,8 +265,6 @@ async def test_explicit_resume_rejects_status_without_rag_authority(
         "phase": "embedding",
         "completed": 1,
         "total": 2,
-        "unit": "chunks",
-        "message": None,
     }
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -526,8 +522,6 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
             "phase": "embedding",
             "completed": 0,
             "total": 2,
-            "unit": "chunks",
-            "message": None,
         }
 
     async with session_factory() as session:
@@ -551,8 +545,6 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
             "phase": "embedding",
             "completed": 1,
             "total": 2,
-            "unit": "chunks",
-            "message": None,
         }
 
 
@@ -610,8 +602,6 @@ async def test_checkpoint_discard_rolls_back_plan_chunks_and_progress_together(
         "phase": "embedding",
         "completed": 1,
         "total": 2,
-        "unit": "chunks",
-        "message": None,
     }
     async with session_factory() as session:
         repository = RAGWorkRepository(session)

@@ -292,7 +292,12 @@ async def test_enqueue_records_after_success_with_parent_request_header(
         fake_record_enqueue,
     )
 
-    extraction_config_reference = {"kind": "database", "config_id": str(uuid4())}
+    extraction_config_reference = {
+        "variant": "model",
+        "model_id": str(uuid4()),
+        "chunk_limit": 10_000,
+        "reasoning_effort": None,
+    }
     result = await _publisher(session_factory).dispatch_ocr(
         document_id,
         extraction_config_reference,

@@ -21,6 +21,23 @@ from tests.app.documents.routes.document_enqueue_scenarios import (
 from tests.app.factories import AppTestFactory
 
 
+@pytest.fixture(autouse=True)
+def configure_environment_extraction(app):
+    original = app.state.settings
+    app.state.settings = original.model_copy(
+        update={
+            "app_extraction_llm_api_key": "route-test-key",
+            "app_extraction_llm_model": "route-test-model",
+            "app_extraction_llm_provider": "openai",
+            "app_extraction_llm_base_url": "https://route.test/v1",
+        }
+    )
+    try:
+        yield
+    finally:
+        app.state.settings = original
+
+
 async def test_resume_document_statements_enqueues_without_ocr(
     client,
     app_factory: AppTestFactory,
@@ -41,7 +58,7 @@ async def test_resume_document_statements_enqueues_without_ocr(
     assert captured_document_tasks.ocr_calls == []
     assert len(captured_document_tasks.statement_calls) == 1
     config_id = captured_document_tasks.statement_calls[0].extraction_config_id
-    assert config_id is not None
+    assert config_id is None
     assert (
         captured_document_tasks.statement_calls[0].parent_request_id
         == "req_statement_parent"
@@ -199,11 +216,11 @@ async def test_resume_document_statements_republishes_pending_work_without_clear
         session.add(
             DocumentStatementExtractionPart(
                 document_id=document_id,
-                run_key="p" * 64,
+                pipeline_generation_id=document.pipeline_generation_id,
                 chunk_id="chunk-0",
-                source_start=0,
-                source_end=4,
-                payload_json={"statements": []},
+                input_fingerprint="p" * 64,
+                normalized_result_json={"response": []},
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
             )
         )
         await session.commit()
@@ -314,10 +331,18 @@ async def test_resume_document_statements_does_not_record_programmer_enqueue_err
 
 
 async def test_resume_document_statements_returns_422_without_extraction_settings(
+    app,
     client,
     app_factory: AppTestFactory,
     pdf_bytes: bytes,
 ) -> None:
+    app.state.settings = app.state.settings.model_copy(
+        update={
+            "app_extraction_llm_api_key": None,
+            "app_extraction_llm_model": None,
+            "app_extraction_llm_base_url": None,
+        }
+    )
     _, document_id = await _statement_failed_document_for_resume(
         app_factory,
         pdf_bytes,

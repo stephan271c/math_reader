@@ -1847,21 +1847,11 @@
               }
             ],
             "title": "Total"
-          },
-          "unit": {
-            "enum": [
-              "parts",
-              "chunks",
-              "pages"
-            ],
-            "title": "Unit",
-            "type": "string"
           }
         },
         "required": [
           "phase",
-          "completed",
-          "unit"
+          "completed"
         ],
         "title": "ProjectDocumentProcessingProgress",
         "type": "object"

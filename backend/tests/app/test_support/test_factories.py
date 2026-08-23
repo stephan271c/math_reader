@@ -12,7 +12,6 @@ from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.documents import DocumentsRepository
-from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.statement_index.models import DocumentStatement
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
@@ -346,123 +345,6 @@ async def test_app_factory_create_statement_ready_document_can_seed_index(
     assert document.status == DocumentStatus.statements_ready
     assert statement is not None
     assert statement.statement_text == "Lemma 4.5."
-
-
-async def test_app_factory_request_extraction_config_preserves_handoff_contract(
-    app_factory: AppTestFactory,
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    document_id = await app_factory.create_document()
-    expires_at = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
-
-    config_id = await app_factory.request_extraction_config_record(
-        document_id=document_id,
-        api_key="frontend-key",
-        model="openrouter/owl-alpha",
-        provider="openrouter",
-        base_url="https://openrouter.ai/api/v1",
-        chunk_limit=12345,
-        reasoning_effort="medium",
-        expires_at=expires_at,
-    )
-
-    async with session_factory() as session:
-        record = await session.get(
-            ExtractionPipelineConfigRecord,
-            config_id,
-        )
-
-    assert record is not None
-    assert record.document_id == document_id
-    assert record.source == "request"
-    assert record.api_key == "frontend-key"
-    assert record.model == "openrouter/owl-alpha"
-    assert record.provider == "openrouter"
-    assert record.base_url == "https://openrouter.ai/api/v1"
-    assert record.chunk_limit == 12345
-    assert record.reasoning_effort == "medium"
-    assert _as_utc(record.expires_at) == expires_at
-    assert record.consumed_at is None
-    assert app_factory.database_extraction_config_reference(config_id) == {
-        "kind": "database",
-        "config_id": str(config_id),
-    }
-
-
-async def test_app_factory_env_backed_extraction_config_omits_api_key(
-    app_factory: AppTestFactory,
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    document_id = await app_factory.create_document()
-    expires_at = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
-
-    config_id = await app_factory.env_backed_extraction_config_record(
-        document_id=document_id,
-        api_key="env-secret",
-        model="env-model",
-        provider="openrouter",
-        base_url="https://env.test/v1",
-        chunk_limit=54321,
-        reasoning_effort="low",
-        expires_at=expires_at,
-    )
-
-    async with session_factory() as session:
-        record = await session.get(
-            ExtractionPipelineConfigRecord,
-            config_id,
-        )
-
-    assert record is not None
-    assert record.document_id == document_id
-    assert record.source == "environment"
-    assert record.api_key is None
-    assert record.model == "env-model"
-    assert record.provider == "openrouter"
-    assert record.base_url == "https://env.test/v1"
-    assert record.chunk_limit == 54321
-    assert record.reasoning_effort == "low"
-    assert _as_utc(record.expires_at) == expires_at
-    assert record.consumed_at is None
-
-
-async def test_app_factory_expired_extraction_config_is_already_expired(
-    app_factory: AppTestFactory,
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    document_id = await app_factory.create_document()
-
-    before_expired_config = datetime.now(UTC)
-    config_id = await app_factory.expired_extraction_config_record(
-        document_id=document_id
-    )
-
-    async with session_factory() as session:
-        expired = await session.get(ExtractionPipelineConfigRecord, config_id)
-
-    assert expired is not None
-    assert _as_utc(expired.expires_at) < before_expired_config
-    assert expired.consumed_at is None
-
-
-async def test_app_factory_consumed_extraction_config_preserves_consumed_at(
-    app_factory: AppTestFactory,
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    document_id = await app_factory.create_document()
-    consumed_at = datetime(2026, 6, 15, 13, 0, tzinfo=UTC)
-
-    config_id = await app_factory.consumed_extraction_config_record(
-        document_id=document_id,
-        consumed_at=consumed_at,
-    )
-
-    async with session_factory() as session:
-        consumed = await session.get(ExtractionPipelineConfigRecord, config_id)
-
-    assert consumed is not None
-    assert consumed.consumed_at is not None
-    assert _as_utc(consumed.consumed_at) == consumed_at
 
 
 async def test_app_factory_create_thread_and_seed_messages_contract(

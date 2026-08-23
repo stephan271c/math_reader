@@ -11,8 +11,7 @@ from doc_processing.llm_io.reasoning import validate_reasoning_effort
 
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
-ExtractionConfigSource = Literal["registry", "request", "environment"]
-ExtractionConfigHandoff = Literal["none", "environment", "database"]
+ExtractionConfigSource = Literal["registry", "environment"]
 
 
 class ExtractionPipelineConfig(BaseModel):
@@ -33,7 +32,6 @@ class ResolvedExtractionPipelineConfig(BaseModel):
     chunk_limit: int = Field(ge=1)
     reasoning_effort: str | None = Field(default=None, min_length=1)
     source: ExtractionConfigSource = Field(default="registry", exclude=True)
-    handoff: ExtractionConfigHandoff = Field(default="database", exclude=True)
     provider_id: UUID | None = Field(default=None, exclude=True)
     model_id: UUID | None = Field(default=None, exclude=True)
 

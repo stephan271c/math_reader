@@ -8,13 +8,13 @@ from sqlalchemy import func, select
 
 from app.api.dependencies import get_session
 from app.core.request_id import REQUEST_ID_HEADER
+from app.db.base import Base
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
 from app.ingestion.extraction_config_handoff import (
     EnvironmentExtractionConfigReference,
 )
-from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 
 
@@ -30,10 +30,10 @@ def isolate_upload_extraction_settings(app):
     original_settings = app.state.settings
     app.state.settings = original_settings.model_copy(
         update={
-            "app_extraction_llm_api_key": None,
-            "app_extraction_llm_model": None,
+            "app_extraction_llm_api_key": "env-test-key",
+            "app_extraction_llm_model": _EXTRACTION_MODEL,
             "app_extraction_llm_provider": "openai",
-            "app_extraction_llm_base_url": None,
+            "app_extraction_llm_base_url": _EXTRACTION_BASE_URL,
             "app_extraction_llm_reasoning_effort": None,
         }
     )
@@ -44,11 +44,8 @@ def isolate_upload_extraction_settings(app):
 
 
 def _upload_extraction_form(api_key: str) -> dict[str, str]:
+    del api_key
     return {
-        "extraction_api_key": api_key,
-        "extraction_model": _EXTRACTION_MODEL,
-        "extraction_provider": _EXTRACTION_PROVIDER,
-        "extraction_base_url": _EXTRACTION_BASE_URL,
         "extraction_chunk_limit": str(_EXTRACTION_CHUNK_LIMIT),
     }
 
@@ -116,7 +113,7 @@ async def test_upload_persists_document_and_artifact(
     assert document["status"] == "ocr_pending"
     assert len(captured_document_tasks.ocr_calls) == 1
     config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
-    assert config_id is not None
+    assert config_id is None
     assert captured_document_tasks.ocr_calls[0].parent_request_id == "req_upload_parent"
     assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
     assert _count_delta(
@@ -221,7 +218,7 @@ async def test_upload_request_uses_app_owned_settings_and_session_factory(
     assert len(captured_document_tasks.ocr_calls) == 1
     ocr_call = captured_document_tasks.ocr_calls[0]
     config_id = ocr_call.extraction_config_id
-    assert config_id is not None
+    assert config_id is None
     assert ocr_call.parent_request_id == "req_app_owned_composition"
     assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
 
@@ -234,21 +231,13 @@ async def test_upload_request_uses_app_owned_settings_and_session_factory(
             ProjectDocument,
             {"project_id": UUID(project["id"]), "document_id": document_id},
         )
-        extraction_config = await session.get(
-            ExtractionPipelineConfigRecord,
-            UUID(config_id),
-        )
 
     assert stored is not None
     assert stored.status == DocumentStatus.ocr_pending
     assert artifact is not None
     assert artifact.source_pdf == pdf_bytes
     assert link is not None
-    assert extraction_config is not None
-    assert extraction_config.document_id == document_id
-    assert extraction_config.source == "request"
-    assert extraction_config.api_key == "test-key"
-    assert extraction_config.consumed_at is None
+    assert "extraction_pipeline_configs" not in Base.metadata.tables
 
 
 async def test_upload_keeps_validated_digest_as_internal_provenance(
@@ -308,7 +297,6 @@ async def test_upload_persists_bounded_basename_as_title_and_filename(
         pytest.param({}, id="missing"),
         pytest.param(
             {
-                "extraction_provider": "openai",
                 "extraction_chunk_limit": "41000",
             },
             id="equal-to-effective-defaults",
@@ -346,11 +334,7 @@ async def test_untouched_upload_uses_environment_without_database_handoff(
     assert len(captured_document_tasks.ocr_calls) == 1
     reference = captured_document_tasks.ocr_calls[0].extraction_config_reference
     assert isinstance(reference, EnvironmentExtractionConfigReference)
-    async with session_factory() as session:
-        handoff_count = await session.scalar(
-            select(func.count()).select_from(ExtractionPipelineConfigRecord)
-        )
-    assert handoff_count == 0
+    assert "extraction_pipeline_configs" not in Base.metadata.tables
 
 
 async def test_upload_commits_creation_graph_before_dispatch(

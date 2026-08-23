@@ -769,8 +769,6 @@ async def test_project_document_listing_includes_processing_progress(
                 "phase": "statement_extraction",
                 "completed": 5,
                 "total": 15,
-                "unit": "parts",
-                "message": None,
             },
         )
         session.add_all([project, document])
@@ -794,7 +792,6 @@ async def test_project_document_listing_includes_processing_progress(
                 "phase": "statement_extraction",
                 "completed": 5,
                 "total": 15,
-                "unit": "parts",
             },
             "rag_indexing_state": None,
         }
@@ -902,8 +899,6 @@ async def test_project_document_listing_default_max_and_stable_keyset_pages(
             "phase": "statement_extraction",
             "completed": 1,
             "total": 2,
-            "unit": "parts",
-            "message": None,
         }
         await session.commit()
 
@@ -947,7 +942,6 @@ async def test_project_document_statuses_are_owned_bounded_and_deduplicated(
                 "phase": "statement_extraction",
                 "completed": 2,
                 "total": 4,
-                "unit": "parts",
                 "message": "discarded",
             },
         )
@@ -1018,7 +1012,6 @@ async def test_project_document_statuses_are_owned_bounded_and_deduplicated(
                 "phase": "statement_extraction",
                 "completed": 2,
                 "total": 4,
-                "unit": "parts",
             },
             "rag_indexing_state": None,
         },
@@ -1103,7 +1096,6 @@ async def test_project_document_listing_compact_progress_has_no_message(
                 "phase": "statement_extraction",
                 "completed": 5,
                 "total": 15,
-                "unit": "parts",
                 "message": "not exposed",
             },
         )
@@ -1120,7 +1112,6 @@ async def test_project_document_listing_compact_progress_has_no_message(
         "phase": "statement_extraction",
         "completed": 5,
         "total": 15,
-        "unit": "parts",
     }
 
 
@@ -1147,8 +1138,6 @@ async def test_project_document_listing_uses_persisted_embedding_progress_withou
                 "phase": "embedding",
                 "completed": 1,
                 "total": 2,
-                "unit": "chunks",
-                "message": None,
             },
         )
         session.add_all([project, empty_document, partial_document])
@@ -1204,6 +1193,5 @@ async def test_project_document_listing_uses_persisted_embedding_progress_withou
         "phase": "embedding",
         "completed": 1,
         "total": 2,
-        "unit": "chunks",
     }
     assert not any("from document_chunks" in statement for statement in statements)

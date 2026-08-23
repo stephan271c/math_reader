@@ -1,59 +1,93 @@
+"""Temporary, generation-fenced statement extraction checkpoints."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from typing import cast
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.upsert import dialect_upsert_insert
 from app.document_pipeline.state import DocumentPipelineStateService
-from app.documents.models import DocumentStatementExtractionPart
+from app.documents.models import DocumentStatementExtractionCheckpoint
 from doc_processing.extraction.chunks import MarkdownChunk
-from doc_processing.extraction.contracts import NormalizedExtractionPayload
+from doc_processing.extraction.contracts import (
+    ExtractedStatementPayload,
+    NormalizedExtractionPayload,
+)
+from core.digests import canonical_json_sha256
 
 
-class DocumentStatementExtractionCacheInvariantError(RuntimeError):
-    """Raised when matching app-written cache state cannot be hydrated."""
+class DocumentStatementExtractionCheckpointInvariantError(RuntimeError):
+    """Raised when an app-written normalized result cannot be hydrated."""
 
 
-def _serialize_normalized_extraction_payload(
+def extraction_checkpoint_input_fingerprint(
+    *,
+    extraction_config_fingerprint: str,
+    chunk: MarkdownChunk,
+) -> str:
+    """Hash the exact chunk bytes, offsets, and result-affecting config hash."""
+
+    return canonical_json_sha256(
+        {
+            "schema_version": 1,
+            "chunk_text": chunk.source_text,
+            "source_start": chunk.start,
+            "source_end": chunk.end,
+            "extraction_config_fingerprint": extraction_config_fingerprint,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _serialize_normalized_result(
     payload: NormalizedExtractionPayload,
-) -> NormalizedExtractionPayload:
-    """Copy the canonical payload for JSON persistence without reparsing it."""
+) -> dict[str, object]:
+    """Persist result semantics without provider telemetry or reasoning traces."""
 
-    return payload.copy()
+    return {"response": list(payload["response"])}
 
 
-def _hydrate_normalized_extraction_payload(
-    payload_json: object,
+def _hydrate_normalized_result(
+    result_json: object,
     *,
     document_id: UUID,
-    run_key: str,
-    chunk_id: str,
+    chunk: MarkdownChunk,
 ) -> NormalizedExtractionPayload:
-    """Narrow mechanically decoded app-written JSON at the repository boundary."""
-
-    if not isinstance(payload_json, dict):
-        raise DocumentStatementExtractionCacheInvariantError(
-            "Document statement extraction cache durable invariant failed for "
-            f"document_id={document_id}, run_key={run_key}, chunk_id={chunk_id}: "
-            "payload_json must decode to an object; "
-            f"got {type(payload_json).__name__}."
+    if not isinstance(result_json, dict) or set(result_json) != {"response"}:
+        raise DocumentStatementExtractionCheckpointInvariantError(
+            "Document statement extraction checkpoint invariant failed for "
+            f"document_id={document_id}, chunk_id={chunk.chunk_id}: normalized "
+            "result must contain only response."
         )
-    return cast(NormalizedExtractionPayload, payload_json)
+    response = result_json["response"]
+    if not isinstance(response, list) or not all(
+        isinstance(item, dict) for item in response
+    ):
+        raise DocumentStatementExtractionCheckpointInvariantError(
+            "Document statement extraction checkpoint invariant failed for "
+            f"document_id={document_id}, chunk_id={chunk.chunk_id}: response must "
+            "be a list of normalized objects."
+        )
+    # Downstream deterministic processing reads source_file and response only.
+    # Telemetry belongs to logs/metrics and is intentionally not reconstructed.
+    return {
+        "source_file": f"{chunk.chunk_id}.md",
+        "model": "checkpoint",
+        "usage": {},
+        "finish_reason": None,
+        "reasoning": [],
+        "raw_response_chars": 0,
+        "response": cast(list[ExtractedStatementPayload], response),
+    }
 
 
-class DocumentStatementExtractionCache:
-    """Cache normalized per-chunk LLM extraction outputs for a document.
-
-    Parts are keyed by run key and chunk id, then guarded by source offsets.
-    Matching app-written JSON is mechanically hydrated as
-    ``NormalizedExtractionPayload``. It is not guaranteed to satisfy final app
-    statement-index validation; that happens after all chunks are collected,
-    enriched, and reference-resolved.
-    """
+class DocumentStatementExtractionCheckpointStore:
+    """Resume paid chunks only for one current generation and worker owner."""
 
     def __init__(
         self,
@@ -61,10 +95,16 @@ class DocumentStatementExtractionCache:
         *,
         document_id: UUID,
         expected_generation_id: UUID,
+        expected_task_id: str | None = None,
+        retention: timedelta = timedelta(hours=24),
     ) -> None:
+        if retention <= timedelta(0):
+            raise ValueError("Checkpoint retention must be positive.")
         self.session_factory = session_factory
         self.document_id = document_id
         self.expected_generation_id = expected_generation_id
+        self.expected_task_id = expected_task_id
+        self.retention = retention
 
     async def load_parts(
         self,
@@ -74,31 +114,40 @@ class DocumentStatementExtractionCache:
     ) -> Mapping[str, NormalizedExtractionPayload]:
         if not chunks:
             return {}
-
         chunks_by_id = {chunk.chunk_id: chunk for chunk in chunks}
+        now = datetime.now(UTC)
         async with self.session_factory() as session:
-            await self._require_generation(session)
-            result = await session.scalars(
-                select(DocumentStatementExtractionPart).where(
-                    DocumentStatementExtractionPart.document_id == self.document_id,
-                    DocumentStatementExtractionPart.run_key == run_key,
-                    DocumentStatementExtractionPart.chunk_id.in_(list(chunks_by_id)),
-                )
+            await self._require_authority(session)
+            rows = list(
+                (
+                    await session.scalars(
+                        select(DocumentStatementExtractionCheckpoint).where(
+                            DocumentStatementExtractionCheckpoint.document_id
+                            == self.document_id,
+                            DocumentStatementExtractionCheckpoint.pipeline_generation_id
+                            == self.expected_generation_id,
+                            DocumentStatementExtractionCheckpoint.chunk_id.in_(
+                                list(chunks_by_id)
+                            ),
+                            DocumentStatementExtractionCheckpoint.expires_at > now,
+                        )
+                    )
+                ).all()
             )
-            rows = list(result.all())
 
         payloads: dict[str, NormalizedExtractionPayload] = {}
         for row in rows:
-            chunk = chunks_by_id.get(row.chunk_id)
-            if chunk is None:
+            chunk = chunks_by_id[row.chunk_id]
+            expected_fingerprint = extraction_checkpoint_input_fingerprint(
+                extraction_config_fingerprint=run_key,
+                chunk=chunk,
+            )
+            if row.input_fingerprint != expected_fingerprint:
                 continue
-            if row.source_start != chunk.start or row.source_end != chunk.end:
-                continue
-            payloads[row.chunk_id] = _hydrate_normalized_extraction_payload(
-                row.payload_json,
+            payloads[row.chunk_id] = _hydrate_normalized_result(
+                row.normalized_result_json,
                 document_id=self.document_id,
-                run_key=run_key,
-                chunk_id=row.chunk_id,
+                chunk=chunk,
             )
         return payloads
 
@@ -110,45 +159,101 @@ class DocumentStatementExtractionCache:
         payload: NormalizedExtractionPayload,
     ) -> None:
         values = {
-            "source_start": chunk.start,
-            "source_end": chunk.end,
-            "payload_json": _serialize_normalized_extraction_payload(payload),
+            "input_fingerprint": extraction_checkpoint_input_fingerprint(
+                extraction_config_fingerprint=run_key,
+                chunk=chunk,
+            ),
+            "normalized_result_json": _serialize_normalized_result(payload),
+            "expires_at": datetime.now(UTC) + self.retention,
         }
         async with self.session_factory() as session:
-            await self._require_generation(session, lock=True)
+            await self._require_authority(session, lock=True)
             statement = dialect_upsert_insert(
                 session,
-                DocumentStatementExtractionPart,
+                DocumentStatementExtractionCheckpoint,
             ).values(
                 document_id=self.document_id,
-                run_key=run_key,
+                pipeline_generation_id=self.expected_generation_id,
                 chunk_id=chunk.chunk_id,
                 **values,
             )
             await session.execute(
                 statement.on_conflict_do_update(
                     index_elements=[
-                        DocumentStatementExtractionPart.__table__.c.document_id,
-                        DocumentStatementExtractionPart.__table__.c.run_key,
-                        DocumentStatementExtractionPart.__table__.c.chunk_id,
+                        DocumentStatementExtractionCheckpoint.__table__.c.document_id,
+                        DocumentStatementExtractionCheckpoint.__table__.c.pipeline_generation_id,
+                        DocumentStatementExtractionCheckpoint.__table__.c.chunk_id,
                     ],
-                    set_={
-                        **{key: getattr(statement.excluded, key) for key in values},
-                        "updated_at": func.now(),
-                    },
+                    set_={key: getattr(statement.excluded, key) for key in values},
                 )
             )
             await session.commit()
 
-    async def _require_generation(
+    async def _require_authority(
         self,
         session: AsyncSession,
         *,
         lock: bool = False,
     ) -> None:
-        state = DocumentPipelineStateService(session)
-        await state.require_current_generation(
+        await DocumentPipelineStateService(session).require_statement_extraction_owner(
             document_id=self.document_id,
             expected_generation_id=self.expected_generation_id,
+            expected_task_id=self.expected_task_id,
             lock=lock,
         )
+
+
+async def delete_expired_processing_checkpoints(
+    session: AsyncSession,
+    *,
+    cutoff: datetime,
+) -> tuple[int, int]:
+    """Bound abandoned extraction and TeX input residue by explicit expiry."""
+
+    from app.documents.models import DocumentTexSourceCheckpoint
+    from app.documents.enums import DocumentStatus
+    from app.documents.models import Document
+
+    active_statement_owner = exists(
+        select(Document.id).where(
+            Document.id == DocumentStatementExtractionCheckpoint.document_id,
+            Document.pipeline_generation_id
+            == DocumentStatementExtractionCheckpoint.pipeline_generation_id,
+            Document.status == DocumentStatus.statements_pending,
+            Document.statement_extraction_task_id.is_not(None),
+            Document.statement_extraction_lease_expires_at > cutoff,
+        )
+    )
+
+    statement_result = await session.execute(
+        delete(DocumentStatementExtractionCheckpoint).where(
+            DocumentStatementExtractionCheckpoint.expires_at <= cutoff,
+            ~active_statement_owner,
+        )
+    )
+    active_tex_owner = exists(
+        select(Document.id).where(
+            Document.id == DocumentTexSourceCheckpoint.document_id,
+            Document.pipeline_generation_id
+            == DocumentTexSourceCheckpoint.pipeline_generation_id,
+            Document.status == DocumentStatus.statements_pending,
+            Document.statement_extraction_task_id.is_not(None),
+            Document.statement_extraction_lease_expires_at > cutoff,
+        )
+    )
+    tex_result = await session.execute(
+        delete(DocumentTexSourceCheckpoint).where(
+            DocumentTexSourceCheckpoint.expires_at <= cutoff,
+            ~active_tex_owner,
+        )
+    )
+    from app.db.results import dml_rowcount
+
+    return dml_rowcount(statement_result), dml_rowcount(tex_result)
+
+
+# Compatibility name for framework-neutral cache protocol callers.
+DocumentStatementExtractionCache = DocumentStatementExtractionCheckpointStore
+DocumentStatementExtractionCacheInvariantError = (
+    DocumentStatementExtractionCheckpointInvariantError
+)

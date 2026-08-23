@@ -14,7 +14,11 @@ from app.document_pipeline.state import (
     statement_extraction_progress,
 )
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document
+from app.documents.models import (
+    Document,
+    DocumentStatementExtractionCheckpoint,
+    DocumentTexSourceCheckpoint,
+)
 
 
 def test_statement_extraction_progress_rejects_negative_completed() -> None:
@@ -34,8 +38,6 @@ def test_statement_extraction_progress_allows_unknown_total() -> None:
         "phase": "statement_extraction",
         "completed": 0,
         "total": None,
-        "unit": "parts",
-        "message": None,
     }
 
 
@@ -43,15 +45,12 @@ def test_statement_extraction_progress_preserves_valid_counters() -> None:
     progress = statement_extraction_progress(
         completed=2,
         total=3,
-        message="Processing statement parts.",
     )
 
     assert progress.model_dump(mode="json") == {
         "phase": "statement_extraction",
         "completed": 2,
         "total": 3,
-        "unit": "parts",
-        "message": "Processing statement parts.",
     }
 
 
@@ -62,8 +61,6 @@ def test_embedding_progress_uses_chunk_counters() -> None:
         "phase": "embedding",
         "completed": 100,
         "total": 2_000,
-        "unit": "chunks",
-        "message": None,
     }
 
 
@@ -191,6 +188,94 @@ async def test_statement_task_lease_rejects_competing_live_task_and_allows_expir
         assert stored is not None
         assert stored.statement_extraction_task_id == "task-b"
         assert stored.statement_extraction_active
+
+
+async def test_statement_lease_claim_and_heartbeat_renew_checkpoint_expiry(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id: UUID = await app_factory.create_document(
+        status=DocumentStatus.ocr_ready
+    )
+    expired_at = datetime.now(UTC) - timedelta(hours=1)
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        generation_id = document.pipeline_generation_id
+        session.add_all(
+            [
+                DocumentStatementExtractionCheckpoint(
+                    document_id=document_id,
+                    pipeline_generation_id=generation_id,
+                    chunk_id="chunk_001",
+                    input_fingerprint="a" * 64,
+                    normalized_result_json={"response": []},
+                    expires_at=expired_at,
+                ),
+                DocumentTexSourceCheckpoint(
+                    document_id=document_id,
+                    pipeline_generation_id=generation_id,
+                    input_fingerprint="b" * 64,
+                    source_archive=b"source",
+                    source_magic_type="tex",
+                    expires_at=expired_at,
+                ),
+            ]
+        )
+        await session.commit()
+
+    retention = timedelta(hours=1)
+    async with session_factory() as session:
+        state = DocumentPipelineStateService(session)
+        assert await state.claim_statement_extraction_task(
+            document_id=document_id,
+            expected_generation_id=generation_id,
+            celery_task_id="task-a",
+            lease_seconds=90,
+            checkpoint_retention=retention,
+        )
+        await session.commit()
+        statement_checkpoint = await session.get(
+            DocumentStatementExtractionCheckpoint,
+            {
+                "document_id": document_id,
+                "pipeline_generation_id": generation_id,
+                "chunk_id": "chunk_001",
+            },
+        )
+        tex_checkpoint = await session.get(
+            DocumentTexSourceCheckpoint,
+            {
+                "document_id": document_id,
+                "pipeline_generation_id": generation_id,
+            },
+        )
+        assert statement_checkpoint is not None
+        assert tex_checkpoint is not None
+        claimed_expiry = statement_checkpoint.expires_at
+        assert claimed_expiry == tex_checkpoint.expires_at
+
+    async with session_factory() as session:
+        assert await DocumentPipelineStateService(
+            session
+        ).renew_statement_extraction_task(
+            document_id=document_id,
+            expected_generation_id=generation_id,
+            celery_task_id="task-a",
+            lease_seconds=90,
+            checkpoint_retention=retention + timedelta(minutes=1),
+        )
+        await session.commit()
+        statement_checkpoint = await session.get(
+            DocumentStatementExtractionCheckpoint,
+            {
+                "document_id": document_id,
+                "pipeline_generation_id": generation_id,
+                "chunk_id": "chunk_001",
+            },
+        )
+        assert statement_checkpoint is not None
+        assert statement_checkpoint.expires_at > claimed_expiry
 
 
 async def test_indexing_failure_preserves_last_progress(

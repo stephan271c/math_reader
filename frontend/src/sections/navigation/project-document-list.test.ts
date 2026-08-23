@@ -464,7 +464,6 @@ test("buildProjectDocumentListItems composes document status and retry policy", 
       phase: "embedding",
       completed: 1,
       total: 4,
-      unit: "chunks",
     },
   };
   const retryRequests: DocumentProcessingRetryIntent[] = [];

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -20,7 +21,6 @@ from app.documents.models import (
 )
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
-from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from tests.app.factories import default_ocr_source_pdf
@@ -144,7 +144,6 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
             "deleted_annotation_ids": ["source-note"],
         },
     )
-    await app_factory.request_extraction_config_record(document_id=document_id)
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -174,11 +173,11 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
                 ),
                 DocumentStatementExtractionPart(
                     document_id=document_id,
-                    run_key="run",
+                    pipeline_generation_id=old_generation_id,
                     chunk_id="part",
-                    source_start=0,
-                    source_end=1,
-                    payload_json={},
+                    input_fingerprint="f" * 64,
+                    normalized_result_json={"response": []},
+                    expires_at=datetime.now(UTC) + timedelta(hours=1),
                 ),
                 DocumentChunk(
                     document_id=document_id,
@@ -239,7 +238,6 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
             DocumentStatementLabel,
             DocumentStatement,
             DocumentChunk,
-            ExtractionPipelineConfigRecord,
         ):
             assert (
                 await session.scalar(

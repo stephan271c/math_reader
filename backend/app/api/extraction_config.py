@@ -63,11 +63,6 @@ async def resolve_request_extraction_config(
             ),
             reasoning_effort=route.reasoning_effort,
             source="registry" if route.source == "registry" else "environment",
-            handoff=(
-                "environment"
-                if route.source == "environment" and not has_chunk_override
-                else "database"
-            ),
             provider_id=route.provider_id,
             model_id=route.model_id,
         )

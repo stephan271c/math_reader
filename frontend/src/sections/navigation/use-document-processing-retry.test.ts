@@ -247,7 +247,6 @@ test("successful retry patches a continuation-tail summary in place for polling"
               completed: 0,
               phase: "ocr",
               total: 1,
-              unit: "pages",
             },
             rag_indexing_state: null,
             status: "ocr_pending",

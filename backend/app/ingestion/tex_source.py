@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path
 import re
 import tempfile
@@ -11,10 +12,12 @@ from threading import Event
 from typing import Literal
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.arxiv.models import ArxivDocumentSource
 from app.arxiv.repository import ArxivDocumentSourceRepository
+from app.documents.models import DocumentTexSourceCheckpoint
 from doc_processing.tex_source import (
     TexExtractionResult,
     extract_tex_source,
@@ -167,18 +170,32 @@ async def load_document_tex_result(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     document_id: UUID,
+    expected_generation_id: UUID | None = None,
     aux_compilation_enabled: bool = True,
     aux_timeout_seconds: float = 45.0,
 ) -> TexExtractionResult | None:
     """Return typed source facts, or ``None`` for ordinary PDF-only documents."""
 
     async with session_factory() as session:
-        source = await ArxivDocumentSourceRepository(session).get(document_id)
-        if source is None:
-            return None
-        source_archive = _downloaded_source_archive(source)
-        if source_archive is None:
-            return None
+        source_archive = None
+        if expected_generation_id is not None:
+            source_archive = await session.scalar(
+                select(DocumentTexSourceCheckpoint.source_archive).where(
+                    DocumentTexSourceCheckpoint.document_id == document_id,
+                    DocumentTexSourceCheckpoint.pipeline_generation_id
+                    == expected_generation_id,
+                    DocumentTexSourceCheckpoint.expires_at > datetime.now(UTC),
+                )
+            )
+            if source_archive is None:
+                return None
+        else:
+            source = await ArxivDocumentSourceRepository(session).get(document_id)
+            if source is None:
+                return None
+            source_archive = _downloaded_source_archive(source)
+            if source_archive is None:
+                return None
 
     # Archive inspection and optional AUX compilation are bounded blocking work.
     # A shielded worker plus an explicit event lets task cancellation reach the

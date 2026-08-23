@@ -261,8 +261,6 @@ async def test_retry_document_rag_resumes_interrupted_indexing_progress(
         "phase": "embedding",
         "completed": 100,
         "total": 2_000,
-        "unit": "chunks",
-        "message": None,
     }
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -329,8 +327,6 @@ async def test_retry_document_rag_rejects_status_only_document(
         "phase": "embedding",
         "completed": 1,
         "total": 2,
-        "unit": "chunks",
-        "message": None,
     }
     async with session_factory() as session:
         document = await session.get(Document, document_id)

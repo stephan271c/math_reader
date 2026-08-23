@@ -1,4 +1,4 @@
-"""Cleanup helpers for expired extraction config handoff rows."""
+"""Bounded cleanup for abandoned document-processing checkpoints."""
 
 from __future__ import annotations
 
@@ -8,76 +8,74 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.ingestion.extraction_config_repository import (
-    ExtractionPipelineConfigRepository,
-)
 from app.core.daily_run import DailyRunGate
+from app.ingestion.extraction_cache import delete_expired_processing_checkpoints
 
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
-class ExtractionConfigPruneResult:
-    """Summary of one expired handoff-row pruning pass."""
-
+class ProcessingCheckpointPruneResult:
     cutoff: datetime
-    extraction_pipeline_configs_deleted: int
+    extraction_checkpoints_deleted: int
+    tex_source_checkpoints_deleted: int
 
 
-async def prune_expired_extraction_pipeline_configs(
+async def prune_expired_processing_checkpoints(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     cutoff: datetime,
-) -> ExtractionConfigPruneResult:
-    """Delete handoff rows whose expiry is older than the UTC cutoff."""
-
+) -> ProcessingCheckpointPruneResult:
     utc_cutoff = _as_utc(cutoff)
     async with session_factory() as session:
         async with session.begin():
-            deleted = await ExtractionPipelineConfigRepository(session).prune_expired(
-                now=utc_cutoff
+            (
+                extraction_deleted,
+                tex_deleted,
+            ) = await delete_expired_processing_checkpoints(
+                session,
+                cutoff=utc_cutoff,
             )
-    return ExtractionConfigPruneResult(
+    return ProcessingCheckpointPruneResult(
         cutoff=utc_cutoff,
-        extraction_pipeline_configs_deleted=deleted,
+        extraction_checkpoints_deleted=extraction_deleted,
+        tex_source_checkpoints_deleted=tex_deleted,
     )
 
 
-async def best_effort_prune_expired_extraction_configs(
+async def best_effort_prune_expired_processing_checkpoints(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     cutoff: datetime,
-) -> ExtractionConfigPruneResult | None:
-    """Prune expired handoff rows without failing the caller's workflow."""
-
+) -> ProcessingCheckpointPruneResult | None:
     try:
-        result = await prune_expired_extraction_pipeline_configs(
+        result = await prune_expired_processing_checkpoints(
             session_factory,
             cutoff=cutoff,
         )
     except Exception:
-        logger.warning("Failed to prune extraction pipeline configs.")
+        logger.warning("Failed to prune processing checkpoints.")
         return None
-
     logger.info(
-        "Pruned extraction pipeline configs before %s: extraction_pipeline_configs=%s.",
+        "Pruned processing checkpoints before %s: extraction=%s tex_source=%s.",
         result.cutoff.isoformat(),
-        result.extraction_pipeline_configs_deleted,
+        result.extraction_checkpoints_deleted,
+        result.tex_source_checkpoints_deleted,
     )
     return result
 
 
-async def run_daily_extraction_config_prune(
+async def run_daily_processing_checkpoint_prune(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     gate: DailyRunGate,
     run_at: datetime,
-) -> ExtractionConfigPruneResult | None:
+) -> ProcessingCheckpointPruneResult | None:
     utc_run_at = _as_utc(run_at)
     return await gate.run(
         utc_run_at.date(),
-        lambda: best_effort_prune_expired_extraction_configs(
+        lambda: best_effort_prune_expired_processing_checkpoints(
             session_factory,
             cutoff=utc_run_at,
         ),
@@ -86,5 +84,5 @@ async def run_daily_extraction_config_prune(
 
 def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
-        raise ValueError("Extraction cleanup timestamps must be timezone-aware.")
+        raise ValueError("Processing checkpoint cleanup time must be timezone-aware.")
     return value.astimezone(UTC)

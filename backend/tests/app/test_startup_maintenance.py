@@ -212,19 +212,19 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
     caplog,
     monkeypatch,
 ) -> None:
-    async def fail_extraction_cleanup(*args, **kwargs):
+    async def fail_checkpoint_cleanup(*args, **kwargs):
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(
         main_module,
-        "run_daily_extraction_config_prune",
-        fail_extraction_cleanup,
+        "run_daily_processing_checkpoint_prune",
+        fail_checkpoint_cleanup,
     )
 
     app = FastAPI()
     app.state.session_factory = object()
     app.state.settings = Settings(_env_file=None)
-    app.state.extraction_config_prune_gate = DailyRunGate()
+    app.state.processing_checkpoint_prune_gate = DailyRunGate()
 
     with capture_app_logger(caplog, logging.WARNING, "app.main"):
         await main_module._run_startup_maintenance(
@@ -234,7 +234,7 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
 
     assert [
         record.message for record in caplog.records if record.name == "app.main"
-    ] == ["Startup maintenance step failed: extraction pipeline config cleanup."]
+    ] == ["Startup maintenance step failed: processing checkpoint cleanup."]
 
 
 async def test_lifespan_does_not_wait_for_startup_maintenance(
@@ -337,36 +337,36 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
     assert shutdown_order == ["producer-settled", "retained-runs", "agent"]
 
 
-async def test_startup_maintenance_calls_extraction_prune_with_app_dependencies(
+async def test_startup_maintenance_calls_checkpoint_prune_with_app_dependencies(
     monkeypatch,
 ) -> None:
     session_factory = object()
     run_at = datetime(2026, 2, 1, 0, 0, tzinfo=UTC)
     calls: list[tuple[str, object, object | None, datetime]] = []
 
-    async def prune_extraction_pipeline_configs_once_per_day(
+    async def prune_processing_checkpoints_once_per_day(
         received_session_factory,
         *,
         gate,
         run_at,
     ) -> None:
-        calls.append(("extraction", received_session_factory, gate, run_at))
+        calls.append(("checkpoints", received_session_factory, gate, run_at))
 
     monkeypatch.setattr(
         main_module,
-        "run_daily_extraction_config_prune",
-        prune_extraction_pipeline_configs_once_per_day,
+        "run_daily_processing_checkpoint_prune",
+        prune_processing_checkpoints_once_per_day,
     )
 
     app = FastAPI()
     app.state.session_factory = session_factory
     settings = Settings(_env_file=None)
     app.state.settings = settings
-    extraction_gate = DailyRunGate()
-    app.state.extraction_config_prune_gate = extraction_gate
+    checkpoint_gate = DailyRunGate()
+    app.state.processing_checkpoint_prune_gate = checkpoint_gate
 
     await main_module._run_startup_maintenance(app, run_at=run_at)
 
     assert calls == [
-        ("extraction", session_factory, extraction_gate, run_at),
+        ("checkpoints", session_factory, checkpoint_gate, run_at),
     ]

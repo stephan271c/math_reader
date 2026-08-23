@@ -506,9 +506,6 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
 ) -> None:
     """Post-OCR enqueue failures catch missing statement_failed task status."""
     document_id = asyncio.run(app_factory.create_ocr_pending_document())
-    extraction_config_id = asyncio.run(
-        app_factory.request_extraction_config_record(document_id=document_id)
-    )
 
     class _FakeService:
         def __init__(self, session_factory_arg, *, settings, provider) -> None:
@@ -549,8 +546,8 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
         "dispatch_statements",
         fail_statement_handoff,
     )
-    extraction_config_reference = ExtractionConfigReference.database(
-        extraction_config_id
+    extraction_config_reference = ExtractionConfigReference.environment(
+        chunk_limit=10_000
     ).to_task_arg()
 
     with pytest.raises(ConnectionError, match="Redis is unavailable."):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,13 +31,17 @@ class ArxivImportService:
         *,
         pdf_upload_max_bytes: int,
         ocr_auto_process_on_upload: bool,
+        processing_checkpoint_retention_hours: int = 24,
     ) -> None:
         self.session = session
         self.client = client
         self.ingest = ingest
         self.pdf_upload_max_bytes = pdf_upload_max_bytes
         self.ocr_auto_process_on_upload = ocr_auto_process_on_upload
-        self.sources = ArxivDocumentSourceRepository(session)
+        self.sources = ArxivDocumentSourceRepository(
+            session,
+            checkpoint_retention=timedelta(hours=processing_checkpoint_retention_hours),
+        )
 
     async def create_record(
         self,

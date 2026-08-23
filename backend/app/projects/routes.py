@@ -73,9 +73,7 @@ def _compact_progress(value: object) -> ProjectDocumentProcessingProgress | None
     if value is None:
         return None
     progress = DocumentProcessingProgress.model_validate(value)
-    return ProjectDocumentProcessingProgress.model_validate(
-        progress.model_dump(exclude={"message"})
-    )
+    return ProjectDocumentProcessingProgress.model_validate(progress.model_dump())
 
 
 def _document_summary(
@@ -427,6 +425,9 @@ async def import_arxiv_project_document(
         ingest,
         pdf_upload_max_bytes=settings.pdf_upload_max_bytes,
         ocr_auto_process_on_upload=settings.ocr_auto_process_on_upload,
+        processing_checkpoint_retention_hours=(
+            settings.processing_checkpoint_retention_hours
+        ),
     )
     document = await service.create_record(
         project_id=project_id,

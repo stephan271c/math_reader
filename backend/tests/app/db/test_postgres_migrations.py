@@ -171,10 +171,11 @@ def test_postgres_empty_database_to_current_head_matches_application_schema(
             "document_statements",
             "document_statement_labels",
             "document_statement_extraction_parts",
+            "document_tex_source_checkpoints",
             "arxiv_document_sources",
-            "extraction_pipeline_configs",
         }.issubset(tables)
         assert {"observability_events", "llm_usage_events"}.isdisjoint(tables)
+        assert "extraction_pipeline_configs" not in tables
         assert artifact_columns["ocr_blocks_json"] == "JSONB"
         assert chunk_columns["embedding"].startswith("VECTOR")
         assert (
@@ -185,7 +186,7 @@ def test_postgres_empty_database_to_current_head_matches_application_schema(
             )["nullable"]
             is False
         )
-        assert message_columns["turn_context_json"] == "JSONB"
+        assert "turn_context_json" not in message_columns
         assert "ck_documents_statement_extraction_lease_pair" in document_checks
         assert creation_uniques["uq_chat_thread_creation_requests_project_key"] == {
             "project_id",

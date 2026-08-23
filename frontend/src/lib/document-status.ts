@@ -121,7 +121,13 @@ function isEmbeddingProgress(
 }
 
 function formatCompletedTotal(progress: DocumentProcessingProgress): string {
-  return `${progress.completed}/${progress.total} ${progress.unit}`;
+  const unit =
+    progress.phase === "statement_extraction"
+      ? "parts"
+      : progress.phase === "embedding"
+        ? "chunks"
+        : "pages";
+  return `${progress.completed}/${progress.total} ${unit}`;
 }
 
 export function documentStatusLabelForDocument(

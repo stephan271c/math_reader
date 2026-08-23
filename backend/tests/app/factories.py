@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, cast
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pymupdf
@@ -14,8 +13,6 @@ from app.chat.repository import ChatRepository
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.enums import DocumentStatus
 from app.documents.repositories.documents import DocumentsRepository
-from app.ingestion.extraction_config_handoff import ExtractionConfigReference
-from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.repository import ProjectsRepository
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
@@ -395,141 +392,6 @@ class AppTestFactory:
                 rag_manifest_json=rag_manifest_json,
             )
             await session.commit()
-
-    async def _extraction_config_record(
-        self,
-        *,
-        document_id: UUID,
-        source: Literal["request", "environment"],
-        stored_api_key: str | None,
-        model: str = "request-model",
-        provider: str = "openrouter",
-        base_url: str = "https://request.test/v1",
-        chunk_limit: int = 10000,
-        reasoning_effort: str | None = None,
-        expires_at: datetime | None = None,
-        consumed_at: datetime | None = None,
-    ) -> UUID:
-        if expires_at is None:
-            expires_at = datetime.now(UTC) + timedelta(hours=1)
-        async with self._session_factory() as session:
-            record = ExtractionPipelineConfigRecord(
-                document_id=document_id,
-                source=source,
-                api_key=stored_api_key,
-                model=model,
-                provider=provider,
-                base_url=base_url,
-                chunk_limit=chunk_limit,
-                reasoning_effort=reasoning_effort,
-                expires_at=expires_at,
-                consumed_at=consumed_at,
-            )
-            session.add(record)
-            await session.commit()
-            return UUID(str(record.id))
-
-    async def request_extraction_config_record(
-        self,
-        *,
-        document_id: UUID,
-        api_key: str = "request-key",
-        model: str = "request-model",
-        provider: str = "openrouter",
-        base_url: str = "https://request.test/v1",
-        chunk_limit: int = 10000,
-        reasoning_effort: str | None = None,
-        expires_at: datetime | None = None,
-        consumed_at: datetime | None = None,
-    ) -> UUID:
-        return await self._extraction_config_record(
-            document_id=document_id,
-            source="request",
-            stored_api_key=api_key,
-            model=model,
-            provider=provider,
-            base_url=base_url,
-            chunk_limit=chunk_limit,
-            reasoning_effort=reasoning_effort,
-            expires_at=expires_at,
-            consumed_at=consumed_at,
-        )
-
-    async def env_backed_extraction_config_record(
-        self,
-        *,
-        document_id: UUID,
-        api_key: str = "environment-key-not-stored",
-        model: str = "env-model",
-        provider: str = "openrouter",
-        base_url: str = "https://env.test/v1",
-        chunk_limit: int = 10000,
-        reasoning_effort: str | None = None,
-        expires_at: datetime | None = None,
-        consumed_at: datetime | None = None,
-    ) -> UUID:
-        del api_key
-        return await self._extraction_config_record(
-            document_id=document_id,
-            source="environment",
-            stored_api_key=None,
-            model=model,
-            provider=provider,
-            base_url=base_url,
-            chunk_limit=chunk_limit,
-            reasoning_effort=reasoning_effort,
-            expires_at=expires_at,
-            consumed_at=consumed_at,
-        )
-
-    async def expired_extraction_config_record(
-        self,
-        *,
-        document_id: UUID,
-        api_key: str = "expired-key",
-        model: str = "expired-model",
-        provider: str = "openrouter",
-        base_url: str = "https://expired.test/v1",
-        chunk_limit: int = 10000,
-        reasoning_effort: str | None = None,
-    ) -> UUID:
-        return await self.request_extraction_config_record(
-            document_id=document_id,
-            api_key=api_key,
-            model=model,
-            provider=provider,
-            base_url=base_url,
-            chunk_limit=chunk_limit,
-            reasoning_effort=reasoning_effort,
-            expires_at=datetime.now(UTC) - timedelta(hours=1),
-        )
-
-    async def consumed_extraction_config_record(
-        self,
-        *,
-        document_id: UUID,
-        api_key: str = "consumed-key",
-        model: str = "consumed-model",
-        provider: str = "openrouter",
-        base_url: str = "https://consumed.test/v1",
-        chunk_limit: int = 10000,
-        reasoning_effort: str | None = None,
-        consumed_at: datetime | None = None,
-    ) -> UUID:
-        return await self.request_extraction_config_record(
-            document_id=document_id,
-            api_key=api_key,
-            model=model,
-            provider=provider,
-            base_url=base_url,
-            chunk_limit=chunk_limit,
-            reasoning_effort=reasoning_effort,
-            consumed_at=consumed_at or datetime.now(UTC),
-        )
-
-    @staticmethod
-    def database_extraction_config_reference(config_id: UUID) -> dict[str, str]:
-        return ExtractionConfigReference.database(config_id).to_task_arg()
 
     async def mark_ocr_ready(
         self,

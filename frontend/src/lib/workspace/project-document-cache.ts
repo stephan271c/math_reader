@@ -43,8 +43,7 @@ function sameProcessingProgress(
   return (
     left?.phase === right?.phase &&
     left?.completed === right?.completed &&
-    left?.total === right?.total &&
-    left?.unit === right?.unit
+    left?.total === right?.total
   );
 }
 

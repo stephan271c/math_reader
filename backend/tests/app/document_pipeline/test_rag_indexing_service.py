@@ -576,8 +576,6 @@ async def test_rag_embedding_persists_progress_after_each_batch(
         "phase": "embedding",
         "completed": 5,
         "total": 5,
-        "unit": "chunks",
-        "message": None,
     }
 
 
@@ -644,8 +642,6 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
         "phase": "embedding",
         "completed": 2,
         "total": 5,
-        "unit": "chunks",
-        "message": None,
     }
 
     resumed_batches: list[list[str]] = []
@@ -858,8 +854,6 @@ async def test_existing_checkpoint_hydration_preserves_committed_progress_until_
         "phase": "embedding",
         "completed": 0,
         "total": 2,
-        "unit": "chunks",
-        "message": None,
     }
     async with session_factory() as session:
         repository = _checkpoint_repository(session)
@@ -904,8 +898,6 @@ async def test_existing_checkpoint_hydration_preserves_committed_progress_until_
             "phase": "embedding",
             "completed": 2,
             "total": 2,
-            "unit": "chunks",
-            "message": None,
         }
 
 
@@ -953,8 +945,6 @@ async def test_duplicate_embedding_batch_accepts_already_committed_checkpoints(
             "phase": "embedding",
             "completed": 2,
             "total": 2,
-            "unit": "chunks",
-            "message": None,
         }
 
 

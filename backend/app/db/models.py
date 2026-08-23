@@ -12,9 +12,9 @@ from app.documents.models import (
     DocumentAlignmentPage,
     DocumentArtifact,
     DocumentChatAnchor,
-    DocumentStatementExtractionPart,
+    DocumentStatementExtractionCheckpoint,
+    DocumentTexSourceCheckpoint,
 )
-from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.llm_registry.models import (
     LlmProvider,
     LlmProviderConnection,
@@ -44,8 +44,8 @@ __all__ = [
     "DocumentArtifact",
     "DocumentChatAnchor",
     "DocumentChunk",
-    "DocumentStatementExtractionPart",
-    "ExtractionPipelineConfigRecord",
+    "DocumentStatementExtractionCheckpoint",
+    "DocumentTexSourceCheckpoint",
     "LlmProvider",
     "LlmProviderConnection",
     "LlmProviderModel",

@@ -374,8 +374,6 @@ async def test_late_same_generation_statement_delivery_preserves_current_rag_wor
         "phase": "embedding",
         "completed": 1,
         "total": 2,
-        "unit": "chunks",
-        "message": None,
     }
     async with session_factory() as session:
         document = await session.get(Document, document_id)

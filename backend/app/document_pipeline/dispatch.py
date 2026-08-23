@@ -23,9 +23,9 @@ from app.document_pipeline.publication import (
 )
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.ingestion.extraction_config_handoff import (
-    DatabaseExtractionConfigReference,
     EnvironmentExtractionConfigReference,
     ExtractionConfigReferencePayload,
+    ModelExtractionConfigReference,
     parse_extraction_config_reference,
 )
 import app.observability.pipeline as pipeline_observability
@@ -73,9 +73,7 @@ class CeleryDocumentPipelinePublisher:
         self,
         document_id: UUID,
         extraction_config_reference: (
-            DatabaseExtractionConfigReference
-            | EnvironmentExtractionConfigReference
-            | None
+            ModelExtractionConfigReference | EnvironmentExtractionConfigReference | None
         ),
         *,
         expected_generation_id: UUID,
@@ -113,6 +111,9 @@ class CeleryDocumentPipelinePublisher:
                     expected_generation_id=expected_generation_id,
                     celery_task_id=dispatch.celery_task_id,
                     lease_seconds=lease_seconds,
+                    checkpoint_retention=timedelta(
+                        hours=self.settings.processing_checkpoint_retention_hours
+                    ),
                     renew_same_task=False,
                 )
                 await session.commit()
@@ -130,7 +131,7 @@ class CeleryDocumentPipelinePublisher:
         document_id: UUID,
         extraction_config_reference: (
             ExtractionConfigReferencePayload
-            | DatabaseExtractionConfigReference
+            | ModelExtractionConfigReference
             | EnvironmentExtractionConfigReference
         ),
         *,
@@ -194,7 +195,7 @@ class CeleryDocumentPipelinePublisher:
 def _extraction_config_reference_arg(
     reference: (
         ExtractionConfigReferencePayload
-        | DatabaseExtractionConfigReference
+        | ModelExtractionConfigReference
         | EnvironmentExtractionConfigReference
         | None
     ),
@@ -209,7 +210,7 @@ def _extraction_config_reference_arg(
         return None
     if isinstance(
         reference,
-        (DatabaseExtractionConfigReference, EnvironmentExtractionConfigReference),
+        (ModelExtractionConfigReference, EnvironmentExtractionConfigReference),
     ):
         return reference.to_task_arg()
     return parse_extraction_config_reference(reference).to_task_arg()

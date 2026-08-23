@@ -4,26 +4,26 @@ from dataclasses import dataclass
 from typing import assert_never
 
 from app.ingestion.extraction_config_handoff import (
-    DatabaseExtractionConfigReference,
     EnvironmentExtractionConfigReference,
     ExtractionConfigReferencePayload,
     ExtractionTaskReference,
+    ModelExtractionConfigReference,
     parse_extraction_config_reference,
 )
 
 
-def _database_config_id(
+def _model_id(
     reference: ExtractionConfigReferencePayload | ExtractionTaskReference | None,
 ) -> str | None:
-    if isinstance(reference, DatabaseExtractionConfigReference):
-        return str(reference.config_id)
+    if isinstance(reference, ModelExtractionConfigReference):
+        return str(reference.model_id)
     if isinstance(reference, EnvironmentExtractionConfigReference):
         return None
     if reference is None:
         return None
     parsed = parse_extraction_config_reference(reference)
-    if isinstance(parsed, DatabaseExtractionConfigReference):
-        return str(parsed.config_id)
+    if isinstance(parsed, ModelExtractionConfigReference):
+        return str(parsed.model_id)
     if isinstance(parsed, EnvironmentExtractionConfigReference):
         return None
     assert_never(parsed)
@@ -41,7 +41,7 @@ class OcrTaskCall:
 
     @property
     def extraction_config_id(self) -> str | None:
-        return _database_config_id(self.extraction_config_reference)
+        return _model_id(self.extraction_config_reference)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,7 +56,7 @@ class StatementTaskCall:
 
     @property
     def extraction_config_id(self) -> str | None:
-        return _database_config_id(self.extraction_config_reference)
+        return _model_id(self.extraction_config_reference)
 
 
 @dataclass(frozen=True, slots=True)

@@ -43,7 +43,6 @@ test("status patches update only matching mutable summary fields", () => {
       completed: 4,
       phase: "statement_extraction",
       total: 10,
-      unit: "chunks",
     },
     rag_indexing_state: null,
     statement_extraction_active: true,

@@ -35,6 +35,23 @@ from tests.app.factories import AppTestFactory
 from tests.app.ingestion.document_ocr.scenarios import _FakeProvider
 
 
+@pytest.fixture(autouse=True)
+def configure_environment_extraction(app):
+    original = app.state.settings
+    app.state.settings = original.model_copy(
+        update={
+            "app_extraction_llm_api_key": "route-test-key",
+            "app_extraction_llm_model": "route-test-model",
+            "app_extraction_llm_provider": "openai",
+            "app_extraction_llm_base_url": "https://route.test/v1",
+        }
+    )
+    try:
+        yield
+    finally:
+        app.state.settings = original
+
+
 async def test_retry_document_ocr_requeues_failed_document(
     client,
     app_factory: AppTestFactory,
@@ -54,7 +71,7 @@ async def test_retry_document_ocr_requeues_failed_document(
     assert response.content == b""
     assert len(captured_document_tasks.ocr_calls) == 1
     config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
-    assert config_id is not None
+    assert config_id is None
     assert captured_document_tasks.ocr_calls[0].parent_request_id == "req_retry_parent"
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -194,7 +211,7 @@ async def test_retry_document_ocr_repairs_legacy_settled_document(
     assert response.content == b""
     assert len(captured_document_tasks.ocr_calls) == 1
     call = captured_document_tasks.ocr_calls[0]
-    assert call.extraction_config_id is not None
+    assert call.extraction_config_id is None
     assert call.parent_request_id == "req_legacy_ocr_repair"
     assert captured_document_tasks.ocr_payloads() == [
         (str(document_id), call.extraction_config_id)
@@ -471,7 +488,7 @@ async def test_retry_document_ocr_does_not_record_programmer_enqueue_errors(
     )
 
 
-async def test_retry_document_ocr_returns_422_for_partial_extraction_config(
+async def test_retry_document_ocr_rejects_legacy_request_credentials(
     client,
     app_factory: AppTestFactory,
     pdf_bytes: bytes,
@@ -487,6 +504,5 @@ async def test_retry_document_ocr_returns_422_for_partial_extraction_config(
     error = response.json()["error"]
     assert error["code"] == "request_validation_failed"
     assert [issue["path"] for issue in error["details"]["issues"]] == [
-        ["body", "model"],
-        ["body", "base_url"],
+        ["body", "api_key"],
     ]

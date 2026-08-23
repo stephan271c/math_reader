@@ -534,8 +534,6 @@ async def test_postgres_resume_fences_waiting_stale_batch_without_deadlock(
             "phase": "embedding",
             "completed": 0,
             "total": 1,
-            "unit": "chunks",
-            "message": None,
         }
         assert checkpoint.embedding is None
 

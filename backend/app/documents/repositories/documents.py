@@ -31,7 +31,8 @@ from app.documents.models import (
     DocumentAlignmentPage,
     DocumentArtifact,
     DocumentChatAnchor,
-    DocumentStatementExtractionPart,
+    DocumentStatementExtractionCheckpoint,
+    DocumentTexSourceCheckpoint,
 )
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
@@ -352,8 +353,15 @@ class DocumentsRepository:
             )
         )
         await self.session.execute(
-            delete(DocumentStatementExtractionPart).where(
-                DocumentStatementExtractionPart.document_id.in_(orphaned_document_ids)
+            delete(DocumentStatementExtractionCheckpoint).where(
+                DocumentStatementExtractionCheckpoint.document_id.in_(
+                    orphaned_document_ids
+                )
+            )
+        )
+        await self.session.execute(
+            delete(DocumentTexSourceCheckpoint).where(
+                DocumentTexSourceCheckpoint.document_id.in_(orphaned_document_ids)
             )
         )
         await self.session.execute(

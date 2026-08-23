@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 import logging
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -980,6 +980,7 @@ async def test_statement_heartbeat_renews_until_ownership_is_lost(
         document_id=document_id,
         expected_generation_id=generation_id,
         celery_task_id=celery_task_id,
+        checkpoint_retention=timedelta(hours=1),
     )
 
     assert sleep_calls == 2
@@ -990,6 +991,40 @@ async def test_statement_heartbeat_renews_until_ownership_is_lost(
     assert document.status == DocumentStatus.statements_pending
     assert document.statement_extraction_task_id == "replacement-statement-owner"
     assert document.statement_extraction_lease_expires_at == renewed_expiries[0]
+
+
+async def test_replaced_statement_worker_cannot_mark_current_owner_failed(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id,
+        status=DocumentStatus.statements_pending,
+    )
+    generation_id = await _generation_for_document(session_factory, document_id)
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.statement_extraction_task_id = "replacement-owner"
+        document.statement_extraction_lease_expires_at = datetime.now(UTC) + timedelta(
+            minutes=1
+        )
+        await session.commit()
+
+    marked = await pipeline_tasks._mark_current_statement_phase_failed(
+        session_factory,
+        document_id,
+        generation_id,
+        "stale-owner",
+    )
+
+    assert marked is False
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.statements_pending
+        assert document.statement_extraction_task_id == "replacement-owner"
 
 
 async def test_cancelled_statement_task_stops_heartbeat_and_releases_lease(
@@ -1210,7 +1245,7 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
 
     await process_document_statements(
         uuid4(),
-        ExtractionConfigReference.database(uuid4()).to_task_arg(),
+        ExtractionConfigReference.model(uuid4(), chunk_limit=10_000).to_task_arg(),
         expected_generation_id=uuid4(),
         settings=pipeline_tasks.settings,
         session_factory=session_factory,
@@ -1564,8 +1599,6 @@ async def test_checkpoint_mismatch_discards_plan_chunks_and_progress(
             "phase": "embedding",
             "completed": 1,
             "total": 2,
-            "unit": "chunks",
-            "message": None,
         }
         session.add(
             DocumentChunk(

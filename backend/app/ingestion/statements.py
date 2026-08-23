@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 import logging
 from uuid import UUID
 
@@ -12,6 +13,7 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineGenerationStaleError,
     DocumentPipelineStateService,
+    StatementExtractionOwnershipLostError,
     StatementPublicationStateStaleError,
     StatementPublicationSourceStaleError,
     statement_extraction_progress,
@@ -21,7 +23,7 @@ from app.documents.ocr_source import (
     alignment_diagnostic_fields,
     load_pdf_backed_ocr_layout_source,
 )
-from app.ingestion.extraction_cache import DocumentStatementExtractionCache
+from app.ingestion.extraction_cache import DocumentStatementExtractionCheckpointStore
 from app.ingestion.statement_observability import (
     StatementLlmUsageRecorder,
     StatementPipelineTelemetryAdapter,
@@ -66,6 +68,7 @@ class StatementExtractionService:
         document_id: UUID,
         expected_generation_id: UUID,
         config: StatementPipelineConfig,
+        expected_task_id: str | None = None,
         correlation: CorrelationSnapshot | None = None,
     ) -> int:
         """Run extraction from PDF-backed OCR and store app-valid statements."""
@@ -73,9 +76,10 @@ class StatementExtractionService:
         async with self.session_factory() as generation_session:
             await DocumentPipelineStateService(
                 generation_session
-            ).require_current_generation(
+            ).require_statement_extraction_owner(
                 document_id=document_id,
                 expected_generation_id=expected_generation_id,
+                expected_task_id=expected_task_id,
             )
 
         detail = self.settings.pipeline_diagnostic_detail
@@ -117,6 +121,7 @@ class StatementExtractionService:
             tex_result = await load_document_tex_result(
                 self.session_factory,
                 document_id=document_id,
+                expected_generation_id=expected_generation_id,
                 aux_compilation_enabled=self.settings.tex_aux_compilation_enabled,
                 aux_timeout_seconds=self.settings.tex_aux_timeout_seconds,
             )
@@ -183,11 +188,14 @@ class StatementExtractionService:
                         document_id=document_id,
                         expected_generation_id=(expected_generation_id),
                         progress=progress,
+                        expected_task_id=expected_task_id,
                     )
                     await progress_session.commit()
             except DocumentPipelineDocumentMissing:
                 raise
             except DocumentPipelineGenerationStaleError:
+                raise
+            except StatementExtractionOwnershipLostError:
                 raise
             except Exception:
                 logger.warning(
@@ -211,10 +219,14 @@ class StatementExtractionService:
             markdown_text=source_ocr.ocr_source.content.markdown,
             layout_context=source_ocr.layout_context,
             config=config,
-            extraction_cache=DocumentStatementExtractionCache(
+            extraction_cache=DocumentStatementExtractionCheckpointStore(
                 self.session_factory,
                 document_id=document_id,
                 expected_generation_id=(expected_generation_id),
+                expected_task_id=expected_task_id,
+                retention=timedelta(
+                    hours=self.settings.processing_checkpoint_retention_hours
+                ),
             ),
             progress_callback=report_progress,
             observer=pipeline_observer,
@@ -244,6 +256,7 @@ class StatementExtractionService:
                 result=result,
                 ocr_markdown=source_ocr.ocr_source.content.markdown,
                 expected_ocr_revision=source_ocr.ocr_source.ocr_revision,
+                expected_task_id=expected_task_id,
             ),
             completed_fields=lambda value: {"statement_count": value},
             failed_message="Statement extraction resolved statement storage failed.",
@@ -276,6 +289,7 @@ class StatementExtractionService:
         result: StatementPipelineResult,
         ocr_markdown: str,
         expected_ocr_revision: int,
+        expected_task_id: str | None,
     ) -> int:
         async with self.session_factory() as session:
             app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
@@ -287,6 +301,7 @@ class StatementExtractionService:
                 app_resolved_statements=app_resolved_statements,
                 ocr_markdown=ocr_markdown,
                 expected_ocr_revision=expected_ocr_revision,
+                expected_task_id=expected_task_id,
             )
             await session.commit()
             return len(app_resolved_statements.statement_rows())

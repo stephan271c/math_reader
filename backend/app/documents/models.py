@@ -38,7 +38,6 @@ from app.documents.enums import (
     RAGIndexingState,
 )
 from app.documents.progress import DocumentProcessingProgress
-from doc_processing.extraction.contracts import NormalizedExtractionPayload
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
 from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndexPayload
 
@@ -158,11 +157,11 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         back_populates="document",
         cascade="all, delete-orphan",
     )
-    statement_extraction_parts: Mapped[list["DocumentStatementExtractionPart"]] = (
-        relationship(
-            back_populates="document",
-            cascade="all, delete-orphan",
-        )
+    statement_extraction_parts: Mapped[
+        list["DocumentStatementExtractionCheckpoint"]
+    ] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
     )
     project_links: Mapped[list["ProjectDocument"]] = relationship(
         back_populates="document"
@@ -211,8 +210,8 @@ class DocumentArtifact(TimestampMixin, Base):
     document: Mapped["Document"] = relationship(back_populates="artifact")
 
 
-class DocumentStatementExtractionPart(TimestampMixin, Base):
-    """Stage-specific cache row for one normalized LLM extraction chunk.
+class DocumentStatementExtractionCheckpoint(Base):
+    """Temporary generation-owned result for one paid extraction chunk.
 
     These rows store the per-chunk ``NormalizedExtractionPayload`` produced
     immediately after LLM completion normalization. They are not final
@@ -222,34 +221,62 @@ class DocumentStatementExtractionPart(TimestampMixin, Base):
 
     __tablename__ = "document_statement_extraction_parts"
     __table_args__ = (
-        Index(
-            "ix_document_statement_extraction_parts_document_run",
-            "document_id",
-            "run_key",
-        ),
+        Index("ix_document_statement_extraction_parts_expiry", "expires_at"),
     )
 
     document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"),
         primary_key=True,
     )
-    run_key: Mapped[str] = mapped_column(
-        NulStrippingString(64),
+    pipeline_generation_id: Mapped[UUID] = mapped_column(
+        Uuid,
         primary_key=True,
     )
     chunk_id: Mapped[str] = mapped_column(
         NulStrippingString(64),
         primary_key=True,
     )
-    source_start: Mapped[int] = mapped_column(Integer, nullable=False)
-    source_end: Mapped[int] = mapped_column(Integer, nullable=False)
-    payload_json: Mapped[NormalizedExtractionPayload] = mapped_column(
+    input_fingerprint: Mapped[str] = mapped_column(
+        NulStrippingString(64), nullable=False
+    )
+    normalized_result_json: Mapped[dict[str, Any]] = mapped_column(
         NulStrippingJSON(),
         nullable=False,
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
     )
 
     document: Mapped["Document"] = relationship(
         back_populates="statement_extraction_parts"
+    )
+
+
+# Compatibility import for callers outside the processing boundary. New code should
+# use the checkpoint name, which reflects that rows disappear after publication.
+DocumentStatementExtractionPart = DocumentStatementExtractionCheckpoint
+
+
+class DocumentTexSourceCheckpoint(Base):
+    """Temporary generation-owned arXiv/TeX source input for statement work."""
+
+    __tablename__ = "document_tex_source_checkpoints"
+    __table_args__ = (Index("ix_document_tex_source_checkpoints_expiry", "expires_at"),)
+
+    document_id: Mapped[UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    pipeline_generation_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    input_fingerprint: Mapped[str] = mapped_column(
+        NulStrippingString(64), nullable=False
+    )
+    source_archive: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    source_magic_type: Mapped[str] = mapped_column(
+        NulStrippingString(32), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
     )
 
 

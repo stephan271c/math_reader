@@ -39,13 +39,8 @@ _EXTRACTION_CHUNK_LIMIT = 10000
 
 
 def _request_extraction_config(api_key: str) -> dict[str, str | int]:
-    return {
-        "api_key": api_key,
-        "model": _EXTRACTION_MODEL,
-        "provider": _EXTRACTION_PROVIDER,
-        "base_url": _EXTRACTION_BASE_URL,
-        "chunk_limit": _EXTRACTION_CHUNK_LIMIT,
-    }
+    del api_key
+    return {"chunk_limit": _EXTRACTION_CHUNK_LIMIT}
 
 
 async def _failed_ocr_document_for_retry(

@@ -27,7 +27,6 @@ from app.documents.models import (
     DocumentStatementExtractionPart,
 )
 from app.documents.repositories.documents import DocumentsRepository
-from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
 from app.projects.routes import delete_project
@@ -132,8 +131,7 @@ async def test_upload_project_document_returns_422_for_partial_extraction_config
     error = response.json()["error"]
     assert error["code"] == "request_validation_failed"
     assert [issue["path"] for issue in error["details"]["issues"]] == [
-        ["body", "extraction_model"],
-        ["body", "extraction_base_url"],
+        ["body", "extraction_api_key"],
     ]
     async with session_factory() as session:
         assert await _count(session, Document) == 0
@@ -254,18 +252,6 @@ async def test_remove_project_document_deletes_orphaned_document_metadata(
     async with session_factory() as session:
         session.add(Project(id=project_id, name="Delete orphan"))
         await _add_document_with_metadata(session, document_id, "Exclusive")
-        session.add(
-            ExtractionPipelineConfigRecord(
-                document_id=document_id,
-                source="request",
-                api_key="request-key",
-                model="request-model",
-                provider="openrouter",
-                base_url="https://request.test/v1",
-                chunk_limit=10000,
-                expires_at=datetime.now(UTC) + timedelta(hours=1),
-            )
-        )
         session.add_all(
             [
                 ProjectDocument(project_id=project_id, document_id=document_id),
@@ -303,14 +289,6 @@ async def test_remove_project_document_deletes_orphaned_document_metadata(
         assert await session.get(ChatThread, thread_id) is not None
         assert await session.get(ChatMessage, message_id) is not None
         await _assert_document_metadata_count(session, document_id, 0)
-        assert (
-            await _count(
-                session,
-                ExtractionPipelineConfigRecord,
-                ExtractionPipelineConfigRecord.document_id == document_id,
-            )
-            == 0
-        )
 
 
 async def test_remove_project_document_requires_current_membership(
@@ -351,18 +329,6 @@ async def test_delete_project_removes_project_threads_and_orphaned_documents(
         session.add(Project(id=other_project_id, name="Keep Me"))
         await _add_document_with_metadata(session, orphan_document_id, "Orphan")
         await _add_document_with_metadata(session, shared_document_id, "Shared")
-        session.add(
-            ExtractionPipelineConfigRecord(
-                document_id=orphan_document_id,
-                source="request",
-                api_key="request-key",
-                model="request-model",
-                provider="openrouter",
-                base_url="https://request.test/v1",
-                chunk_limit=10000,
-                expires_at=datetime.now(UTC) + timedelta(hours=1),
-            )
-        )
         session.add_all(
             [
                 ProjectDocument(
@@ -478,14 +444,6 @@ async def test_delete_project_removes_project_threads_and_orphaned_documents(
         )
 
         await _assert_document_metadata_count(session, orphan_document_id, 0)
-        assert (
-            await _count(
-                session,
-                ExtractionPipelineConfigRecord,
-                ExtractionPipelineConfigRecord.document_id == orphan_document_id,
-            )
-            == 0
-        )
         await _assert_document_metadata_count(session, shared_document_id, 1)
         assert (
             await _count(
@@ -1017,11 +975,11 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
     session.add(
         DocumentStatementExtractionPart(
             document_id=document_id,
-            run_key="run",
+            pipeline_generation_id=pipeline_generation_id,
             chunk_id="chunk",
-            source_start=0,
-            source_end=8,
-            payload_json={"statements": []},
+            input_fingerprint="f" * 64,
+            normalized_result_json={"response": []},
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
         )
     )
     statement = DocumentStatement(

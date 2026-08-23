@@ -34,7 +34,7 @@ from app.core.exception_handlers import register_exception_handlers
 from app.core.request_id import request_id_middleware
 from app.db.session import get_session_factory
 from app.ingestion.maintenance import (
-    run_daily_extraction_config_prune,
+    run_daily_processing_checkpoint_prune,
 )
 from app.llm_registry.maintenance import LlmCatalogRefresher
 from app.observability.logging import configure_logging
@@ -58,10 +58,10 @@ async def _run_startup_maintenance(app: FastAPI, *, run_at: datetime) -> None:
 
     session_factory = app.state.session_factory
     await _run_startup_maintenance_step(
-        "extraction pipeline config cleanup",
-        run_daily_extraction_config_prune(
+        "processing checkpoint cleanup",
+        run_daily_processing_checkpoint_prune(
             session_factory,
-            gate=app.state.extraction_config_prune_gate,
+            gate=app.state.processing_checkpoint_prune_gate,
             run_at=run_at,
         ),
     )
@@ -154,7 +154,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.session_factory = session_factory
     app.state.embedding_runtime = EmbeddingModelCache(settings)
-    app.state.extraction_config_prune_gate = DailyRunGate()
+    app.state.processing_checkpoint_prune_gate = DailyRunGate()
     app.state.llm_catalog_refresher = LlmCatalogRefresher(session_factory)
     # Chat mutation correctness deliberately assumes one trusted local user and
     # exactly one chat-serving API process. Celery workers do not mutate
