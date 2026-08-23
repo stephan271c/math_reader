@@ -295,7 +295,7 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
     add_incoming_identities = (
         ExternalSourceSynchronizer._add_incoming_reference_identities
     )
-    embedding_fingerprint = sync_module.external_source_embedding_fingerprint
+    index_fingerprint = sync_module.external_source_index_fingerprint
     resolve_links = sync_module.resolve_document_links
     projection_fingerprint = sync_module.resolved_projection_fingerprint
 
@@ -304,10 +304,10 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
         catalog_builds += 1
         return add_incoming_identities(*args, **kwargs)
 
-    def record_embedding_fingerprint(settings: Settings) -> str:
+    def record_index_fingerprint(settings: Settings) -> str:
         nonlocal fingerprint_calls
         fingerprint_calls += 1
-        return embedding_fingerprint(settings)
+        return index_fingerprint(settings)
 
     def record_resolution(*args, **kwargs):
         nonlocal resolution_calls
@@ -326,8 +326,8 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
     )
     monkeypatch.setattr(
         sync_module,
-        "external_source_embedding_fingerprint",
-        record_embedding_fingerprint,
+        "external_source_index_fingerprint",
+        record_index_fingerprint,
     )
     monkeypatch.setattr(sync_module, "resolve_document_links", record_resolution)
     monkeypatch.setattr(
@@ -363,13 +363,13 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
     assert rebuilt_result.rebuilt
     assert rebuilt_result.was_current is False
     assert rebuilt_result.changed_documents == 3
-    assert parsed_source_keys.count("pages/1/content.md") == 4
-    assert parsed_source_keys.count("pages/2/content.md") == 4
+    assert parsed_source_keys.count("pages/1/content.md") == 3
+    assert parsed_source_keys.count("pages/2/content.md") == 3
     assert parsed_source_keys.count("pages/3/content.md") == 2
     assert catalog_builds == 4
     assert fingerprint_calls == 4
-    assert resolution_calls == 10
-    assert projection_hash_calls == 10
+    assert resolution_calls == 8
+    assert projection_hash_calls == 8
     assert runtime.calls == 6
     assert not hasattr(sync_module.ExternalSourceReferenceCatalog, "fingerprint")
     assert any(item.stage == "current" for item in progress)
@@ -464,21 +464,24 @@ async def test_nlab_sync_resolves_only_admitted_cross_corpus_targets(
         document = await session.scalar(
             select(ExternalSourceDocument)
             .where(ExternalSourceDocument.source == "nlab")
-            .options(selectinload(ExternalSourceDocument.link_occurrences))
+            .options(selectinload(ExternalSourceDocument.reference_edges))
         )
         assert document is not None
-        occurrences = sorted(document.link_occurrences, key=lambda item: item.ordinal)
-        assert occurrences[0].resolution_status == "resolved"
-        assert occurrences[0].target_source == "wikipedia"
-        assert occurrences[0].target_source_key == "Zeta_widget_(fixture)"
-        assert occurrences[0].target_section_key == definition.key
-        assert occurrences[1].resolution_status == "resolved"
-        assert occurrences[1].target_source == "stacks"
-        assert occurrences[1].target_title == "fixture-schemes.tex"
-        assert occurrences[1].target_source_key == "fixture-schemes.tex"
-        assert occurrences[1].target_section_key == tagged_section.key
-        assert occurrences[2].resolution_status == "unresolved"
-        assert occurrences[2].target_source_key is None
+        edges = {
+            (edge.target_source, edge.target_source_key): edge
+            for edge in document.reference_edges
+        }
+        assert set(edges) == {
+            ("wikipedia", "Zeta_widget_(fixture)"),
+            ("stacks", "fixture-schemes.tex"),
+        }
+        assert edges[("wikipedia", "Zeta_widget_(fixture)")].target_section_key == (
+            definition.key
+        )
+        assert (
+            edges[("stacks", "fixture-schemes.tex")].target_section_key
+            == tagged_section.key
+        )
 
 
 async def test_stored_catalog_preserves_admitted_nlab_redirect_aliases(

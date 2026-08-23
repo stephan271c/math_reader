@@ -164,6 +164,7 @@ async def _documents(
                 .options(
                     selectinload(ExternalSourceDocument.sections),
                     selectinload(ExternalSourceDocument.chunks),
+                    selectinload(ExternalSourceDocument.reference_edges),
                 )
             )
         )
@@ -332,7 +333,7 @@ async def test_snapshot_two_pass_resolves_wikipedia_section_fragments(
                 ExternalSourceDocument.source == "wikipedia",
                 ExternalSourceDocument.source_key == "Source",
             )
-            .options(selectinload(ExternalSourceDocument.link_occurrences))
+            .options(selectinload(ExternalSourceDocument.reference_edges))
         )
         target = await session.scalar(
             select(ExternalSourceDocument)
@@ -347,12 +348,9 @@ async def test_snapshot_two_pass_resolves_wikipedia_section_fragments(
             section for section in target.sections if section.title == "Definition"
         )
         assert definition.section_key != "legacy-definition"
-        occurrences = sorted(source.link_occurrences, key=lambda item: item.ordinal)
-        assert occurrences[0].resolution_status == "resolved"
-        assert occurrences[0].target_source_key == "Target"
-        assert occurrences[0].target_section_key == definition.section_key
-        assert occurrences[1].resolution_status == "unresolved"
-        assert occurrences[1].target_source_key is None
+        assert len(source.reference_edges) == 1
+        assert source.reference_edges[0].target_source_key == "Target"
+        assert source.reference_edges[0].target_section_key == definition.section_key
 
 
 @pytest.mark.parametrize(
@@ -478,7 +476,7 @@ async def test_failed_run_retains_completed_documents_and_checkpoint_then_resume
         state = await session.get(ExternalSourceSyncState, "wikipedia")
         assert state is not None
         assert state.upstream_commit is None
-        assert state.status == "failed"
+        assert state.last_error_code == "wikipedia_sync_failed"
 
     retry_runtime = _EmbeddingRuntime(3)
     token, version = await _admit(session_factory)
@@ -593,7 +591,10 @@ async def test_target_section_identity_change_rebuilds_only_affected_documents(
     ).synchronize_admitted(lease_token=token, preference_version=version)
     initial = await _documents(session_factory)
     unrelated_id = initial["M_Unrelated"].id
-    initial_references = initial["Z_Source"].chunks[0].references_json
+    initial_references = [
+        (edge.target_source_key, edge.target_section_key)
+        for edge in initial["Z_Source"].reference_edges
+    ]
 
     changed_articles = {
         **initial_articles,
@@ -619,7 +620,10 @@ async def test_target_section_identity_change_rebuilds_only_affected_documents(
     changed = await _documents(session_factory)
     assert runtime.calls == 2
     assert changed["M_Unrelated"].id == unrelated_id
-    assert changed["Z_Source"].chunks[0].references_json != initial_references
+    assert [
+        (edge.target_source_key, edge.target_section_key)
+        for edge in changed["Z_Source"].reference_edges
+    ] != initial_references
 
 
 async def test_enumeration_failure_keeps_existing_rows_and_checkpoint(
@@ -659,7 +663,7 @@ async def test_enumeration_failure_keeps_existing_rows_and_checkpoint(
         state = await session.get(ExternalSourceSyncState, "wikipedia")
         assert state is not None
         assert state.upstream_commit == "checkpoint-good"
-        assert state.status == "failed"
+        assert state.last_error_code == "wikipedia_sync_failed"
 
 
 async def test_cancellation_after_document_cleans_staging_and_resumes_incrementally(

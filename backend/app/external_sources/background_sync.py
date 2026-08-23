@@ -58,7 +58,7 @@ class ExternalSourceSyncStateService:
         timestamp = now or datetime.now(UTC)
         state = await self._locked_state(source)
         if state is None:
-            state = ExternalSourceSyncState(source=source, status="idle")
+            state = ExternalSourceSyncState(source=source)
             self.session.add(state)
             await self.session.flush()
         if state.lease_token is not None and (
@@ -69,8 +69,6 @@ class ExternalSourceSyncStateService:
         token = uuid4()
         state.lease_token = token
         state.lease_expires_at = timestamp + lease_duration
-        state.last_attempt_at = timestamp
-        state.status = "running"
         state.last_error_code = None
         await self.session.flush()
         return token
@@ -120,9 +118,7 @@ class ExternalSourceSyncStateService:
         timestamp = now or datetime.now(UTC)
         state = await self._require_lease(source, token, timestamp)
         state.upstream_commit = checkpoint
-        state.last_synced_at = timestamp
         state.next_run_at = timestamp + SYNC_INTERVAL
-        state.status = "idle"
         state.last_error_code = None
         self._release(state)
         await self.session.flush()
@@ -138,7 +134,6 @@ class ExternalSourceSyncStateService:
         timestamp = now or datetime.now(UTC)
         state = await self._require_lease(source, token, timestamp)
         state.next_run_at = timestamp + FAILURE_RETRY_INTERVAL
-        state.status = "failed"
         state.last_error_code = error_code
         self._release(state)
         await self.session.flush()
@@ -156,7 +151,6 @@ class ExternalSourceSyncStateService:
         timestamp = now or datetime.now(UTC)
         state = await self._require_lease(source, token, timestamp)
         state.next_run_at = timestamp
-        state.status = "idle"
         state.last_error_code = error_code
         self._release(state)
         await self.session.flush()

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.external_sources.models import (
     ExternalSourceDocument,
+    ExternalSourceReferenceEdge,
     ExternalSourceSearchChunk,
     ExternalSourceSection,
     ExternalSource,
@@ -20,7 +21,6 @@ from app.external_sources.retrieval import (
     ExternalSourceRetrievalService,
     _project_bm25_result,
 )
-from app.external_sources.repository import external_source_document_public_id
 
 
 def test_source_selection_is_ordered_validated_and_deduplicated() -> None:
@@ -114,16 +114,12 @@ async def test_exact_tag_requires_representing_persisted_chunk() -> None:
     document = ExternalSourceDocument(
         source="stacks",
         source_key="synthetic.tex",
-        public_id="stacks:synthetic",
         title="Synthetic",
-        normalized_title="synthetic",
         canonical_url="https://stacks.math.columbia.edu/",
-        raw_source="raw section text",
         markdown="raw section text",
         chunks=[],
     )
     section = ExternalSourceSection(
-        source="stacks",
         section_key="tag:Z0AA",
         kind="tagged_statement",
         title="Lemma",
@@ -132,7 +128,6 @@ async def test_exact_tag_requires_representing_persisted_chunk() -> None:
         ordinal=0,
         start_offset=0,
         end_offset=16,
-        content="raw section text",
         tag="Z0AA",
         linked_section_keys=[],
     )
@@ -151,11 +146,8 @@ async def test_exact_title_skips_non_searchable_document_without_chunks() -> Non
     document = ExternalSourceDocument(
         source="nlab",
         source_key="pages/synthetic/content.md",
-        public_id="nlab:synthetic",
         title="Synthetic",
-        normalized_title="synthetic",
         canonical_url="https://example.test/synthetic",
-        raw_source="raw document fallback",
         markdown="raw document fallback",
         chunks=[],
     )
@@ -171,38 +163,30 @@ async def test_exact_title_skips_non_searchable_document_without_chunks() -> Non
 
 async def test_exact_title_projects_only_complete_persisted_chunk() -> None:
     chunk = ExternalSourceSearchChunk(
-        source="nlab",
         chunk_key="lead",
         represented_section_keys=["lead"],
         kind="passage",
         heading_path=["Synthetic"],
-        canonical_text="Canonical chunk text.",
         model_text="Readable chunk text.",
         search_text="readable chunk text",
         start_offset=7,
         end_offset=28,
-        references_json=[
-            {
-                "source": "nlab",
-                "article": "pages/target/content.md",
-                "title": "Target",
-                "section_key": "heading:target",
-            }
-        ],
-        is_oversized=False,
-        diagnostics=[],
         embedding=None,
     )
     document = ExternalSourceDocument(
         source="nlab",
         source_key="pages/synthetic/content.md",
-        public_id="nlab:synthetic",
         title="Synthetic",
-        normalized_title="synthetic",
         canonical_url="https://example.test/synthetic",
-        raw_source="prefix\nCanonical chunk text.",
         markdown="prefix\nCanonical chunk text.",
         chunks=[chunk],
+        reference_edges=[
+            ExternalSourceReferenceEdge(
+                target_source="nlab",
+                target_source_key="pages/target/content.md",
+                target_section_key="heading:target",
+            )
+        ],
     )
     result = MagicMock()
     result.unique.return_value = result
@@ -223,20 +207,54 @@ async def test_exact_title_projects_only_complete_persisted_chunk() -> None:
     assert projected.references[0].section_key == "heading:target"
 
 
+async def test_exact_title_uses_full_search_identity_normalization() -> None:
+    chunk = ExternalSourceSearchChunk(
+        chunk_key="lead",
+        represented_section_keys=["lead"],
+        kind="passage",
+        heading_path=[],
+        model_text="Readable text.",
+        search_text="readable text",
+        start_offset=0,
+        end_offset=14,
+        embedding=None,
+    )
+    document = ExternalSourceDocument(
+        source="nlab",
+        source_key="pages/zephyr-nimbus-fixture.md",
+        title="Zephyr–Nimbus fixtures",
+        canonical_url="https://example.test/zephyr-nimbus-fixture",
+        markdown="Canonical text",
+        chunks=[chunk],
+    )
+    result = MagicMock()
+    result.unique.return_value = result
+    result.scalars.return_value = [document]
+    service = object.__new__(ExternalSourceRetrievalService)
+    service.session = AsyncMock(spec=AsyncSession)
+    service.session.execute.return_value = result
+
+    [projected] = await service._exact_titles(
+        "Zephyr_Nimbus-fixtures", ExternalSource.NLAB, 1
+    )
+
+    assert projected.source_key == document.source_key
+    statement = service.session.execute.await_args.args[0]
+    compiled = statement.compile()
+    assert "external_source_documents.normalized_title" in str(statement)
+    assert "zephyr nimbus fixtures" in compiled.params.values()
+    assert statement._limit_clause.value == 1
+
+
 def test_bm25_projection_prefers_represented_stacks_tag_and_canonical_url() -> None:
-    public_id = external_source_document_public_id("stacks", "fixture-algebra.tex")
     document = ExternalSourceDocument(
         source="stacks",
         source_key="fixture-algebra.tex",
-        public_id=public_id,
         title="Algebra",
-        normalized_title="algebra",
         canonical_url="https://stacks.math.columbia.edu/",
-        raw_source="raw",
         markdown="Exact tagged source.",
         sections=[
             ExternalSourceSection(
-                source="stacks",
                 section_key="tag:Z0HT",
                 kind="tagged_statement",
                 title="Lemma",
@@ -245,26 +263,20 @@ def test_bm25_projection_prefers_represented_stacks_tag_and_canonical_url() -> N
                 ordinal=0,
                 start_offset=0,
                 end_offset=20,
-                content="Exact tagged source.",
                 tag="Z0HT",
                 linked_section_keys=[],
             )
         ],
     )
     chunk = ExternalSourceSearchChunk(
-        source="stacks",
         chunk_key="tag:Z0HT",
         represented_section_keys=["tag:Z0HT"],
         kind="tagged_statement",
         heading_path=["Descent"],
-        canonical_text="Exact tagged source.",
         model_text="Readable tagged source.",
         search_text="exact tagged source",
         start_offset=0,
         end_offset=20,
-        references_json=[],
-        is_oversized=False,
-        diagnostics=[],
         embedding=None,
     )
 
@@ -274,45 +286,48 @@ def test_bm25_projection_prefers_represented_stacks_tag_and_canonical_url() -> N
         document=document,
     )
 
-    assert result.public_key == "Z0HT"
+    assert result.source_key == "fixture-algebra.tex"
     assert result.section_tag == "Z0HT"
     assert result.canonical_url == "https://stacks.math.columbia.edu/tag/Z0HT"
-    assert result.canonical_text == chunk.canonical_text
+    assert result.canonical_text == "Exact tagged source."
     assert result.model_text == chunk.model_text
 
 
-def test_bm25_projection_rejects_malformed_trusted_reference_json() -> None:
+def test_bm25_projection_uses_compact_document_reference_edges() -> None:
     document = ExternalSourceDocument(
         source="nlab",
         source_key="page.md",
-        public_id=external_source_document_public_id("nlab", "page.md"),
         title="Page",
-        normalized_title="page",
         canonical_url="https://example.test/page",
-        raw_source="raw",
-        markdown="Passage.",
+        markdown="[[Target]]",
         sections=[],
+        reference_edges=[
+            ExternalSourceReferenceEdge(
+                target_source="nlab",
+                target_source_key="target.md",
+                target_section_key=None,
+            )
+        ],
     )
     chunk = ExternalSourceSearchChunk(
-        source="nlab",
         chunk_key="lead",
         represented_section_keys=["lead"],
         kind="document",
         heading_path=[],
-        canonical_text="[[Target]]",
         model_text="Target (reference: Target)",
         search_text="target",
         start_offset=0,
         end_offset=10,
-        references_json=[{"source": "nlab", "title": "Target"}],
-        is_oversized=False,
-        diagnostics=[],
         embedding=None,
     )
 
-    with pytest.raises(ValueError, match="reference 0 has invalid fields"):
-        _project_bm25_result(
-            source=ExternalSource.NLAB,
-            chunk=chunk,
-            document=document,
-        )
+    result = _project_bm25_result(
+        source=ExternalSource.NLAB,
+        chunk=chunk,
+        document=document,
+    )
+
+    assert result.canonical_text == "[[Target]]"
+    assert [(item.source, item.article) for item in result.references] == [
+        ("nlab", "target.md")
+    ]

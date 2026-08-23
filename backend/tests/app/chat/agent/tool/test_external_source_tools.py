@@ -22,7 +22,6 @@ from app.external_sources.read_limits import EXTERNAL_SOURCE_READ_MAX_TOTAL_CHAR
 from app.external_sources.parsing import parse_stacks_document
 from app.external_sources.repository import (
     ExternalSourceRepository,
-    external_source_document_public_id,
 )
 from app.external_sources.retrieval import (
     ExternalSourceMatchKind,
@@ -39,12 +38,12 @@ from app.external_sources.service import (
 
 
 def _result(*, source: ExternalSource, public_key: str) -> ExternalSourceSearchResult:
+    del public_key
     return ExternalSourceSearchResult(
         source=source,
         source_rank=1,
         match_kind=ExternalSourceMatchKind.BM25,
         source_key="internal/path.tex",
-        public_key=public_key,
         section_tag="Z0HT" if source is ExternalSource.STACKS else None,
         title="Exact title",
         canonical_url="https://example.test/external-source",
@@ -134,15 +133,13 @@ def test_source_evidence_has_one_exact_artifact_projection(
 
 
 def test_artifact_handles_remain_internal_canonical_identifiers() -> None:
-    public_id = external_source_document_public_id(
-        ExternalSource.NLAB, "pages/fixture-sheaf.md"
-    )
-    article_id = encode_article_id(ExternalSource.NLAB, public_id)
+    source_key = "pages/fixture-sheaf.md"
+    article_id = encode_article_id(ExternalSource.NLAB, source_key)
 
-    assert article_id == f"nlab:{public_id}"
-    wikipedia_path = "Zeta_widget_(fixture)"
+    assert article_id == "nlab:pages%2Ffixture-sheaf.md"
+    wikipedia_path = "Fixture_Zeta_widget_(fixture)"
     wikipedia_article_id = encode_article_id("wikipedia", wikipedia_path)
-    assert wikipedia_article_id == "wikipedia:Zeta_widget_%28fixture%29"
+    assert wikipedia_article_id == "wikipedia:Fixture_Zeta_widget_%28fixture%29"
 
 
 async def test_external_source_search_serializes_direct_read_reference(
@@ -248,11 +245,8 @@ async def test_external_source_fetch_reads_numbered_line_windows(
     document = ExternalSourceDocument(
         source="nlab",
         source_key="pages/fixture-sheaf.md",
-        public_id=external_source_document_public_id("nlab", "pages/fixture-sheaf.md"),
         title="Sheaf",
-        normalized_title="sheaf",
         canonical_url="https://ncatlab.org/nlab/show/Fixture+sheaf",
-        raw_source="raw must not be fetched",
         markdown=(
             "First [line](https://example.test/raw).\n"
             "Second line.\nThird line.\nFourth line."
@@ -266,14 +260,14 @@ async def test_external_source_fetch_reads_numbered_line_windows(
     first, first_artifact = await external_source_fetch_impl(
         session_factory=session_factory,
         source="nlab",
-        article="Sheaf",
+        article="pages/fixture-sheaf.md",
         offset=1,
         limit=2,
     )
     second, second_artifact = await external_source_fetch_impl(
         session_factory=session_factory,
         source="nlab",
-        article="Sheaf",
+        article="pages/fixture-sheaf.md",
         offset=first["next_offset"] or 1,
         limit=2,
     )
@@ -305,7 +299,7 @@ async def test_external_source_fetch_reads_numbered_line_windows(
         await external_source_fetch_impl(
             session_factory=session_factory,
             source="nlab",
-            article="Sheaf",
+            article="pages/fixture-sheaf.md",
             offset=5,
         )
 
@@ -316,11 +310,8 @@ async def test_external_source_fetch_marks_and_consumes_an_overlong_line(
     document = ExternalSourceDocument(
         source="nlab",
         source_key="pages/long.md",
-        public_id=external_source_document_public_id("nlab", "pages/long.md"),
         title="Long",
-        normalized_title="long",
         canonical_url="https://ncatlab.org/nlab/show/long",
-        raw_source="raw",
         markdown=f"{'x' * (EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS + 1000)}\nBeta",
         sections=[],
     )
@@ -331,7 +322,7 @@ async def test_external_source_fetch_marks_and_consumes_an_overlong_line(
     first, first_artifact = await external_source_fetch_impl(
         session_factory=session_factory,
         source="nlab",
-        article="Long",
+        article="pages/long.md",
         offset=1,
         limit=2,
     )
@@ -349,7 +340,7 @@ async def test_external_source_fetch_marks_and_consumes_an_overlong_line(
     second, _ = await external_source_fetch_impl(
         session_factory=session_factory,
         source="nlab",
-        article="Long",
+        article="pages/long.md",
         offset=first["next_offset"] or 1,
         limit=1,
     )
@@ -364,17 +355,11 @@ async def test_resolved_section_link_becomes_article_line_reference(
     target = ExternalSourceDocument(
         source="nlab",
         source_key="pages/zephyr-nimbus-fixtures/content.md",
-        public_id=external_source_document_public_id(
-            "nlab", "pages/zephyr-nimbus-fixtures/content.md"
-        ),
         title="Zephyr–Nimbus fixtures",
-        normalized_title="zephyr nimbus fixtures",
         canonical_url="https://ncatlab.org/nlab/show/Zephyr-Nimbus+fixture",
-        raw_source="Lead.\n## Section A\nA.\n## Section B\nB.",
         markdown="Lead.\n## Section A\nA.\n## Section B\nB.",
         sections=[
             ExternalSourceSection(
-                source="nlab",
                 section_key="heading:section-b",
                 kind="heading",
                 title="Section B",
@@ -383,7 +368,6 @@ async def test_resolved_section_link_becomes_article_line_reference(
                 ordinal=0,
                 start_offset=len("Lead.\n## Section A\nA.\n"),
                 end_offset=len("Lead.\n## Section A\nA.\n## Section B\nB."),
-                content="## Section B\nB.",
                 tag=None,
                 linked_section_keys=[],
             )
@@ -392,11 +376,8 @@ async def test_resolved_section_link_becomes_article_line_reference(
     source = ExternalSourceDocument(
         source="nlab",
         source_key="pages/use/content.md",
-        public_id=external_source_document_public_id("nlab", "pages/use/content.md"),
         title="Use",
-        normalized_title="use",
         canonical_url="https://ncatlab.org/nlab/show/Use",
-        raw_source="See the reference.",
         markdown="See the reference.",
         sections=[],
     )
@@ -409,7 +390,6 @@ async def test_resolved_section_link_becomes_article_line_reference(
         source_rank=1,
         match_kind=ExternalSourceMatchKind.BM25,
         source_key=source.source_key,
-        public_key=source.public_id,
         section_tag=None,
         title=source.title,
         canonical_url=source.canonical_url,
@@ -448,7 +428,7 @@ async def test_resolved_section_link_becomes_article_line_reference(
     reference = searched["sources"][0]["results"][0]["references"][0]
     assert reference == {
         "source": "nlab",
-        "article": target.title,
+        "article": target.source_key,
         "offset": 4,
     }
     fetched, _ = await external_source_fetch_impl(
@@ -535,18 +515,14 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source_key = "Zeta_widget_(fixture)"
-    public_id = external_source_document_public_id("wikipedia", source_key)
     article_id = encode_article_id("wikipedia", source_key)
     canonical_url = "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)"
     markdown = "## Definition\n\nA zeta widget has a fixture key $e$."
     document = ExternalSourceDocument(
         source="wikipedia",
         source_key=source_key,
-        public_id=public_id,
         title="Zeta widget (fixture)",
-        normalized_title="group mathematics",
         canonical_url=canonical_url,
-        raw_source="<p>A group has an identity <math>e</math>.</p>",
         markdown=markdown,
         sections=[],
     )
@@ -559,7 +535,6 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
         source_rank=1,
         match_kind=ExternalSourceMatchKind.HYBRID,
         source_key=source_key,
-        public_key=public_id,
         section_tag=None,
         title=document.title,
         canonical_url=canonical_url,

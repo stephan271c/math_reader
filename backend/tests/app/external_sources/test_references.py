@@ -11,7 +11,7 @@ from app.external_sources.contracts import (
 )
 from app.external_sources.indexing import (
     external_source_content_hash,
-    external_source_embedding_fingerprint,
+    external_source_index_fingerprint,
     prepare_external_source_document,
 )
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
@@ -717,8 +717,7 @@ async def test_embeddings_use_model_text_without_changing_canonical_evidence() -
         chunks,
         embedding_runtime=runtime,  # type: ignore[arg-type]
         settings=settings,
-        upstream_revision="revision",
-        embedding_fingerprint=external_source_embedding_fingerprint(settings),
+        index_fingerprint=external_source_index_fingerprint(settings),
     )
 
     assert runtime.texts == [chunk.model_text for chunk in chunks]
@@ -752,8 +751,7 @@ async def test_oversized_embedding_chunk_uses_single_item_inference_batches() ->
         chunks,
         embedding_runtime=runtime,  # type: ignore[arg-type]
         settings=settings,
-        upstream_revision="revision",
-        embedding_fingerprint=external_source_embedding_fingerprint(settings),
+        index_fingerprint=external_source_index_fingerprint(settings),
     )
 
     assert runtime.batch_sizes == [1]
@@ -839,13 +837,12 @@ async def test_forward_edges_derive_document_references_and_direct_fetch(
             {
                 "source": "nlab",
                 "article": target.source_key,
-                "title": "Zeta widget lemma",
             },
         )
     fetched = await fetch_external_source(
         session_factory=session_factory,
         source="nlab",
-        article=target.title,
+        article=target.source_key,
     )
     assert fetched.title == "Zeta widget lemma"
     assert "Target content." in fetched.text
@@ -853,7 +850,7 @@ async def test_forward_edges_derive_document_references_and_direct_fetch(
     model_content, _ = await external_source_fetch_impl(
         session_factory=session_factory,
         source="nlab",
-        article=target.title,
+        article=target.source_key,
     )
     assert model_content["title"] == "Zeta widget lemma"
     assert "Target content." in model_content["text"]

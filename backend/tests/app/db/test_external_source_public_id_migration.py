@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from base64 import urlsafe_b64encode
+from hashlib import sha256
 from uuid import uuid4
 
 from alembic import command
@@ -8,8 +10,12 @@ import pytest
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
-from app.external_sources.repository import external_source_document_public_id
 from tests.app.db.migration_test_support import migration_database
+
+
+def _legacy_public_id(source: str, source_key: str) -> str:
+    digest = sha256(f"{source}\0{source_key}".encode()).digest()
+    return urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
 def test_external_source_public_id_migration_backfills_and_round_trips_sqlite(
@@ -61,11 +67,11 @@ def test_external_source_public_id_migration_backfills_and_round_trips_sqlite(
         assert rows == [
             (
                 "pages/fixture-sheaf.md",
-                external_source_document_public_id("nlab", "pages/fixture-sheaf.md"),
+                _legacy_public_id("nlab", "pages/fixture-sheaf.md"),
             ),
             (
                 "pages/topos.md",
-                external_source_document_public_id("nlab", "pages/topos.md"),
+                _legacy_public_id("nlab", "pages/topos.md"),
             ),
         ]
         assert rows[0][1] != rows[1][1]
@@ -93,7 +99,7 @@ def test_external_source_public_id_migration_backfills_and_round_trips_sqlite(
 
 
 def test_external_source_public_id_is_stable_and_source_qualified() -> None:
-    first = external_source_document_public_id("nlab", "pages/fixture-sheaf.md")
+    first = _legacy_public_id("nlab", "pages/fixture-sheaf.md")
 
-    assert first == external_source_document_public_id("nlab", "pages/fixture-sheaf.md")
-    assert first != external_source_document_public_id("stacks", "pages/fixture-sheaf.md")
+    assert first == _legacy_public_id("nlab", "pages/fixture-sheaf.md")
+    assert first != _legacy_public_id("stacks", "pages/fixture-sheaf.md")

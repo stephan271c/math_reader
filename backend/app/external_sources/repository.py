@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from base64 import urlsafe_b64encode
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
@@ -13,14 +12,11 @@ from sqlalchemy.orm import selectinload
 from app.external_sources.models import (
     ExternalSourceSyncState,
     ExternalSourceDocument,
+    ExternalSourceNlabAlias,
+    ExternalSourceReferenceEdge,
     ExternalSourceSearchChunk,
     ExternalSourceSection,
-    ExternalSourceLinkOccurrence,
     ExternalSource,
-)
-from app.external_sources.references import (
-    hydrate_reference_rows,
-    occurrence_reference_dict,
 )
 from doc_processing.retrieval.search_normalization import normalize_search_query
 
@@ -48,36 +44,43 @@ class ExternalSourceRepository:
         *,
         embeddings: "tuple[tuple[float, ...], ...] | None" = None,
         content_hash: str | None = None,
-        upstream_revision: str | None = None,
-        parser_version: str = "legacy-v1",
-        chunker_version: str = "legacy-v1",
-        embedding_fingerprint: str = "pending-backfill",
+        index_fingerprint: str = "pending-backfill",
     ) -> ExternalSourceDocument:
         """Replace one document and all authoritative/derived children."""
 
         source = ExternalSource(document.source).value
         if embeddings is not None and len(embeddings) != len(chunks):
             raise ValueError("External-source embedding count must match chunks.")
+        for chunk in chunks:
+            if not (
+                0 <= chunk.start_offset < chunk.end_offset <= len(document.markdown)
+            ):
+                raise ValueError(
+                    f"External-source chunk {chunk.chunk_key!r} exceeds its parent "
+                    "Markdown."
+                )
+            if (
+                document.markdown[chunk.start_offset : chunk.end_offset]
+                != chunk.canonical_text
+            ):
+                raise ValueError(
+                    f"External-source chunk {chunk.chunk_key!r} canonical text does "
+                    "not match its parent Markdown slice."
+                )
         await self.delete_document(source, document.source_key)
         record = ExternalSourceDocument(
             source=source,
             source_key=document.source_key,
-            public_id=external_source_document_public_id(source, document.source_key),
             title=document.title,
             normalized_title=normalize_external_source_identity(document.title),
             canonical_url=document.canonical_url,
-            raw_source=document.raw_source,
             markdown=document.markdown,
             content_hash=content_hash
-            or sha256(document.raw_source.encode("utf-8")).hexdigest(),
-            upstream_revision=upstream_revision,
-            parser_version=parser_version,
-            chunker_version=chunker_version,
-            embedding_fingerprint=embedding_fingerprint,
+            or sha256(document.markdown.encode("utf-8")).hexdigest(),
+            index_fingerprint=index_fingerprint,
         )
         record.sections = [
             ExternalSourceSection(
-                source=source,
                 section_key=section.key,
                 kind=section.kind,
                 title=section.title,
@@ -86,7 +89,6 @@ class ExternalSourceRepository:
                 ordinal=section.ordinal,
                 start_offset=section.start_offset,
                 end_offset=section.end_offset,
-                content=section.content,
                 tag=section.tag.upper() if section.tag else None,
                 label=section.label,
                 linked_section_keys=list(section.linked_section_keys),
@@ -95,47 +97,48 @@ class ExternalSourceRepository:
         ]
         record.chunks = [
             ExternalSourceSearchChunk(
-                source=source,
                 chunk_key=chunk.chunk_key,
                 represented_section_keys=list(chunk.represented_section_keys),
                 kind=chunk.kind,
                 heading_path=list(chunk.heading_path),
-                canonical_text=chunk.canonical_text,
                 model_text=chunk.model_text,
                 search_text=chunk.search_text,
                 start_offset=chunk.start_offset,
                 end_offset=chunk.end_offset,
-                references_json=[
-                    occurrence_reference_dict(reference)
-                    for reference in chunk.references
-                ],
-                is_oversized=chunk.is_oversized,
-                diagnostics=list(chunk.diagnostics),
                 embedding=(list(embeddings[index]) if embeddings is not None else None),
             )
             for index, chunk in enumerate(chunks)
         ]
-        record.link_occurrences = [
-            ExternalSourceLinkOccurrence(
-                source=source,
-                ordinal=occurrence.ordinal,
-                start_offset=occurrence.start_offset,
-                end_offset=occurrence.end_offset,
-                syntax=occurrence.syntax,
-                relation=occurrence.relation,
-                raw_target=occurrence.raw_target,
-                display_text=occurrence.display_text,
-                fragment=occurrence.fragment,
-                resolution_status=occurrence.resolution_status,
-                target_source=(occurrence.target.source if occurrence.target else None),
-                target_title=(occurrence.target.title if occurrence.target else None),
-                target_source_key=occurrence.target_source_key,
-                target_section_key=(
-                    occurrence.target.section_key if occurrence.target else None
-                ),
+        compact_targets = tuple(
+            dict.fromkeys(
+                (
+                    occurrence.target.source,
+                    occurrence.target.article,
+                    occurrence.target.section_key,
+                )
+                for occurrence in document.link_occurrences
+                if occurrence.target is not None
+                and occurrence.relation in {"reference", "include"}
             )
-            for occurrence in document.link_occurrences
+        )
+        record.reference_edges = [
+            ExternalSourceReferenceEdge(
+                target_source=target_source,
+                target_source_key=target_source_key,
+                target_section_key=target_section_key,
+            )
+            for target_source, target_source_key, target_section_key in compact_targets
         ]
+        if source == ExternalSource.NLAB.value:
+            record.nlab_aliases = [
+                ExternalSourceNlabAlias(alias=alias)
+                for alias in dict.fromkeys(
+                    occurrence.raw_target.strip()
+                    for occurrence in document.link_occurrences
+                    if occurrence.relation == "redirect_alias"
+                    and occurrence.raw_target.strip()
+                )
+            ]
         self.session.add(record)
         await self.session.flush()
         return record
@@ -180,13 +183,15 @@ class ExternalSourceRepository:
                 ExternalSourceDocument.source_key == source_key,
                 ExternalSourceSection.section_key == section_key,
             )
+            .options(selectinload(ExternalSourceSection.document))
         )
 
     async def get_tagged_section(self, tag: str) -> ExternalSourceSection | None:
         return await self.session.scalar(
             select(ExternalSourceSection)
+            .join(ExternalSourceDocument)
             .where(
-                ExternalSourceSection.source == ExternalSource.STACKS.value,
+                ExternalSourceDocument.source == ExternalSource.STACKS.value,
                 ExternalSourceSection.tag == tag.strip().upper(),
             )
             .order_by(ExternalSourceSection.ordinal, ExternalSourceSection.section_key)
@@ -209,7 +214,7 @@ class ExternalSourceRepository:
                 select(ExternalSourceDocument, ExternalSourceSection)
                 .join(ExternalSourceSection)
                 .where(
-                    ExternalSourceSection.source == ExternalSource.STACKS.value,
+                    ExternalSourceDocument.source == ExternalSource.STACKS.value,
                     ExternalSourceSection.tag == tag.strip().upper(),
                 )
                 .order_by(
@@ -242,47 +247,40 @@ class ExternalSourceRepository:
         source: ExternalSource | str,
         source_key: str,
     ) -> tuple[dict[str, str], ...]:
-        rows = list(
-            await self.session.scalars(
-                select(ExternalSourceSearchChunk.references_json)
+        rows = (
+            await self.session.execute(
+                select(
+                    ExternalSourceReferenceEdge.target_source,
+                    ExternalSourceReferenceEdge.target_source_key,
+                    ExternalSourceReferenceEdge.target_section_key,
+                )
                 .join(ExternalSourceDocument)
                 .where(
                     ExternalSourceDocument.source == ExternalSource(source).value,
                     ExternalSourceDocument.source_key == source_key,
                 )
                 .order_by(
-                    ExternalSourceSearchChunk.start_offset,
-                    ExternalSourceSearchChunk.end_offset,
-                    ExternalSourceSearchChunk.chunk_key,
+                    ExternalSourceReferenceEdge.target_source,
+                    ExternalSourceReferenceEdge.target_source_key,
+                    ExternalSourceReferenceEdge.target_section_key,
                 )
             )
+        ).all()
+        return tuple(
+            {
+                "source": target_source,
+                "article": target_source_key,
+                **(
+                    {"section_key": target_section_key}
+                    if target_section_key is not None
+                    else {}
+                ),
+            }
+            for target_source, target_source_key, target_section_key in rows
         )
-        references: list[dict[str, str]] = []
-        seen: set[tuple[str, str, str | None]] = set()
-        for chunk_references in rows:
-            for reference in hydrate_reference_rows(chunk_references):
-                key = (
-                    reference.source,
-                    reference.article,
-                    reference.section_key,
-                )
-                if key not in seen:
-                    seen.add(key)
-                    references.append(occurrence_reference_dict(reference))
-        return tuple(references)
 
 
 def normalize_external_source_identity(value: object) -> str:
     """Normalize an exact page/title identity without changing BM25 content."""
 
     return " ".join(normalize_search_query(str(value or "").replace("_", " ")).split())
-
-
-def external_source_document_public_id(
-    source: ExternalSource | str, source_key: str
-) -> str:
-    """Return a stable opaque identity without disclosing upstream file layout."""
-
-    source_value = ExternalSource(source).value
-    digest = sha256(f"{source_value}\0{source_key}".encode("utf-8")).digest()
-    return urlsafe_b64encode(digest).decode("ascii").rstrip("=")

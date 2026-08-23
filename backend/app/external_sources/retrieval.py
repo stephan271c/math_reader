@@ -32,7 +32,6 @@ from app.external_sources.models import (
 )
 from app.external_sources.contracts import ExternalSourceReference
 from app.external_sources.repository import normalize_external_source_identity
-from app.external_sources.references import hydrate_reference_rows
 from app.rag.embeddings import EmbeddingRuntime
 from app.rag.retrieval import RRF_K, _rrf_candidate_limit
 from app.rag.retrieval_config import normalize_hnsw_iterative_scan
@@ -57,7 +56,6 @@ class ExternalSourceSearchResult:
     source_rank: int
     match_kind: ExternalSourceMatchKind
     source_key: str
-    public_key: str
     section_tag: str | None
     title: str
     canonical_url: str
@@ -200,10 +198,13 @@ class ExternalSourceRetrievalService:
             select(ExternalSourceSection, ExternalSourceDocument)
             .join(ExternalSourceDocument)
             .where(
-                ExternalSourceSection.source == ExternalSource.STACKS.value,
+                ExternalSourceDocument.source == ExternalSource.STACKS.value,
                 ExternalSourceSection.tag == tag,
             )
-            .options(joinedload(ExternalSourceDocument.chunks))
+            .options(
+                joinedload(ExternalSourceDocument.chunks),
+                selectinload(ExternalSourceDocument.reference_edges),
+            )
             .order_by(ExternalSourceDocument.source_key, ExternalSourceSection.ordinal)
             .limit(1)
         )
@@ -230,7 +231,6 @@ class ExternalSourceRetrievalService:
             source_rank=0,
             match_kind=ExternalSourceMatchKind.EXACT_TAG,
             source_key=document.source_key,
-            public_key=tag,
             section_tag=tag,
             title=document.title,
             canonical_url=_stacks_tag_url(tag),
@@ -242,9 +242,9 @@ class ExternalSourceRetrievalService:
                 document.markdown,
                 chunk.start_offset,
             ),
-            canonical_text=chunk.canonical_text,
+            canonical_text=document.markdown[chunk.start_offset : chunk.end_offset],
             model_text=chunk.model_text,
-            references=_chunk_references(chunk),
+            references=_document_references(document),
         )
 
     async def _exact_titles(
@@ -262,11 +262,14 @@ class ExternalSourceRetrievalService:
                 ExternalSourceDocument.normalized_title == identity,
                 ExternalSourceDocument.chunks.any(),
             )
-            .options(joinedload(ExternalSourceDocument.chunks))
+            .options(
+                joinedload(ExternalSourceDocument.chunks),
+                selectinload(ExternalSourceDocument.reference_edges),
+            )
             .order_by(ExternalSourceDocument.source_key)
             .limit(limit)
         )
-        documents = list(result.unique().scalars())
+        documents = result.unique().scalars()
         results: list[ExternalSourceSearchResult] = []
         for document in documents:
             chunk = min(
@@ -284,7 +287,6 @@ class ExternalSourceRetrievalService:
                     source_rank=0,
                     match_kind=ExternalSourceMatchKind.EXACT_TITLE,
                     source_key=document.source_key,
-                    public_key=document.public_id,
                     section_tag=None,
                     title=document.title,
                     canonical_url=document.canonical_url,
@@ -296,11 +298,15 @@ class ExternalSourceRetrievalService:
                         document.markdown,
                         chunk.start_offset,
                     ),
-                    canonical_text=chunk.canonical_text,
+                    canonical_text=document.markdown[
+                        chunk.start_offset : chunk.end_offset
+                    ],
                     model_text=chunk.model_text,
-                    references=_chunk_references(chunk),
+                    references=_document_references(document),
                 )
             )
+            if len(results) >= limit:
+                break
         return results
 
     async def _bm25(
@@ -326,7 +332,6 @@ class ExternalSourceRetrievalService:
             )
             .join(ExternalSourceDocument)
             .where(
-                ExternalSourceSearchChunk.source == source.value,
                 ExternalSourceDocument.source == source.value,
             )
         )
@@ -350,7 +355,10 @@ class ExternalSourceRetrievalService:
                 .join(candidates, candidates.c.chunk_id == ExternalSourceSearchChunk.id)
                 .join(ExternalSourceDocument)
                 .where(candidates.c.score < literal_column("0.0"))
-                .options(selectinload(ExternalSourceDocument.sections))
+                .options(
+                    selectinload(ExternalSourceDocument.sections),
+                    selectinload(ExternalSourceDocument.reference_edges),
+                )
                 .order_by(
                     candidates.c.score,
                     ExternalSourceDocument.source_key,
@@ -391,7 +399,6 @@ class ExternalSourceRetrievalService:
             )
             .join(ExternalSourceDocument)
             .where(
-                ExternalSourceSearchChunk.source == source.value,
                 ExternalSourceDocument.source == source.value,
                 ExternalSourceSearchChunk.embedding.is_not(None),
             )
@@ -458,10 +465,12 @@ class ExternalSourceRetrievalService:
                 )
                 .join(ExternalSourceDocument)
                 .where(
-                    ExternalSourceSearchChunk.source == source.value,
                     ExternalSourceDocument.source == source.value,
                 )
-                .options(selectinload(ExternalSourceDocument.sections))
+                .options(
+                    selectinload(ExternalSourceDocument.sections),
+                    selectinload(ExternalSourceDocument.reference_edges),
+                )
                 .order_by(
                     fused_search.c.score.desc(),
                     fused_search.c.semantic_rank.asc().nulls_last(),
@@ -527,7 +536,6 @@ def _build_keyword_search(
         )
         .join(ExternalSourceDocument)
         .where(
-            ExternalSourceSearchChunk.source == source.value,
             ExternalSourceDocument.source == source.value,
         )
     )
@@ -591,7 +599,6 @@ def _project_result(
         source_rank=0,
         match_kind=match_kind,
         source_key=document.source_key,
-        public_key=tag or document.public_id,
         section_tag=tag,
         title=document.title,
         canonical_url=_stacks_tag_url(tag) if tag else document.canonical_url,
@@ -600,16 +607,25 @@ def _project_result(
         kind=chunk.kind,
         heading_path=tuple(chunk.heading_path),
         offset=_markdown_line_offset(document.markdown, chunk.start_offset),
-        canonical_text=chunk.canonical_text,
+        canonical_text=document.markdown[chunk.start_offset : chunk.end_offset],
         model_text=chunk.model_text,
-        references=_chunk_references(chunk),
+        references=_document_references(document),
     )
 
 
-def _chunk_references(
-    chunk: ExternalSourceSearchChunk,
+def _document_references(
+    document: ExternalSourceDocument,
 ) -> tuple[ExternalSourceReference, ...]:
-    return hydrate_reference_rows(chunk.references_json)
+    return tuple(
+        ExternalSourceReference(
+            source=edge.target_source,  # type: ignore[arg-type]
+            article=edge.target_source_key,
+            # Persisted edges deliberately do not copy mutable target titles.
+            title=edge.target_source_key,
+            section_key=edge.target_section_key,
+        )
+        for edge in document.reference_edges
+    )
 
 
 def _markdown_line_offset(markdown: str, character_offset: int) -> int:

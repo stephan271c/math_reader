@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.external_sources.models import (
     ExternalSource,
     ExternalSourceDocument,
-    ExternalSourceLinkOccurrence,
+    ExternalSourceNlabAlias,
     ExternalSourceSection,
 )
 from app.external_sources.references import ExternalSourceReferenceCatalog
@@ -114,20 +114,19 @@ async def stored_reference_catalog(
         select(
             ExternalSourceDocument.source_key,
             ExternalSourceDocument.title,
-            ExternalSourceLinkOccurrence.raw_target,
+            ExternalSourceNlabAlias.alias,
         )
         .join(
-            ExternalSourceLinkOccurrence,
-            ExternalSourceLinkOccurrence.document_id == ExternalSourceDocument.id,
+            ExternalSourceNlabAlias,
+            ExternalSourceNlabAlias.document_id == ExternalSourceDocument.id,
         )
         .where(
             ExternalSourceDocument.source == ExternalSource.NLAB.value,
             ExternalSourceDocument.source != exclude_source.value,
-            ExternalSourceLinkOccurrence.relation == "redirect_alias",
         )
         .order_by(
             ExternalSourceDocument.source_key,
-            ExternalSourceLinkOccurrence.ordinal,
+            ExternalSourceNlabAlias.alias,
         )
     )
     for source_key, title, raw_target in redirect_identities:

@@ -271,38 +271,25 @@ async def _structural_summary(
         .select_from(ExternalSourceDocument)
         .where(ExternalSourceDocument.source == source.value)
     )
-    section_sizes = await _size_summary(
-        session, ExternalSourceSection, ExternalSourceSection.content, source
-    )
+    section_sizes = await _size_summary(session, ExternalSourceSection, source)
     chunk_sizes = await _size_summary(
         session,
         ExternalSourceSearchChunk,
-        ExternalSourceSearchChunk.canonical_text,
         source,
-    )
-    oversized_chunks = await session.scalar(
-        select(func.count())
-        .select_from(ExternalSourceSearchChunk)
-        .where(
-            ExternalSourceSearchChunk.source == source.value,
-            ExternalSourceSearchChunk.is_oversized.is_(True),
-        )
     )
     return {
         "document_count": int(document_count or 0),
         "section_character_sizes": section_sizes,
         "chunk_character_sizes": chunk_sizes,
-        "oversized_chunk_count": int(oversized_chunks or 0),
     }
 
 
 async def _size_summary(
     session: AsyncSession,
     model: type[ExternalSourceSection] | type[ExternalSourceSearchChunk],
-    column: Any,
     source: ExternalSource,
 ) -> dict[str, int | float]:
-    length = func.char_length(column)
+    length = model.end_offset - model.start_offset
     row = (
         await session.execute(
             select(
@@ -312,7 +299,12 @@ async def _size_summary(
                 func.percentile_cont(0.95).within_group(length),
                 func.percentile_cont(0.99).within_group(length),
                 func.max(length),
-            ).where(model.source == source.value)
+            )
+            .join(
+                ExternalSourceDocument,
+                model.document_id == ExternalSourceDocument.id,
+            )
+            .where(ExternalSourceDocument.source == source.value)
         )
     ).one()
     return {
@@ -328,11 +320,9 @@ async def _size_summary(
 def _evaluation_identity(result: ExternalSourceSearchResult) -> str:
     if result.source is ExternalSource.STACKS:
         tag = result.section_tag
-        if tag is None and len(result.public_key) == 4 and result.public_key.isalnum():
-            tag = result.public_key
         if tag is not None:
             return f"stacks:{tag.upper()}"
-        return f"stacks:document:{result.public_key}"
+        return f"stacks:document:{result.source_key}"
     return f"nlab:{_slug(result.title)}"
 
 

@@ -39,7 +39,7 @@ from app.external_sources.references import (
 from app.external_sources.indexing import (
     ExternalSourceIndexState,
     external_source_content_hash,
-    external_source_embedding_fingerprint,
+    external_source_index_fingerprint,
     external_source_index_state_is_fresh,
     prepare_external_source_document,
     publish_prepared_external_source_document,
@@ -144,7 +144,7 @@ class WikipediaExternalSourceSynchronizer:
         lease_token: UUID,
         preference_version: int,
     ) -> None:
-        fingerprint = external_source_embedding_fingerprint(self.settings)
+        fingerprint = external_source_index_fingerprint(self.settings)
         chunking_config = ExternalSourceChunkingConfig(
             soft_min_chars=self.settings.external_source_chunk_soft_min_chars,
             soft_max_chars=self.settings.external_source_chunk_soft_max_chars,
@@ -215,8 +215,7 @@ class WikipediaExternalSourceSynchronizer:
             fresh = external_source_index_state_is_fresh(
                 existing,
                 content_hash=content_hash,
-                upstream_revision=None,
-                embedding_fingerprint=fingerprint,
+                index_fingerprint=fingerprint,
             )
             if not fresh:
                 chunks = build_external_source_chunks(document, config=chunking_config)
@@ -225,9 +224,8 @@ class WikipediaExternalSourceSynchronizer:
                     chunks,
                     embedding_runtime=self.embedding_runtime,
                     settings=self.settings,
-                    upstream_revision=None,
                     content_hash=content_hash,
-                    embedding_fingerprint=fingerprint,
+                    index_fingerprint=fingerprint,
                     between_batches=lambda: self._heartbeat_and_require_preference(
                         lease_token, preference_version
                     ),
@@ -408,10 +406,7 @@ async def _stored_wikipedia_documents(
         select(
             ExternalSourceDocument.source_key,
             ExternalSourceDocument.content_hash,
-            ExternalSourceDocument.upstream_revision,
-            ExternalSourceDocument.parser_version,
-            ExternalSourceDocument.chunker_version,
-            ExternalSourceDocument.embedding_fingerprint,
+            ExternalSourceDocument.index_fingerprint,
             has_chunks,
             ~has_missing_embedding,
         )
@@ -421,20 +416,14 @@ async def _stored_wikipedia_documents(
     return {
         source_key: ExternalSourceIndexState(
             content_hash=content_hash,
-            upstream_revision=upstream_revision,
-            parser_version=parser_version,
-            chunker_version=chunker_version,
-            embedding_fingerprint=embedding_fingerprint,
+            index_fingerprint=index_fingerprint,
             has_chunks=bool(stored_has_chunks),
             embeddings_complete=bool(embeddings_complete),
         )
         for (
             source_key,
             content_hash,
-            upstream_revision,
-            parser_version,
-            chunker_version,
-            embedding_fingerprint,
+            index_fingerprint,
             stored_has_chunks,
             embeddings_complete,
         ) in rows

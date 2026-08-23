@@ -27,10 +27,8 @@ from app.external_sources.models import (
 )
 from app.external_sources.indexing import external_source_content_hash
 from app.external_sources.indexing import (
-    EXTERNAL_SOURCE_CHUNKER_VERSION,
-    EXTERNAL_SOURCE_PARSER_VERSION,
     ExternalSourceIndexState,
-    external_source_embedding_fingerprint,
+    external_source_index_fingerprint,
     external_source_index_state_is_fresh,
 )
 import app.external_sources.sync as sync_module
@@ -118,6 +116,17 @@ class _SnapshotWorkspace:
         return self.pages[source_key]
 
 
+def test_sync_state_persists_only_scheduler_and_lease_facts() -> None:
+    assert set(ExternalSourceSyncState.__table__.columns.keys()) == {
+        "source",
+        "upstream_commit",
+        "next_run_at",
+        "lease_token",
+        "lease_expires_at",
+        "last_error_code",
+    }
+
+
 def test_celery_routes_and_periodic_dispatch_use_the_dedicated_queue() -> None:
     from app.celery_app import celery_app
 
@@ -149,10 +158,7 @@ def test_projection_hash_covers_title_and_parser_metadata() -> None:
 def test_intentionally_empty_search_document_can_be_fresh() -> None:
     state = ExternalSourceIndexState(
         content_hash="omitted-content",
-        upstream_revision=None,
-        parser_version=EXTERNAL_SOURCE_PARSER_VERSION,
-        chunker_version=EXTERNAL_SOURCE_CHUNKER_VERSION,
-        embedding_fingerprint="current-embedding",
+        index_fingerprint="current-index",
         has_chunks=False,
         embeddings_complete=True,
     )
@@ -160,14 +166,12 @@ def test_intentionally_empty_search_document_can_be_fresh() -> None:
     assert not external_source_index_state_is_fresh(
         state,
         content_hash="omitted-content",
-        upstream_revision=None,
-        embedding_fingerprint="current-embedding",
+        index_fingerprint="current-index",
     )
     assert external_source_index_state_is_fresh(
         state,
         content_hash="omitted-content",
-        upstream_revision=None,
-        embedding_fingerprint="current-embedding",
+        index_fingerprint="current-index",
         allow_empty=True,
     )
 
@@ -188,8 +192,8 @@ def test_indexing_fingerprint_covers_every_effective_indexing_input(
     settings = Settings(_env_file=None)
     changed = settings.model_copy(update={setting_name: replacement})
 
-    assert external_source_embedding_fingerprint(changed) != (
-        external_source_embedding_fingerprint(settings)
+    assert external_source_index_fingerprint(changed) != (
+        external_source_index_fingerprint(settings)
     )
 
 
@@ -261,7 +265,7 @@ async def test_lease_exclusivity_expiry_heartbeat_and_retry_schedule(
         state = await session.get(ExternalSourceSyncState, "nlab")
         assert state is not None
         assert state.upstream_commit is None
-        assert state.status == "failed"
+        assert state.last_error_code == "sync_failed"
         assert state.last_error_code == "sync_failed"
         assert state.next_run_at is not None
         assert state.next_run_at.replace(tzinfo=UTC) == start + timedelta(
@@ -426,7 +430,7 @@ async def test_document_publications_survive_failure_and_retry_skips_fresh_work(
         state = await session.get(ExternalSourceSyncState, "nlab")
         assert state is not None
         assert state.upstream_commit == _Workspace.commit
-        assert state.status == "idle"
+        assert state.last_error_code is None
         assert state.last_error_code is None
 
     changed_runtime = _EmbeddingRuntime(3)

@@ -37,10 +37,7 @@ class PreparedExternalSourceDocument:
     chunks: tuple[ExternalSourceSearchChunk, ...]
     embeddings: tuple[tuple[float, ...], ...]
     content_hash: str
-    upstream_revision: str | None
-    parser_version: str
-    chunker_version: str
-    embedding_fingerprint: str
+    index_fingerprint: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,15 +45,14 @@ class ExternalSourceIndexState:
     """Lightweight persisted facts needed to decide whether indexing is current."""
 
     content_hash: str
-    upstream_revision: str | None
-    parser_version: str
-    chunker_version: str
-    embedding_fingerprint: str
+    index_fingerprint: str
     has_chunks: bool
     embeddings_complete: bool
 
 
-def external_source_embedding_fingerprint(settings: Settings) -> str:
+def external_source_index_fingerprint(settings: Settings) -> str:
+    """Hash every output-affecting parser, chunker, and embedding setting."""
+
     payload = {
         "model": settings.embedding_model_name,
         "dimensions": settings.pgvector_dimensions,
@@ -95,8 +91,7 @@ async def prepare_external_source_document(
     *,
     embedding_runtime: EmbeddingRuntime,
     settings: Settings,
-    upstream_revision: str | None,
-    embedding_fingerprint: str,
+    index_fingerprint: str,
     content_hash: str | None = None,
     between_batches: Callable[[], Awaitable[None]] | None = None,
 ) -> PreparedExternalSourceDocument:
@@ -129,13 +124,10 @@ async def prepare_external_source_document(
         embeddings=tuple(tuple(float(value) for value in vector) for vector in vectors),
         content_hash=content_hash
         or external_source_content_hash(
-            document.raw_source,
+            document.markdown,
             title=document.title,
         ),
-        upstream_revision=upstream_revision,
-        parser_version=EXTERNAL_SOURCE_PARSER_VERSION,
-        chunker_version=EXTERNAL_SOURCE_CHUNKER_VERSION,
-        embedding_fingerprint=embedding_fingerprint,
+        index_fingerprint=index_fingerprint,
     )
 
 
@@ -143,17 +135,13 @@ def external_source_document_is_fresh(
     record: ExternalSourceDocument | None,
     *,
     content_hash: str,
-    upstream_revision: str | None,
-    embedding_fingerprint: str,
+    index_fingerprint: str,
     allow_empty: bool = False,
 ) -> bool:
     state = (
         ExternalSourceIndexState(
             content_hash=record.content_hash,
-            upstream_revision=record.upstream_revision,
-            parser_version=record.parser_version,
-            chunker_version=record.chunker_version,
-            embedding_fingerprint=record.embedding_fingerprint,
+            index_fingerprint=record.index_fingerprint,
             has_chunks=bool(record.chunks),
             embeddings_complete=all(
                 chunk.embedding is not None for chunk in record.chunks
@@ -165,8 +153,7 @@ def external_source_document_is_fresh(
     return external_source_index_state_is_fresh(
         state,
         content_hash=content_hash,
-        upstream_revision=upstream_revision,
-        embedding_fingerprint=embedding_fingerprint,
+        index_fingerprint=index_fingerprint,
         allow_empty=allow_empty,
     )
 
@@ -175,17 +162,13 @@ def external_source_index_state_is_fresh(
     state: ExternalSourceIndexState | None,
     *,
     content_hash: str,
-    upstream_revision: str | None,
-    embedding_fingerprint: str,
+    index_fingerprint: str,
     allow_empty: bool = False,
 ) -> bool:
     return bool(
         state is not None
         and state.content_hash == content_hash
-        and state.upstream_revision == upstream_revision
-        and state.parser_version == EXTERNAL_SOURCE_PARSER_VERSION
-        and state.chunker_version == EXTERNAL_SOURCE_CHUNKER_VERSION
-        and state.embedding_fingerprint == embedding_fingerprint
+        and state.index_fingerprint == index_fingerprint
         and (state.has_chunks or allow_empty)
         and state.embeddings_complete
     )
@@ -212,10 +195,7 @@ async def publish_prepared_external_source_document(
                 prepared.chunks,
                 embeddings=prepared.embeddings,
                 content_hash=prepared.content_hash,
-                upstream_revision=prepared.upstream_revision,
-                parser_version=prepared.parser_version,
-                chunker_version=prepared.chunker_version,
-                embedding_fingerprint=prepared.embedding_fingerprint,
+                index_fingerprint=prepared.index_fingerprint,
             )
 
 
@@ -227,7 +207,7 @@ __all__ = [
     "PreparedExternalSourceDocument",
     "external_source_document_is_fresh",
     "external_source_content_hash",
-    "external_source_embedding_fingerprint",
+    "external_source_index_fingerprint",
     "external_source_index_state_is_fresh",
     "prepare_external_source_document",
     "publish_prepared_external_source_document",

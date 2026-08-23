@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import quote
-import re
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -39,7 +38,6 @@ from app.rag.embeddings import EmbeddingRuntime
 
 
 EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS = 10_000
-_OPAQUE_PUBLIC_ID = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 ExternalSourceServiceSource = Literal["nlab", "stacks", "wikipedia"]
 
 
@@ -161,11 +159,7 @@ async def fetch_external_source(
                 select(ExternalSourceDocument)
                 .where(
                     ExternalSourceDocument.source == source_value.value,
-                    (
-                        ExternalSourceDocument.title == article
-                        if source_value is ExternalSource.NLAB
-                        else ExternalSourceDocument.source_key == article
-                    ),
+                    ExternalSourceDocument.source_key == article,
                 )
                 .order_by(ExternalSourceDocument.source_key)
                 .limit(2)
@@ -176,14 +170,9 @@ async def fetch_external_source(
         document = documents[0]
 
         window = _read_markdown_lines(document.markdown, offset=offset, limit=limit)
-        public_key = (
-            document.source_key
-            if source_value is ExternalSource.WIKIPEDIA
-            else document.public_id
-        )
         evidence = ExternalSourceEvidence(
             source=source_value.value,  # type: ignore[arg-type]
-            article_id=encode_article_id(source_value, public_key),
+            article_id=encode_article_id(source_value, document.source_key),
             upstream_source_key=document.source_key,
             title=document.title,
             canonical_url=document.canonical_url,
@@ -209,19 +198,19 @@ async def fetch_external_source(
         )
 
 
-def encode_article_id(source: ExternalSource | str, public_key: str) -> str:
+def encode_article_id(source: ExternalSource | str, source_key: str) -> str:
     source_value = ExternalSource(source)
     source_name = source_value.value
     if source_value is ExternalSource.WIKIPEDIA:
         try:
-            public_key = required_wikipedia_article_path(public_key)
+            source_key = required_wikipedia_article_path(source_key)
         except ValueError as exc:
             raise ExternalSourceHandleError(
                 "External-source public identity is invalid."
             ) from exc
-    elif not _valid_public_key(source_value, public_key):
+    elif not source_key.strip():
         raise ExternalSourceHandleError("External-source public identity is invalid.")
-    return f"{source_name}:{quote(public_key, safe='-._~')}"
+    return f"{source_name}:{quote(source_key, safe='-._~')}"
 
 
 async def _search_items(
@@ -243,11 +232,7 @@ async def _search_items(
         ExternalSourceSearchItem(
             reference=ExternalSourceReadReference(
                 source=result.source.value,  # type: ignore[arg-type]
-                article=(
-                    result.title
-                    if result.source is ExternalSource.NLAB
-                    else result.source_key
-                ),
+                article=result.source_key,
                 offset=result.offset,
             ),
             title=result.title,
@@ -265,14 +250,9 @@ async def _search_items(
 
 
 def _search_evidence(result: ExternalSourceSearchResult) -> ExternalSourceEvidence:
-    public_key = (
-        result.source_key
-        if result.source is ExternalSource.WIKIPEDIA
-        else result.public_key
-    )
     return ExternalSourceEvidence(
         source=result.source.value,  # type: ignore[arg-type]
-        article_id=encode_article_id(result.source, public_key),
+        article_id=encode_article_id(result.source, result.source_key),
         upstream_source_key=result.source_key,
         title=result.title,
         canonical_url=result.canonical_url,
@@ -337,7 +317,7 @@ def _markdown_line_offset(markdown: str, character_offset: int) -> int:
 
 
 def _read_article_key(document: ExternalSourceDocument) -> str:
-    return document.title if document.source == "nlab" else document.source_key
+    return document.source_key
 
 
 def _read_markdown_lines(markdown: str, *, offset: int, limit: int) -> LineWindow:
@@ -350,16 +330,6 @@ def _read_markdown_lines(markdown: str, *, offset: int, limit: int) -> LineWindo
         )
 
     return render_line_window(lines, offset=offset, limit=limit)
-
-
-def _looks_like_stacks_tag(value: str) -> bool:
-    return len(value) == 4 and value.isalnum()
-
-
-def _valid_public_key(source: ExternalSource, value: str) -> bool:
-    if source is ExternalSource.STACKS and _looks_like_stacks_tag(value):
-        return True
-    return _OPAQUE_PUBLIC_ID.fullmatch(value) is not None
 
 
 __all__ = [

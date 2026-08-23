@@ -34,7 +34,7 @@ from app.external_sources.contracts import ExternalSourceChunkingConfig
 from app.external_sources.indexing import (
     external_source_content_hash,
     external_source_document_is_fresh,
-    external_source_embedding_fingerprint,
+    external_source_index_fingerprint,
     prepare_external_source_document,
     publish_prepared_external_source_document,
 )
@@ -318,7 +318,7 @@ class ExternalSourceSynchronizer:
             soft_min_chars=self.settings.external_source_chunk_soft_min_chars,
             soft_max_chars=self.settings.external_source_chunk_soft_max_chars,
         )
-        embedding_fingerprint = external_source_embedding_fingerprint(self.settings)
+        index_fingerprint = external_source_index_fingerprint(self.settings)
         async with self.session_factory() as read_session:
             reference_catalog = await stored_reference_catalog(
                 read_session,
@@ -359,6 +359,27 @@ class ExternalSourceSynchronizer:
             await self._heartbeat_and_require_preference(
                 source, lease_token, preference_version
             )
+            if not force_rebuild and plan.previous_commit == plan.current_commit:
+                async with self.session_factory() as read_session:
+                    current = await read_session.scalar(
+                        select(ExternalSourceDocument)
+                        .where(
+                            ExternalSourceDocument.source == source.value,
+                            ExternalSourceDocument.source_key == source_key,
+                        )
+                        .options(selectinload(ExternalSourceDocument.chunks))
+                    )
+                    if current is not None and external_source_document_is_fresh(
+                        current,
+                        content_hash=current.content_hash,
+                        index_fingerprint=index_fingerprint,
+                        allow_empty=True,
+                    ):
+                        completed += 1
+                        self._report_apply_progress(
+                            source, completed, total, rebuilding=plan.rebuild
+                        )
+                        continue
             raw_source, title, stacks_tags = await self._read_document_inputs(
                 workspace,
                 plan,
@@ -399,8 +420,7 @@ class ExternalSourceSynchronizer:
                 fresh = external_source_document_is_fresh(
                     existing,
                     content_hash=content_hash,
-                    upstream_revision=None,
-                    embedding_fingerprint=embedding_fingerprint,
+                    index_fingerprint=index_fingerprint,
                     allow_empty=omission_policy is not None,
                 )
             if force_rebuild or not fresh:
@@ -410,9 +430,8 @@ class ExternalSourceSynchronizer:
                     chunks,
                     embedding_runtime=self.embedding_runtime,
                     settings=self.settings,
-                    upstream_revision=None,
                     content_hash=content_hash,
-                    embedding_fingerprint=embedding_fingerprint,
+                    index_fingerprint=index_fingerprint,
                     between_batches=lambda: self._heartbeat_and_require_preference(
                         source, lease_token, preference_version
                     ),

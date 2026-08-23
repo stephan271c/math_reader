@@ -72,7 +72,7 @@ async def test_hybrid_rrf_keeps_both_candidate_channels_source_scoped(
                 document,
                 chunks,
                 embeddings=tuple(tuple(query_vector) for _ in chunks),
-                embedding_fingerprint="postgres-hybrid-test",
+                index_fingerprint="postgres-hybrid-test",
             )
 
     settings = Settings(_env_file=None, pgvector_dimensions=dimensions)
@@ -115,7 +115,7 @@ async def test_wikipedia_uses_real_postgres_hybrid_retrieval_and_source_filterin
                 document,
                 chunks,
                 embeddings=tuple(tuple(query_vector) for _ in chunks),
-                embedding_fingerprint="postgres-wikipedia-hybrid-test",
+                index_fingerprint="postgres-wikipedia-hybrid-test",
             )
 
     settings = Settings(_env_file=None, pgvector_dimensions=dimensions)
