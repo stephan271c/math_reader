@@ -46,21 +46,7 @@ class ArxivDocumentSourceRepository:
             raise ValueError("Resolved arXiv identity disagrees with the request.")
         record = ArxivDocumentSource(
             document_id=document_id,
-            base_id=exact_identifier.base_id,
-            requested_version=requested_identifier.requested_version,
-            resolved_arxiv_id=exact_identifier.requested_id,
-            resolved_version=exact_identifier.requested_version,
-            abstract_url=exact_identifier.abstract_url,
-            pdf_url=exact_identifier.pdf_url,
-            source_url=exact_identifier.source_url,
-            metadata_title=metadata.title,
-            license_uri=metadata.license_uri,
-            source_fetch_status=source.status.value,
-            source_fetch_diagnostic=source.diagnostic,
-            source_archive=source.payload,
-            source_size=source.size_bytes,
-            source_magic_type=source.magic_type,
-            source_sha256=source.sha256,
+            arxiv_id=exact_identifier.requested_id,
         )
         self.session.add(record)
         if source.payload is not None and source.magic_type is not None:
@@ -94,6 +80,6 @@ class ArxivDocumentSourceRepository:
         return record
 
     async def get(self, document_id: UUID) -> ArxivDocumentSource | None:
-        """Load the immutable arXiv provenance and optional source archive."""
+        """Load the immutable exact-version arXiv product identity."""
 
         return await self.session.get(ArxivDocumentSource, document_id)

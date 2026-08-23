@@ -93,8 +93,7 @@ class DocumentIngestService:
             pipeline_generation_id=uuid4(),
             title=source_pdf.title,
             original_filename=source_pdf.filename,
-            file_size=len(payload),
-            checksum_sha256=source_pdf.sha256,
+            media_type=source_pdf.media_type,
             status=initial_status,
         )
         document_id = document.id

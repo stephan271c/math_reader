@@ -22,8 +22,6 @@ def _document(document_id):
         id=document_id,
         title="Doc",
         original_filename="doc.pdf",
-        file_size=10,
-        checksum_sha256="a" * 64,
         status=DocumentStatus.uploaded,
     )
 

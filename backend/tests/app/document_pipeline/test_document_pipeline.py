@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ast
 from datetime import UTC, datetime, timedelta
-import hashlib
 from pathlib import Path
 from uuid import uuid4
 
@@ -1030,8 +1029,6 @@ async def test_pipeline_state_store_ocr_success_rejects_missing_immutable_pdf_ar
                 pipeline_generation_id=generation_id,
                 title="Doc",
                 original_filename="doc.pdf",
-                file_size=len(source_pdf),
-                checksum_sha256=hashlib.sha256(source_pdf).hexdigest(),
                 status=DocumentStatus.ocr_pending,
             )
         )

@@ -44,8 +44,6 @@ async def _seed_ocr_ready_document(session_factory, document_id) -> UUID:
             id=document_id,
             title="Doc",
             original_filename="doc.pdf",
-            file_size=15,
-            checksum_sha256="a" * 64,
             status=DocumentStatus.statements_pending,
         )
         session.add(document)

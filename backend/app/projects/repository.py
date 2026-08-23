@@ -239,7 +239,10 @@ class ProjectsRepository:
             .join(ProjectDocument, ProjectDocument.document_id == Document.id)
             .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
             .where(ProjectDocument.project_id == project_id)
-            .order_by(Document.created_at.desc())
+            .order_by(
+                ProjectDocument.created_at.desc(),
+                ProjectDocument.document_id.desc(),
+            )
         )
         snapshots: list[ProjectDocumentSnapshot] = []
         for row in result.all():

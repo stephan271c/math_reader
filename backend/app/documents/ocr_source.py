@@ -196,10 +196,11 @@ async def load_document_ocr_source(
 ) -> DocumentOcrSource:
     """Load the artifact pieces required by OCR-backed downstream pipelines."""
 
-    document = await DocumentsRepository(session).get_for_ocr_source_load(document_id)
-    if document is None:
+    row = await DocumentsRepository(session).get_for_ocr_source_load(document_id)
+    if row is None:
         raise DocumentPipelineDocumentMissing(f"Document {document_id} was not found.")
 
+    document = row.document
     artifact = document.artifact
     if artifact is None:
         raise ValueError(f"Document {document_id} does not have an OCR artifact.")
@@ -216,7 +217,7 @@ async def load_document_ocr_source(
         document_id=document_id,
         pipeline_generation_id=document.pipeline_generation_id,
         ocr_revision=artifact.ocr_revision,
-        source_pdf_byte_count=document.file_size,
+        source_pdf_byte_count=row.source_pdf_byte_count or 0,
         content=content,
         pdf_line_index=pdf_line_index,
     )

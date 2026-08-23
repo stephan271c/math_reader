@@ -226,7 +226,6 @@ class RAGWorkRepository:
             )
             .values(
                 rag_indexing_run_token=fence.run_token,
-                updated_at=Document.updated_at,
             )
             .returning(Document)
             .execution_options(populate_existing=True)

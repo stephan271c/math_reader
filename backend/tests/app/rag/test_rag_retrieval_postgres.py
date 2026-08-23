@@ -45,8 +45,6 @@ def _document(document_id: UUID, checksum_char: str) -> Document:
         id=document_id,
         title=f"Document {checksum_char}",
         original_filename=f"{checksum_char}.pdf",
-        file_size=10,
-        checksum_sha256=checksum_char * 64,
         status=DocumentStatus.indexed,
     )
 

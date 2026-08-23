@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
@@ -59,6 +59,7 @@ class SourcePdfReadRow:
 
     document_id: UUID
     filename: str
+    media_type: str
     source_pdf: bytes | None
 
 
@@ -68,6 +69,14 @@ class DocumentPdfPresenceRow:
 
     document: Document
     has_source_pdf: bool
+
+
+@dataclass(frozen=True, slots=True)
+class OcrSourceDocumentRow:
+    """OCR source metadata plus a derived byte count, without loading PDF bytes."""
+
+    document: Document
+    source_pdf_byte_count: int | None
 
 
 class DocumentsRepository:
@@ -83,16 +92,14 @@ class DocumentsRepository:
         pipeline_generation_id: UUID,
         title: str,
         original_filename: str,
-        file_size: int,
-        checksum_sha256: str,
+        media_type: str,
         status: DocumentStatus,
     ) -> Document:
         document = Document(
             pipeline_generation_id=pipeline_generation_id,
             title=title,
             original_filename=original_filename,
-            file_size=file_size,
-            checksum_sha256=checksum_sha256,
+            media_type=media_type,
             status=status,
         )
         if document_id is not None:
@@ -121,15 +128,17 @@ class DocumentsRepository:
             select(Document).where(Document.id == document_id).with_for_update()
         )
 
-    async def get_for_ocr_source_load(self, document_id: UUID) -> Document | None:
+    async def get_for_ocr_source_load(
+        self, document_id: UUID
+    ) -> OcrSourceDocumentRow | None:
         """Load source payloads and version metadata for the current generation."""
 
-        return await self.session.scalar(
-            select(Document)
+        result = await self.session.execute(
+            select(Document, func.length(DocumentArtifact.source_pdf))
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
             .options(
                 load_only(
                     Document.id,
-                    Document.file_size,
                     Document.pipeline_generation_id,
                     raiseload=True,
                 ),
@@ -143,6 +152,13 @@ class DocumentsRepository:
                 ),
             )
             .where(Document.id == document_id)
+        )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return OcrSourceDocumentRow(
+            document=row[0],
+            source_pdf_byte_count=row[1],
         )
 
     async def get_ocr_layout_source_identity(
@@ -262,6 +278,7 @@ class DocumentsRepository:
             select(
                 Document.id,
                 Document.original_filename,
+                Document.media_type,
                 DocumentArtifact.source_pdf,
             )
             .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)

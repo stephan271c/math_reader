@@ -343,8 +343,6 @@ async def test_two_postgres_sessions_converge_on_one_rag_owner(
             id=document_id,
             title="Concurrent RAG",
             original_filename="concurrent.pdf",
-            file_size=10,
-            checksum_sha256="c" * 64,
             status=DocumentStatus.statements_ready,
         )
         session.add(document)

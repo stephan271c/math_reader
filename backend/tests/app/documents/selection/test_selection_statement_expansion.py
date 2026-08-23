@@ -131,8 +131,6 @@ async def _seed_statement_row(
                 id=document_id,
                 title="Selection Doc",
                 original_filename="selection.pdf",
-                file_size=10,
-                checksum_sha256="s" * 64,
                 status=DocumentStatus.statements_ready,
             )
         )
@@ -430,8 +428,6 @@ async def _seed_statement_document(
                 id=document_id,
                 title="Selection Doc",
                 original_filename="selection.pdf",
-                file_size=10,
-                checksum_sha256="d" * 64,
                 status=DocumentStatus.statements_ready,
             )
         )
@@ -839,8 +835,6 @@ async def test_dangling_relationship_does_not_block_compact_selection(
                 id=document_id,
                 title="Selection Doc",
                 original_filename="selection.pdf",
-                file_size=10,
-                checksum_sha256="e" * 64,
                 status=DocumentStatus.statements_ready,
             )
         )

@@ -958,8 +958,6 @@ async def test_rag_statement_source_query_selects_only_consumed_columns(
                 id=document_id,
                 title="Doc",
                 original_filename="doc.pdf",
-                file_size=10,
-                checksum_sha256="a" * 64,
                 status=DocumentStatus.statements_ready,
             )
         )

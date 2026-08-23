@@ -12,7 +12,6 @@ from uuid import UUID, uuid4
 from sqlalchemy import JSON, and_, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.arxiv.models import ArxivDocumentSource
 from app.db.results import dml_rowcount
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.enums import DocumentStatus
@@ -29,7 +28,6 @@ from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from core.digests import canonical_json_sha256
 from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     PdfLineIndex,
@@ -285,11 +283,6 @@ class DocumentPipelineStateService:
         )
         checkpoint_expires_at = now + checkpoint_retention
         await self._renew_processing_checkpoint_expiries(
-            document_id=document_id,
-            expected_generation_id=expected_generation_id,
-            expires_at=checkpoint_expires_at,
-        )
-        await self._ensure_tex_source_checkpoint(
             document_id=document_id,
             expected_generation_id=expected_generation_id,
             expires_at=checkpoint_expires_at,
@@ -618,8 +611,9 @@ class DocumentPipelineStateService:
         """Atomically clear pipeline-derived state and establish a fresh lineage.
 
         The immutable source PDF, mutable annotated display copy, project links,
-        arXiv provenance, and historical chat anchors are outside the processing
-        lineage and are intentionally preserved.
+        exact arXiv identity, and historical chat anchors are outside the processing
+        lineage and are intentionally preserved. A live TeX input checkpoint is
+        transferred to the new generation without becoming product metadata.
         """
 
         if checkpoint_retention <= timedelta(0):
@@ -634,6 +628,14 @@ class DocumentPipelineStateService:
             raise DocumentPipelineDocumentMissing(
                 f"Document {document_id} was not found."
             )
+
+        source_checkpoint = await self.session.get(
+            DocumentTexSourceCheckpoint,
+            {
+                "document_id": document_id,
+                "pipeline_generation_id": document.pipeline_generation_id,
+            },
+        )
 
         artifact = await self.session.get(DocumentArtifact, document_id)
         if artifact is not None:
@@ -679,11 +681,29 @@ class DocumentPipelineStateService:
         document.processing_progress_json = None
         _clear_statement_extraction_lease(document)
         _clear_rag_generation(document)
-        await self._ensure_tex_source_checkpoint(
-            document_id=document_id,
-            expected_generation_id=new_generation_id,
-            expires_at=datetime.now(UTC) + checkpoint_retention,
+        source_checkpoint_expires_at = (
+            None if source_checkpoint is None else source_checkpoint.expires_at
         )
+        if (
+            source_checkpoint is not None
+            and source_checkpoint_expires_at is not None
+            and (
+                source_checkpoint_expires_at
+                if source_checkpoint_expires_at.tzinfo is not None
+                else source_checkpoint_expires_at.replace(tzinfo=UTC)
+            )
+            > datetime.now(UTC)
+        ):
+            self.session.add(
+                DocumentTexSourceCheckpoint(
+                    document_id=document_id,
+                    pipeline_generation_id=new_generation_id,
+                    input_fingerprint=source_checkpoint.input_fingerprint,
+                    source_archive=source_checkpoint.source_archive,
+                    source_magic_type=source_checkpoint.source_magic_type,
+                    expires_at=datetime.now(UTC) + checkpoint_retention,
+                )
+            )
         await self.session.flush()
         return new_generation_id
 
@@ -706,51 +726,6 @@ class DocumentPipelineStateService:
                 )
                 .values(expires_at=expires_at)
             )
-
-    async def _ensure_tex_source_checkpoint(
-        self,
-        *,
-        document_id: UUID,
-        expected_generation_id: UUID,
-        expires_at: datetime,
-    ) -> None:
-        checkpoint = await self.session.get(
-            DocumentTexSourceCheckpoint,
-            {
-                "document_id": document_id,
-                "pipeline_generation_id": expected_generation_id,
-            },
-        )
-        if checkpoint is not None:
-            checkpoint.expires_at = expires_at
-            return
-        source = await self.session.get(ArxivDocumentSource, document_id)
-        if (
-            source is None
-            or source.source_fetch_status != "downloaded"
-            or source.source_archive is None
-            or source.source_size != len(source.source_archive)
-            or source.source_magic_type is None
-            or source.source_sha256 is None
-        ):
-            return
-        magic_type = source.source_magic_type.value
-        self.session.add(
-            DocumentTexSourceCheckpoint(
-                document_id=document_id,
-                pipeline_generation_id=expected_generation_id,
-                input_fingerprint=canonical_json_sha256(
-                    {
-                        "source_sha256": source.source_sha256,
-                        "source_magic_type": magic_type,
-                    },
-                    ensure_ascii=False,
-                ),
-                source_archive=source.source_archive,
-                source_magic_type=magic_type,
-                expires_at=expires_at,
-            )
-        )
 
     async def _claim_statement_publication_source(
         self,

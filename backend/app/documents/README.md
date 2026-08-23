@@ -74,8 +74,9 @@ selection/alignment policy inside route and worker callers.
 
 ## Key invariants
 
-- `Document.checksum_sha256` identifies the immutable original upload. Annotated or
-  display PDFs must not change it or the source PDF provenance.
+- Uploaded documents retain their user-visible filename and validated PDF media
+  type. Byte count, checksum, and generic source timestamps are validation/fetch
+  observations, not product metadata. Project membership timestamps own ordering.
 - OCR markdown, OCR blocks, PDF line geometry, and alignment rows are fenced by
   pipeline generation, OCR revision, and applicable format versions; derived data
   from different revisions must not mix.

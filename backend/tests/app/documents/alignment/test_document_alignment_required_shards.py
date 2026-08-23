@@ -89,8 +89,6 @@ async def test_require_current_page_shards_raises_for_partial_coverage(
             pipeline_generation_id=_GENERATION_ID,
             title="Partial Alignment",
             original_filename="partial-alignment.pdf",
-            file_size=3,
-            checksum_sha256="c" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -129,8 +127,6 @@ async def test_require_current_page_shards_validates_current_rows_before_partial
             pipeline_generation_id=_GENERATION_ID,
             title="Partial Corrupt Alignment",
             original_filename="partial-corrupt-alignment.pdf",
-            file_size=3,
-            checksum_sha256="9" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -179,8 +175,6 @@ async def test_required_current_alignment_wrappers_raise_for_stale_pages(
             pipeline_generation_id=_GENERATION_ID,
             title="Stale Alignment",
             original_filename="stale-alignment.pdf",
-            file_size=3,
-            checksum_sha256="d" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -221,8 +215,6 @@ async def test_require_current_page_shards_returns_current_page_json(
             pipeline_generation_id=_GENERATION_ID,
             title="Current Alignment",
             original_filename="current-alignment.pdf",
-            file_size=3,
-            checksum_sha256="e" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -256,8 +248,6 @@ async def test_alignment_read_rejects_pages_after_same_generation_ocr_republicat
             pipeline_generation_id=_GENERATION_ID,
             title="Republished OCR",
             original_filename="republished-ocr.pdf",
-            file_size=3,
-            checksum_sha256="1" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -299,8 +289,6 @@ async def test_alignment_read_refreshes_an_identity_mapped_page(
             pipeline_generation_id=_GENERATION_ID,
             title="Identity map refresh",
             original_filename="identity-map-refresh.pdf",
-            file_size=3,
-            checksum_sha256="2" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -361,8 +349,6 @@ async def test_current_page_shard_rejects_stale_or_mismatched_policy_metadata(
             pipeline_generation_id=_GENERATION_ID,
             title="Mismatched Policy Metadata",
             original_filename="mismatched-policy-metadata.pdf",
-            file_size=3,
-            checksum_sha256="4" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -396,8 +382,6 @@ async def test_require_current_alignment_index_returns_typed_current_lines(
             pipeline_generation_id=_GENERATION_ID,
             title="Current Alignment Index",
             original_filename="current-alignment-index.pdf",
-            file_size=3,
-            checksum_sha256="e" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -437,8 +421,6 @@ async def test_current_alignment_hydration_enforces_markdown_bounds(
             pipeline_generation_id=_GENERATION_ID,
             title="Out-of-bounds Current Alignment",
             original_filename="out-of-bounds-current-alignment.pdf",
-            file_size=3,
-            checksum_sha256="3" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -522,8 +504,6 @@ async def test_require_current_page_shards_raises_for_malformed_current_page_jso
             pipeline_generation_id=_GENERATION_ID,
             title="Corrupt Current Alignment",
             original_filename="corrupt-current-alignment.pdf",
-            file_size=3,
-            checksum_sha256="f" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -557,8 +537,6 @@ async def test_require_current_alignment_index_raises_for_malformed_current_page
             pipeline_generation_id=_GENERATION_ID,
             title="Corrupt Current Alignment Index",
             original_filename="corrupt-current-alignment-index.pdf",
-            file_size=3,
-            checksum_sha256="f" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -592,8 +570,6 @@ async def test_require_current_page_shards_requires_pdf_line_identity_fields(
             pipeline_generation_id=_GENERATION_ID,
             title="Incomplete Current Alignment Line",
             original_filename="incomplete-current-alignment-line.pdf",
-            file_size=3,
-            checksum_sha256="7" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)

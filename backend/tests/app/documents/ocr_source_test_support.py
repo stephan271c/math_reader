@@ -38,8 +38,6 @@ async def seed_ocr_document(
                 pipeline_generation_id=pipeline_generation_id or uuid4(),
                 title="Doc",
                 original_filename="doc.pdf",
-                file_size=len(stored_source_pdf),
-                checksum_sha256="a" * 64,
                 status=DocumentStatus.ocr_ready,
             )
         )

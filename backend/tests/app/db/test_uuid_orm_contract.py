@@ -15,8 +15,6 @@ async def test_app_owned_uuid_columns_round_trip_as_uuids(session_factory) -> No
         document = Document(
             title="UUID contract.pdf",
             original_filename="uuid-contract.pdf",
-            file_size=1,
-            checksum_sha256="a" * 64,
             status=DocumentStatus.uploaded,
         )
         session.add_all([project, document])

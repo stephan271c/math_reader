@@ -65,7 +65,7 @@ def statement_extraction_lease_is_active(
     )
 
 
-class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+class Document(UUIDPrimaryKeyMixin, Base):
     """Document identity and pipeline state.
 
     Large artifact bytes and OCR output live in the one-to-one
@@ -86,10 +86,12 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     original_filename: Mapped[str] = mapped_column(
         NulStrippingString(255), nullable=False
     )
-    file_size: Mapped[int] = mapped_column(Integer, nullable=False)
-    # SHA-256 provenance for the immutable original upload. Display/annotation
-    # copies must not update this value.
-    checksum_sha256: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
+    media_type: Mapped[str] = mapped_column(
+        NulStrippingString(255),
+        nullable=False,
+        default="application/pdf",
+        server_default="application/pdf",
+    )
     # Durable identity for one all-or-nothing processing lineage. Worker attempt
     # IDs and stage-specific ownership tokens are subordinate to this boundary.
     pipeline_generation_id: Mapped[UUID] = mapped_column(

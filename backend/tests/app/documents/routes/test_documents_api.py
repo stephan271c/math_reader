@@ -147,8 +147,6 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
         document = Document(
             title="Statement Detail",
             original_filename="detail.pdf",
-            file_size=8,
-            checksum_sha256="4" * 64,
             status=DocumentStatus.statements_ready,
         )
         session.add(document)
@@ -293,8 +291,6 @@ async def test_get_document_statement_citation_target_bounds_line_geometry(
         document = Document(
             title="Bounded Statement",
             original_filename="bounded-statement.pdf",
-            file_size=8,
-            checksum_sha256="9" * 64,
             status=DocumentStatus.statements_ready,
         )
         session.add(document)
@@ -356,8 +352,6 @@ async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry
         document = Document(
             title="PDF Statement",
             original_filename="pdf-statement.pdf",
-            file_size=8,
-            checksum_sha256="7" * 64,
             status=DocumentStatus.statements_ready,
         )
         session.add(document)
@@ -447,8 +441,6 @@ async def test_get_document_statement_citation_target_keeps_page_only_fallback_f
         document = Document(
             title="Page-only Statement",
             original_filename="page-only-statement.pdf",
-            file_size=8,
-            checksum_sha256="6" * 64,
             status=DocumentStatus.statements_ready,
         )
         session.add(document)
@@ -507,8 +499,6 @@ async def test_get_document_statement_citation_target_is_null_when_unlocated(
         document = Document(
             title="Unlocated Statement",
             original_filename="unlocated-statement.pdf",
-            file_size=8,
-            checksum_sha256="8" * 64,
             status=DocumentStatus.statements_ready,
         )
         session.add(document)
@@ -557,8 +547,6 @@ async def test_get_document_statement_citation_target_does_not_fallback_to_proof
         document = Document(
             title="Proof fallback",
             original_filename="proof-fallback.pdf",
-            file_size=8,
-            checksum_sha256="a" * 64,
             status=DocumentStatus.statements_ready,
         )
         session.add(document)
@@ -648,8 +636,6 @@ async def test_get_document_statement_citation_target_does_not_fallback_to_locat
         document = Document(
             title="Separated atom navigation",
             original_filename="separated-atoms.pdf",
-            file_size=8,
-            checksum_sha256="b" * 64,
             status=DocumentStatus.statements_ready,
         )
         session.add(document)
@@ -701,8 +687,6 @@ async def test_geometry_free_coarse_location_does_not_inherit_row_geometry(
         document = Document(
             title="Geometry-free fragment",
             original_filename="geometry-free-fragment.pdf",
-            file_size=8,
-            checksum_sha256="c" * 64,
             status=DocumentStatus.statements_ready,
         )
         session.add(document)
@@ -762,8 +746,6 @@ async def test_project_document_listing_includes_processing_progress(
         document = Document(
             title="Processing Document",
             original_filename="processing.pdf",
-            file_size=8,
-            checksum_sha256="1" * 64,
             status=DocumentStatus.statements_pending,
             processing_progress_json={
                 "phase": "statement_extraction",
@@ -807,8 +789,6 @@ async def test_project_document_listing_marks_live_statement_extraction_active(
         document = Document(
             title="Active extraction",
             original_filename="active.pdf",
-            file_size=8,
-            checksum_sha256="2" * 64,
             status=DocumentStatus.statements_pending,
             statement_extraction_task_id="active-task",
             statement_extraction_lease_expires_at=datetime.now(UTC)
@@ -839,8 +819,6 @@ async def test_project_document_listing_default_max_and_stable_keyset_pages(
             Document(
                 title=f"Document {index}",
                 original_filename=f"document-{index}.pdf",
-                file_size=1,
-                checksum_sha256=f"{index:064x}",
                 status=DocumentStatus.uploaded,
             )
             for index in range(102)
@@ -935,8 +913,6 @@ async def test_project_document_statuses_are_owned_bounded_and_deduplicated(
         first = Document(
             title="First",
             original_filename="first.pdf",
-            file_size=1,
-            checksum_sha256="a" * 64,
             status=DocumentStatus.statements_pending,
             processing_progress_json={
                 "phase": "statement_extraction",
@@ -948,15 +924,11 @@ async def test_project_document_statuses_are_owned_bounded_and_deduplicated(
         second = Document(
             title="Second",
             original_filename="second.pdf",
-            file_size=1,
-            checksum_sha256="b" * 64,
             status=DocumentStatus.ocr_ready,
         )
         foreign = Document(
             title="Foreign",
             original_filename="foreign.pdf",
-            file_size=1,
-            checksum_sha256="c" * 64,
             status=DocumentStatus.ocr_pending,
         )
         session.add_all([project, foreign_project, first, second, foreign])
@@ -1089,8 +1061,6 @@ async def test_project_document_listing_compact_progress_has_no_message(
         document = Document(
             title="Compact Progress",
             original_filename="compact.pdf",
-            file_size=8,
-            checksum_sha256="d" * 64,
             status=DocumentStatus.statements_pending,
             processing_progress_json={
                 "phase": "statement_extraction",
@@ -1124,15 +1094,11 @@ async def test_project_document_listing_uses_persisted_embedding_progress_withou
         empty_document = Document(
             title="Not started",
             original_filename="not-started.pdf",
-            file_size=8,
-            checksum_sha256="2" * 64,
             status=DocumentStatus.ocr_ready,
         )
         partial_document = Document(
             title="Partially indexed",
             original_filename="partial.pdf",
-            file_size=8,
-            checksum_sha256="3" * 64,
             status=DocumentStatus.indexing_failed,
             processing_progress_json={
                 "phase": "embedding",

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 from uuid import UUID, uuid4
 
 import pytest
@@ -130,8 +129,7 @@ async def test_upload_persists_document_and_artifact(
         assert stored is not None
         assert stored.title == "paper.pdf"
         assert stored.original_filename == "paper.pdf"
-        assert stored.file_size == len(pdf_bytes)
-        assert stored.checksum_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
+        assert stored.media_type == "application/pdf"
         assert artifact is not None
         assert artifact.source_pdf == pdf_bytes
         assert artifact.annotations_json == {
@@ -240,7 +238,7 @@ async def test_upload_request_uses_app_owned_settings_and_session_factory(
     assert "extraction_pipeline_configs" not in Base.metadata.tables
 
 
-async def test_upload_keeps_validated_digest_as_internal_provenance(
+async def test_upload_does_not_retain_validation_observations(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -256,13 +254,15 @@ async def test_upload_keeps_validated_digest_as_internal_provenance(
     payload = response.json()
     assert "checksum_sha256" not in payload
     document_id = UUID(payload["id"])
-    expected_digest = hashlib.sha256(pdf_bytes).hexdigest()
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         artifact = await session.get(DocumentArtifact, document_id)
         assert document is not None
         assert artifact is not None
-        assert document.checksum_sha256 == expected_digest
+        assert set(Document.__table__.columns.keys()).isdisjoint(
+            {"file_size", "checksum_sha256", "created_at", "updated_at"}
+        )
+        assert document.media_type == "application/pdf"
         assert artifact.source_pdf == pdf_bytes
 
 

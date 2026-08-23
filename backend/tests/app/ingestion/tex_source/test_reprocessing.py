@@ -25,22 +25,14 @@ async def test_deliberate_second_load_reprocesses_the_document(
         ocr_blocks_json=canonical_ocr_payload("Stable theorem.", index=1),
     )
     await _seed_arxiv_source(session_factory, document_id, payload=source_payload)
-    source_reads = 0
     analysis_calls = 0
-    original_get = ArxivDocumentSourceRepository.get
     original_analyze = tex_extraction_module._analyze_source_tree
-
-    async def counted_get(self, requested_document_id):
-        nonlocal source_reads
-        source_reads += 1
-        return await original_get(self, requested_document_id)
 
     def counted_analyze(*args, **kwargs):
         nonlocal analysis_calls
         analysis_calls += 1
         return original_analyze(*args, **kwargs)
 
-    monkeypatch.setattr(ArxivDocumentSourceRepository, "get", counted_get)
     monkeypatch.setattr(tex_extraction_module, "_analyze_source_tree", counted_analyze)
 
     first = await load_document_tex_result(
@@ -57,11 +49,10 @@ async def test_deliberate_second_load_reprocesses_the_document(
     assert first is not None and second is not None
     assert [statement.raw_tex for statement in first.statements] == ["Stable theorem."]
     assert second.statements == first.statements
-    assert source_reads == 2
     assert analysis_calls == 2
 
 
-async def test_fresh_generation_atomically_seeds_checkpoint_from_provenance(
+async def test_fresh_generation_atomically_transfers_live_source_checkpoint(
     session_factory,
     app_factory,
 ) -> None:

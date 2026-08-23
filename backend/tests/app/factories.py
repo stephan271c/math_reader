@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -74,8 +73,7 @@ class AppTestFactory:
             pipeline_generation_id=uuid4(),
             title=title,
             original_filename=original_filename,
-            file_size=1,
-            checksum_sha256="0" * 64,
+            media_type="application/pdf",
             status=status,
         )
         return UUID(str(document.id))
@@ -97,11 +95,6 @@ class AppTestFactory:
         if source_pdf is not _UNSET:
             source_pdf_value = cast(bytes | None, source_pdf)
             artifact.source_pdf = source_pdf_value
-            document = await DocumentsRepository(session).get_basic(document_id)
-            assert document is not None
-            if source_pdf_value is not None:
-                document.file_size = len(source_pdf_value)
-                document.checksum_sha256 = hashlib.sha256(source_pdf_value).hexdigest()
         if annotations_json is not _UNSET:
             artifact.annotations_json = cast(dict[str, Any], annotations_json)
         ocr_changed = ocr_markdown is not _UNSET or ocr_blocks_json is not _UNSET
@@ -415,11 +408,6 @@ class AppTestFactory:
             if source_pdf is not _UNSET:
                 source_pdf_value = cast(bytes | None, source_pdf)
                 artifact.source_pdf = source_pdf_value
-                if source_pdf_value is not None:
-                    document.file_size = len(source_pdf_value)
-                    document.checksum_sha256 = hashlib.sha256(
-                        source_pdf_value
-                    ).hexdigest()
             artifact.ocr_markdown = ocr_markdown
             artifact.ocr_blocks_json = (
                 partial_non_alignment_ocr_blocks_json()

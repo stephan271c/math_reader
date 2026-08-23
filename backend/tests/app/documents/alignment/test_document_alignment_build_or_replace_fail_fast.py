@@ -123,15 +123,12 @@ async def _create_document_artifact_with_stale_alignment_page(
     markdown_text: str,
     ocr_blocks: OcrBlocksPayload,
     source_pdf: bytes,
-    checksum_sha256: str,
 ) -> Any:
     async with session_factory() as session:
         document = Document(
             pipeline_generation_id=_GENERATION_ID,
             title=title,
             original_filename=original_filename,
-            file_size=3,
-            checksum_sha256=checksum_sha256,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -365,8 +362,6 @@ async def test_rebuild_alignment_from_source_replaces_stale_pages(
             pipeline_generation_id=_GENERATION_ID,
             title="Source Build",
             original_filename="source-build.pdf",
-            file_size=3,
-            checksum_sha256="1" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -452,8 +447,6 @@ async def test_alignment_json_db_boundary_does_not_persist_generated_line_text(
             pipeline_generation_id=_GENERATION_ID,
             title="NUL boundary",
             original_filename="nul-boundary.pdf",
-            file_size=len(source_fixture.source_pdf),
-            checksum_sha256="9" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -506,8 +499,6 @@ async def test_rebuild_document_alignment_uses_loaded_source(
             pipeline_generation_id=_GENERATION_ID,
             title="Wrapper Build",
             original_filename="wrapper-build.pdf",
-            file_size=3,
-            checksum_sha256="2" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -589,7 +580,6 @@ async def test_rebuild_document_alignment_caller_owned_failure_rolls_back_hashes
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
         source_pdf=source_fixture.source_pdf,
-        checksum_sha256="5" * 64,
     )
 
     events: list[str] = []
@@ -630,7 +620,6 @@ async def test_rebuild_document_alignment_owned_failure_rolls_back_hashes_and_pa
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
         source_pdf=source_fixture.source_pdf,
-        checksum_sha256="6" * 64,
     )
 
     events: list[str] = []
@@ -677,7 +666,6 @@ async def test_rebuild_document_alignment_zero_pages_rolls_back_hashes_and_pages
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
         source_pdf=source_fixture.source_pdf,
-        checksum_sha256="7" * 64,
     )
 
     events: list[str] = []
@@ -725,8 +713,6 @@ async def test_rebuild_alignment_from_source_propagates_builder_failure(
             pipeline_generation_id=_GENERATION_ID,
             title="Builder failure",
             original_filename="builder-failure.pdf",
-            file_size=3,
-            checksum_sha256="a" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -785,8 +771,6 @@ async def test_rebuild_alignment_from_source_propagates_insert_failure(
             pipeline_generation_id=_GENERATION_ID,
             title="Insert failure",
             original_filename="insert-failure.pdf",
-            file_size=3,
-            checksum_sha256="b" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -829,8 +813,6 @@ async def test_rebuild_alignment_from_source_rolls_back_owned_commit_failure(
             pipeline_generation_id=_GENERATION_ID,
             title="Commit Failure",
             original_filename="commit-failure.pdf",
-            file_size=3,
-            checksum_sha256="d" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -891,8 +873,6 @@ async def test_rebuild_alignment_from_source_preserves_caller_transaction_on_fai
             pipeline_generation_id=_GENERATION_ID,
             title="Caller failure",
             original_filename="caller-failure.pdf",
-            file_size=3,
-            checksum_sha256="c" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -938,8 +918,6 @@ async def test_repair_rejects_source_loaded_before_same_generation_ocr_republica
             pipeline_generation_id=_GENERATION_ID,
             title="Stale repair source",
             original_filename="stale-repair-source.pdf",
-            file_size=len(source_fixture.source_pdf),
-            checksum_sha256="e" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -1015,8 +993,6 @@ async def test_rebuild_alignment_stops_producer_on_cancellation(
             pipeline_generation_id=_GENERATION_ID,
             title="Cancellation Test",
             original_filename="cancel.pdf",
-            file_size=3,
-            checksum_sha256="c" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)

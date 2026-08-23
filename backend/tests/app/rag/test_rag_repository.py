@@ -56,8 +56,6 @@ def _document(
         id=document_id,
         title="Doc",
         original_filename="doc.pdf",
-        file_size=10,
-        checksum_sha256="d" * 64,
         status=status,
     )
 

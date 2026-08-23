@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from uuid import uuid4
 
 import pytest
@@ -11,7 +10,6 @@ from sqlalchemy import MetaData, Table, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.arxiv.models import ArxivDocumentSource
 from app.db.types import (
     NulStrippingIntegerList,
     NulStrippingJSON,
@@ -19,10 +17,7 @@ from app.db.types import (
     NulStrippingStringList,
     NulStrippingText,
 )
-from app.documents.enums import DocumentStatus
-from app.documents.models import Document
 from app.projects.models import Project
-from doc_processing.arxiv import ArxivSourceMagicType
 
 
 pytestmark = pytest.mark.postgres
@@ -128,82 +123,33 @@ async def test_postgres_types_round_trip_nul_jsonb_arrays_uuid_and_vector(
     assert tuple(type_names) == ("jsonb", "text[]", "integer[]", "vector")
 
 
-async def test_arxiv_source_magic_is_native_enum_and_round_trips(
+async def test_arxiv_source_storage_is_minimal_and_drops_forensic_enum(
     postgres_database,
-    postgres_session_factory,
 ) -> None:
     async with postgres_database.engine.connect() as connection:
-        column_type = (
+        columns = tuple(
             await connection.execute(
                 text(
-                    "SELECT data_type, udt_name FROM information_schema.columns "
+                    "SELECT column_name FROM information_schema.columns "
                     "WHERE table_schema = :schema_name "
                     "AND table_name = 'arxiv_document_sources' "
-                    "AND column_name = 'source_magic_type'"
+                    "ORDER BY ordinal_position"
                 ),
                 {"schema_name": postgres_database.schema},
             )
-        ).one()
-        labels = tuple(
-            (
-                await connection.execute(
-                    text(
-                        "SELECT e.enumlabel FROM pg_type AS t "
-                        "JOIN pg_enum AS e ON e.enumtypid = t.oid "
-                        "JOIN pg_namespace AS n ON n.oid = t.typnamespace "
-                        "WHERE n.nspname = :schema_name "
-                        "AND t.typname = 'arxiv_source_magic_type' "
-                        "ORDER BY e.enumsortorder"
-                    ),
-                    {"schema_name": postgres_database.schema},
-                )
-            ).scalars()
+        ).scalars()
+        enum_count = await connection.scalar(
+            text(
+                "SELECT COUNT(*) FROM pg_type AS t "
+                "JOIN pg_namespace AS n ON n.oid = t.typnamespace "
+                "WHERE n.nspname = :schema_name "
+                "AND t.typname = 'arxiv_source_magic_type'"
+            ),
+            {"schema_name": postgres_database.schema},
         )
 
-    assert column_type == ("USER-DEFINED", "arxiv_source_magic_type")
-    assert labels == tuple(member.value for member in ArxivSourceMagicType)
-
-    document_id = uuid4()
-    payload = b"native enum source"
-    async with postgres_session_factory() as session:
-        session.add(
-            Document(
-                id=document_id,
-                title="Native source enum",
-                original_filename="native-enum.pdf",
-                file_size=1,
-                checksum_sha256="a" * 64,
-                status=DocumentStatus.uploaded,
-            )
-        )
-        await session.flush()
-        session.add(
-            ArxivDocumentSource(
-                document_id=document_id,
-                base_id="2012.34567",
-                requested_version=None,
-                resolved_arxiv_id="2012.34567v2",
-                resolved_version=2,
-                abstract_url="https://arxiv.org/abs/2012.34567v2",
-                pdf_url="https://arxiv.org/pdf/2012.34567v2.pdf",
-                source_url="https://arxiv.org/e-print/2012.34567v2",
-                metadata_title="Native enum",
-                license_uri=None,
-                source_fetch_status="downloaded",
-                source_fetch_diagnostic="source_downloaded",
-                source_archive=payload,
-                source_size=len(payload),
-                source_magic_type=ArxivSourceMagicType.gzip_tar,
-                source_sha256=hashlib.sha256(payload).hexdigest(),
-            )
-        )
-        await session.commit()
-        session.expire_all()
-
-        persisted = await session.get(ArxivDocumentSource, document_id)
-
-    assert persisted is not None
-    assert persisted.source_magic_type is ArxivSourceMagicType.gzip_tar
+    assert columns == ("document_id", "arxiv_id")
+    assert enum_count == 0
 
 
 async def test_production_commit_is_rolled_back_by_outer_test_transaction(

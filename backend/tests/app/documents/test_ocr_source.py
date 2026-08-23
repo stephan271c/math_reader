@@ -91,10 +91,9 @@ async def test_downstream_ocr_source_projection_raises_on_source_pdf_load(
     )
 
     async with session_factory() as session:
-        document = await DocumentsRepository(session).get_for_ocr_source_load(
-            document_id
-        )
-        assert document is not None
+        row = await DocumentsRepository(session).get_for_ocr_source_load(document_id)
+        assert row is not None
+        document = row.document
         assert document.artifact is not None
         with pytest.raises(InvalidRequestError, match="raiseload"):
             _ = document.artifact.source_pdf

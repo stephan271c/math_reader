@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from uuid import uuid4
+
 import pytest
 
+from app.arxiv.models import ArxivDocumentSource
 from doc_processing.arxiv import (
     ArxivIdentifier,
     InvalidArxivIdentifierError,
@@ -204,3 +207,24 @@ def test_resolved_metadata_requires_canonical_exact_reference() -> None:
         ResolvedArxivMetadata(ArxivIdentifier("2012.34567", None), None, None)
     with pytest.raises(ValueError, match="canonical identifier"):
         ResolvedArxivMetadata("2012.34567v2", None, None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("exact_id", "base_id", "version"),
+    [
+        ("2012.34567v2", "2012.34567", 2),
+        ("math/0312999v4", "math/0312999", 4),
+    ],
+)
+def test_minimal_imported_identity_derives_all_arxiv_projections(
+    exact_id: str,
+    base_id: str,
+    version: int,
+) -> None:
+    source = ArxivDocumentSource(document_id=uuid4(), arxiv_id=exact_id)
+
+    assert source.base_id == base_id
+    assert source.version == version
+    assert source.abstract_url == f"https://arxiv.org/abs/{exact_id}"
+    assert source.pdf_url == f"https://arxiv.org/pdf/{exact_id}.pdf"
+    assert source.source_url == f"https://arxiv.org/e-print/{exact_id}"

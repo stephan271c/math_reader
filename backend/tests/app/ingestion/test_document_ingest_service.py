@@ -82,8 +82,7 @@ async def test_create_validated_document_uses_direct_new_membership_without_refr
         )
         await session.commit()
 
-    assert document.created_at is not None
-    assert document.updated_at is not None
+    assert {"created_at", "updated_at"}.isdisjoint(Document.__table__.columns.keys())
     async with session_factory() as session:
         link_exists = await ProjectsRepository(session).has_document(
             project_id,

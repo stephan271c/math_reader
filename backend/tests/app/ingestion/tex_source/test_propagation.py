@@ -12,7 +12,7 @@ import app.ingestion.tex_source as tex_source_module
 from app.arxiv.models import ArxivDocumentSource
 from app.core.config import PipelineDiagnosticDetail, Settings
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document
+from app.documents.models import Document, DocumentTexSourceCheckpoint
 from app.ingestion.statement_observability import StatementPipelineTelemetryAdapter
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import load_document_tex_result
@@ -149,7 +149,7 @@ async def test_statement_service_routes_diagnostic_detail_to_pipeline(
     ],
     ids=("downloaded", "unavailable", "transient_failure"),
 )
-async def test_persisted_source_outcomes_round_trip_through_repository(
+async def test_source_outcomes_keep_identity_and_only_checkpoint_downloads(
     session_factory,
     app_factory,
     source: ArxivSourceFetch,
@@ -163,29 +163,34 @@ async def test_persisted_source_outcomes_round_trip_through_repository(
 
     async with session_factory() as session:
         persisted = await session.get(ArxivDocumentSource, document_id)
+        document = await session.get(Document, document_id)
+        assert document is not None
+        checkpoint = await session.get(
+            DocumentTexSourceCheckpoint,
+            {
+                "document_id": document_id,
+                "pipeline_generation_id": document.pipeline_generation_id,
+            },
+        )
 
     assert persisted is not None
-    assert persisted.source_fetch_status == source.status.value
-    assert persisted.source_fetch_diagnostic == source.diagnostic
+    assert persisted.arxiv_id == "2012.40012v1"
     if pdf_only:
-        assert persisted.source_archive is None
-        assert persisted.source_magic_type is None
+        assert checkpoint is None
         assert (
             await load_document_tex_result(session_factory, document_id=document_id)
             is None
         )
     else:
-        assert persisted.source_archive == source.payload
-        assert persisted.source_size == source.size_bytes
-        assert persisted.source_sha256 == source.sha256
+        assert checkpoint is not None
+        assert checkpoint.source_archive == source.payload
         assert source.magic_type is not None
-        assert persisted.source_magic_type is source.magic_type
+        assert checkpoint.source_magic_type == source.magic_type.value
 
 
-async def test_noncanonical_downloaded_source_urls_are_mechanically_hydrated(
+async def test_exact_identity_mechanically_derives_canonical_source_url(
     session_factory,
     app_factory,
-    monkeypatch,
 ) -> None:
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown="Statement text.",
@@ -195,20 +200,7 @@ async def test_noncanonical_downloaded_source_urls_are_mechanically_hydrated(
     async with session_factory() as session:
         source = await session.get(ArxivDocumentSource, document_id)
         assert source is not None
-        source.source_url = "https://arxiv.org/e-print/2012.40012v2"
-        await session.commit()
-
-    expected = _tex_result()
-
-    monkeypatch.setattr(
-        "app.ingestion.tex_source._extract_source_archive",
-        lambda *args, **kwargs: expected,
-    )
-
-    assert (
-        await load_document_tex_result(session_factory, document_id=document_id)
-        == expected
-    )
+        assert source.source_url == "https://arxiv.org/e-print/2012.40012v1"
 
 
 async def test_supported_persisted_source_hydration_uses_archive_without_rehashing(

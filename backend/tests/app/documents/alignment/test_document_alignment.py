@@ -72,8 +72,6 @@ def test_read_sources_require_loaded_artifact_and_markdown() -> None:
         pipeline_generation_id=uuid4(),
         title="Source",
         original_filename="source.pdf",
-        file_size=3,
-        checksum_sha256="a" * 64,
         status=DocumentStatus.ocr_ready,
     )
     document.artifact = None
@@ -101,8 +99,6 @@ async def test_repository_read_sources_use_generation_without_hashing_payloads(
             pipeline_generation_id=uuid4(),
             title="Read source",
             original_filename="read-source.pdf",
-            file_size=len(fixture.source_pdf),
-            checksum_sha256="b" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -147,8 +143,6 @@ async def test_repository_build_source_carries_generation_and_versions(
             pipeline_generation_id=uuid4(),
             title="Build source",
             original_filename="build-source.pdf",
-            file_size=len(fixture.source_pdf),
-            checksum_sha256="c" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -189,8 +183,6 @@ async def test_repository_build_source_does_not_select_source_pdf(
             pipeline_generation_id=uuid4(),
             title="Narrow build source",
             original_filename="narrow-build-source.pdf",
-            file_size=len(fixture.source_pdf),
-            checksum_sha256="9" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -248,8 +240,6 @@ async def test_repository_alignment_sources_reject_missing_artifact(
         document = Document(
             title="Missing artifact",
             original_filename="missing.pdf",
-            file_size=3,
-            checksum_sha256="d" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -291,8 +281,6 @@ async def test_repository_build_source_rejects_incomplete_ocr_bundle(
         document = Document(
             title="Incomplete OCR",
             original_filename="incomplete.pdf",
-            file_size=len(fixture.source_pdf),
-            checksum_sha256="e" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -324,8 +312,6 @@ async def test_alignment_source_projection_fails_fast_without_loaded_revision(
         document = Document(
             title="Exact projection",
             original_filename="projection.pdf",
-            file_size=len(fixture.source_pdf),
-            checksum_sha256="f" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)

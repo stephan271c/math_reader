@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import hashlib
 import json
 from pathlib import Path
 from typing import Any, cast
@@ -151,8 +150,6 @@ async def _seed_replay(
                 pipeline_generation_id=generation_id,
                 title="Synthetic statement-location replay",
                 original_filename="synthetic-statement-location.pdf",
-                file_size=len(source_pdf),
-                checksum_sha256=hashlib.sha256(source_pdf).hexdigest(),
                 status=DocumentStatus.statements_pending,
             )
         )

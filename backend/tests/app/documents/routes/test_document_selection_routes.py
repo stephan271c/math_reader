@@ -269,8 +269,6 @@ async def test_selection_resolve_returns_ocr_not_ready_when_artifact_is_missing(
         document = Document(
             title="Missing OCR Artifact",
             original_filename="missing-ocr-artifact.pdf",
-            file_size=8,
-            checksum_sha256="4" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -305,8 +303,6 @@ async def test_selection_resolve_returns_ocr_not_ready_when_ocr_markdown_is_inva
         document = Document(
             title="Invalid OCR Markdown",
             original_filename="invalid-ocr-markdown.pdf",
-            file_size=8,
-            checksum_sha256="5" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)

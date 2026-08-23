@@ -1221,24 +1221,18 @@ async def _seed_statement_search_index(session_factory):
             id=first_document_id,
             title="Alpha Notes",
             original_filename="alpha.pdf",
-            file_size=15,
-            checksum_sha256="b" * 64,
             status=DocumentStatus.statements_ready,
         )
         second_document = Document(
             id=second_document_id,
             title="Beta Notes",
             original_filename="beta.pdf",
-            file_size=15,
-            checksum_sha256="c" * 64,
             status=DocumentStatus.statements_ready,
         )
         other_document = Document(
             id=other_document_id,
             title="Other Notes",
             original_filename="other.pdf",
-            file_size=15,
-            checksum_sha256="d" * 64,
             status=DocumentStatus.statements_ready,
         )
         session.add_all([first_document, second_document, other_document])

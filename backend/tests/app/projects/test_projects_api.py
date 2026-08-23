@@ -36,6 +36,7 @@ from tests.app.chat_streaming_helpers import (
     _create_chat_thread,
     _start_test_retained_run,
 )
+from tests.app.documents.alignment.factories import current_alignment_page
 
 
 def _route_request(app) -> Request:
@@ -72,6 +73,52 @@ async def test_create_list_and_update_projects(client) -> None:
     )
     assert update_response.status_code == 200
     assert update_response.json()["name"] == "Topology"
+
+
+async def test_document_snapshots_use_membership_owned_stable_order(
+    session_factory,
+) -> None:
+    membership_time = datetime(2026, 2, 3, tzinfo=UTC)
+    async with session_factory() as session:
+        project = Project(name=f"Snapshot order {uuid4()}")
+        lower_id = Document(
+            id=UUID(int=1),
+            title="Lower ID",
+            original_filename="lower.pdf",
+            status=DocumentStatus.uploaded,
+        )
+        higher_id = Document(
+            id=UUID(int=2),
+            title="Higher ID",
+            original_filename="higher.pdf",
+            status=DocumentStatus.uploaded,
+        )
+        session.add_all([project, lower_id, higher_id])
+        await session.flush()
+        session.add_all(
+            [
+                ProjectDocument(
+                    project_id=project.id,
+                    document_id=lower_id.id,
+                    created_at=membership_time,
+                ),
+                ProjectDocument(
+                    project_id=project.id,
+                    document_id=higher_id.id,
+                    created_at=membership_time,
+                ),
+            ]
+        )
+        await session.flush()
+
+        snapshots = await ProjectsRepository(session).list_document_snapshots(
+            project.id
+        )
+
+    assert [snapshot.id for snapshot in snapshots] == [
+        str(higher_id.id),
+        str(lower_id.id),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -812,16 +859,12 @@ async def test_project_delete_commit_failure_restores_complete_durable_graph(
                     id=orphan_document_id,
                     title="Project-only document",
                     original_filename="project-only.pdf",
-                    file_size=15,
-                    checksum_sha256="1" * 64,
                     status=DocumentStatus.indexed,
                 ),
                 Document(
                     id=shared_document_id,
                     title="Shared document",
                     original_filename="shared.pdf",
-                    file_size=15,
-                    checksum_sha256="2" * 64,
                     status=DocumentStatus.indexed,
                 ),
                 DocumentArtifact(
@@ -941,8 +984,6 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
         pipeline_generation_id=pipeline_generation_id,
         title=title,
         original_filename=f"{title.lower()}.pdf",
-        file_size=15,
-        checksum_sha256=str(document_id).replace("-", "")[:64].ljust(64, "0"),
         status=DocumentStatus.indexed,
         processing_progress_json={"phase": "done"},
     )
@@ -962,14 +1003,9 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
         )
     )
     session.add(
-        DocumentAlignmentPage(
+        current_alignment_page(
             document_id=document_id,
-            page_index=0,
-            alignment_version=1,
             pipeline_generation_id=pipeline_generation_id,
-            pdf_line_count=1,
-            mapped_line_count=1,
-            alignment_json={"lines": []},
         )
     )
     session.add(

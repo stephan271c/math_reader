@@ -15,9 +15,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.arxiv.models import ArxivDocumentSource
-from app.arxiv.repository import ArxivDocumentSourceRepository
-from app.documents.models import DocumentTexSourceCheckpoint
+from app.documents.models import Document, DocumentTexSourceCheckpoint
 from doc_processing.tex_source import (
     TexExtractionResult,
     extract_tex_source,
@@ -89,29 +87,6 @@ class OptionalTexSourceFailure(RuntimeError):
         super().__init__(f"optional TeX source processing degraded: {reason}")
 
 
-def _downloaded_source_archive(source: ArxivDocumentSource) -> bytes | None:
-    """Return the immutable source archive when the import downloaded one."""
-
-    if source.source_fetch_status in {"unavailable", "transient_failure"}:
-        return None
-    if source.source_fetch_status != "downloaded":
-        raise PersistedTexSourceInvariantError(
-            "Persisted arXiv source has an unsupported fetch status."
-        )
-    archive = source.source_archive
-    if (
-        archive is None
-        or source.source_size is None
-        or len(archive) != source.source_size
-        or source.source_magic_type is None
-        or source.source_sha256 is None
-    ):
-        raise PersistedTexSourceInvariantError(
-            "Downloaded arXiv source provenance is incomplete or inconsistent."
-        )
-    return archive
-
-
 def _usable_tex_result(result: TexExtractionResult) -> TexExtractionResult:
     """Admit usable TeX facts or classify a typed source-only degradation."""
 
@@ -177,25 +152,24 @@ async def load_document_tex_result(
     """Return typed source facts, or ``None`` for ordinary PDF-only documents."""
 
     async with session_factory() as session:
-        source_archive = None
-        if expected_generation_id is not None:
-            source_archive = await session.scalar(
-                select(DocumentTexSourceCheckpoint.source_archive).where(
-                    DocumentTexSourceCheckpoint.document_id == document_id,
-                    DocumentTexSourceCheckpoint.pipeline_generation_id
-                    == expected_generation_id,
-                    DocumentTexSourceCheckpoint.expires_at > datetime.now(UTC),
+        generation_id = expected_generation_id
+        if generation_id is None:
+            generation_id = await session.scalar(
+                select(Document.pipeline_generation_id).where(
+                    Document.id == document_id
                 )
             )
-            if source_archive is None:
-                return None
-        else:
-            source = await ArxivDocumentSourceRepository(session).get(document_id)
-            if source is None:
-                return None
-            source_archive = _downloaded_source_archive(source)
-            if source_archive is None:
-                return None
+        if generation_id is None:
+            return None
+        source_archive = await session.scalar(
+            select(DocumentTexSourceCheckpoint.source_archive).where(
+                DocumentTexSourceCheckpoint.document_id == document_id,
+                DocumentTexSourceCheckpoint.pipeline_generation_id == generation_id,
+                DocumentTexSourceCheckpoint.expires_at > datetime.now(UTC),
+            )
+        )
+        if source_archive is None:
+            return None
 
     # Archive inspection and optional AUX compilation are bounded blocking work.
     # A shielded worker plus an explicit event lets task cancellation reach the

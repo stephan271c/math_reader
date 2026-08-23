@@ -29,6 +29,12 @@ class ValidatedSourcePdf(ValidatedPdfUpload):
     title: str
     sha256: str
 
+    @property
+    def media_type(self) -> str:
+        """Canonical media type established by strict PDF validation."""
+
+        return "application/pdf"
+
     @classmethod
     def from_bytes(
         cls,

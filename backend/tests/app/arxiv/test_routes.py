@@ -26,7 +26,7 @@ from app.arxiv.models import ArxivDocumentSource
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.arxiv.service import ArxivImportService
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import Document, DocumentArtifact, DocumentTexSourceCheckpoint
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
 from app.projects.models import ProjectDocument
@@ -176,23 +176,24 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
         assert document is not None
         assert artifact is not None
         assert provenance is not None
-        assert document.file_size == len(pdf_bytes)
-        assert document.checksum_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
+        assert document.media_type == "application/pdf"
         assert artifact.source_pdf == pdf_bytes
+        checkpoint = await session.get(
+            DocumentTexSourceCheckpoint,
+            {
+                "document_id": document_id,
+                "pipeline_generation_id": document.pipeline_generation_id,
+            },
+        )
+        assert checkpoint is not None
         assert provenance.base_id == "2012.34567"
-        assert provenance.requested_version is None
-        assert provenance.resolved_arxiv_id == "2012.34567v2"
-        assert provenance.resolved_version == 2
+        assert provenance.arxiv_id == "2012.34567v2"
+        assert provenance.version == 2
         assert provenance.abstract_url == "https://arxiv.org/abs/2012.34567v2"
         assert provenance.pdf_url == "https://arxiv.org/pdf/2012.34567v2.pdf"
         assert provenance.source_url == "https://arxiv.org/e-print/2012.34567v2"
-        assert provenance.source_fetch_status == "downloaded"
-        assert provenance.source_archive == b"\\documentclass{article}"
-        assert provenance.source_magic_type is ArxivSourceMagicType.tex
-        assert (
-            provenance.source_sha256
-            == hashlib.sha256(b"\\documentclass{article}").hexdigest()
-        )
+        assert checkpoint.source_archive == b"\\documentclass{article}"
+        assert checkpoint.source_magic_type == ArxivSourceMagicType.tex.value
         assert await _count(session, ProjectDocument) == 1
         submitted_url = "https://www.arxiv.org/pdf/2012.34567?download=1"
         assert submitted_url not in str(
@@ -200,8 +201,6 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
                 "abstract_url": provenance.abstract_url,
                 "pdf_url": provenance.pdf_url,
                 "source_url": provenance.source_url,
-                "metadata_title": provenance.metadata_title,
-                "license_uri": provenance.license_uri,
             }
         )
     diagnostics = _captured_diagnostics(caplog)
@@ -350,7 +349,7 @@ async def test_repository_rejects_resolved_identity_mismatch(
             )
 
 
-async def test_arxiv_provenance_insert_does_not_refresh_unused_record(
+async def test_arxiv_provenance_insert_is_minimal_product_identity(
     session_factory,
     app_factory,
     pdf_bytes: bytes,
@@ -372,8 +371,8 @@ async def test_arxiv_provenance_insert_does_not_refresh_unused_record(
             source=acquired.source,
         )
 
-    assert record.created_at is not None
-    assert record.updated_at is not None
+    assert set(record.__table__.columns.keys()) == {"document_id", "arxiv_id"}
+    assert record.arxiv_id == "2012.34567v2"
 
 
 async def test_failed_arxiv_provenance_write_rolls_back_creation_graph(
@@ -626,15 +625,22 @@ async def test_arxiv_import_succeeds_when_source_is_unavailable(
     assert response.status_code == 201
     assert len(captured_document_tasks.ocr_calls) == 1
     assert captured_document_tasks.ocr_calls[0].document_id == response.json()["id"]
+    document_id = UUID(response.json()["id"])
     async with session_factory() as session:
         provenance = await session.get(
             ArxivDocumentSource,
-            UUID(response.json()["id"]),
+            document_id,
         )
         assert provenance is not None
-        assert provenance.source_fetch_status == "unavailable"
-        assert provenance.source_fetch_diagnostic == "source_http_404"
-        assert provenance.source_archive is None
+        assert provenance.arxiv_id == "2012.34567v2"
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(DocumentTexSourceCheckpoint)
+                .where(DocumentTexSourceCheckpoint.document_id == document_id)
+            )
+            == 0
+        )
 
 
 async def test_arxiv_import_validates_project_and_body_before_remote_work(

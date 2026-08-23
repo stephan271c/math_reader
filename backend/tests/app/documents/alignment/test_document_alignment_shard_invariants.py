@@ -149,8 +149,6 @@ async def test_get_current_page_shards_raises_for_malformed_current_shards(
             pipeline_generation_id=_GENERATION_ID,
             title="Malformed Alignment",
             original_filename="malformed-alignment.pdf",
-            file_size=3,
-            checksum_sha256="a" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -184,8 +182,6 @@ async def test_get_current_page_shards_does_not_validate_stale_malformed_shard(
             pipeline_generation_id=_GENERATION_ID,
             title="Stale Malformed Alignment",
             original_filename="stale-malformed-alignment.pdf",
-            file_size=3,
-            checksum_sha256="b" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -221,8 +217,6 @@ async def test_get_current_page_shards_validates_current_rows_before_partial_mis
             pipeline_generation_id=_GENERATION_ID,
             title="Partial Corrupt Alignment",
             original_filename="partial-corrupt-alignment.pdf",
-            file_size=3,
-            checksum_sha256="f" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -266,8 +260,6 @@ async def test_get_current_page_shards_returns_valid_current_shard_unchanged(
             pipeline_generation_id=_GENERATION_ID,
             title="Valid Alignment",
             original_filename="valid-alignment.pdf",
-            file_size=3,
-            checksum_sha256="c" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -302,8 +294,6 @@ async def test_get_current_page_shards_returns_empty_without_alignment_rebuild(
         pipeline_generation_id=_GENERATION_ID,
         title="Missing Shards",
         original_filename="missing-shards.pdf",
-        file_size=3,
-        checksum_sha256="f" * 64,
         status=DocumentStatus.ocr_ready,
     )
     document.artifact = DocumentArtifact(
