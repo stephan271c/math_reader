@@ -17,6 +17,7 @@ from app.db.types import (
 )
 from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 from app.rag.chunk_contracts import RagSourceOffsetsPayload
+from app.rag.chunk_contracts import RagStatementPartMembershipPayload
 
 if TYPE_CHECKING:
     from app.documents.models import Document
@@ -81,6 +82,12 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=True,
     )
     statement_indices_json: Mapped[list[int] | None] = mapped_column(
+        NulStrippingJSON(),
+        nullable=True,
+    )
+    statement_part_memberships_json: Mapped[
+        list[RagStatementPartMembershipPayload] | None
+    ] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
     )

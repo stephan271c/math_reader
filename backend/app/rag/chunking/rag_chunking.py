@@ -53,7 +53,7 @@ from doc_processing.text_spans import (
     line_start_offsets,
 )
 
-CHUNKER_VERSION = "4"
+CHUNKER_VERSION = "5"
 _BOUNDARY_PRIORITY = DEFAULT_BOUNDARY_PRIORITY
 _SKIPPED_EXAMPLE_LIMIT = 10
 _IntervalT = TypeVar("_IntervalT")
@@ -135,6 +135,12 @@ def _tex_statement_chunks(
             "pdf_regions": [],
             "line_regions": [],
             "statement_indices": [statement.statement_index],
+            "statement_part_memberships": [
+                {
+                    "statement_index": statement.statement_index,
+                    "parts": ["statement"],
+                }
+            ],
             "math_spans": [],
             "oversized": len(statement.statement_text) > max_chars,
         }
@@ -375,6 +381,22 @@ def run_rag_chunking(
         statement_indices = sorted(
             {atom.owner_statement_index for atom in overlapping_statement_atoms}
         )
+        parts_by_statement_index: dict[int, set[str]] = {}
+        for atom in overlapping_statement_atoms:
+            parts_by_statement_index.setdefault(atom.owner_statement_index, set()).add(
+                atom.source_kind
+            )
+        statement_part_memberships = [
+            {
+                "statement_index": statement_index,
+                "parts": [
+                    part
+                    for part in ("statement", "proof")
+                    if part in parts_by_statement_index[statement_index]
+                ],
+            }
+            for statement_index in statement_indices
+        ]
         fallback_region_groups = [
             atom.pdf_regions for atom in overlapping_statement_atoms if atom.pdf_regions
         ]
@@ -418,6 +440,7 @@ def run_rag_chunking(
                 "pdf_regions": pdf_regions,
                 "line_regions": normalized_line_regions,
                 "statement_indices": statement_indices,
+                "statement_part_memberships": statement_part_memberships,
                 "math_spans": overlapping_math,
                 "oversized": oversized,
             }

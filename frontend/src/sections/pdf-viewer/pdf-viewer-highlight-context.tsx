@@ -17,6 +17,8 @@ export interface PdfViewerHighlightContextValue {
     regions: DrawableHighlightRegion[],
     options?: {
       focusReservation?: DocumentHighlightFocusReservation;
+      navigationPageIndices?: number[];
+      navigationRegions?: DrawableHighlightRegion[];
       pageIndices?: number[];
     },
   ) => Promise<boolean>;

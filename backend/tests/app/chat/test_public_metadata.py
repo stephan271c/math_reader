@@ -425,6 +425,65 @@ def test_source_geometry_aliases_and_optional_omission_are_preserved() -> None:
     assert "block_index" not in source["target"]["regions"][0]
 
 
+def test_rag_companions_project_as_separate_closed_public_targets() -> None:
+    rag_source = AssistantRagCitationSource.model_validate(
+        {
+            **_rag_source().model_dump(mode="json", by_alias=True),
+            "companions": [
+                {
+                    "statementIndex": 7,
+                    "name": "Theorem 4.5",
+                    "partKind": "proof",
+                    "target": {
+                        "kind": "pdf",
+                        "pageIndices": [5],
+                        "regions": [{"page_index": 5, "bbox_2d": [5, 6, 7, 8]}],
+                    },
+                },
+                {
+                    "statementIndex": 8,
+                    "name": "Lemma 4.6",
+                    "partKind": "statement",
+                    "target": None,
+                },
+            ],
+        }
+    )
+    metadata = AssistantMessageMetadataV4(
+        message_schema_version=4,
+        ui_parts=(
+            AssistantRagSourcesPart(
+                type="data-rag-sources",
+                id="retrieve-companions",
+                data=AssistantRagSourcesData(sources=(rag_source,)),
+            ),
+        ),
+        canonical_checkpoint=_checkpoint(),
+    )
+
+    dumped = _public_dump(metadata)
+
+    source = dumped["ui_parts"][0]["data"]["sources"][0]  # type: ignore[index]
+    assert source["companions"] == [
+        {
+            "statementIndex": 7,
+            "name": "Theorem 4.5",
+            "partKind": "proof",
+            "target": {
+                "kind": "pdf",
+                "pageIndices": [5],
+                "regions": [{"page_index": 5, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}],
+            },
+        },
+        {
+            "statementIndex": 8,
+            "name": "Lemma 4.6",
+            "partKind": "statement",
+            "target": None,
+        },
+    ]
+
+
 def test_historical_long_source_labels_hydrate_and_project_to_new_bounds() -> None:
     source = _rag_source().model_copy(
         update={

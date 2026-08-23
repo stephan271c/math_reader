@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type {
   CitationPreferredTarget,
+  RagSourceData,
   RagSourcesData,
   StatementMentionAnnotationsData,
   StatementSearchSourceData,
@@ -31,10 +32,12 @@ const nonBlankUnmodifiedStringSchema = z
   .refine((value) => value.trim().length > 0, "Expected a non-empty string");
 
 function codePointBoundedStringSchema(maxLength: number) {
-  return z.string().refine(
-    (value) => Array.from(value).length <= maxLength,
-    `Expected at most ${maxLength} Unicode code points`,
-  );
+  return z
+    .string()
+    .refine(
+      (value) => Array.from(value).length <= maxLength,
+      `Expected at most ${maxLength} Unicode code points`,
+    );
 }
 
 const bbox2dSchema = z
@@ -168,8 +171,20 @@ export const ragSourceDataSchema = z
     chunkId: nonBlankStringSchema,
     target: citationPreferredTargetSchema.nullable(),
     snippet: codePointBoundedStringSchema(320).nullable(),
+    companions: z
+      .array(
+        z
+          .object({
+            statementIndex: nonNegativeIntegerSchema,
+            name: codePointBoundedStringSchema(160),
+            partKind: z.enum(["statement", "proof"]),
+            target: citationPreferredTargetSchema.nullable(),
+          })
+          .strict(),
+      )
+      .optional(),
   })
-  .strict();
+  .strict() satisfies z.ZodType<RagSourceData>;
 
 export const ragSourcesDataSchema = z
   .object({

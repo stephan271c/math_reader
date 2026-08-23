@@ -263,7 +263,11 @@ export class TransientHighlightController {
     backendDocumentId: string;
     focusPorts: DocumentHighlightFocusPorts;
     focusReservation?: DocumentHighlightFocusReservation;
-    options?: { pageIndices?: number[] };
+    options?: {
+      navigationPageIndices?: number[];
+      navigationRegions?: DrawableHighlightRegion[];
+      pageIndices?: number[];
+    };
     regions: DrawableHighlightRegion[];
   }): Promise<DocumentHighlightOutcome> => {
     const currentFocusPorts = this.focusPorts;
@@ -293,9 +297,13 @@ export class TransientHighlightController {
       return { status: "failed", failure };
     };
 
-    const scrollTarget = highlightScrollTargetFromRegions(regions);
+    const navigationRegions = options?.navigationRegions ?? regions;
+    const scrollTarget = highlightScrollTargetFromRegions(navigationRegions);
     const firstPageIndex =
       scrollTarget?.pageIndex ??
+      options?.navigationPageIndices?.find((pageIndex) =>
+        Number.isInteger(pageIndex),
+      ) ??
       options?.pageIndices?.find((pageIndex) => Number.isInteger(pageIndex));
     const scrollTargetOptions = scrollTarget
       ? {

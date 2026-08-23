@@ -18,6 +18,7 @@ from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalService
 from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 from app.statement_index.models import DocumentStatement
+from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 
@@ -472,6 +473,205 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
         "used_by": ["Theorem 4.7"],
     }
     assert artifact["sources"][0]["chunkId"] == "relationship-chunk"
+
+
+async def test_retrieve_project_context_enriches_both_selected_statement_parts_without_deduplication(
+    app_factory,
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="delayed-proof.pdf"
+    )
+    monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_tool_chunks)
+    full_record_requests: list[list[int]] = []
+    original_get_statements = StatementIndexQueries.get_statements_by_indices
+
+    async def record_full_statement_request(self, **kwargs):
+        full_record_requests.append(list(kwargs["statement_indices"]))
+        return await original_get_statements(self, **kwargs)
+
+    monkeypatch.setattr(
+        StatementIndexQueries,
+        "get_statements_by_indices",
+        record_full_statement_request,
+    )
+
+    statement_location = {
+        "schema_version": "statement-location-v5",
+        "text_locations": [
+            {
+                "source_kind": "statement",
+                "span": {"start_offset": 10, "end_offset": 40},
+                "role": "canonical",
+                "source_order": 0,
+                "navigation": True,
+                "atomic_chunk_protection": True,
+            }
+        ],
+        "geometry_slices": [
+            {
+                "text_location_index": 0,
+                "span": {"start_offset": 10, "end_offset": 40},
+                "pdf_regions": [],
+                "line_regions": [{"page_index": 1, "bbox_2d": [1, 2, 3, 4]}],
+            }
+        ],
+    }
+    proof_location = {
+        "schema_version": "statement-location-v5",
+        "text_locations": [
+            {
+                "source_kind": "proof",
+                "span": {"start_offset": 200, "end_offset": 240},
+                "role": "canonical",
+                "source_order": 0,
+                "navigation": True,
+                "atomic_chunk_protection": True,
+            }
+        ],
+        "geometry_slices": [
+            {
+                "text_location_index": 0,
+                "span": {"start_offset": 200, "end_offset": 240},
+                "pdf_regions": [],
+                "line_regions": [{"page_index": 5, "bbox_2d": [5, 6, 7, 8]}],
+            }
+        ],
+    }
+    async with session_factory() as session:
+        session.add_all(
+            [
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="statement-chunk",
+                    text="Theorem 4.5. Canonical selected statement.",
+                    search_text="theorem 4 5 canonical selected statement",
+                    markdown_start_offset=10,
+                    markdown_end_offset=40,
+                    markdown_start_line=2,
+                    markdown_end_line=3,
+                    page_indices_json=[1],
+                    pdf_regions_json=[],
+                    line_regions_json=[{"page_index": 1, "bbox_2d": [1, 2, 3, 4]}],
+                    statement_indices_json=[7],
+                    statement_part_memberships_json=[
+                        {"statement_index": 7, "parts": ["statement"]}
+                    ],
+                    embedding=[2.0, 0.0],
+                ),
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="proof-chunk",
+                    text="Proof. Canonical selected delayed proof.",
+                    search_text="proof canonical selected delayed proof",
+                    markdown_start_offset=200,
+                    markdown_end_offset=240,
+                    markdown_start_line=20,
+                    markdown_end_line=22,
+                    page_indices_json=[5],
+                    pdf_regions_json=[],
+                    line_regions_json=[{"page_index": 5, "bbox_2d": [5, 6, 7, 8]}],
+                    statement_indices_json=[7],
+                    statement_part_memberships_json=[
+                        {"statement_index": 7, "parts": ["proof"]}
+                    ],
+                    embedding=[1.0, 0.0],
+                ),
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="not-selected",
+                    text="An unselected lower-ranked chunk.",
+                    search_text="unselected lower ranked chunk",
+                    statement_indices_json=[8],
+                    statement_part_memberships_json=[
+                        {"statement_index": 8, "parts": ["statement"]}
+                    ],
+                    pdf_regions_json=[],
+                    line_regions_json=[],
+                    embedding=[0.1, 0.0],
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=7,
+                    statement_type="Theorem",
+                    author_label="4.5",
+                    system_number="8",
+                    statement_text="Theorem 4.5. Canonical selected statement.",
+                    proof_text="Proof. Canonical selected delayed proof.",
+                    markdown_start_offset=10,
+                    markdown_end_offset=40,
+                    markdown_start_line=2,
+                    markdown_end_line=3,
+                    proof_markdown_start_offset=200,
+                    proof_markdown_end_offset=240,
+                    proof_markdown_start_line=20,
+                    proof_markdown_end_line=22,
+                    pdf_regions_json=[],
+                    line_regions_json=[],
+                    proof_pdf_regions_json=[],
+                    proof_line_regions_json=[],
+                    statement_location_json=statement_location,
+                    proof_location_json=proof_location,
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=8,
+                    statement_type="Lemma",
+                    author_label="4.6",
+                    system_number="9",
+                    statement_text="Unselected statement.",
+                    proof_text="Unselected proof must not be loaded.",
+                    pdf_regions_json=[],
+                    line_regions_json=[],
+                    proof_pdf_regions_json=[],
+                    proof_line_regions_json=[],
+                ),
+            ]
+        )
+        await session.commit()
+
+    results, artifact = await retrieve_project_context_impl(
+        session_factory=session_factory,
+        settings=get_settings(),
+        embedding_runtime=StubEmbeddingRuntime(),
+        project_id=project_id,
+        query="theorem proof",
+        limit=2,
+    )
+
+    assert [item["chunk_id"] for item in results] == [
+        "statement-chunk",
+        "proof-chunk",
+    ]
+    assert [item["score"] for item in results] == [1 / 61, 1 / 62]
+    assert [item["text"] for item in results] == [
+        "Theorem 4.5. Canonical selected statement.",
+        "Proof. Canonical selected delayed proof.",
+    ]
+    assert [
+        (companion["part_kind"], companion["text"])
+        for companion in results[0]["companions"]
+    ] == [("proof", "Proof. Canonical selected delayed proof.")]
+    assert [
+        (companion["part_kind"], companion["text"])
+        for companion in results[1]["companions"]
+    ] == [("statement", "Theorem 4.5. Canonical selected statement.")]
+    assert full_record_requests == [[7]]
+    assert [source["chunkId"] for source in artifact["sources"]] == [
+        "statement-chunk",
+        "proof-chunk",
+    ]
+    assert artifact["sources"][0]["target"]["regions"][0]["page_index"] == 1
+    assert (
+        artifact["sources"][0]["companions"][0]["target"]["regions"][0]["page_index"]
+        == 5
+    )
+    assert artifact["sources"][1]["target"]["regions"][0]["page_index"] == 5
+    assert (
+        artifact["sources"][1]["companions"][0]["target"]["regions"][0]["page_index"]
+        == 1
+    )
 
 
 async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload_with_source(

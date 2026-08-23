@@ -83,6 +83,9 @@ def test_rag_chunk_from_chunking_payload_drops_chunker_only_fields() -> None:
                 "markdown_end_offset": 8,
                 "page_indices": [0],
                 "statement_indices": [1],
+                "statement_part_memberships": [
+                    {"statement_index": 1, "parts": ["statement"]}
+                ],
                 "pdf_regions": [
                     {
                         "page_index": 0,
@@ -113,6 +116,9 @@ def test_rag_chunk_from_chunking_payload_drops_chunker_only_fields() -> None:
     assert result.chunks[0].markdown_end_offset == 8
     assert result.chunks[0].page_indices == (0,)
     assert result.chunks[0].statement_indices == (1,)
+    assert result.chunks[0].statement_part_memberships is not None
+    assert result.chunks[0].statement_part_memberships[0].statement_index == 1
+    assert result.chunks[0].statement_part_memberships[0].parts == ("statement",)
     assert "statements" not in result.chunks[0].model_dump(mode="json")
     assert result.chunks[0].pdf_regions[0].model_dump(mode="json") == {
         "page_index": 0,
@@ -580,6 +586,31 @@ def test_rag_chunk_draft_accepts_strict_internal_metadata_and_integer_bbox() -> 
         "page_index": 1,
         "bbox_2d": [1.0, 2.0, 3.0, 4.0],
     }
+
+
+@pytest.mark.parametrize(
+    "memberships",
+    [
+        [{"statement_index": 2, "parts": ["proof", "statement"]}],
+        [{"statement_index": 2, "parts": ["statement", "statement"]}],
+        [{"statement_index": 2, "parts": []}],
+        [
+            {"statement_index": 2, "parts": ["statement"]},
+            {"statement_index": 1, "parts": ["proof"]},
+        ],
+    ],
+)
+def test_rag_chunk_draft_rejects_noncanonical_statement_part_memberships(
+    memberships: object,
+) -> None:
+    with pytest.raises(ValidationError):
+        RagChunkDraft(
+            chunk_id="chunk_001",
+            text="A chunk.",
+            pdf_regions=[],
+            line_regions=[],
+            statement_part_memberships=memberships,
+        )
 
 
 def test_rag_chunk_adapter_requires_chunk_id_and_text() -> None:

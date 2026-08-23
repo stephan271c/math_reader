@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.db import models as _db_models  # noqa: F401 - registers ORM relationships
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.rag.retrieval_results import (
     CanonicalRagChunkHydrationError,
@@ -41,6 +42,10 @@ def test_retrieval_result_mechanically_hydrates_canonical_fields_exactly() -> No
             },
         ],
         statement_indices_json=[7, 3, 7],
+        statement_part_memberships_json=[
+            {"statement_index": 3, "parts": ["proof"]},
+            {"statement_index": 7, "parts": ["statement", "proof"]},
+        ],
         math_spans_json=["inline_math", "inline_math"],
     )
 
@@ -69,6 +74,12 @@ def test_retrieval_result_mechanically_hydrates_canonical_fields_exactly() -> No
         ),
     ]
     assert result.statement_indices == [7, 3, 7]
+    assert [
+        membership.model_dump(mode="json") for membership in result.statement_parts
+    ] == [
+        {"statement_index": 3, "parts": ["proof"]},
+        {"statement_index": 7, "parts": ["statement", "proof"]},
+    ]
     assert result.math_spans == ["inline_math", "inline_math"]
 
 
@@ -81,6 +92,7 @@ def test_retrieval_result_uses_established_null_collection_semantics() -> None:
         pdf_regions_json=None,
         line_regions_json=None,
         statement_indices_json=None,
+        statement_part_memberships_json=None,
         math_spans_json=None,
     )
 
@@ -90,6 +102,7 @@ def test_retrieval_result_uses_established_null_collection_semantics() -> None:
     assert result.pdf_regions == []
     assert result.line_regions == []
     assert result.statement_indices == []
+    assert result.statement_parts == []
     assert result.math_spans == []
 
 
@@ -109,3 +122,17 @@ def test_retrieval_result_fails_loudly_for_undecodable_present_region() -> None:
     message = str(exc_info.value)
     assert str(document_id) in message
     assert chunk_id in message
+
+
+def test_retrieval_result_fails_loudly_for_noncanonical_statement_parts() -> None:
+    chunk = persisted_chunk(
+        uuid4(),
+        "chunk-bad-membership",
+        [1.0, 0.0],
+        statement_part_memberships_json=[
+            {"statement_index": 4, "parts": ["proof", "statement"]}
+        ],
+    )
+
+    with pytest.raises(CanonicalRagChunkHydrationError):
+        retrieval_result_from_persisted_chunk(chunk, score=1.0)

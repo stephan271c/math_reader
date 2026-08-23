@@ -7,7 +7,9 @@ one-based citation metadata, and page indices are zero-based PDF page indices.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import Literal, TypedDict
+
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.db.sanitization import strip_nul_chars_from_string
 
@@ -17,6 +19,80 @@ class RagSourceOffsetsPayload(TypedDict):
 
     start: int | None
     end: int | None
+
+
+RagStatementPartKind = Literal["statement", "proof"]
+RAG_STATEMENT_PART_ORDER: tuple[RagStatementPartKind, ...] = (
+    "statement",
+    "proof",
+)
+
+
+class RagStatementPartMembershipPayload(TypedDict):
+    """Canonical JSON payload identifying statement parts present in a chunk."""
+
+    statement_index: int
+    parts: list[RagStatementPartKind]
+
+
+class RagStatementPartMembership(BaseModel):
+    """One deterministic statement owner and the parts represented by a chunk."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    statement_index: int
+    parts: tuple[RagStatementPartKind, ...]
+
+    @field_validator("statement_index", mode="before")
+    @classmethod
+    def _validate_statement_index(cls, value: object) -> int:
+        return strict_nonnegative_int(value)
+
+    @field_validator("parts", mode="before")
+    @classmethod
+    def _validate_parts(cls, value: object) -> tuple[RagStatementPartKind, ...]:
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("Statement membership parts must be a list or tuple.")
+        parts = tuple(value)
+        if not parts:
+            raise ValueError("Statement membership parts must not be empty.")
+        expected = tuple(part for part in RAG_STATEMENT_PART_ORDER if part in parts)
+        if parts != expected:
+            raise ValueError(
+                "Statement membership parts must be unique and ordered as "
+                "statement, proof."
+            )
+        return parts  # type: ignore[return-value]
+
+    def to_payload(self) -> RagStatementPartMembershipPayload:
+        return {
+            "statement_index": self.statement_index,
+            "parts": list(self.parts),
+        }
+
+
+def validate_statement_part_memberships(
+    value: object,
+) -> tuple[RagStatementPartMembership, ...] | None:
+    """Validate optional canonical membership JSON without guessing legacy parts."""
+
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("Statement part memberships must be a list or tuple.")
+    memberships = tuple(
+        item
+        if isinstance(item, RagStatementPartMembership)
+        else RagStatementPartMembership.model_validate(item)
+        for item in value
+    )
+    indices = tuple(item.statement_index for item in memberships)
+    if indices != tuple(sorted(set(indices))):
+        raise ValueError(
+            "Statement part memberships must have unique owners ordered by "
+            "statement index."
+        )
+    return memberships
 
 
 class RAGChunkContractError(ValueError):

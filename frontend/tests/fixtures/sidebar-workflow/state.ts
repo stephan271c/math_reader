@@ -298,6 +298,7 @@ export function seedCompletedDisclosureHistory(
                 documentId: DOC_INDEXED_ID,
                 title: "Indexed Paper",
                 chunkId: "seeded-source",
+                companions: [],
                 target: { kind: "pdf", pageIndices: [0], regions: [] },
                 snippet: "Seeded completed history source",
               },

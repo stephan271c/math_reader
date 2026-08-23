@@ -22,7 +22,10 @@ from app.documents.models import Document
 from app.rag.embeddings import EmbeddingRuntime
 from app.rag.retrieval import RetrievalService
 from app.rag.retrieval_results import RetrievalResult
-from app.statement_index.context import statement_metadata_for_retrieval_results
+from app.statement_index.context import (
+    statement_companions_for_retrieval_results,
+    statement_metadata_for_retrieval_results,
+)
 from app.statement_index.queries import StatementIndexQueries
 
 
@@ -60,8 +63,13 @@ async def retrieve_project_context_impl(
             session=session,
             results=retrieval_results,
         )
+        statement_queries = StatementIndexQueries(session)
         statement_contexts = await statement_metadata_for_retrieval_results(
-            queries=StatementIndexQueries(session),
+            queries=statement_queries,
+            results=retrieval_results,
+        )
+        companions = await statement_companions_for_retrieval_results(
+            queries=statement_queries,
             results=retrieval_results,
         )
         # Statement context enriches retrieved chunks for follow-up lookup; it
@@ -76,6 +84,10 @@ async def retrieve_project_context_impl(
                     (item.document_id, item.chunk_id),
                     [],
                 ),
+                companions=companions.get(
+                    (item.document_id, item.chunk_id),
+                    [],
+                ),
             )
             for item in retrieval_results
         ]
@@ -83,6 +95,7 @@ async def retrieve_project_context_impl(
             retrieval_results,
             document_titles=document_titles,
             citation_refs=citation_refs,
+            companions_by_result=companions,
         )
         return model_result, artifact
 

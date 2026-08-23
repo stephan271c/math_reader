@@ -199,6 +199,13 @@ class PublicStatementSearchSourceData(_PublicMetadataModel):
     name_resolution: PublicStatementSearchNameResolution | MISSING = MISSING
 
 
+class PublicRagCompanionTarget(_PublicMetadataModel):
+    statement_index: NonNegativeInt = Field(alias="statementIndex")
+    name: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
+    part_kind: Literal["statement", "proof"] = Field(alias="partKind")
+    target: PublicCitationPreferredTarget | None
+
+
 class PublicRagCitationSource(_PublicMetadataModel):
     model_config = ConfigDict(json_schema_serialization_defaults_required=True)
 
@@ -208,6 +215,7 @@ class PublicRagCitationSource(_PublicMetadataModel):
     chunk_id: NonBlankStr = Field(alias="chunkId")
     title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     target: PublicCitationPreferredTarget | None
+    companions: list[PublicRagCompanionTarget] = Field(default_factory=list)
     snippet: StrictStr | None | MISSING = Field(
         default=MISSING,
         max_length=RAG_SOURCE_PREVIEW_MAX_CHARS,
@@ -697,6 +705,23 @@ def _project_rag_source(
         "target": (
             None if value.target is None else _project_preferred_target(value.target)
         ),
+        "companions": [
+            PublicRagCompanionTarget.model_construct(
+                statement_index=companion.statement_index,
+                name=_bounded_public_text(
+                    companion.name,
+                    max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
+                    normalize_whitespace=True,
+                ),
+                part_kind=companion.part_kind,
+                target=(
+                    None
+                    if companion.target is None
+                    else _project_preferred_target(companion.target)
+                ),
+            )
+            for companion in value.companions
+        ],
     }
     if "snippet" in value.model_fields_set:
         values["snippet"] = (

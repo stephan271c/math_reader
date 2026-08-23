@@ -452,6 +452,91 @@ test("completed retrieval cards keep the query and navigate tool-local sources",
   );
 });
 
+test("one RAG source click highlights companions while navigating to the primary", async () => {
+  const highlightCalls: Array<{
+    regions: CitationTarget["regions"];
+    pageIndices: readonly number[] | undefined;
+    navigationRegions: CitationTarget["regions"] | undefined;
+    navigationPageIndices: readonly number[] | undefined;
+  }> = [];
+  const message: AssistantChatMessage = {
+    id: "assistant-rag-companion-click",
+    role: "assistant",
+    parts: [
+      {
+        type: "data-rag-sources",
+        id: "retrieve-companions",
+        data: {
+          sources: [
+            {
+              citationId: "doc-1:chunk:chunk-45",
+              sourceRef: "chunk-45",
+              documentId: "doc-1",
+              title: "Category Notes",
+              chunkId: "chunk-45",
+              target: { kind: "pdf", pageIndices: [3], regions: [] },
+              snippet: "Theorem 4.5 statement",
+              companions: [
+                {
+                  statementIndex: 45,
+                  name: "Theorem 4.5",
+                  partKind: "proof",
+                  target: {
+                    kind: "pdf",
+                    pageIndices: [9],
+                    regions: [{ page_index: 9, bbox_2d: [5, 6, 7, 8] }],
+                  },
+                },
+                {
+                  statementIndex: 46,
+                  name: "Lemma 4.6",
+                  partKind: "statement",
+                  target: null,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      { type: "text", text: "Use [source:chunk-45].", state: "done" },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async (
+        _documentId,
+        regions,
+        options,
+      ) => {
+        highlightCalls.push({
+          regions,
+          pageIndices: options?.pageIndices,
+          navigationRegions: options?.navigationRegions,
+          navigationPageIndices: options?.navigationPageIndices,
+        });
+        return true;
+      },
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message }],
+  );
+  const user = userEvent.setup();
+
+  await user.click(view.getByTitle("Theorem 4.5 statement"));
+
+  await waitFor(() =>
+    assert.deepEqual(highlightCalls, [
+      {
+        regions: [{ page_index: 9, bbox_2d: [5, 6, 7, 8] }],
+        pageIndices: [3, 9],
+        navigationRegions: [],
+        navigationPageIndices: [3],
+      },
+    ]),
+  );
+});
+
 test("statement tool markers hydrate missing geometry before navigation", async () => {
   const highlighted: string[] = [];
   let hydratedTargetId: string | null = null;

@@ -133,7 +133,10 @@ test("citation display bounds count Unicode code points instead of UTF-16 units"
     target: { kind: "pdf", pageIndices: [0], regions: [] },
     snippet: symbol.repeat(800),
   };
-  assert.equal(statementSearchSourceDataSchema.safeParse(statement).success, true);
+  assert.equal(
+    statementSearchSourceDataSchema.safeParse(statement).success,
+    true,
+  );
   assert.equal(
     statementSearchSourceDataSchema.safeParse({
       ...statement,
@@ -167,5 +170,69 @@ test("citation display bounds count Unicode code points instead of UTF-16 units"
       sources: [{ ...ragSource, snippet: symbol.repeat(321) }],
     }).success,
     false,
+  );
+});
+
+test("RAG companion targets retain part identity and allow missing geometry", () => {
+  const result = ragSourcesDataSchema.safeParse({
+    sources: [
+      {
+        citationId: "doc-1:chunk:chunk-1",
+        sourceRef: "chunk-1",
+        documentId: "doc-1",
+        title: "Alpha Notes",
+        chunkId: "chunk-1",
+        target: { kind: "pdf", pageIndices: [1], regions: [] },
+        snippet: "Theorem statement",
+        companions: [
+          {
+            statementIndex: 45,
+            name: "Theorem 4.5",
+            partKind: "proof",
+            target: {
+              kind: "pdf",
+              pageIndices: [7],
+              regions: [{ page_index: 7, bbox_2d: [1, 2, 3, 4] }],
+            },
+          },
+          {
+            statementIndex: 46,
+            name: "Lemma 4.6",
+            partKind: "statement",
+            target: null,
+          },
+        ],
+      },
+    ],
+  });
+
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  assert.equal(result.data.sources[0]?.citationId, "doc-1:chunk:chunk-1");
+  assert.deepEqual(
+    result.data.sources[0]?.companions?.map((companion) => ({
+      statementIndex: companion.statementIndex,
+      name: companion.name,
+      partKind: companion.partKind,
+      target: companion.target,
+    })),
+    [
+      {
+        statementIndex: 45,
+        name: "Theorem 4.5",
+        partKind: "proof",
+        target: {
+          kind: "pdf",
+          pageIndices: [7],
+          regions: [{ page_index: 7, bbox_2d: [1, 2, 3, 4] }],
+        },
+      },
+      {
+        statementIndex: 46,
+        name: "Lemma 4.6",
+        partKind: "statement",
+        target: null,
+      },
+    ],
   );
 });

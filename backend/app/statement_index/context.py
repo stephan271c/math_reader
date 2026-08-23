@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from app.rag.retrieval_results import RetrievalResult
@@ -25,6 +26,7 @@ from app.statement_index.schemas import (
     statement_source_span_offsets,
 )
 from app.statement_index.types import (
+    StatementMarkdownLocation,
     StatementRetrievalMetadataResult,
     StatementSearchResult,
     StatementSearchSourceArtifact,
@@ -33,6 +35,21 @@ from app.statement_index.types import (
 
 if TYPE_CHECKING:
     from app.statement_index.queries import StatementIndexQueries
+
+
+StatementCompanionPartKind = Literal["statement", "proof"]
+
+
+@dataclass(frozen=True, slots=True)
+class StatementRetrievalCompanion:
+    """Canonical missing statement part attached after raw chunk selection."""
+
+    statement_index: int
+    name: str
+    part_kind: StatementCompanionPartKind
+    text: str
+    markdown_location: StatementMarkdownLocation
+    targets: tuple[CitationPreferredTarget, ...]
 
 
 def statement_display_name(statement: StatementIndexRecord) -> str:
@@ -183,6 +200,123 @@ async def statement_metadata_for_retrieval_results(
                 contexts.append(context)
         output[(item.document_id, item.chunk_id)] = contexts
     return output
+
+
+async def statement_companions_for_retrieval_results(
+    *,
+    queries: StatementIndexQueries,
+    results: Sequence[RetrievalResult],
+) -> dict[tuple[UUID, str], list[StatementRetrievalCompanion]]:
+    """Attach missing canonical parts without changing raw retrieval selection.
+
+    A missing part is inferred only from explicit part-level chunk membership.
+    Legacy chunks with no membership therefore remain unenriched instead of
+    guessing whether a bare statement index represents a statement or proof.
+    """
+
+    indices_by_document: dict[UUID, list[int]] = {}
+    for item in results:
+        indices = indices_by_document.setdefault(item.document_id, [])
+        for membership in item.statement_parts:
+            if membership.statement_index not in indices:
+                indices.append(membership.statement_index)
+
+    statements_by_key: dict[tuple[UUID, int], StatementIndexRecord] = {}
+    for document_id, statement_indices in indices_by_document.items():
+        if not statement_indices:
+            continue
+        statements = await queries.get_statements_by_indices(
+            document_id=document_id,
+            statement_indices=statement_indices,
+        )
+        statements_by_key.update(
+            {
+                (document_id, statement.statement_index): statement
+                for statement in statements
+            }
+        )
+        missing_indices = [
+            statement_index
+            for statement_index in statement_indices
+            if (document_id, statement_index) not in statements_by_key
+        ]
+        if missing_indices:
+            raise StatementIndexContractError(
+                "RetrievalResult statement part membership does not resolve to "
+                "app-visible statements for "
+                f"document_id={document_id!s}, statement_indices={missing_indices!r}."
+            )
+
+    output: dict[tuple[UUID, str], list[StatementRetrievalCompanion]] = {}
+    for item in results:
+        companions: list[StatementRetrievalCompanion] = []
+        for membership in sorted(
+            item.statement_parts,
+            key=lambda value: value.statement_index,
+        ):
+            statement = statements_by_key.get(
+                (item.document_id, membership.statement_index)
+            )
+            if statement is None:
+                continue
+            present_parts = frozenset(membership.parts)
+            if "statement" in present_parts and "proof" not in present_parts:
+                if statement.proof_text is not None:
+                    companions.append(
+                        _statement_retrieval_companion(
+                            statement,
+                            part_kind="proof",
+                        )
+                    )
+            elif "proof" in present_parts and "statement" not in present_parts:
+                companions.append(
+                    _statement_retrieval_companion(
+                        statement,
+                        part_kind="statement",
+                    )
+                )
+        output[(item.document_id, item.chunk_id)] = companions
+    return output
+
+
+def _statement_retrieval_companion(
+    statement: StatementIndexRecord,
+    *,
+    part_kind: StatementCompanionPartKind,
+) -> StatementRetrievalCompanion:
+    if part_kind == "statement":
+        text = statement.statement_text
+        source_span = statement.source_span
+        evidence = statement.statement_location
+    else:
+        if statement.proof_text is None:
+            raise StatementIndexContractError(
+                "Proof companion requires canonical proof text for "
+                f"statement_index={statement.statement_index}."
+            )
+        text = statement.proof_text
+        source_span = statement.proof_source_span
+        evidence = statement.proof_location
+    start_offset, end_offset = statement_source_span_offsets(source_span)
+    start_line, end_line = statement_source_span_lines(source_span)
+    return StatementRetrievalCompanion(
+        statement_index=statement.statement_index,
+        name=statement_display_name(statement),
+        part_kind=part_kind,
+        text=text,
+        markdown_location=statement_markdown_location(
+            start_line=start_line,
+            end_line=end_line,
+            start_offset=start_offset,
+            end_offset=end_offset,
+        ),
+        targets=tuple(
+            _part_citation_targets(
+                source_kind=part_kind,
+                evidence=evidence,
+            )
+        ),
+    )
 
 
 def _relationship_names_by_index(

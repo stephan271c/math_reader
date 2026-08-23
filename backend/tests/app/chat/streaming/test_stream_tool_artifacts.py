@@ -459,6 +459,58 @@ def test_rag_sources_data_part_persists_compact_artifact() -> None:
     ]
 
 
+def test_rag_companion_targets_survive_stream_persistence_without_merging() -> None:
+    companions = [
+        {
+            "statementIndex": 7,
+            "name": "Theorem 4.5",
+            "partKind": "proof",
+            "target": _line_target(
+                regions=[{"page_index": 5, "bbox_2d": [5, 6, 7, 8]}]
+            ),
+        },
+        {
+            "statementIndex": 7,
+            "name": "Theorem 4.5",
+            "partKind": "proof",
+            "target": _pdf_target(
+                pageIndices=[6],
+                regions=[{"page_index": 6, "bbox_2d": [9, 10, 11, 12]}],
+            ),
+        },
+        {
+            "statementIndex": 8,
+            "name": "Lemma 4.6",
+            "partKind": "statement",
+            "target": None,
+        },
+    ]
+    artifact = _rag_artifact(sources=[_rag_source(companions=companions)])
+
+    output_result = tool_output_result(_rag_message(artifact))
+    chunks = tool_data_chunks("call-rag", output_result)
+    state = AssistantStreamState()
+    state.start_tool_call(
+        tool_call_id="call-rag",
+        tool_name="retrieve_project_context",
+        tool_input=canonicalize_pdf_chat_tool_input(
+            tool_name="retrieve_project_context", tool_input={"query": "context"}
+        ),
+        title="Retrieving context",
+    )
+    state.complete_tool_call(
+        tool_call_id="call-rag",
+        output_result=output_result,
+        data_chunks=chunks,
+    )
+
+    persisted = _dump_parts(state.completed().persisted_ui_parts)
+    source = persisted[-1]["data"]["sources"][0]  # type: ignore[index]
+    assert source["citationId"] == "doc-1:chunk:chunk_001"
+    assert source["target"] == _line_target()
+    assert source["companions"] == companions
+
+
 def test_read_file_chunk_sources_use_compact_rag_source_data_part() -> None:
     output_result = tool_output_result(
         _read_file_message(

@@ -285,6 +285,37 @@ for (const scenario of [
   });
 }
 
+test("citation highlights can scroll to primary page geometry instead of a companion region", async () => {
+  const documentId = "backend-doc";
+  const viewerState = openViewerState(documentId);
+  const scrolledPages: number[] = [];
+  const { controls } = renderActions({
+    adapter: {
+      activateViewerDocument: () => true,
+      isViewerDocumentAvailable: () => true,
+      scrollToPage: (_viewerDocumentId, pageIndex) => {
+        scrolledPages.push(pageIndex);
+      },
+    },
+    ensureBackendDocumentOpen: async () => undefined,
+    getViewerState: () => viewerState,
+  });
+
+  assert.equal(
+    await controls.highlightBackendDocumentRegions(
+      documentId,
+      [{ page_index: 9, bbox_2d: [1, 2, 3, 4] }],
+      {
+        navigationPageIndices: [3],
+        navigationRegions: [],
+        pageIndices: [3, 9],
+      },
+    ),
+    true,
+  );
+  assert.deepEqual(scrolledPages, [3]);
+});
+
 test("citation highlighting reports a refused annotation create and still scrolls", async () => {
   const toastCount = toast.getToasts().length;
   const documentId = "backend-doc";

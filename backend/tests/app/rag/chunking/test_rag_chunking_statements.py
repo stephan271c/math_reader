@@ -141,7 +141,7 @@ class TestRagStatementChunking(unittest.TestCase):
             config=RAGChunkingConfig(max_chars=200, min_chunk_chars=0),
         )
 
-        self.assertEqual(result.chunker.version, "4")
+        self.assertEqual(result.chunker.version, "5")
         self.assertEqual(len(result.chunks), 2)
         tex_chunk = result.chunks[-1]
         self.assertEqual(tex_chunk["chunk_id"], "statement_tex_000042")
@@ -161,6 +161,10 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertEqual(tex_chunk["pdf_regions"], [])
         self.assertEqual(tex_chunk["line_regions"], [])
         self.assertEqual(tex_chunk["statement_indices"], [42])
+        self.assertEqual(
+            tex_chunk["statement_part_memberships"],
+            [{"statement_index": 42, "parts": ["statement"]}],
+        )
         self.assertEqual(tex_chunk["math_spans"], [])
         self.assertFalse(tex_chunk["oversized"])
         self.assertEqual(
@@ -600,6 +604,20 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertEqual(sum(52 in chunk["statement_indices"] for chunk in chunks), 2)
         self.assertTrue(any(chunk["statement_indices"] == [] for chunk in chunks))
         owner_chunks = [chunk for chunk in chunks if 52 in chunk["statement_indices"]]
+        statement_chunk = next(
+            chunk for chunk in owner_chunks if statement_fragment in chunk["text"]
+        )
+        proof_chunk = next(
+            chunk for chunk in owner_chunks if proof_fragment in chunk["text"]
+        )
+        self.assertEqual(
+            statement_chunk["statement_part_memberships"],
+            [{"statement_index": 52, "parts": ["statement"]}],
+        )
+        self.assertEqual(
+            proof_chunk["statement_part_memberships"],
+            [{"statement_index": 52, "parts": ["proof"]}],
+        )
         self.assertEqual(
             {tuple(chunk["page_indices"]) for chunk in owner_chunks},
             {(0,), (1,)},
@@ -613,6 +631,74 @@ class TestRagStatementChunking(unittest.TestCase):
         )
         self.assertIsNone(record.markdown_start_offset)
         self.assertIsNone(record.proof_markdown_start_offset)
+
+    def test_fragmented_atoms_collapse_into_deterministic_part_membership(
+        self,
+    ) -> None:
+        markdown = "first supported fragment and second supported fragment"
+        second_start = markdown.index("second")
+        record = make_rag_statement_source_record(
+            statement_index=61,
+            statement_text="A provider theorem represented by two OCR fragments.",
+            statement_location=_location_evidence(
+                _text_location(
+                    source_kind="statement",
+                    span=TextSpan(0, len("first supported fragment")),
+                    source_order=0,
+                    atomic_chunk_protection=True,
+                ),
+                _text_location(
+                    source_kind="statement",
+                    span=TextSpan(second_start, len(markdown)),
+                    source_order=1,
+                    atomic_chunk_protection=True,
+                ),
+            ),
+        )
+
+        chunks = build_rag_chunks(
+            markdown,
+            [record],
+            layout_context=build_layout_context(markdown),
+            max_chars=200,
+            min_chunk_chars=0,
+        )
+
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["statement_indices"], [61])
+        self.assertEqual(
+            chunks[0]["statement_part_memberships"],
+            [{"statement_index": 61, "parts": ["statement"]}],
+        )
+
+    def test_chunk_overlapping_both_parts_records_stable_part_order(self) -> None:
+        statement = "Theorem 62. A short statement."
+        proof = "Proof. A short proof."
+        markdown = f"{statement}\n\n{proof}"
+        proof_start = markdown.index(proof)
+        record = make_statement_record(
+            statement_index=62,
+            statement_text=statement,
+            markdown_start_offset=0,
+            markdown_end_offset=len(statement),
+            proof_text=proof,
+            proof_markdown_start_offset=proof_start,
+            proof_markdown_end_offset=proof_start + len(proof),
+        )
+
+        chunks = build_rag_chunks(
+            markdown,
+            [record],
+            layout_context=build_layout_context(markdown),
+            max_chars=200,
+            min_chunk_chars=0,
+        )
+
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(
+            chunks[0]["statement_part_memberships"],
+            [{"statement_index": 62, "parts": ["statement", "proof"]}],
+        )
 
     def test_two_statement_islands_stay_independent_with_atom_local_geometry(
         self,
@@ -1455,7 +1541,7 @@ class TestRagStatementChunking(unittest.TestCase):
             [(4, "partial"), (5, "mismatch"), (6, "invalid_offsets")],
         )
         self.assertEqual(result.chunks[0]["statement_indices"], [1, 2, 3])
-        self.assertEqual(result.chunker.version, "4")
+        self.assertEqual(result.chunker.version, "5")
         self.assertEqual(result.chunker.config, config)
         self.assertEqual(
             result.chunker.config.to_manifest_config(),

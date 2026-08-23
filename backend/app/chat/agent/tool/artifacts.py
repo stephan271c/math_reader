@@ -11,7 +11,9 @@ import json
 from uuid import UUID
 
 from app.chat.agent.tool.types import (
+    RetrievalArtifactCompanionTarget,
     RetrievalArtifactSource,
+    RetrievalModelCompanionResult,
     RetrievalModelResult,
     RetrievalModelStatementContextResult,
     RetrievalSourceArtifact,
@@ -20,6 +22,7 @@ from app.chat.assistant_payloads import RAG_SOURCE_PREVIEW_MAX_CHARS
 from app.rag.retrieval_results import RetrievalResult
 from app.documents.regions import preferred_citation_target
 from app.statement_index.types import StatementRetrievalMetadataResult
+from app.statement_index.context import StatementRetrievalCompanion
 
 RETRIEVAL_SNIPPET_MAX_CHARS = RAG_SOURCE_PREVIEW_MAX_CHARS
 
@@ -68,6 +71,7 @@ def retrieval_model_result(
     document_title: str,
     citation_ref: RetrievalCitationRef,
     statements: list[StatementRetrievalMetadataResult],
+    companions: list[StatementRetrievalCompanion],
 ) -> RetrievalModelResult:
     """Serialize one retrieval hit for model consumption."""
 
@@ -90,6 +94,9 @@ def retrieval_model_result(
         "statements": [
             retrieval_model_statement_context(statement) for statement in statements
         ],
+        "companions": [
+            retrieval_model_companion(companion) for companion in companions
+        ],
     }
 
 
@@ -105,11 +112,27 @@ def retrieval_model_statement_context(
     }
 
 
+def retrieval_model_companion(
+    companion: StatementRetrievalCompanion,
+) -> RetrievalModelCompanionResult:
+    """Expose canonical companion text and its independent Markdown span."""
+
+    return {
+        "statement_index": companion.statement_index,
+        "name": companion.name,
+        "part_kind": companion.part_kind,
+        "text": companion.text,
+        "markdown_location": companion.markdown_location,
+    }
+
+
 def retrieval_source_artifact(
     results: list[RetrievalResult],
     *,
     document_titles: dict[UUID, str],
     citation_refs: dict[tuple[UUID, str], RetrievalCitationRef],
+    companions_by_result: dict[tuple[UUID, str], list[StatementRetrievalCompanion]]
+    | None = None,
     max_sources: int | None = None,
     max_serialized_bytes: int | None = None,
 ) -> RetrievalSourceArtifact:
@@ -120,6 +143,10 @@ def retrieval_source_artifact(
             item,
             document_title=document_titles.get(item.document_id, "Untitled"),
             citation_ref=citation_refs[(item.document_id, item.chunk_id)],
+            companions=(companions_by_result or {}).get(
+                (item.document_id, item.chunk_id),
+                [],
+            ),
         )
         for item in results
     ]
@@ -138,6 +165,7 @@ def retrieval_artifact_source(
     *,
     document_title: str,
     citation_ref: RetrievalCitationRef,
+    companions: list[StatementRetrievalCompanion] | None = None,
 ) -> RetrievalArtifactSource:
     """Convert one retrieval hit into a client highlight source."""
 
@@ -153,8 +181,30 @@ def retrieval_artifact_source(
             line_regions=item.line_regions,
             pdf_regions=item.pdf_regions,
         ),
+        "companions": [
+            target
+            for companion in companions or []
+            for target in retrieval_artifact_companion_targets(companion)
+        ],
         "snippet": _retrieval_snippet(item.text),
     }
+
+
+def retrieval_artifact_companion_targets(
+    companion: StatementRetrievalCompanion,
+) -> list[RetrievalArtifactCompanionTarget]:
+    """Keep disconnected geometry as distinct targets under one source marker."""
+
+    targets = companion.targets or (None,)
+    return [
+        {
+            "statementIndex": companion.statement_index,
+            "name": companion.name,
+            "partKind": companion.part_kind,
+            "target": target,
+        }
+        for target in targets
+    ]
 
 
 def _sources_within_serialized_budget(

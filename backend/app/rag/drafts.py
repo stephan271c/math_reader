@@ -24,6 +24,8 @@ from pydantic import (
 
 from app.core.config import get_settings
 from app.rag.chunk_contracts import (
+    RagStatementPartMembership,
+    RagStatementPartMembershipPayload,
     RagSourceOffsetsPayload,
     require_non_blank_search_text,
     strict_int as _contract_strict_int,
@@ -33,6 +35,7 @@ from app.rag.chunk_contracts import (
     strict_optional_positive_int as _contract_strict_optional_positive_int,
     validate_half_open_range as _contract_validate_half_open_range,
     validate_chunk_location_spans,
+    validate_statement_part_memberships,
 )
 from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 from app.rag.chunking import contracts as rag_contracts
@@ -149,6 +152,7 @@ class RagChunkDraft(BaseModel):
     pdf_regions: tuple[RagPdfRegionDraft, ...]
     line_regions: tuple[RagLineRegionDraft, ...]
     statement_indices: tuple[int, ...] | None = None
+    statement_part_memberships: tuple[RagStatementPartMembership, ...] | None = None
     math_spans: tuple[str, ...] | None = None
     oversized: bool = False
 
@@ -172,6 +176,11 @@ class RagChunkDraft(BaseModel):
     @classmethod
     def _validate_strict_optional_index_list(cls, value: object) -> object:
         return _strict_optional_nonnegative_int_list(value)
+
+    @field_validator("statement_part_memberships", mode="before")
+    @classmethod
+    def _validate_statement_part_memberships(cls, value: object) -> object:
+        return validate_statement_part_memberships(value)
 
     @field_validator("oversized", mode="before")
     @classmethod
@@ -389,6 +398,14 @@ def rag_source_offsets_to_payload(
     return {"start": offsets.start, "end": offsets.end}
 
 
+def rag_statement_part_memberships_to_payload(
+    memberships: Iterable[RagStatementPartMembership],
+) -> list[RagStatementPartMembershipPayload]:
+    """Serialize canonical statement-part memberships for persistence."""
+
+    return [membership.to_payload() for membership in memberships]
+
+
 def _canonical_chunk_payload(value: object) -> object:
     if not isinstance(value, Mapping):
         return value
@@ -421,6 +438,7 @@ def _canonical_chunk_payload(value: object) -> object:
             ),
         ),
         "statement_indices": value.get("statement_indices"),
+        "statement_part_memberships": value.get("statement_part_memberships"),
         "math_spans": value.get("math_spans"),
         "oversized": value.get("oversized", False),
     }

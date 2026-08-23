@@ -2596,6 +2596,13 @@
             "title": "Citationid",
             "type": "string"
           },
+          "companions": {
+            "items": {
+              "$ref": "#/components/schemas/PublicRagCompanionTarget"
+            },
+            "title": "Companions",
+            "type": "array"
+          },
           "documentId": {
             "minLength": 1,
             "title": "Documentid",
@@ -2656,9 +2663,66 @@
           "chunkId",
           "title",
           "target",
+          "companions",
           "snippet"
         ],
         "title": "PublicRagCitationSource",
+        "type": "object"
+      },
+      "PublicRagCompanionTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "title": "Name",
+            "type": "string"
+          },
+          "partKind": {
+            "enum": [
+              "statement",
+              "proof"
+            ],
+            "title": "Partkind",
+            "type": "string"
+          },
+          "statementIndex": {
+            "minimum": 0.0,
+            "title": "Statementindex",
+            "type": "integer"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "lines": "#/components/schemas/PublicCitationLineTarget",
+                    "pdf": "#/components/schemas/PublicCitationPdfTarget"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PublicCitationLineTarget"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PublicCitationPdfTarget"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "statementIndex",
+          "name",
+          "partKind",
+          "target"
+        ],
+        "title": "PublicRagCompanionTarget",
         "type": "object"
       },
       "PublicRagSourcesData": {

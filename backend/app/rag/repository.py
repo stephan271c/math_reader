@@ -21,6 +21,7 @@ from app.rag.drafts import (
     rag_line_regions_to_payload,
     rag_pdf_regions_to_payload,
     rag_source_offsets_to_payload,
+    rag_statement_part_memberships_to_payload,
 )
 from app.rag.models import DocumentChunk
 from app.rag.ownership import RAGExecutionFence, RAGWorkRepository
@@ -355,6 +356,11 @@ def _document_chunk_from_draft(
             if chunk.statement_indices is not None
             else None
         ),
+        statement_part_memberships_json=(
+            rag_statement_part_memberships_to_payload(chunk.statement_part_memberships)
+            if chunk.statement_part_memberships is not None
+            else None
+        ),
         math_spans_json=(
             list(chunk.math_spans) if chunk.math_spans is not None else None
         ),
@@ -393,6 +399,12 @@ def _checkpoint_row_matches_chunk(
         == (
             list(chunk.statement_indices)
             if chunk.statement_indices is not None
+            else None
+        )
+        and row.statement_part_memberships_json
+        == (
+            rag_statement_part_memberships_to_payload(chunk.statement_part_memberships)
+            if chunk.statement_part_memberships is not None
             else None
         )
         and row.math_spans_json

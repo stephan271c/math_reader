@@ -1236,6 +1236,18 @@ async def _seed_statement_search_index(session_factory):
     first_document_id = uuid4()
     second_document_id = uuid4()
     other_document_id = uuid4()
+    theorem_text = "Theorem 2. Spectral gap."
+    proof_text = "Proof uses compactness from Lemma 1."
+    first_ocr_markdown = "\n".join(
+        (
+            "Lemma 1. Compactness.",
+            proof_text,
+            "Intervening lemma.",
+            theorem_text,
+        )
+    )
+    proof_start = first_ocr_markdown.index(proof_text)
+    theorem_start = first_ocr_markdown.index(theorem_text)
 
     async with session_factory() as session:
         first_document = Document(
@@ -1268,7 +1280,7 @@ async def _seed_statement_search_index(session_factory):
             [
                 DocumentArtifact(
                     document_id=first_document_id,
-                    ocr_markdown="Lemma 1. Compactness.\nTheorem 2. Spectral gap.",
+                    ocr_markdown=first_ocr_markdown,
                     ocr_blocks_json=[],
                 ),
                 DocumentArtifact(
@@ -1308,16 +1320,50 @@ async def _seed_statement_search_index(session_factory):
                             "type": "Theorem",
                             "author_label": "2",
                             "system_number": "II",
-                            "statement": "Theorem 2. Spectral gap follows.",
-                            "proof": "Proof uses compactness from Lemma 1.",
-                            "proof_markdown_start_offset": 22,
-                            "proof_markdown_end_offset": 48,
+                            "statement": theorem_text,
+                            "proof": proof_text,
+                            "markdown_start_offset": theorem_start,
+                            "markdown_end_offset": theorem_start + len(theorem_text),
+                            "proof_markdown_start_offset": proof_start,
+                            "proof_markdown_end_offset": proof_start + len(proof_text),
                             "proof_pdf_regions": [
                                 {"page_index": 1, "bbox_2d": [2, 3, 4, 5]}
                             ],
                             "proof_line_regions": [
                                 {"page_index": 1, "global_line_index": 3}
                             ],
+                            "proof_location": {
+                                "schema_version": "statement-location-v5",
+                                "text_locations": [
+                                    {
+                                        "source_kind": "proof",
+                                        "span": {
+                                            "start_offset": proof_start,
+                                            "end_offset": proof_start + len(proof_text),
+                                        },
+                                        "role": "canonical",
+                                        "source_order": 0,
+                                        "navigation": True,
+                                        "atomic_chunk_protection": True,
+                                    }
+                                ],
+                                "geometry_slices": [
+                                    {
+                                        "text_location_index": 0,
+                                        "span": {
+                                            "start_offset": proof_start,
+                                            "end_offset": proof_start + len(proof_text),
+                                        },
+                                        "pdf_regions": [
+                                            {
+                                                "page_index": 1,
+                                                "bbox_2d": [2, 3, 4, 5],
+                                            }
+                                        ],
+                                        "line_regions": [],
+                                    }
+                                ],
+                            },
                             "equations": ["2.1"],
                             "references": [0],
                         },
@@ -1349,11 +1395,7 @@ async def _seed_statement_search_index(session_factory):
                     ]
                 }
             ),
-            ocr_markdown=(
-                "Lemma 1. Compactness.\n"
-                "Proof uses compactness from Lemma 1. "
-                "Theorem 2. Spectral gap."
-            ),
+            ocr_markdown=first_ocr_markdown,
         )
         await repository.replace_for_document(
             document_id=second_document_id,
@@ -1438,19 +1480,19 @@ async def test_statement_search_exact_lookup_returns_statement_relationships_and
 
     assert exact is not None
     assert (exact["document_title"], exact["name"]) == ("Alpha Notes", "Theorem 2")
-    assert exact["statement"] == "Theorem 2. Spectral gap follows."
+    assert exact["statement"] == "Theorem 2. Spectral gap."
     assert exact["proof"] == "Proof uses compactness from Lemma 1."
     assert exact["markdown_location"] == {
-        "start_line": None,
-        "end_line": None,
-        "start_offset": None,
-        "end_offset": None,
+        "start_line": 4,
+        "end_line": 4,
+        "start_offset": 78,
+        "end_offset": 102,
     }
     assert exact["proof_markdown_location"] == {
         "start_line": 2,
         "end_line": 2,
         "start_offset": 22,
-        "end_offset": 48,
+        "end_offset": 58,
     }
     assert exact["equations"] == ["2.1"]
     assert exact["references"] == ["Lemma 1"]

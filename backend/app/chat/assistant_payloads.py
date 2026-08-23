@@ -326,6 +326,14 @@ class AssistantRetrievalStatementContext(AssistantPayload):
     used_by: tuple[StrictStr, ...]
 
 
+class AssistantRetrievalCompanion(AssistantPayload):
+    statement_index: NonNegativeStrictInt
+    name: StrictStr
+    part_kind: Literal["statement", "proof"]
+    text: StrictStr
+    markdown_location: AssistantMarkdownLocation
+
+
 class AssistantRetrievalResult(AssistantPayload):
     document_id: StrictStr
     document_title: StrictStr
@@ -337,6 +345,7 @@ class AssistantRetrievalResult(AssistantPayload):
     text: StrictStr
     markdown_location: AssistantMarkdownLocation
     statements: tuple[AssistantRetrievalStatementContext, ...]
+    companions: tuple[AssistantRetrievalCompanion, ...] = ()
 
 
 class AssistantDocumentMarkdownRead(AssistantPayload):
@@ -676,6 +685,13 @@ class AssistantStatementSearchSourceData(AssistantStatementSearchSourcePayload):
     name_resolution: AssistantStatementSearchNameResolution | None = None
 
 
+class AssistantRagCompanionTarget(AssistantPayload):
+    statement_index: NonNegativeStrictInt = Field(alias="statementIndex")
+    name: StrictStr
+    part_kind: Literal["statement", "proof"] = Field(alias="partKind")
+    target: AssistantCitationPreferredTarget | None
+
+
 class AssistantRagCitationSource(AssistantPayload):
     citation_id: StrictStr = Field(alias="citationId")
     source_ref: StrictStr = Field(alias="sourceRef")
@@ -683,6 +699,7 @@ class AssistantRagCitationSource(AssistantPayload):
     title: StrictStr
     chunk_id: StrictStr = Field(alias="chunkId")
     target: AssistantCitationPreferredTarget | None
+    companions: tuple[AssistantRagCompanionTarget, ...] = ()
     snippet: StrictStr | None = None
 
 

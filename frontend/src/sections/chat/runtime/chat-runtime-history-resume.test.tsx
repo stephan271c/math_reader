@@ -330,6 +330,7 @@ test(
                   documentId: "doc-1",
                   title: "Notes",
                   chunkId: "chunk-1",
+                  companions: [],
                   target: {
                     kind: "pdf" as const,
                     pageIndices: [0],
@@ -502,6 +503,7 @@ test(
                       documentId: "doc-1",
                       title: "Notes",
                       chunkId: "chunk-1",
+                      companions: [],
                       target: {
                         kind: "lines",
                         regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],

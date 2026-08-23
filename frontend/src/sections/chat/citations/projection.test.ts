@@ -91,6 +91,75 @@ test("assistant citation projection exposes render-ready citation and highlight 
   );
 });
 
+test("RAG projection keeps one marker with primary and companion highlights", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-rag-companions",
+    role: "assistant",
+    metadata: {},
+    parts: [
+      {
+        type: "data-rag-sources",
+        id: "call-rag",
+        data: {
+          sources: [
+            {
+              citationId: "doc-1:chunk:chunk_045",
+              sourceRef: "chunk_045",
+              documentId: "doc-1",
+              title: "Alpha Notes",
+              chunkId: "chunk_045",
+              target: { kind: "pdf", pageIndices: [3], regions: [] },
+              snippet: "Theorem 4.5 statement",
+              companions: [
+                {
+                  statementIndex: 45,
+                  name: "Theorem 4.5",
+                  partKind: "proof",
+                  target: {
+                    kind: "lines",
+                    regions: [{ page_index: 9, bbox_2d: [10, 20, 30, 40] }],
+                  },
+                },
+                {
+                  statementIndex: 46,
+                  name: "Lemma 4.6",
+                  partKind: "statement",
+                  target: null,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      { type: "text", text: "Use [source:chunk_045].", state: "done" },
+    ],
+  };
+
+  const projection = buildAssistantCitationProjection(message);
+
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    "Use [Alpha Notes (chunk 45)](citation:doc-1%3Achunk%3Achunk_045).",
+  );
+  assert.equal(projection.citationTargets.length, 1);
+  assert.equal(projection.citationTargets[0]?.id, "doc-1:chunk:chunk_045");
+  assert.deepEqual(
+    projection.citationTargets[0]?.kind === "chunk"
+      ? projection.citationTargets[0].companionTargets
+      : null,
+    [
+      {
+        statementIndex: 45,
+        name: "Theorem 4.5",
+        partKind: "proof",
+        pageIndices: [9],
+        regions: [{ page_index: 9, bbox_2d: [10, 20, 30, 40] }],
+      },
+    ],
+  );
+  assert.equal(projection.sourceRow, null);
+});
+
 test("assistant citation projection consumes typed source parts without decoding again", () => {
   const message: AssistantChatMessage = {
     id: "assistant-typed-source",

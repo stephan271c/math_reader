@@ -374,11 +374,28 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "title",
         "chunkId",
         "target",
+        "companions",
         "snippet",
     }
     assert "snippet" in components["PublicRagCitationSource"]["required"]
+    assert "companions" in components["PublicRagCitationSource"]["required"]
     assert rag_source["properties"]["title"]["maxLength"] == 160
     assert rag_source["properties"]["snippet"]["anyOf"][0]["maxLength"] == 320
+    companion = components["PublicRagCompanionTarget"]
+    assert companion["additionalProperties"] is False
+    assert set(companion["properties"]) == {
+        "statementIndex",
+        "name",
+        "partKind",
+        "target",
+    }
+    assert set(companion["required"]) == {
+        "statementIndex",
+        "name",
+        "partKind",
+        "target",
+    }
+    assert companion["properties"]["partKind"]["enum"] == ["statement", "proof"]
     statement_source = components["PublicStatementSearchSourceData"]
     assert set(statement_source["properties"]) == {
         "citationId",

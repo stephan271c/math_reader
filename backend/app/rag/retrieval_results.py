@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TypeVar
 from uuid import UUID
 
@@ -13,6 +13,10 @@ from app.documents.regions import (
     hydrate_pdf_regions_from_canonical_payload,
 )
 from app.rag.models import DocumentChunk
+from app.rag.chunk_contracts import (
+    RagStatementPartMembership,
+    validate_statement_part_memberships,
+)
 
 
 class CanonicalRagChunkHydrationError(ValueError):
@@ -36,6 +40,7 @@ class RetrievalResult:
     line_regions: list[AppLineRegion]
     statement_indices: list[int]
     math_spans: list[str]
+    statement_parts: list[RagStatementPartMembership] = field(default_factory=list)
 
 
 def retrieval_result_from_persisted_chunk(
@@ -66,6 +71,10 @@ def retrieval_result_from_persisted_chunk(
             chunk.statement_indices_json,
             field_name="statement_indices_json",
         )
+        statement_parts = list(
+            validate_statement_part_memberships(chunk.statement_part_memberships_json)
+            or ()
+        )
         math_spans = _canonical_list_or_empty(
             chunk.math_spans_json,
             field_name="math_spans_json",
@@ -89,6 +98,7 @@ def retrieval_result_from_persisted_chunk(
         pdf_regions=pdf_regions,
         line_regions=line_regions,
         statement_indices=statement_indices,
+        statement_parts=statement_parts,
         math_spans=math_spans,
     )
 

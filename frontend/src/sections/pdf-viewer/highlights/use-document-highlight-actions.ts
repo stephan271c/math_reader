@@ -59,6 +59,8 @@ export function useDocumentHighlightActions({
       regions: DrawableHighlightRegion[],
       options?: {
         focusReservation?: DocumentHighlightFocusReservation;
+        navigationPageIndices?: number[];
+        navigationRegions?: DrawableHighlightRegion[];
         pageIndices?: number[];
       },
     ) => {
@@ -70,7 +72,11 @@ export function useDocumentHighlightActions({
           reportFailure: reportDocumentHighlightFailure,
         },
         focusReservation: options?.focusReservation,
-        options: { pageIndices: options?.pageIndices },
+        options: {
+          navigationPageIndices: options?.navigationPageIndices,
+          navigationRegions: options?.navigationRegions,
+          pageIndices: options?.pageIndices,
+        },
         regions,
       });
       return outcome.status === "applied";

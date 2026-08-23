@@ -70,6 +70,14 @@ export interface RagSourceData {
   chunkId: string;
   target: CitationPreferredTarget | null;
   snippet: string | null;
+  companions?: RagSourceCompanionData[];
+}
+
+export interface RagSourceCompanionData {
+  statementIndex: number;
+  name: string;
+  partKind: "statement" | "proof";
+  target: CitationPreferredTarget | null;
 }
 
 export interface RagSourcesData {

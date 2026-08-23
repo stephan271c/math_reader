@@ -70,6 +70,16 @@ class RetrievalModelStatementContextResult(TypedDict):
     used_by: list[str]
 
 
+class RetrievalModelCompanionResult(TypedDict):
+    """Canonical missing statement part attached to a selected raw chunk."""
+
+    statement_index: int
+    name: str
+    part_kind: Literal["statement", "proof"]
+    text: str
+    markdown_location: RetrievalMarkdownLocation
+
+
 class RetrievalModelResult(TypedDict):
     """Model-facing retrieval hit joined to artifacts by citation/source refs."""
 
@@ -83,6 +93,16 @@ class RetrievalModelResult(TypedDict):
     text: str
     markdown_location: RetrievalMarkdownLocation
     statements: list[RetrievalModelStatementContextResult]
+    companions: list[RetrievalModelCompanionResult]
+
+
+class RetrievalArtifactCompanionTarget(TypedDict):
+    """One independently drawable target for an attached statement part."""
+
+    statementIndex: int
+    name: str
+    partKind: Literal["statement", "proof"]
+    target: CitationPreferredTarget | None
 
 
 class RetrievalArtifactSource(TypedDict):
@@ -94,6 +114,7 @@ class RetrievalArtifactSource(TypedDict):
     title: str
     chunkId: str
     target: CitationPreferredTarget | None
+    companions: list[RetrievalArtifactCompanionTarget]
     snippet: str | None
 
 
@@ -209,7 +230,9 @@ __all__ = [
     "external_source_artifact_entry",
     "CitationPreferredTarget",
     "RetrievalArtifactSource",
+    "RetrievalArtifactCompanionTarget",
     "RetrievalMarkdownLocation",
+    "RetrievalModelCompanionResult",
     "RetrievalModelResult",
     "RetrievalModelStatementContextResult",
     "RetrievalSourceArtifact",

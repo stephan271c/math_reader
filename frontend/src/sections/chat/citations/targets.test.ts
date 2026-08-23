@@ -5,6 +5,7 @@ import {
   citationTargetFromStatementCitationTarget,
   citationTargetFromStatementMention,
   citationTargetsFromMessageParts,
+  highlightGeometryForCitationTarget,
   highlightsFromSearchSource,
 } from "@/sections/chat/citations/targets";
 import type {
@@ -90,6 +91,83 @@ test("RAG PDF targets use explicit pages and ignore unlocated sources", () => {
     ["located"],
   );
   assert.deepEqual(citationTargetsFromMessageParts(parts)[0]?.pageIndices, [3]);
+});
+
+test("one RAG target keeps its identity and separate noncontiguous companion targets", () => {
+  const parts: AssistantChatMessage["parts"] = [
+    {
+      type: "data-rag-sources",
+      id: "call-rag",
+      data: {
+        sources: [
+          {
+            citationId: "doc-1:chunk:chunk_002",
+            sourceRef: "chunk_002",
+            documentId: "doc-1",
+            title: "Alpha Notes",
+            chunkId: "chunk_002",
+            target: {
+              kind: "pdf",
+              pageIndices: [2],
+              regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+            },
+            snippet: "Theorem statement",
+            companions: [
+              {
+                statementIndex: 45,
+                name: "Theorem 4.5",
+                partKind: "proof",
+                target: {
+                  kind: "pdf",
+                  pageIndices: [8],
+                  regions: [{ page_index: 8, bbox_2d: [5, 6, 7, 8] }],
+                },
+              },
+              {
+                statementIndex: 46,
+                name: "Lemma 4.6",
+                partKind: "statement",
+                target: null,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  ];
+
+  const targets = citationTargetsFromMessageParts(parts);
+
+  assert.deepEqual(targets, [
+    {
+      id: "doc-1:chunk:chunk_002",
+      kind: "chunk",
+      label: "chunk_002",
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      chunkId: "chunk_002",
+      sourceRef: "chunk_002",
+      companionTargets: [
+        {
+          statementIndex: 45,
+          name: "Theorem 4.5",
+          partKind: "proof",
+          pageIndices: [8],
+          regions: [{ page_index: 8, bbox_2d: [5, 6, 7, 8] }],
+        },
+      ],
+      pageIndices: [2],
+      regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+      snippet: "Theorem statement",
+    },
+  ]);
+  assert.deepEqual(highlightGeometryForCitationTarget(targets[0]!), {
+    pageIndices: [2, 8],
+    regions: [
+      { page_index: 2, bbox_2d: [1, 2, 3, 4] },
+      { page_index: 8, bbox_2d: [5, 6, 7, 8] },
+    ],
+  });
 });
 
 test("statement-search citation and highlight share the preferred target", () => {

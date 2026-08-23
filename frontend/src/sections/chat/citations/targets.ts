@@ -18,11 +18,20 @@ type CitationTargetBase = Readonly<{
   snippet?: string | null;
 }>;
 
+export type ChunkCitationCompanionTarget = Readonly<{
+  statementIndex: number;
+  name: string;
+  partKind: "statement" | "proof";
+  pageIndices: readonly number[];
+  regions: readonly DrawableHighlightRegion[];
+}>;
+
 export type ChunkCitationTarget = CitationTargetBase &
   Readonly<{
     kind: "chunk";
     chunkId: string;
     sourceRef?: string;
+    companionTargets?: readonly ChunkCitationCompanionTarget[];
   }>;
 
 export type StatementCitationTarget = CitationTargetBase &
@@ -40,6 +49,11 @@ export interface CitationHighlightTarget {
   regions: DrawableHighlightRegion[];
   pageIndices: number[];
 }
+
+export type CitationHighlightGeometry = Readonly<{
+  pageIndices: number[];
+  regions: DrawableHighlightRegion[];
+}>;
 
 export function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -94,11 +108,50 @@ function targetGeometry(target: CitationPreferredTarget | null): {
   };
 }
 
+function uniquePageIndices(pageIndices: readonly number[]): number[] {
+  return [...new Set(pageIndices)];
+}
+
+export function highlightGeometryForCitationTarget(
+  target: CitationTarget,
+): CitationHighlightGeometry {
+  if (target.kind !== "chunk" || !target.companionTargets?.length) {
+    return {
+      pageIndices: [...target.pageIndices],
+      regions: [...target.regions],
+    };
+  }
+  return {
+    pageIndices: uniquePageIndices([
+      ...target.pageIndices,
+      ...target.companionTargets.flatMap((companion) => companion.pageIndices),
+    ]),
+    regions: [
+      ...target.regions,
+      ...target.companionTargets.flatMap((companion) => companion.regions),
+    ],
+  };
+}
+
 export function citationTargetFromRagSource(
   payload: RagSourceData,
 ): ChunkCitationTarget | null {
   const geometry = targetGeometry(payload.target);
   if (!geometry.pageIndices.length && !geometry.regions.length) return null;
+  const companionTargets = (payload.companions ?? []).flatMap((companion) => {
+    const companionGeometry = targetGeometry(companion.target);
+    return companionGeometry.pageIndices.length ||
+      companionGeometry.regions.length
+      ? [
+          {
+            statementIndex: companion.statementIndex,
+            name: companion.name,
+            partKind: companion.partKind,
+            ...companionGeometry,
+          },
+        ]
+      : [];
+  });
   return {
     id: payload.citationId,
     kind: "chunk",
@@ -107,6 +160,7 @@ export function citationTargetFromRagSource(
     documentTitle: payload.title,
     chunkId: payload.chunkId,
     sourceRef: payload.sourceRef,
+    ...(companionTargets.length ? { companionTargets } : {}),
     ...geometry,
     snippet: payload.snippet,
   };

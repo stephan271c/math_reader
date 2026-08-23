@@ -187,6 +187,7 @@ function canonicalAssistant(
               documentId: DOC_INDEXED_ID,
               title: "Indexed Paper",
               chunkId: "lifecycle-source",
+              companions: [],
               target: { kind: "pdf", pageIndices: [0], regions: [] },
               snippet: "Retained lifecycle source",
             },

@@ -1457,6 +1457,10 @@ export type PublicRagCitationSource = {
      */
     citationId: string;
     /**
+     * Companions
+     */
+    companions: Array<PublicRagCompanionTarget>;
+    /**
      * Documentid
      */
     documentId: string;
@@ -1480,6 +1484,32 @@ export type PublicRagCitationSource = {
      * Title
      */
     title: string;
+};
+
+/**
+ * PublicRagCompanionTarget
+ */
+export type PublicRagCompanionTarget = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Partkind
+     */
+    partKind: 'statement' | 'proof';
+    /**
+     * Statementindex
+     */
+    statementIndex: number;
+    /**
+     * Target
+     */
+    target: ({
+        kind: 'lines';
+    } & PublicCitationLineTarget) | ({
+        kind: 'pdf';
+    } & PublicCitationPdfTarget) | null;
 };
 
 /**

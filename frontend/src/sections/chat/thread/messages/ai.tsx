@@ -11,7 +11,10 @@ import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
 import { buildToolPresentation } from "./tool-presentation";
 import { toast } from "sonner";
-import type { CitationTarget } from "@/sections/chat/citations/targets";
+import {
+  highlightGeometryForCitationTarget,
+  type CitationTarget,
+} from "@/sections/chat/citations/targets";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { CitationButton } from "@/sections/chat/citations/citation-button";
 import { useAssistantCitations } from "@/sections/chat/citations/use-assistant-citations";
@@ -75,12 +78,16 @@ export function AssistantMessageContent({
             ? await hydrateCitationTarget(target)
             : target;
           if (!focusReservation.isCurrent()) return;
+          const highlightGeometry =
+            highlightGeometryForCitationTarget(hydratedTarget);
           await highlightBackendDocumentRegions(
             hydratedTarget.documentId,
-            [...hydratedTarget.regions],
+            highlightGeometry.regions,
             {
               focusReservation,
-              pageIndices: [...hydratedTarget.pageIndices],
+              pageIndices: highlightGeometry.pageIndices,
+              navigationPageIndices: [...hydratedTarget.pageIndices],
+              navigationRegions: [...hydratedTarget.regions],
             },
           );
         } catch (error) {
