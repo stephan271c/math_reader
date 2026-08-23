@@ -137,14 +137,12 @@ class ParsedStatementMetadata:
             if statement_offset_disposition == "rejected"
             else None
         )
-        pdf_regions = _rag_pdf_regions_from_app_regions(statement.pdf_regions)
-        proof_pdf_regions = _rag_pdf_regions_from_app_regions(
-            statement.proof_pdf_regions
-        )
-        line_regions = _rag_line_regions_from_app_regions(statement.line_regions)
-        proof_line_regions = _rag_line_regions_from_app_regions(
-            statement.proof_line_regions
-        )
+        # Statement rows retain legacy geometry columns during the staged schema
+        # rollout, but alignment is the only current geometry authority.
+        pdf_regions: tuple[PdfRegion, ...] = ()
+        proof_pdf_regions: tuple[PdfRegion, ...] = ()
+        line_regions: tuple[LineRegion, ...] = ()
+        proof_line_regions: tuple[LineRegion, ...] = ()
         proof_span = _proof_span_from_record_offsets(
             statement,
             statement_index=statement_index,
@@ -337,42 +335,14 @@ def _protected_location_atoms(
     ):
         typed_source_kind = cast(LocationAtomSourceKind, source_kind)
         if canonical_span is not None:
-            slice_pdf_regions: tuple[PdfRegion, ...] = ()
-            slice_line_regions: tuple[LineRegion, ...] = ()
-            if evidence is not None:
-                for location_index, location in enumerate(evidence.text_locations):
-                    if (
-                        location.source_kind != typed_source_kind
-                        or location.span.start < canonical_span.start
-                        or location.span.end > canonical_span.end
-                    ):
-                        continue
-                    location_pdf, location_lines = _geometry_for_text_location(
-                        evidence,
-                        text_location_index=location_index,
-                    )
-                    slice_pdf_regions = cast(
-                        tuple[PdfRegion, ...],
-                        _merge_regions(slice_pdf_regions, location_pdf),
-                    )
-                    slice_line_regions = cast(
-                        tuple[LineRegion, ...],
-                        _merge_regions(slice_line_regions, location_lines),
-                    )
             atoms.append(
                 ProtectedLocationAtom(
                     span=canonical_span,
                     owner_statement_index=statement_index,
                     source_kind=typed_source_kind,
                     role="canonical",
-                    pdf_regions=cast(
-                        tuple[PdfRegion, ...],
-                        _merge_regions(pdf_regions, slice_pdf_regions),
-                    ),
-                    line_regions=cast(
-                        tuple[LineRegion, ...],
-                        _merge_regions(line_regions, slice_line_regions),
-                    ),
+                    pdf_regions=(),
+                    line_regions=(),
                 )
             )
         for location_index, location in enumerate(
@@ -406,10 +376,6 @@ def _protected_location_atoms(
                 # Accepted canonical columns protect the entire part. Any partial
                 # geometry was already retained on that canonical projection.
                 continue
-            atom_pdf_regions, atom_line_regions = _geometry_for_text_location(
-                cast(StatementLocationEvidence, evidence),
-                text_location_index=location_index,
-            )
             atoms.append(
                 ProtectedLocationAtom(
                     span=span,
@@ -417,8 +383,8 @@ def _protected_location_atoms(
                     source_kind=atom_source_kind,
                     role=location.role,
                     source_order=location.source_order,
-                    pdf_regions=atom_pdf_regions,
-                    line_regions=atom_line_regions,
+                    pdf_regions=(),
+                    line_regions=(),
                 )
             )
 

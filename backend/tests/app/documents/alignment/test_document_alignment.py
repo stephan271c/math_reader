@@ -27,6 +27,7 @@ from doc_processing.layout.artifacts.pdf_line_index import (
     build_pdf_line_index,
 )
 from tests.alignment_fixtures import alignment_source_fixture
+from tests.app.documents.alignment.factories import valid_pdf_line_index
 
 
 def test_alignment_read_sources_require_uuid_generation() -> None:
@@ -36,6 +37,7 @@ def test_alignment_read_sources_require_uuid_generation() -> None:
             document_id=uuid4(),
             pipeline_generation_id="stale",  # type: ignore[arg-type]
             ocr_markdown="Mapped markdown.",
+            pdf_line_index=valid_pdf_line_index(),
         )
     with pytest.raises(TypeError, match="pipeline_generation_id"):
         PageAlignmentSummaryReadSource(
@@ -53,6 +55,7 @@ async def test_empty_page_request_needs_no_artifact(
         document_id=uuid4(),
         pipeline_generation_id=uuid4(),
         ocr_markdown="Mapped markdown.",
+        pdf_line_index=valid_pdf_line_index(),
     )
     async with session_factory() as session:
         assert (
@@ -79,7 +82,12 @@ def test_read_sources_require_loaded_artifact_and_markdown() -> None:
     with pytest.raises(AlignmentSourceOcrNotReadyError):
         page_alignment_summary_read_source_from_document(document)
 
-    document.artifact = DocumentArtifact(ocr_markdown="", ocr_revision=0)
+    document.artifact = DocumentArtifact(
+        ocr_markdown="",
+        ocr_revision=0,
+        pdf_line_index_json=valid_pdf_line_index().to_payload(),
+        pdf_line_index_version=PDF_LINE_INDEX_VERSION,
+    )
     with pytest.raises(AlignmentSourceOcrNotReadyError):
         alignment_read_source_from_document(document)
 
@@ -104,6 +112,8 @@ async def test_repository_read_sources_use_generation_without_hashing_payloads(
             source_pdf=fixture.source_pdf,
             ocr_markdown=fixture.markdown_text,
             ocr_blocks_json=fixture.ocr_blocks,
+            pdf_line_index_json=build_pdf_line_index(fixture.source_pdf).to_payload(),
+            pdf_line_index_version=PDF_LINE_INDEX_VERSION,
         )
         session.add(artifact)
         document_id = document.id

@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 from uuid import UUID
 
 from app.rag.retrieval_results import RetrievalResult
+from app.documents.alignment.resolver import (
+    MarkdownGeometrySpan,
+    resolve_geometry_for_markdown_spans,
+)
 from app.documents.regions import (
     CitationPreferredTarget,
     page_indices_from_app_regions,
@@ -247,6 +251,43 @@ async def statement_companions_for_retrieval_results(
                 f"document_id={document_id!s}, statement_indices={missing_indices!r}."
             )
 
+    targets_by_part: dict[
+        tuple[UUID, int, StatementCompanionPartKind],
+        tuple[CitationPreferredTarget, ...],
+    ] = {}
+    for document_id, statement_indices in indices_by_document.items():
+        parts: list[tuple[StatementIndexRecord, StatementCompanionPartKind]] = []
+        spans: list[MarkdownGeometrySpan] = []
+        for statement_index in statement_indices:
+            statement = statements_by_key.get((document_id, statement_index))
+            if statement is None:
+                continue
+            for part_kind, source_span in (
+                ("statement", statement.source_span),
+                ("proof", statement.proof_source_span),
+            ):
+                start, end = statement_source_span_offsets(source_span)
+                if start is None or end is None:
+                    continue
+                parts.append((statement, cast(StatementCompanionPartKind, part_kind)))
+                spans.append(MarkdownGeometrySpan(start, end))
+        geometry = await resolve_geometry_for_markdown_spans(
+            document_id,
+            spans,
+            session=queries.session,
+        )
+        for (statement, part_kind), resolved in zip(parts, geometry, strict=True):
+            target = preferred_citation_target(
+                page_indices=page_indices_from_app_regions(
+                    resolved.line_regions, resolved.pdf_regions
+                ),
+                line_regions=resolved.line_regions,
+                pdf_regions=resolved.pdf_regions,
+            )
+            targets_by_part[(document_id, statement.statement_index, part_kind)] = (
+                (target,) if target is not None else ()
+            )
+
     output: dict[tuple[UUID, str], list[StatementRetrievalCompanion]] = {}
     for item in results:
         companions: list[StatementRetrievalCompanion] = []
@@ -266,6 +307,10 @@ async def statement_companions_for_retrieval_results(
                         _statement_retrieval_companion(
                             statement,
                             part_kind="proof",
+                            targets=targets_by_part.get(
+                                (item.document_id, statement.statement_index, "proof"),
+                                (),
+                            ),
                         )
                     )
             elif "proof" in present_parts and "statement" not in present_parts:
@@ -273,6 +318,10 @@ async def statement_companions_for_retrieval_results(
                     _statement_retrieval_companion(
                         statement,
                         part_kind="statement",
+                        targets=targets_by_part.get(
+                            (item.document_id, statement.statement_index, "statement"),
+                            (),
+                        ),
                     )
                 )
         output[(item.document_id, item.chunk_id)] = companions
@@ -283,11 +332,11 @@ def _statement_retrieval_companion(
     statement: StatementIndexRecord,
     *,
     part_kind: StatementCompanionPartKind,
+    targets: tuple[CitationPreferredTarget, ...],
 ) -> StatementRetrievalCompanion:
     if part_kind == "statement":
         text = statement.statement_text
         source_span = statement.source_span
-        evidence = statement.statement_location
     else:
         if statement.proof_text is None:
             raise StatementIndexContractError(
@@ -296,7 +345,6 @@ def _statement_retrieval_companion(
             )
         text = statement.proof_text
         source_span = statement.proof_source_span
-        evidence = statement.proof_location
     start_offset, end_offset = statement_source_span_offsets(source_span)
     start_line, end_line = statement_source_span_lines(source_span)
     return StatementRetrievalCompanion(
@@ -310,12 +358,7 @@ def _statement_retrieval_companion(
             start_offset=start_offset,
             end_offset=end_offset,
         ),
-        targets=tuple(
-            _part_citation_targets(
-                source_kind=part_kind,
-                evidence=evidence,
-            )
-        ),
+        targets=targets,
     )
 
 
@@ -403,6 +446,8 @@ def statement_search_model_result(
 
 def statement_search_source_artifact(
     record: StatementSearchRecord,
+    *,
+    target: CitationPreferredTarget | None,
 ) -> StatementSearchSourceArtifact:
     """Build source highlights paired with a model-facing search result."""
 
@@ -413,5 +458,5 @@ def statement_search_source_artifact(
         "title": record.document_title,
         "statementIndex": statement.statement_index,
         "name": statement_display_name(statement),
-        "target": preferred_statement_citation_target(statement),
+        "target": target,
     }

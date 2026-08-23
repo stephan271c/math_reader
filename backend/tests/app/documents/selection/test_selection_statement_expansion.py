@@ -29,11 +29,63 @@ from doc_processing.selection.resolution import (
     SelectionLineRegion,
     SelectionOffsets,
 )
+from doc_processing.selection.shards import (
+    AlignmentFragmentReadModel,
+    AlignmentLineReadModel,
+    SelectionAlignmentIndex,
+)
 from tests.selection_result_builders import selection_resolution_result
 
 
 def _sentence_spans(markdown: str) -> tuple[MarkdownSentenceSpan, ...]:
     return tuple(split_markdown_sentences(markdown))
+
+
+def _alignment_index(
+    markdown: str,
+    geometry: list[tuple[int, tuple[float, float, float, float]]] | None = None,
+) -> SelectionAlignmentIndex:
+    spans: list[tuple[int, int]] = []
+    cursor = 0
+    for line in markdown.splitlines(keepends=True):
+        end = cursor + len(line.rstrip("\r\n"))
+        if cursor < end:
+            spans.append((cursor, end))
+        cursor += len(line)
+    if cursor < len(markdown):
+        spans.append((cursor, len(markdown)))
+    if not spans:
+        spans.append((0, len(markdown)))
+    if geometry is None:
+        geometry = [
+            (0, (0.0, float(index * 20), 100.0, float((index + 1) * 20)))
+            for index in range(len(spans))
+        ]
+    assert len(geometry) == len(spans)
+    return SelectionAlignmentIndex(
+        lines=tuple(
+            AlignmentLineReadModel(
+                global_line_index=index,
+                page_index=page_index,
+                block_index=0,
+                line_index=index,
+                bbox_2d=bbox,
+                text=markdown[start:end],
+                text_excerpt=markdown[start:end],
+                markdown_fragments=(
+                    AlignmentFragmentReadModel(
+                        text=markdown[start:end],
+                        markdown_start=start,
+                        markdown_end=end,
+                    ),
+                ),
+                match_modes=("direct",),
+            )
+            for index, ((start, end), (page_index, bbox)) in enumerate(
+                zip(spans, geometry, strict=True)
+            )
+        )
+    )
 
 
 async def _seed_statement_row(
@@ -144,6 +196,7 @@ async def test_statement_context_includes_line_match_without_expandable_offsets(
             sentence_spans=_sentence_spans(markdown),
             result=draft,
             session=session,
+            alignment_index=_alignment_index(markdown),
         )
 
     assert result == draft
@@ -193,6 +246,7 @@ async def test_statement_context_prefers_stable_line_identity_over_shared_bbox(
             sentence_spans=_sentence_spans(markdown),
             result=draft,
             session=session,
+            alignment_index=_alignment_index(markdown),
         )
 
     assert result == draft
@@ -232,6 +286,7 @@ async def test_statement_context_expands_independent_proof_span(
                 ),
             ),
             session=session,
+            alignment_index=_alignment_index(markdown),
         )
     assert result.text == proof
     assert result.source_offsets == SelectionOffsets(start=proof_start, end=proof_end)
@@ -276,6 +331,7 @@ async def test_statement_context_combines_preceding_proof_and_statement_spans(
                 ),
             ),
             session=session,
+            alignment_index=_alignment_index(markdown),
         )
 
     assert result.text == markdown
@@ -446,6 +502,7 @@ async def test_statement_context_expands_statement_without_proof(
                 ),
             ),
             session=session,
+            alignment_index=_alignment_index(statement),
         )
     assert result.text == statement
     assert result.source_offsets == SelectionOffsets(start=0, end=len(statement))
@@ -518,6 +575,7 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
                 ),
             ),
             session=session,
+            alignment_index=_alignment_index(markdown),
         )
     assert result.text == statement[:selected_end]
     assert result.source_offsets == SelectionOffsets(start=0, end=selected_end)
@@ -616,14 +674,11 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
                 ),
             ),
             session=session,
+            alignment_index=_alignment_index(markdown),
         )
     assert result.text == markdown
     assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
-    assert [region.global_line_index for region in result.line_regions] == [
-        0,
-        1,
-        2,
-    ]
+    assert [region.global_line_index for region in result.line_regions] == [0, 1]
     assert result.to_response(fallback_pages=[]).model_dump(mode="python") == {
         "document_id": document_id,
         "text": markdown,
@@ -633,7 +688,6 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
                 "rects": [
                     {"x0": 0.0, "y0": 0.0, "x1": 100.0, "y1": 20.0},
                     {"x0": 0.0, "y0": 20.0, "x1": 100.0, "y1": 40.0},
-                    {"x0": 0.0, "y0": 40.0, "x1": 100.0, "y1": 60.0},
                 ],
             }
         ],
@@ -733,6 +787,14 @@ async def test_statement_context_bbox_fallback_requires_page_and_overlap_thresho
                 ),
             ),
             session=session,
+            alignment_index=_alignment_index(
+                markdown,
+                geometry=[
+                    (0, (84.0, 0.0, 184.0, 100.0)),
+                    (0, (85.0, 0.0, 185.0, 100.0)),
+                    (1, (0.0, 0.0, 100.0, 100.0)),
+                ],
+            ),
         )
     assert result.text == matched_statement
     assert result.source_offsets == SelectionOffsets(
@@ -761,6 +823,7 @@ async def test_statement_context_without_offsets_or_line_regions_returns_selecti
             sentence_spans=_sentence_spans("Unmapped selection."),
             result=draft,
             session=session,
+            alignment_index=_alignment_index("Unmapped selection."),
         )
     assert result == draft
 
@@ -822,6 +885,7 @@ async def test_dangling_relationship_does_not_block_compact_selection(
                 ),
             ),
             session=session,
+            alignment_index=_alignment_index(statement),
         )
 
     response = result.to_response(
@@ -838,7 +902,7 @@ async def test_dangling_relationship_does_not_block_compact_selection(
         "pages": [
             {
                 "page_index": 0,
-                "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+                "rects": [{"x0": 0.0, "y0": 0.0, "x1": 100.0, "y1": 20.0}],
             }
         ],
         "sentence_indices": [0, 1],

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import queue
 import threading
 from typing import Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -123,10 +123,12 @@ class AlignmentIndexRebuilder:
                 document_id=str(source.document_id),
                 source=source.source,
                 pdf_line_index=source.pdf_line_index,
+                ocr_revision=source.ocr_revision,
             )
 
             try:
                 page_count = 0
+                alignment_build_id = uuid4()
                 async with session.begin_nested():
                     # Delete and stream replacements inside one transaction so
                     # callers do not observe a partially rebuilt cache.
@@ -142,6 +144,7 @@ class AlignmentIndexRebuilder:
                         await alignment_pages.add_alignment_page(
                             document_id=source.document_id,
                             shard=item,
+                            alignment_build_id=alignment_build_id,
                         )
                         page_count += 1
                         pending_pages += 1
@@ -213,10 +216,12 @@ class _PageShardProducer:
         document_id: str,
         source: AlignmentSourceSnapshot,
         pdf_line_index: PdfLineIndex,
+        ocr_revision: int,
     ) -> None:
         self._document_id = document_id
         self._source = source
         self._pdf_line_index = pdf_line_index
+        self._ocr_revision = ocr_revision
         self._queue: queue.Queue[AlignmentPageShard | BaseException | None] = (
             queue.Queue(maxsize=2)
         )
@@ -245,6 +250,7 @@ class _PageShardProducer:
                 document_id=self._document_id,
                 source=self._source,
                 pdf_line_index=self._pdf_line_index,
+                ocr_revision=self._ocr_revision,
             ):
                 if self._stop.is_set():
                     break

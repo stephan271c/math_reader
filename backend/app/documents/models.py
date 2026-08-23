@@ -269,14 +269,9 @@ class DocumentAlignmentPage(TimestampMixin, Base):
     page_index: Mapped[int] = mapped_column(Integer, primary_key=True)
     alignment_version: Mapped[int] = mapped_column(Integer, nullable=False)
     pipeline_generation_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
-    pdf_line_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    mapped_line_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    markdown_start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    markdown_end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    markdown_start_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    markdown_end_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    confidence: Mapped[str | None] = mapped_column(
-        NulStrippingString(32), nullable=True
+    ocr_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    alignment_build_id: Mapped[UUID] = mapped_column(
+        Uuid, nullable=False, default=uuid4
     )
     alignment_json: Mapped[dict[str, Any]] = mapped_column(
         NulStrippingJSON(),

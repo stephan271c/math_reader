@@ -32,6 +32,7 @@ from app.line_window import (
 )
 from app.rag.models import DocumentChunk
 from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
+from app.rag.retrieval import resolve_current_retrieval_geometry
 
 MAX_READ_FILE_LINE_CHARS = MAX_LINE_WINDOW_LINE_CHARS
 MAX_READ_FILE_TOTAL_CHARS = MAX_LINE_WINDOW_TOTAL_CHARS
@@ -135,9 +136,10 @@ async def read_file_with_sources_impl(
             ).all()
         )
 
-    retrieval_results = [
-        retrieval_result_from_persisted_chunk(chunk, score=0.0) for chunk in chunks
-    ]
+        retrieval_results = [
+            retrieval_result_from_persisted_chunk(chunk, score=0.0) for chunk in chunks
+        ]
+        await resolve_current_retrieval_geometry(retrieval_results, session=session)
     citation_refs = retrieval_citation_refs(retrieval_results)
     return result, retrieval_source_artifact(
         retrieval_results,

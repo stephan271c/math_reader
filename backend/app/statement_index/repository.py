@@ -7,7 +7,6 @@ from uuid import UUID
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.documents.regions import line_regions_to_payload, pdf_regions_to_payload
 from app.statement_index.builder import (
     StatementIndexInput,
     StatementRowDraft,
@@ -38,13 +37,16 @@ def _document_statement_from_draft(
         markdown_end_offset=draft.markdown_end_offset,
         markdown_start_line=draft.markdown_start_line,
         markdown_end_line=draft.markdown_end_line,
-        page_start_index=draft.page_start_index,
-        page_end_index=draft.page_end_index,
-        page_indices_json=draft.page_indices,
-        pdf_regions_json=pdf_regions_to_payload(draft.pdf_regions),
-        line_regions_json=line_regions_to_payload(draft.line_regions),
+        page_start_index=None,
+        page_end_index=None,
+        page_indices_json=[],
+        pdf_regions_json=[],
+        line_regions_json=[],
         statement_location_json=(
-            draft.statement_location.to_payload()
+            {
+                **draft.statement_location.to_payload(),
+                "geometry_slices": [],
+            }
             if draft.statement_location is not None
             else None
         ),
@@ -52,13 +54,16 @@ def _document_statement_from_draft(
         proof_markdown_end_offset=draft.proof_markdown_end_offset,
         proof_markdown_start_line=draft.proof_markdown_start_line,
         proof_markdown_end_line=draft.proof_markdown_end_line,
-        proof_page_start_index=draft.proof_page_start_index,
-        proof_page_end_index=draft.proof_page_end_index,
-        proof_page_indices_json=draft.proof_page_indices,
-        proof_pdf_regions_json=pdf_regions_to_payload(draft.proof_pdf_regions),
-        proof_line_regions_json=line_regions_to_payload(draft.proof_line_regions),
+        proof_page_start_index=None,
+        proof_page_end_index=None,
+        proof_page_indices_json=[],
+        proof_pdf_regions_json=[],
+        proof_line_regions_json=[],
         proof_location_json=(
-            draft.proof_location.to_payload()
+            {
+                **draft.proof_location.to_payload(),
+                "geometry_slices": [],
+            }
             if draft.proof_location is not None
             else None
         ),

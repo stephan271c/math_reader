@@ -16,11 +16,6 @@ from uuid import UUID
 import pymupdf
 import pytest
 
-from doc_processing.layout.alignment.alignment_policy import (
-    ALIGNMENT_NORMALIZATION_PROFILE_ID,
-    ALIGNMENT_POLICY_ID,
-    ALIGNMENT_POLICY_PROVENANCE_VERSION,
-)
 from doc_processing.layout.artifacts.bbox_index import (
     build_selection_page_geometry_bbox_index,
 )
@@ -36,7 +31,6 @@ from doc_processing.layout.layout_region_types import (
 )
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import (
-    PDF_LINE_INDEX_VERSION,
     PdfLine,
     PdfLineIndex,
     PdfPageMeta,
@@ -46,7 +40,6 @@ from doc_processing.layout.artifacts.pdf_line_index import (
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.selection.alignment import (
     ALIGNMENT_SHARD_VERSION,
-    ALIGNMENT_VERSION,
     AlignmentBuildInvariantError,
     build_alignment_page_shard_from_fragments,
     iter_alignment_page_shards,
@@ -201,9 +194,7 @@ def test_alignment_borrows_canonical_blocks_without_copying(
 
     assert len(shards) == 1
     assert shards[0].pipeline_generation_id == source.pipeline_generation_id
-    assert [line["text"] for line in shards[0].alignment_json["lines"]] == [
-        markdown_text
-    ]
+    assert [line.text for line in shards[0].lines] == [markdown_text]
     assert real_copy_blocks(content) == blocks_before
 
 
@@ -264,16 +255,7 @@ def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
         fragment_spans=[fragment],
     )
 
-    assert shard.mapped_line_count == 0
-    assert shard.markdown_start_offset is None
-    assert shard.markdown_end_offset is None
-    assert shard.markdown_start_line is None
-    assert shard.markdown_end_line is None
-    assert shard.confidence is None
-    assert shard.alignment_json["build_summary"] == {
-        "line_count": 1,
-        "mapped_line_count": 0,
-    }
+    assert shard.alignment_json == {"version": ALIGNMENT_SHARD_VERSION, "mappings": []}
 
 
 def test_duplicate_fragment_offsets_merge_provenance_without_duplicate_truth() -> None:
@@ -314,10 +296,15 @@ def test_duplicate_fragment_offsets_merge_provenance_without_duplicate_truth() -
         fragment_spans=fragments,
     )
 
-    [fragment] = shard.alignment_json["lines"][0]["markdown_fragments"]
-    assert fragment["provenance"] == {
-        "stages": ["fuzzy_or_approximate_evidence", "gapped_edge_recovery"],
-        "unanchored_interpolation": False,
+    assert shard.alignment_json == {
+        "version": ALIGNMENT_SHARD_VERSION,
+        "mappings": [
+            {
+                "markdown_start": 0,
+                "markdown_end": len(markdown_text),
+                "global_pdf_line_index": 0,
+            }
+        ],
     }
 
 
@@ -472,31 +459,15 @@ class TestIterAlignmentPageShards:
         shard = shards[0]
         payload = shard.alignment_json
         assert shard.page_index == 0
+        assert set(payload) == {"version", "mappings"}
         assert payload["version"] == ALIGNMENT_SHARD_VERSION
-        assert payload["source_alignment_version"] == ALIGNMENT_VERSION
-        assert payload["alignment_policy_id"] == ALIGNMENT_POLICY_ID
-        assert (
-            payload["alignment_policy_provenance_version"]
-            == ALIGNMENT_POLICY_PROVENANCE_VERSION
-        )
-        assert payload["normalization_profile_id"] == ALIGNMENT_NORMALIZATION_PROFILE_ID
-        assert payload["pdf_line_index_version"] == PDF_LINE_INDEX_VERSION
-        assert payload["document_id"] == "test-doc"
-        assert payload["page_index"] == 0
-        assert "pipeline_generation_id" not in payload
-        assert "source_hashes" not in payload
-        assert "lines" in payload
-        assert "build_summary" in payload
-        assert "sentences" not in payload
-        assert "line_to_sentence_indices" not in payload
-        assert "page_to_sentence_indices" not in payload
-
-        summary = payload["build_summary"]
-        assert summary["line_count"] == 1
-        assert summary["mapped_line_count"] == 1
-        assert "sentence_count" not in summary
-        assert "mapped_sentence_count" not in summary
-        assert "unmapped_sentence_count" not in summary
+        assert payload["mappings"] == [
+            {
+                "markdown_start": 0,
+                "markdown_end": len(source_fixture.markdown_text),
+                "global_pdf_line_index": 0,
+            }
+        ]
 
     def test_pipeline_generation_is_preserved(self) -> None:
         source_fixture = alignment_source_fixture("Test.")
@@ -569,7 +540,7 @@ class TestIterAlignmentPageShards:
         assert len(shards) == 1
         assert shards[0].pipeline_generation_id == expected_generation_id
         assert "pipeline_generation_id" not in shards[0].alignment_json
-        assert [line["text"] for line in shards[0].alignment_json["lines"]] == [md]
+        assert [line.text for line in shards[0].lines] == [md]
 
     def test_page_shard_contains_line_records(self) -> None:
         pdf_bytes = _build_pdf_bytes(["First line.", "Second line."])
@@ -584,11 +555,9 @@ class TestIterAlignmentPageShards:
         )
 
         assert payload["version"] == ALIGNMENT_SHARD_VERSION
-        assert payload["source_alignment_version"] == ALIGNMENT_VERSION
-        assert len(payload["lines"]) == 2
-        assert payload["lines"][0]["global_line_index"] == 0
-        assert payload["lines"][0]["text"] == "First line."
-        assert "markdown_fragments" in payload["lines"][0]
+        assert len(payload["mappings"]) == 2
+        assert payload["mappings"][0]["global_pdf_line_index"] == 0
+        assert payload["mappings"][1]["global_pdf_line_index"] == 1
 
     def test_page_shards_preserve_global_line_indices_for_multi_page_pdf(self) -> None:
         pdf_bytes = _build_multi_page_pdf_bytes(
@@ -615,18 +584,20 @@ class TestIterAlignmentPageShards:
         )
         assert [shard.page_index for shard in shards] == [0, 1]
         assert [
-            line["global_line_index"] for line in shards[0].alignment_json["lines"]
+            mapping["global_pdf_line_index"]
+            for mapping in shards[0].alignment_json["mappings"]
         ] == [
             0,
             1,
         ]
         assert [
-            line["global_line_index"] for line in shards[1].alignment_json["lines"]
+            mapping["global_pdf_line_index"]
+            for mapping in shards[1].alignment_json["mappings"]
         ] == [2]
         assert [
-            line["global_line_index"]
+            mapping["global_pdf_line_index"]
             for shard in shards
-            for line in shard.alignment_json["lines"]
+            for mapping in shard.alignment_json["mappings"]
         ] == [0, 1, 2]
 
     def test_skipped_earlier_ocr_blocks_do_not_shift_page_local_selection_mapping(
@@ -691,12 +662,13 @@ class TestIterAlignmentPageShards:
             )
         )
         page_one_shard = next(shard for shard in shards if shard.page_index == 1)
-        target_line = page_one_shard.alignment_json["lines"][0]
-        offsets = target_line["markdown_fragments"][0]["markdown_offsets"]
+        [mapping] = page_one_shard.alignment_json["mappings"]
 
-        assert target_line["text"] == "Target page line."
-        assert md[offsets["start"] : offsets["end"]] == "Target page line."
-        assert page_one_shard.mapped_line_count == 1
+        assert page_one_shard.lines[0].text == "Target page line."
+        assert md[mapping["markdown_start"] : mapping["markdown_end"]] == (
+            "Target page line."
+        )
+        assert mapping["global_pdf_line_index"] == 1
 
     def test_previous_page_fallback_floor_recovers_after_cursor_drift(self) -> None:
         page_one = "Page one anchor."
@@ -740,11 +712,10 @@ class TestIterAlignmentPageShards:
             )
         )
 
-        page_two_line = shards[1].alignment_json["lines"][0]
-        offsets = page_two_line["markdown_fragments"][0]["markdown_offsets"]
-        assert page_two_line["text"] == recoverable
-        assert md[offsets["start"] : offsets["end"]] == recoverable
-        assert shards[1].markdown_start_offset == md.index(recoverable)
+        [mapping] = shards[1].alignment_json["mappings"]
+        assert shards[1].lines[0].text == recoverable
+        assert md[mapping["markdown_start"] : mapping["markdown_end"]] == recoverable
+        assert mapping["markdown_start"] == md.index(recoverable)
 
     def test_mapped_lines_contain_markdown_fragments_with_offsets(self) -> None:
         pdf_bytes = _build_pdf_bytes(["For every n the sequence converges."])
@@ -758,13 +729,13 @@ class TestIterAlignmentPageShards:
             source_pdf=pdf_bytes,
         )
 
-        fragments = payload["lines"][0]["markdown_fragments"]
-        assert fragments
-        assert fragments[0]["markdown_offsets"] == {"start": 0, "end": len(md)}
-        assert fragments[0]["provenance"] == {
-            "stages": ["direct_or_compact_evidence"],
-            "unanchored_interpolation": False,
-        }
+        assert payload["mappings"] == [
+            {
+                "markdown_start": 0,
+                "markdown_end": len(md),
+                "global_pdf_line_index": 0,
+            }
+        ]
 
     def test_canonical_strategy_expands_only_the_envelope(self) -> None:
         selected = "selected core"
@@ -779,14 +750,13 @@ class TestIterAlignmentPageShards:
             source_pdf=pdf_bytes,
         )
 
-        [fragment] = payload["lines"][0]["markdown_fragments"]
-        assert fragment["markdown_offsets"] == {
-            "start": 0,
-            "end": len(markdown),
+        [mapping] = payload["mappings"]
+        assert mapping == {
+            "markdown_start": 0,
+            "markdown_end": len(markdown),
+            "global_pdf_line_index": 0,
         }
-        core_offsets = fragment["context"]["core_markdown_offsets"]
-        assert markdown[core_offsets["start"] : core_offsets["end"]] == selected
-        assert fragment["context"]["envelope_kind"] == "containing_sentence"
+        assert selected in markdown[mapping["markdown_start"] : mapping["markdown_end"]]
 
     def test_canonical_strategy_reaches_final_multiline_split(self) -> None:
         payload = _build_page_alignment_for_fragment_lines(
@@ -794,12 +764,8 @@ class TestIterAlignmentPageShards:
             line_texts=["Alpha x + y", "Beta z conclusion."],
         )
 
-        assert payload["alignment_policy_id"] == ALIGNMENT_POLICY_ID
-        assert all(
-            "final_multiline_split" in fragment["provenance"]["stages"]
-            for line in payload["lines"]
-            for fragment in line["markdown_fragments"]
-        )
+        assert set(payload) == {"version", "mappings"}
+        assert len(payload["mappings"]) == 2
 
     @pytest.mark.parametrize(
         ("match_mode", "inference_reason", "anchor_status", "expected_stage"),
@@ -835,11 +801,16 @@ class TestIterAlignmentPageShards:
             line_region_overrides=[overrides],
         )
 
-        provenance = payload["lines"][0]["markdown_fragments"][0]["provenance"]
-        assert provenance["stages"] == [expected_stage]
-        assert provenance["unanchored_interpolation"] is (
-            expected_stage == "unanchored_interpolation"
-        )
+        assert payload == {
+            "version": ALIGNMENT_SHARD_VERSION,
+            "mappings": [
+                {
+                    "markdown_start": 0,
+                    "markdown_end": len("Alpha."),
+                    "global_pdf_line_index": 0,
+                }
+            ],
+        }
 
     def test_ocr_1000_unit_bboxes_are_scaled_to_pdf_page_space(self) -> None:
         pdf_bytes = _build_pdf_bytes(["First line.", "Second line."])
@@ -866,9 +837,9 @@ class TestIterAlignmentPageShards:
             source_pdf=pdf_bytes,
         )
 
-        offsets = payload["lines"][0]["markdown_fragments"][0]["markdown_offsets"]
-        assert md[offsets["start"] : offsets["end"]] == md
-        assert payload["lines"][1]["markdown_fragments"] == []
+        [mapping] = payload["mappings"]
+        assert md[mapping["markdown_start"] : mapping["markdown_end"]] == md
+        assert mapping["global_pdf_line_index"] == 0
 
     def test_multiline_fragment_is_split_into_per_line_markdown(self) -> None:
         md = "Alpha $x + y$\nBeta $z$ conclusion."
@@ -877,17 +848,14 @@ class TestIterAlignmentPageShards:
             line_texts=["Alpha x + y", "Beta z conclusion."],
         )
 
-        first_fragment = payload["lines"][0]["markdown_fragments"][0]
-        second_fragment = payload["lines"][1]["markdown_fragments"][0]
-        first_offsets = first_fragment["markdown_offsets"]
-        second_offsets = second_fragment["markdown_offsets"]
-        first_text = md[first_offsets["start"] : first_offsets["end"]]
-        second_text = md[second_offsets["start"] : second_offsets["end"]]
+        first_mapping, second_mapping = payload["mappings"]
+        first_text = md[first_mapping["markdown_start"] : first_mapping["markdown_end"]]
+        second_text = md[
+            second_mapping["markdown_start"] : second_mapping["markdown_end"]
+        ]
         assert first_text == "Alpha $x + y$"
         assert second_text == "Beta $z$ conclusion."
         assert first_text not in second_text
-        assert "final_multiline_split" in first_fragment["provenance"]["stages"]
-        assert "final_multiline_split" in second_fragment["provenance"]["stages"]
 
     def test_compact_pdf_line_maps_to_spaced_markdown_span(self) -> None:
         # Project-owned synthetic prose with deliberate cross-line hyphenation.
@@ -903,13 +871,14 @@ class TestIterAlignmentPageShards:
             ],
         )
 
-        first_fragment = payload["lines"][0]["markdown_fragments"][0]
-        first_offsets = first_fragment["markdown_offsets"]
-        assert md[first_offsets["start"] : first_offsets["end"]].startswith(
+        first_mapping = payload["mappings"][0]
+        assert md[
+            first_mapping["markdown_start"] : first_mapping["markdown_end"]
+        ].startswith(
             "of those violet widgets display stable behavior on unseen trays. Thus,"
         )
-        assert "direct" in payload["lines"][0]["match_modes"]
-        assert first_fragment["markdown_offsets"]["start"] == 0
+        assert first_mapping["global_pdf_line_index"] == 0
+        assert first_mapping["markdown_start"] == 0
 
     def test_compact_math_line_does_not_absorb_following_line(self) -> None:
         md = "$a+b+c+d$\nNext line after math."
@@ -918,12 +887,11 @@ class TestIterAlignmentPageShards:
             line_texts=["a + b + c + d", "Next line after math."],
         )
 
-        first_fragment = payload["lines"][0]["markdown_fragments"][0]
-        second_fragment = payload["lines"][1]["markdown_fragments"][0]
-        first_offsets = first_fragment["markdown_offsets"]
-        second_offsets = second_fragment["markdown_offsets"]
-        first_text = md[first_offsets["start"] : first_offsets["end"]]
-        second_text = md[second_offsets["start"] : second_offsets["end"]]
+        first_mapping, second_mapping = payload["mappings"]
+        first_text = md[first_mapping["markdown_start"] : first_mapping["markdown_end"]]
+        second_text = md[
+            second_mapping["markdown_start"] : second_mapping["markdown_end"]
+        ]
         assert first_text == "$a+b+c+d$"
         assert second_text == "Next line after math."
         assert "Next line" not in first_text
@@ -940,28 +908,14 @@ class TestIterAlignmentPageShards:
         )
 
         fragments = [
-            md[
-                line["markdown_fragments"][0]["markdown_offsets"]["start"] : line[
-                    "markdown_fragments"
-                ][0]["markdown_offsets"]["end"]
-            ]
-            if line["markdown_fragments"]
-            else None
-            for line in payload["lines"]
+            md[mapping["markdown_start"] : mapping["markdown_end"]]
+            for mapping in payload["mappings"]
         ]
         assert fragments == [
             "Start anchor.",
             "$$\na^2 + b^2 = c^2\n$$",
             "End anchor.",
         ]
-        assert payload["lines"][1]["markdown_fragments"][0]["provenance"] == {
-            "stages": [
-                "fuzzy_or_approximate_evidence",
-                "anchored_interpolation",
-                "final_multiline_split",
-            ],
-            "unanchored_interpolation": False,
-        }
 
     def test_production_interpolation_provenance_survives_public_shard(self) -> None:
         line_texts = [
@@ -998,82 +952,17 @@ class TestIterAlignmentPageShards:
             )
         )
 
-        expected_fragments = [
-            [],
-            [
-                {
-                    "markdown_offsets": {"start": 0, "end": 13},
-                    "provenance": {
-                        "stages": ["direct_or_compact_evidence"],
-                        "unanchored_interpolation": False,
-                    },
-                    "context": {
-                        "core_markdown_offsets": {"start": 0, "end": 13},
-                        "envelope_kind": "containing_sentence",
-                    },
-                }
-            ],
-            [
-                {
-                    "markdown_offsets": {"start": 17, "end": 32},
-                    "provenance": {
-                        "stages": ["anchored_interpolation"],
-                        "unanchored_interpolation": False,
-                    },
-                    "context": {
-                        "core_markdown_offsets": {"start": 17, "end": 32},
-                        "envelope_kind": "core",
-                    },
-                }
-            ],
-            [
-                {
-                    "markdown_offsets": {"start": 14, "end": 47},
-                    "provenance": {
-                        "stages": ["direct_or_compact_evidence"],
-                        "unanchored_interpolation": False,
-                    },
-                    "context": {
-                        "core_markdown_offsets": {"start": 36, "end": 47},
-                        "envelope_kind": "containing_sentence",
-                    },
-                }
-            ],
-            [],
-        ]
+        assert [line.text for line in shard.lines] == line_texts
         assert [
-            {
-                "global_line_index": line["global_line_index"],
-                "page_index": line["page_index"],
-                "block_index": line["block_index"],
-                "line_index": line["line_index"],
-                "bbox_2d": line["bbox_2d"],
-                "text": line["text"],
-                "markdown_fragments": line["markdown_fragments"],
-                "match_modes": line["match_modes"],
-            }
-            for line in shard.alignment_json["lines"]
-        ] == [
-            {
-                "global_line_index": line.global_line_index,
-                "page_index": line.page_index,
-                "block_index": line.block_index,
-                "line_index": line.line_index,
-                "bbox_2d": line.bbox_2d.to_list(),
-                "text": line.text,
-                "markdown_fragments": expected_fragments[index],
-                "match_modes": (
-                    []
-                    if index in {0, 4}
-                    else ["inferred"]
-                    if index == 2
-                    else ["direct"]
-                ),
-            }
-            for index, line in enumerate(pdf_line_index.lines)
-        ]
+            mapping["global_pdf_line_index"]
+            for mapping in shard.alignment_json["mappings"]
+        ] == [1, 3, 2]
+        assert all(
+            set(mapping) == {"markdown_start", "markdown_end", "global_pdf_line_index"}
+            for mapping in shard.alignment_json["mappings"]
+        )
 
-    def test_unbounded_unmatched_line_remains_unmapped(self) -> None:
+    def test_unbounded_unmatched_fragment_is_effectively_total(self) -> None:
         md = "$$\na^2 + b^2 = c^2\n$$\nEnd anchor."
         payload = _build_page_alignment_for_fragment_lines(
             markdown_text=md,
@@ -1083,9 +972,13 @@ class TestIterAlignmentPageShards:
             ],
         )
 
-        assert payload["lines"][0]["markdown_fragments"] == []
-        offsets = payload["lines"][1]["markdown_fragments"][0]["markdown_offsets"]
-        assert md[offsets["start"] : offsets["end"]] == "End anchor."
+        assert "$$\na^2 + b^2 = c^2\n$$" in [
+            md[mapping["markdown_start"] : mapping["markdown_end"]]
+            for mapping in payload["mappings"]
+        ]
+        assert any(
+            mapping["global_pdf_line_index"] is None for mapping in payload["mappings"]
+        )
 
     def test_unmapped_pdf_lines_remain_present(self) -> None:
         pdf_bytes = _build_pdf_bytes(["A mapped OCR line.", "A raw PDF line."])
@@ -1106,9 +999,9 @@ class TestIterAlignmentPageShards:
             source_pdf=pdf_bytes,
         )
 
-        assert len(payload["lines"]) == 2
-        assert payload["lines"][1]["text"] == "A raw PDF line."
-        assert payload["lines"][1]["markdown_fragments"] == []
+        assert [
+            mapping["global_pdf_line_index"] for mapping in payload["mappings"]
+        ] == [0]
 
     def test_page_shard_json_serializable(self) -> None:
         source_fixture = alignment_source_fixture(
@@ -1133,4 +1026,12 @@ class TestIterAlignmentPageShards:
         serialized = json.dumps(payload)
         deserialized = json.loads(serialized)
         assert deserialized["version"] == ALIGNMENT_SHARD_VERSION
-        assert len(deserialized["lines"]) == 5
+        assert len(deserialized["mappings"]) == 6
+        assert any(
+            mapping["global_pdf_line_index"] is None
+            and source_fixture.markdown_text[
+                mapping["markdown_start"] : mapping["markdown_end"]
+            ]
+            == "```"
+            for mapping in deserialized["mappings"]
+        )

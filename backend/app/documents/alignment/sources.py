@@ -38,6 +38,7 @@ class AlignmentReadSource:
     pipeline_generation_id: UUID
     ocr_revision: int
     ocr_markdown: str
+    pdf_line_index: PdfLineIndex
 
     def __post_init__(self) -> None:
         if not isinstance(self.document_id, UUID):
@@ -48,6 +49,10 @@ class AlignmentReadSource:
         if not isinstance(self.ocr_markdown, str) or not self.ocr_markdown.strip():
             raise AlignmentSourceOcrNotReadyError(
                 "Alignment read source requires non-empty OCR markdown."
+            )
+        if not isinstance(self.pdf_line_index, PdfLineIndex):
+            raise AlignmentSourceOcrNotReadyError(
+                "Alignment read source requires the canonical PDF line index."
             )
 
 
@@ -107,7 +112,12 @@ def alignment_read_source_from_document(
     )
     _require_loaded_fields(
         artifact,
-        ("ocr_markdown", "ocr_revision"),
+        (
+            "ocr_markdown",
+            "ocr_revision",
+            "pdf_line_index_json",
+            "pdf_line_index_version",
+        ),
         context=context,
     )
     document_id = _document_id(document, context=context)
@@ -127,6 +137,10 @@ def alignment_read_source_from_document(
         pipeline_generation_id=_pipeline_generation_id(document, context=context),
         ocr_revision=artifact.ocr_revision,
         ocr_markdown=ocr_markdown,
+        pdf_line_index=require_pdf_line_index_artifact(
+            artifact,
+            document_id=document_id,
+        ),
     )
 
 

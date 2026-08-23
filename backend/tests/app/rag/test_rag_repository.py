@@ -259,26 +259,20 @@ async def test_typed_result_round_trips_exact_persisted_and_retrieval_fields(
         persisted.markdown_end_line,
         persisted.page_start_index,
         persisted.page_end_index,
-    ) == (10, 40, 3, 5, 1, 2)
-    assert persisted.page_indices_json == [2, 1, 2]
+    ) == (10, 40, 3, 5, None, None)
+    assert persisted.page_indices_json == []
     assert persisted.statement_indices_json == [7, 3, 7]
     assert persisted.statement_part_memberships_json == [
         {"statement_index": 3, "parts": ["proof"]},
         {"statement_index": 7, "parts": ["statement", "proof"]},
     ]
     assert persisted.math_spans_json == ["inline_math", "inline_math"]
-    assert persisted.pdf_regions_json == [
-        {"page_index": 2, "bbox_2d": [5.0, 6.0, 7.0, 8.0]},
-        {"page_index": 2, "bbox_2d": [5.0, 6.0, 7.0, 8.0]},
-    ]
-    assert persisted.line_regions_json == [
-        {"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]},
-        {"page_index": 2, "bbox_2d": None, "block_index": 4, "line_index": 5},
-    ]
+    assert persisted.pdf_regions_json == []
+    assert persisted.line_regions_json == []
     assert list(persisted.embedding) == [0.1] * _EMBEDDING_DIMENSIONS
 
     hydrated = retrieval_result_from_persisted_chunk(persisted, score=0.25)
-    assert hydrated.page_indices == [2, 1, 2]
+    assert hydrated.page_indices == []
     assert hydrated.statement_indices == [7, 3, 7]
     assert [
         membership.model_dump(mode="json") for membership in hydrated.statement_parts
@@ -287,14 +281,8 @@ async def test_typed_result_round_trips_exact_persisted_and_retrieval_fields(
         {"statement_index": 7, "parts": ["statement", "proof"]},
     ]
     assert hydrated.math_spans == ["inline_math", "inline_math"]
-    assert [region.to_payload() for region in hydrated.pdf_regions] == [
-        {"page_index": 2, "bbox_2d": [5.0, 6.0, 7.0, 8.0]},
-        {"page_index": 2, "bbox_2d": [5.0, 6.0, 7.0, 8.0]},
-    ]
-    assert [region.to_payload() for region in hydrated.line_regions] == [
-        {"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]},
-        {"page_index": 2, "bbox_2d": None, "block_index": 4, "line_index": 5},
-    ]
+    assert hydrated.pdf_regions == []
+    assert hydrated.line_regions == []
 
 
 @pytest.mark.parametrize(
@@ -372,9 +360,7 @@ async def test_store_rag_result_rejects_checkpoint_plan_mismatch(
     assert [chunk.chunk_id for chunk in chunks] == ["old"]
 
 
-@pytest.mark.parametrize(
-    "mismatch", ["text", "search_text", "location", "membership", "embedding"]
-)
+@pytest.mark.parametrize("mismatch", ["text", "search_text", "membership", "embedding"])
 async def test_store_rag_result_rejects_same_id_stale_checkpoint_content(
     session_factory,
     mismatch: str,
@@ -388,9 +374,6 @@ async def test_store_rag_result_rejects_same_id_stale_checkpoint_content(
     elif mismatch == "search_text":
         checkpoint_overrides["search_text"] = "checkpoint search"
         final_overrides["search_text"] = "different final search"
-    elif mismatch == "location":
-        checkpoint_overrides["page_indices"] = [0]
-        final_overrides["page_indices"] = [1]
     elif mismatch == "membership":
         checkpoint_overrides["statement_part_memberships"] = [
             {"statement_index": 1, "parts": ["statement"]}

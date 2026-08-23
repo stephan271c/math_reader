@@ -24,11 +24,6 @@ from .contracts import (
     RagStatementSpanValidationSnapshot,
 )
 from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
-from doc_processing.layout.layout_region_types import (
-    LineRegion,
-    merge_line_regions,
-    merge_pdf_regions,
-)
 from doc_processing.markdown.planning import (
     DEFAULT_BOUNDARY_PRIORITY,
     ProtectedSpan,
@@ -397,25 +392,14 @@ def run_rag_chunking(
             }
             for statement_index in statement_indices
         ]
-        fallback_region_groups = [
-            atom.pdf_regions for atom in overlapping_statement_atoms if atom.pdf_regions
-        ]
-        fallback_pdf_regions = merge_pdf_regions(
-            region_group for region_group in fallback_region_groups
-        )
-        fallback_line_regions: list[LineRegion] = merge_line_regions(
-            atom.line_regions
-            for atom in overlapping_statement_atoms
-            if atom.line_regions
-        )
         resolved_regions = layout_context.region_resolver.resolve_regions_for_span(
             span.start,
             span.end,
             fallback_text=chunk_text,
             max_block_span=max(1, len(statement_indices) or 1),
             topk=1,
-            fallback_pdf_regions=fallback_pdf_regions,
-            fallback_line_regions=fallback_line_regions,
+            fallback_pdf_regions=(),
+            fallback_line_regions=(),
         )
         pdf_regions_for_chunk = list(resolved_regions.pdf_regions)
         line_regions = list(resolved_regions.line_regions)

@@ -96,10 +96,11 @@ class SelectionResolutionService:
                 details={"reason": str(exc)},
             ) from exc
 
-        alignment_index = await AlignmentIndexReader().require_current_alignment_index(
-            source=source,
-            page_indices=geometry.page_indices,
-            session=session,
+        alignment_index = (
+            await AlignmentIndexReader().require_current_document_alignment_index(
+                source=source,
+                session=session,
+            )
         )
 
         sentence_spans = _sentence_spans_for_source(source)
@@ -123,6 +124,7 @@ class SelectionResolutionService:
                 sentence_spans=sentence_spans,
                 result=draft,
                 session=session,
+                alignment_index=alignment_index,
             )
             return draft.to_response(fallback_pages=pages)
 

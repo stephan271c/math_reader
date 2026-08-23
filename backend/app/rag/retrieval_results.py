@@ -6,12 +6,7 @@ from dataclasses import dataclass, field
 from typing import TypeVar
 from uuid import UUID
 
-from app.documents.regions import (
-    AppLineRegion,
-    AppPdfRegion,
-    hydrate_line_regions_from_canonical_payload,
-    hydrate_pdf_regions_from_canonical_payload,
-)
+from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.rag.models import DocumentChunk
 from app.rag.chunk_contracts import (
     RagStatementPartMembership,
@@ -51,22 +46,6 @@ def retrieval_result_from_persisted_chunk(
     """Hydrate one selected app-written chunk without semantic revalidation."""
 
     try:
-        page_indices = _canonical_list_or_empty(
-            chunk.page_indices_json,
-            field_name="page_indices_json",
-        )
-        pdf_regions = hydrate_pdf_regions_from_canonical_payload(
-            _canonical_list_or_empty(
-                chunk.pdf_regions_json,
-                field_name="pdf_regions_json",
-            )
-        )
-        line_regions = hydrate_line_regions_from_canonical_payload(
-            _canonical_list_or_empty(
-                chunk.line_regions_json,
-                field_name="line_regions_json",
-            )
-        )
         statement_indices = _canonical_list_or_empty(
             chunk.statement_indices_json,
             field_name="statement_indices_json",
@@ -94,9 +73,9 @@ def retrieval_result_from_persisted_chunk(
         markdown_end_offset=chunk.markdown_end_offset,
         markdown_start_line=chunk.markdown_start_line,
         markdown_end_line=chunk.markdown_end_line,
-        page_indices=page_indices,
-        pdf_regions=pdf_regions,
-        line_regions=line_regions,
+        page_indices=[],
+        pdf_regions=[],
+        line_regions=[],
         statement_indices=statement_indices,
         statement_parts=statement_parts,
         math_spans=math_spans,

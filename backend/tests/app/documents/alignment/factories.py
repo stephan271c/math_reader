@@ -6,13 +6,13 @@ from typing import Any, Final
 from uuid import UUID
 
 from app.documents.models import DocumentAlignmentPage
-from doc_processing.layout.alignment.alignment_policy import (
-    ALIGNMENT_POLICY_PROVENANCE_VERSION,
-    ALIGNMENT_POLICY_ID,
-    ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
-    ALIGNMENT_NORMALIZATION_PROFILE_ID,
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PdfLine,
+    PdfLineIndex,
+    PdfPageMeta,
+    normalize_geometry_match_text,
 )
-from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.selection.alignment import (
     ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION,
@@ -48,21 +48,41 @@ def valid_alignment_shard_json(
     alignment_version: int = ALIGNMENT_VERSION,
     mapped: bool = True,
 ) -> dict[str, Any]:
-    line = valid_alignment_line_json(page_index)
-    if not mapped:
-        line["markdown_fragments"] = []
     return {
         "version": ALIGNMENT_SHARD_VERSION,
-        "source_alignment_version": alignment_version,
-        "alignment_policy_id": ALIGNMENT_POLICY_ID,
-        "alignment_policy_provenance_version": ALIGNMENT_POLICY_PROVENANCE_VERSION,
-        "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
-        "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
-        "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
-        "page_index": page_index,
-        "page": {"page_index": page_index, "width": 360.0, "height": 400.0},
-        "lines": [line],
+        "mappings": (
+            [
+                {
+                    "markdown_start": 0,
+                    "markdown_end": 16,
+                    "global_pdf_line_index": page_index,
+                }
+            ]
+            if mapped
+            else []
+        ),
     }
+
+
+def valid_pdf_line_index(page_count: int = 1) -> PdfLineIndex:
+    return PdfLineIndex(
+        pages=[
+            PdfPageMeta(page_index=page_index, width=360.0, height=400.0)
+            for page_index in range(page_count)
+        ],
+        lines=[
+            PdfLine(
+                page_index=page_index,
+                block_index=0,
+                line_index=0,
+                global_line_index=page_index,
+                bbox_2d=PdfRect(0.0, 0.0, 100.0, 20.0),
+                text="Mapped markdown.",
+                norm=normalize_geometry_match_text("Mapped markdown."),
+            )
+            for page_index in range(page_count)
+        ],
+    )
 
 
 def current_alignment_page(
@@ -78,6 +98,7 @@ def current_alignment_page(
     markdown_start_line: int | None = 1,
     markdown_end_line: int | None = 1,
     confidence: str | None = "high",
+    ocr_revision: int = 0,
     alignment_json: Any = _OMITTED,
 ) -> DocumentAlignmentPage:
     return DocumentAlignmentPage(
@@ -85,13 +106,7 @@ def current_alignment_page(
         page_index=page_index,
         alignment_version=alignment_version,
         pipeline_generation_id=pipeline_generation_id,
-        pdf_line_count=pdf_line_count,
-        mapped_line_count=mapped_line_count,
-        markdown_start_offset=markdown_start_offset,
-        markdown_end_offset=markdown_end_offset,
-        markdown_start_line=markdown_start_line,
-        markdown_end_line=markdown_end_line,
-        confidence=confidence,
+        ocr_revision=ocr_revision,
         alignment_json=(
             valid_alignment_shard_json(
                 page_index,
@@ -116,15 +131,4 @@ def _alignment_json_with_current_metadata(
 ) -> Any:
     if not isinstance(alignment_json, dict):
         return alignment_json
-    return {
-        "version": ALIGNMENT_SHARD_VERSION,
-        "source_alignment_version": alignment_version,
-        "alignment_policy_id": ALIGNMENT_POLICY_ID,
-        "alignment_policy_provenance_version": ALIGNMENT_POLICY_PROVENANCE_VERSION,
-        "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
-        "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
-        "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
-        "page_index": page_index,
-        "page": {"page_index": page_index, "width": 360.0, "height": 400.0},
-        **alignment_json,
-    }
+    return {"version": ALIGNMENT_SHARD_VERSION, "mappings": [], **alignment_json}

@@ -25,15 +25,10 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
-from doc_processing.layout.alignment.alignment_policy import (
-    ALIGNMENT_POLICY_PROVENANCE_VERSION,
-    ALIGNMENT_POLICY_ID,
-    ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
-    ALIGNMENT_NORMALIZATION_PROFILE_ID,
-)
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
+    PdfLineIndex,
     build_pdf_line_index,
 )
 from doc_processing.selection.alignment import (
@@ -41,9 +36,9 @@ from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
     AlignmentPageShard,
 )
-from doc_processing.selection.shards import AlignmentLineJson
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 from tests.alignment_fixtures import alignment_source_fixture
+from tests.app.documents.alignment.factories import valid_pdf_line_index
 
 _GENERATION_ID = UUID("00000000-0000-4000-8000-000000000002")
 
@@ -72,6 +67,7 @@ async def _assert_single_current_alignment_page(
     document_id: Any,
     markdown_text: str,
     pipeline_generation_id: UUID,
+    pdf_line_index: PdfLineIndex,
 ) -> DocumentAlignmentPage:
     pages = list(
         (
@@ -86,20 +82,14 @@ async def _assert_single_current_alignment_page(
     page = pages[0]
     assert page.page_index == 0
     assert page.pipeline_generation_id == pipeline_generation_id
-    assert "pipeline_generation_id" not in page.alignment_json
-    assert page.alignment_json["alignment_policy_id"] == ALIGNMENT_POLICY_ID
-    assert page.alignment_json["alignment_policy_implementation_version"] == (
-        ALIGNMENT_POLICY_IMPLEMENTATION_VERSION
-    )
-    assert page.alignment_json["normalization_profile_id"] == (
-        ALIGNMENT_NORMALIZATION_PROFILE_ID
-    )
+    assert set(page.alignment_json) == {"version", "mappings"}
 
     read_source = AlignmentReadSource(
-        ocr_revision=0,
         document_id=document_id,
-        ocr_markdown=markdown_text,
         pipeline_generation_id=pipeline_generation_id,
+        ocr_revision=0,
+        ocr_markdown=markdown_text,
+        pdf_line_index=pdf_line_index,
     )
     assert await AlignmentIndexReader().get_current_page_shards(
         source=read_source,
@@ -115,6 +105,7 @@ async def _assert_single_current_alignment_page(
                 document_id=document_id,
                 ocr_markdown=markdown_text,
                 pipeline_generation_id=stale_generation_id,
+                pdf_line_index=read_source.pdf_line_index,
             ),
             page_indices={0},
             session=session,
@@ -162,8 +153,7 @@ async def _create_document_artifact_with_stale_alignment_page(
                 page_index=99,
                 alignment_version=0,
                 pipeline_generation_id=uuid4(),
-                pdf_line_count=1,
-                mapped_line_count=0,
+                ocr_revision=0,
                 alignment_json={"stale": True},
             )
         )
@@ -176,42 +166,16 @@ def _test_alignment_shard(
     pipeline_generation_id: UUID,
     generated_text: str | None = None,
 ) -> AlignmentPageShard:
-    lines: list[AlignmentLineJson] = []
-    if generated_text is not None:
-        lines.append(
-            {
-                "global_line_index": 0,
-                "page_index": 0,
-                "block_index": 0,
-                "line_index": 0,
-                "bbox_2d": [0.0, 0.0, 100.0, 20.0],
-                "text": generated_text,
-                "markdown_fragments": [],
-                "match_modes": [],
-            }
-        )
+    del generated_text
     return AlignmentPageShard(
         page_index=0,
         alignment_json={
             "version": ALIGNMENT_SHARD_VERSION,
-            "source_alignment_version": ALIGNMENT_VERSION,
-            "alignment_policy_id": ALIGNMENT_POLICY_ID,
-            "alignment_policy_provenance_version": ALIGNMENT_POLICY_PROVENANCE_VERSION,
-            "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
-            "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
-            "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
-            "page_index": 0,
-            "page": {"page_index": 0, "width": 360.0, "height": 400.0},
-            "lines": lines,
+            "mappings": [],
         },
         pipeline_generation_id=pipeline_generation_id,
-        pdf_line_count=len(lines),
-        mapped_line_count=0,
-        markdown_start_offset=None,
-        markdown_end_offset=None,
-        markdown_start_line=None,
-        markdown_end_line=None,
-        confidence=None,
+        ocr_revision=0,
+        pdf_line_index=valid_pdf_line_index(),
     )
 
 
@@ -422,8 +386,7 @@ async def test_rebuild_alignment_from_source_replaces_stale_pages(
                 page_index=99,
                 alignment_version=0,
                 pipeline_generation_id=uuid4(),
-                pdf_line_count=1,
-                mapped_line_count=0,
+                ocr_revision=0,
                 alignment_json={"stale": True},
             )
         )
@@ -457,8 +420,8 @@ async def test_rebuild_alignment_from_source_replaces_stale_pages(
             document_id=document_id,
             markdown_text=markdown_text,
             pipeline_generation_id=_GENERATION_ID,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         )
-        assert page.alignment_json["document_id"] == str(document_id)
         assert page.alignment_json.get("stale") is None
         await session.commit()
 
@@ -468,10 +431,11 @@ async def test_rebuild_alignment_from_source_replaces_stale_pages(
             document_id=document_id,
             markdown_text=markdown_text,
             pipeline_generation_id=_GENERATION_ID,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         )
 
 
-async def test_alignment_json_db_boundary_strips_nul_from_generated_line_text(
+async def test_alignment_json_db_boundary_does_not_persist_generated_line_text(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -527,7 +491,7 @@ async def test_alignment_json_db_boundary_strips_nul_from_generated_line_text(
         )
 
     assert page is not None
-    assert page.alignment_json["lines"][0]["text"] == "Generated text"
+    assert page.alignment_json == {"version": ALIGNMENT_SHARD_VERSION, "mappings": []}
 
 
 async def test_rebuild_document_alignment_uses_loaded_source(
@@ -567,8 +531,7 @@ async def test_rebuild_document_alignment_uses_loaded_source(
                 page_index=99,
                 alignment_version=0,
                 pipeline_generation_id=uuid4(),
-                pdf_line_count=1,
-                mapped_line_count=0,
+                ocr_revision=0,
                 alignment_json={"stale": True},
             )
         )
@@ -593,6 +556,7 @@ async def test_rebuild_document_alignment_uses_loaded_source(
             document_id=document_id,
             markdown_text=markdown_text,
             pipeline_generation_id=_GENERATION_ID,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         )
 
 
@@ -995,6 +959,7 @@ async def test_repair_rejects_source_loaded_before_same_generation_ocr_republica
                 page_index=0,
                 alignment_version=ALIGNMENT_VERSION,
                 pipeline_generation_id=_GENERATION_ID,
+                ocr_revision=0,
                 alignment_json={"original": True},
             )
         )

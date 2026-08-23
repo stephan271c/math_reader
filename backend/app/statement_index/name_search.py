@@ -14,6 +14,14 @@ from app.statement_index.context import (
     statement_search_model_result,
     statement_search_source_artifact,
 )
+from app.documents.alignment.resolver import (
+    MarkdownGeometrySpan,
+    resolve_geometry_for_markdown_spans,
+)
+from app.documents.regions import (
+    page_indices_from_app_regions,
+    preferred_citation_target,
+)
 from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.normalization import normalize_statement_label_variants
@@ -27,6 +35,7 @@ from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.schemas import (
     StatementIndexRecord,
     StatementSearchRecord,
+    statement_source_span_offsets,
 )
 from app.statement_index.types import (
     StatementSearchResult,
@@ -53,6 +62,7 @@ class StatementNameSearch:
     """Resolve document-local statement names and assemble search responses."""
 
     def __init__(self, session: AsyncSession) -> None:
+        self.session = session
         self.queries = StatementIndexQueries(session)
 
     async def search_document_statement(
@@ -85,9 +95,36 @@ class StatementNameSearch:
         )
         if record is None:
             return None
+        spans = []
+        for source_span in (
+            record.statement.source_span,
+            record.statement.proof_source_span,
+        ):
+            start, end = statement_source_span_offsets(source_span)
+            if start is not None and end is not None:
+                spans.append(MarkdownGeometrySpan(start, end))
+        geometry = await resolve_geometry_for_markdown_spans(
+            document_id,
+            spans,
+            session=self.session,
+        )
+        target = next(
+            (
+                preferred_citation_target(
+                    page_indices=page_indices_from_app_regions(
+                        item.line_regions, item.pdf_regions
+                    ),
+                    line_regions=item.line_regions,
+                    pdf_regions=item.pdf_regions,
+                )
+                for item in geometry
+                if item.line_regions or item.pdf_regions
+            ),
+            None,
+        )
         return (
             statement_search_model_result(record),
-            statement_search_source_artifact(record),
+            statement_search_source_artifact(record, target=target),
         )
 
     async def _search_document_statement_record(

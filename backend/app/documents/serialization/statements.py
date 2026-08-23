@@ -11,18 +11,19 @@ from app.documents.schemas import (
     PdfRegion,
 )
 from app.statement_index.context import (
-    preferred_statement_citation_target,
     statement_display_name,
 )
+from app.documents.regions import CitationPreferredTarget
 from app.statement_index.schemas import StatementIndexRecord
 
 
 def serialize_statement_citation_target(
     statement: StatementIndexRecord,
+    *,
+    target_payload: CitationPreferredTarget | None,
 ) -> DocumentStatementCitationTargetRead:
     """Project one statement to its preferred UI navigation geometry."""
 
-    target_payload = preferred_statement_citation_target(statement)
     target: DocumentStatementCitationTarget | None
     if target_payload is None:
         target = None

@@ -8,6 +8,8 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import event
 
+import app.documents.routes.statements as statement_routes
+from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.documents.regions import AppLineRegion, AppPdfRegion
@@ -21,6 +23,30 @@ from app.statement_index.location_evidence import (
 )
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from doc_processing.text_spans import TextSpan
+
+
+def _mock_alignment_geometry(
+    monkeypatch,
+    *,
+    line_regions: tuple[AppLineRegion, ...] = (),
+    pdf_regions: tuple[AppPdfRegion, ...] = (),
+) -> None:
+    async def resolve(document_id, spans, *, session):
+        del document_id, session
+        return tuple(
+            ResolvedMarkdownGeometry(
+                span=span,
+                pdf_regions=pdf_regions,
+                line_regions=line_regions,
+            )
+            for span in spans
+        )
+
+    monkeypatch.setattr(
+        statement_routes,
+        "resolve_geometry_for_markdown_spans",
+        resolve,
+    )
 
 
 def _location_with_geometry(
@@ -100,7 +126,12 @@ async def test_project_document_listing_selects_only_summary_scalars(
 async def test_get_document_statement_citation_target_prefers_line_geometry(
     client,
     session_factory,
+    monkeypatch,
 ) -> None:
+    _mock_alignment_geometry(
+        monkeypatch,
+        line_regions=(AppLineRegion(page_index=2, bbox_2d=(2, 3, 4, 5)),),
+    )
     statement_text = "Theorem 4.5. A useful result."
     statement_location = _location_with_geometry(
         source_kind="statement",
@@ -239,7 +270,15 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
 async def test_get_document_statement_citation_target_bounds_line_geometry(
     client,
     session_factory,
+    monkeypatch,
 ) -> None:
+    _mock_alignment_geometry(
+        monkeypatch,
+        line_regions=tuple(
+            AppLineRegion(page_index=index, bbox_2d=(index, 0, index + 1, 1))
+            for index in range(64)
+        ),
+    )
     statement_text = "Theorem 1."
     statement_location = _location_with_geometry(
         source_kind="statement",
@@ -298,7 +337,13 @@ async def test_get_document_statement_citation_target_bounds_line_geometry(
 async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry(
     client,
     session_factory,
+    monkeypatch,
 ) -> None:
+    _mock_alignment_geometry(
+        monkeypatch,
+        line_regions=(AppLineRegion(page_index=1, bbox_2d=None, global_line_index=12),),
+        pdf_regions=(AppPdfRegion(page_index=1, bbox_2d=(10, 20, 30, 40)),),
+    )
     statement_text = "Lemma 2."
     statement_location = _location_with_geometry(
         source_kind="statement",
@@ -371,7 +416,19 @@ async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry
 async def test_get_document_statement_citation_target_keeps_page_only_fallback_for_identity_only_lines(
     client,
     session_factory,
+    monkeypatch,
 ) -> None:
+    _mock_alignment_geometry(
+        monkeypatch,
+        line_regions=(
+            AppLineRegion(
+                page_index=4,
+                bbox_2d=None,
+                block_index=2,
+                line_index=1,
+            ),
+        ),
+    )
     statement_text = "Lemma 3."
     statement_location = _location_with_geometry(
         source_kind="statement",
@@ -482,7 +539,7 @@ async def test_get_document_statement_citation_target_is_null_when_unlocated(
     }
 
 
-async def test_get_document_statement_citation_target_uses_owned_proof_atom(
+async def test_get_document_statement_citation_target_does_not_fallback_to_proof_snapshot(
     client,
     session_factory,
 ) -> None:
@@ -537,14 +594,11 @@ async def test_get_document_statement_citation_target_uses_owned_proof_atom(
         "document_id": str(document_id),
         "statement_index": 9,
         "name": "Theorem 9",
-        "target": {
-            "kind": "lines",
-            "regions": [{"page_index": 5, "bbox_2d": [11.0, 21.0, 31.0, 41.0]}],
-        },
+        "target": None,
     }
 
 
-async def test_get_document_statement_citation_target_uses_first_eligible_atom_without_merging(
+async def test_get_document_statement_citation_target_does_not_fallback_to_location_atoms(
     client,
     session_factory,
 ) -> None:
@@ -631,12 +685,7 @@ async def test_get_document_statement_citation_target_uses_first_eligible_atom_w
         "document_id": str(document_id),
         "statement_index": 10,
         "name": "Theorem 10",
-        "target": {
-            "kind": "lines",
-            "regions": [
-                {"page_index": 2, "bbox_2d": [10.0, 20.0, 30.0, 40.0]},
-            ],
-        },
+        "target": None,
     }
 
 

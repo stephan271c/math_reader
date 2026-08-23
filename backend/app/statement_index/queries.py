@@ -10,10 +10,6 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.documents.regions import (
-    hydrate_line_regions_from_canonical_payload,
-    hydrate_pdf_regions_from_canonical_payload,
-)
 from app.documents.models import Document
 from app.statement_index.contracts import (
     StatementIndexContractError,
@@ -286,18 +282,10 @@ class StatementIndexQueries:
         output: list[RAGStatementSourceRecord] = []
         for row in result.all():
             try:
-                pdf_regions = hydrate_pdf_regions_from_canonical_payload(
-                    _hydrate_canonical_list(row.pdf_regions_json)
-                )
-                proof_pdf_regions = hydrate_pdf_regions_from_canonical_payload(
-                    _hydrate_canonical_list(row.proof_pdf_regions_json)
-                )
-                line_regions = hydrate_line_regions_from_canonical_payload(
-                    _hydrate_canonical_list(row.line_regions_json)
-                )
-                proof_line_regions = hydrate_line_regions_from_canonical_payload(
-                    _hydrate_canonical_list(row.proof_line_regions_json)
-                )
+                pdf_regions = []
+                proof_pdf_regions = []
+                line_regions = []
+                proof_line_regions = []
                 statement_location = _hydrate_statement_location(
                     row.statement_location_json,
                     statement_index=row.statement_index,
@@ -490,20 +478,12 @@ def _hydrate_statement_index_record(
 
     labels = _labels_for_statement(statement)
     try:
-        page_indices = _hydrate_canonical_list(statement.page_indices_json)
-        pdf_regions = hydrate_pdf_regions_from_canonical_payload(
-            _hydrate_canonical_list(statement.pdf_regions_json)
-        )
-        line_regions = hydrate_line_regions_from_canonical_payload(
-            _hydrate_canonical_list(statement.line_regions_json)
-        )
-        proof_page_indices = _hydrate_canonical_list(statement.proof_page_indices_json)
-        proof_pdf_regions = hydrate_pdf_regions_from_canonical_payload(
-            _hydrate_canonical_list(statement.proof_pdf_regions_json)
-        )
-        proof_line_regions = hydrate_line_regions_from_canonical_payload(
-            _hydrate_canonical_list(statement.proof_line_regions_json)
-        )
+        page_indices: list[int] = []
+        pdf_regions = []
+        line_regions = []
+        proof_page_indices: list[int] = []
+        proof_pdf_regions = []
+        proof_line_regions = []
         equations = _hydrate_canonical_list(statement.equations)
         references = _hydrate_canonical_list(statement.references)
         used_by = _hydrate_canonical_list(statement.used_by)

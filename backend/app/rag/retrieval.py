@@ -26,6 +26,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.documents.enums import DocumentStatus
+from app.documents.alignment.resolver import (
+    MarkdownGeometrySpan,
+    resolve_geometry_for_markdown_spans,
+)
 from app.documents.models import Document
 from app.projects.models import ProjectDocument
 from app.rag import retrieval_results
@@ -44,6 +48,45 @@ RRF_K = 60
 RRF_CANDIDATE_MULTIPLIER = 10
 RRF_MIN_CANDIDATES = 50
 MAX_RETRIEVAL_LIMIT = 20
+
+
+async def resolve_current_retrieval_geometry(
+    results: list[retrieval_results.RetrievalResult],
+    *,
+    session: AsyncSession,
+) -> None:
+    """Batch current alignment geometry onto response-only retrieval hits."""
+
+    positions_by_document: dict[UUID, list[int]] = {}
+    for position, result in enumerate(results):
+        result.page_indices = []
+        result.pdf_regions = []
+        result.line_regions = []
+        if result.markdown_start_offset is None or result.markdown_end_offset is None:
+            continue
+        positions_by_document.setdefault(result.document_id, []).append(position)
+    for document_id, positions in positions_by_document.items():
+        spans: list[MarkdownGeometrySpan] = []
+        for position in positions:
+            start = results[position].markdown_start_offset
+            end = results[position].markdown_end_offset
+            assert start is not None and end is not None
+            spans.append(MarkdownGeometrySpan(start, end))
+        geometry = await resolve_geometry_for_markdown_spans(
+            document_id,
+            spans,
+            session=session,
+        )
+        for position, resolved in zip(positions, geometry, strict=True):
+            result = results[position]
+            result.pdf_regions = list(resolved.pdf_regions)
+            result.line_regions = list(resolved.line_regions)
+            result.page_indices = sorted(
+                {
+                    region.page_index
+                    for region in (*resolved.pdf_regions, *resolved.line_regions)
+                }
+            )
 
 
 def _build_keyword_search(
@@ -257,10 +300,12 @@ class RetrievalService:
             .limit(limit)
         )
         rows = (await self.session.execute(stmt)).all()
-        return [
+        results = [
             retrieval_result_from_persisted_chunk(chunk, score=float(score))
             for chunk, score in rows
         ]
+        await resolve_current_retrieval_geometry(results, session=self.session)
+        return results
 
     async def _configure_hnsw_search(self) -> None:
         """Apply pgvector HNSW settings for the current transaction only."""

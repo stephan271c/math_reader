@@ -1,162 +1,47 @@
-"""Current page-alignment summary invariant tests."""
+"""Regression tests for removing persisted alignment page/build summaries."""
 
 from __future__ import annotations
 
-from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
-import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-from app.documents.alignment.reader import (
-    AlignmentIndexReader,
-    AlignmentInvariantError,
-)
-from app.documents.alignment.sources import (
-    PageAlignmentSummaryReadSource,
-    page_alignment_summary_read_source_from_document,
-)
-from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import DocumentAlignmentPage
 from doc_processing.selection.shards import AlignmentPageSummary
-from tests.alignment_fixtures import alignment_source_fixture
-from tests.app.documents.alignment.factories import (
-    current_alignment_page,
-)
-
-_GENERATION_ID = UUID("00000000-0000-4000-8000-000000000002")
+from tests.app.documents.alignment.factories import current_alignment_page
 
 
-def _summary_source(
-    document_id: Any,
-    *,
-    pipeline_generation_id=None,
-) -> PageAlignmentSummaryReadSource:
-    return PageAlignmentSummaryReadSource(
-        ocr_revision=0,
-        document_id=document_id,
-        pipeline_generation_id=(pipeline_generation_id or _GENERATION_ID),
-    )
+def test_alignment_page_model_has_no_materialized_build_report_columns() -> None:
+    obsolete = {
+        "pdf_line_count",
+        "mapped_line_count",
+        "markdown_start_offset",
+        "markdown_end_offset",
+        "markdown_start_line",
+        "markdown_end_line",
+        "confidence",
+    }
+
+    assert obsolete.isdisjoint(DocumentAlignmentPage.__table__.columns.keys())
 
 
-async def test_get_current_page_summary_returns_none_without_alignment_rebuild(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    source_fixture = alignment_source_fixture("Mapped markdown.")
-    document = Document(
-        id=uuid4(),
-        pipeline_generation_id=_GENERATION_ID,
-        title="Missing Summary",
-        original_filename="missing-summary.pdf",
-        file_size=3,
-        checksum_sha256="0" * 64,
-        status=DocumentStatus.ocr_ready,
-    )
-    document.artifact = DocumentArtifact(
-        ocr_revision=0,
-        source_pdf=source_fixture.source_pdf,
-        ocr_markdown=source_fixture.markdown_text,
-        ocr_blocks_json=source_fixture.ocr_blocks,
-    )
-    source = page_alignment_summary_read_source_from_document(document)
+def test_current_alignment_payload_does_not_persist_summary_or_policy_metadata() -> (
+    None
+):
+    page = current_alignment_page(document_id=uuid4())
 
-    async with session_factory() as session:
-        result = await AlignmentIndexReader().get_current_page_summary(
-            source=source,
-            page_index=0,
-            session=session,
-        )
-
-    assert result is None
+    assert page.alignment_json == {
+        "version": 6,
+        "mappings": [
+            {
+                "markdown_start": 0,
+                "markdown_end": 16,
+                "global_pdf_line_index": 0,
+            }
+        ],
+    }
 
 
-async def test_get_current_page_summary_returns_none_for_valid_unmapped_current_row(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    async with session_factory() as session:
-        document = Document(
-            pipeline_generation_id=_GENERATION_ID,
-            title="Unmapped Summary",
-            original_filename="unmapped-summary.pdf",
-            file_size=3,
-            checksum_sha256="d" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add(document)
-        await session.flush()
-        session.add(DocumentArtifact(document_id=document.id, ocr_revision=0))
-        document_id = document.id
-        source = _summary_source(document_id)
-        session.add(
-            current_alignment_page(
-                document_id=document_id,
-                pipeline_generation_id=source.pipeline_generation_id,
-                mapped_line_count=0,
-                markdown_start_offset=None,
-                markdown_end_offset=None,
-                markdown_start_line=None,
-                markdown_end_line=None,
-                confidence=None,
-            )
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        result = await AlignmentIndexReader().get_current_page_summary(
-            source=source,
-            page_index=0,
-            session=session,
-        )
-
-    assert result is None
-
-
-async def test_get_current_page_summary_uses_materialized_columns_without_shard_json(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    async with session_factory() as session:
-        document = Document(
-            pipeline_generation_id=_GENERATION_ID,
-            title="Summary Ignores Line JSON",
-            original_filename="summary-ignores-line-json.pdf",
-            file_size=3,
-            checksum_sha256="c" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add(document)
-        await session.flush()
-        session.add(DocumentArtifact(document_id=document.id, ocr_revision=0))
-        document_id = document.id
-        source = _summary_source(document_id)
-        session.add(
-            current_alignment_page(
-                document_id=document_id,
-                pipeline_generation_id=source.pipeline_generation_id,
-                markdown_start_offset=0,
-                markdown_end_offset=16,
-                markdown_start_line=1,
-                markdown_end_line=1,
-                confidence="high",
-                alignment_json={
-                    "lines": [
-                        {
-                            "page_index": 0,
-                            "bbox_2d": [0.0, 0.0, 100.0],
-                        }
-                    ],
-                },
-            )
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        result = await AlignmentIndexReader().get_current_page_summary(
-            source=source,
-            page_index=0,
-            session=session,
-        )
-
-    assert result == AlignmentPageSummary(
+def test_build_time_summary_remains_a_valid_non_durable_diagnostic() -> None:
+    summary = AlignmentPageSummary(
         page_index=0,
         mapped_line_count=1,
         markdown_start_offset=0,
@@ -166,152 +51,7 @@ async def test_get_current_page_summary_uses_materialized_columns_without_shard_
         confidence="high",
     )
 
-
-async def test_page_summary_rejects_alignment_after_same_generation_ocr_republication(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    async with session_factory() as session:
-        document = Document(
-            pipeline_generation_id=_GENERATION_ID,
-            title="Republished summary source",
-            original_filename="republished-summary-source.pdf",
-            file_size=3,
-            checksum_sha256="1" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add(document)
-        await session.flush()
-        document_id = document.id
-        session.add(DocumentArtifact(document_id=document_id, ocr_revision=0))
-        session.add(
-            current_alignment_page(
-                document_id=document_id,
-                pipeline_generation_id=_GENERATION_ID,
-            )
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        artifact = await session.get(DocumentArtifact, document_id)
-        assert artifact is not None
-        artifact.ocr_revision = 1
-        await session.commit()
-
-    async with session_factory() as session:
-        result = await AlignmentIndexReader().get_current_page_summary(
-            source=_summary_source(document_id),
-            page_index=0,
-            session=session,
-        )
-
-    assert result is None
-
-
-@pytest.mark.parametrize(
-    "summary_fields",
-    [
-        {"markdown_start_line": 1, "markdown_end_line": None},
-        {"markdown_start_offset": 0, "markdown_end_offset": None},
-        {"markdown_start_offset": 2, "markdown_end_offset": 2},
-        {"markdown_start_offset": 3, "markdown_end_offset": 2},
-        {"markdown_start_line": 2, "markdown_end_line": 1},
-        {"markdown_start_line": 0, "markdown_end_line": 1},
-        {"markdown_start_line": -2, "markdown_end_line": -1},
-        {"confidence": None},
-        {"confidence": ""},
-        {"confidence": "custom"},
-        {"confidence": "unavailable"},
-    ],
-)
-async def test_get_current_page_summary_raises_for_corrupt_current_summary(
-    session_factory: async_sessionmaker[AsyncSession],
-    summary_fields: dict[str, Any],
-) -> None:
-    async with session_factory() as session:
-        document = Document(
-            pipeline_generation_id=_GENERATION_ID,
-            title="Corrupt Summary",
-            original_filename="corrupt-summary.pdf",
-            file_size=3,
-            checksum_sha256="e" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add(document)
-        await session.flush()
-        session.add(DocumentArtifact(document_id=document.id, ocr_revision=0))
-        document_id = document.id
-        source = _summary_source(document_id)
-        defaults = {
-            "markdown_start_offset": 0,
-            "markdown_end_offset": 16,
-            "markdown_start_line": 1,
-            "markdown_end_line": 1,
-            "confidence": "high",
-        }
-        defaults.update(summary_fields)
-        session.add(
-            current_alignment_page(
-                document_id=document_id,
-                pipeline_generation_id=source.pipeline_generation_id,
-                **defaults,
-            )
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        with pytest.raises(AlignmentInvariantError):
-            await AlignmentIndexReader().get_current_page_summary(
-                source=source,
-                page_index=0,
-                session=session,
-            )
-
-
-@pytest.mark.parametrize("confidence", ["high", "medium"])
-async def test_get_current_page_summary_preserves_builder_confidence(
-    session_factory: async_sessionmaker[AsyncSession],
-    confidence: str,
-) -> None:
-    async with session_factory() as session:
-        document = Document(
-            pipeline_generation_id=_GENERATION_ID,
-            title="Mapped Summary",
-            original_filename="mapped-summary.pdf",
-            file_size=3,
-            checksum_sha256="f" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add(document)
-        await session.flush()
-        session.add(DocumentArtifact(document_id=document.id, ocr_revision=0))
-        document_id = document.id
-        source = _summary_source(document_id)
-        session.add(
-            current_alignment_page(
-                document_id=document_id,
-                pipeline_generation_id=source.pipeline_generation_id,
-                markdown_start_offset=0,
-                markdown_end_offset=16,
-                markdown_start_line=1,
-                markdown_end_line=1,
-                confidence=confidence,
-            )
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        result = await AlignmentIndexReader().get_current_page_summary(
-            source=source,
-            page_index=0,
-            session=session,
-        )
-
-    assert result == AlignmentPageSummary(
-        page_index=0,
-        mapped_line_count=1,
-        markdown_start_offset=0,
-        markdown_end_offset=16,
-        markdown_start_line=1,
-        markdown_end_line=1,
-        confidence=confidence,
+    assert summary.is_mapped is True
+    assert (
+        "confidence" not in current_alignment_page(document_id=uuid4()).alignment_json
     )

@@ -9,7 +9,6 @@ from typing import cast
 from app.documents.regions import (
     AppLineRegion,
     AppPdfRegion,
-    page_indices_from_app_regions,
 )
 from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.location_evidence import StatementLocationEvidence
@@ -194,10 +193,12 @@ def _build_statement_row_draft(
                 f"slice for statement_index={statement.statement_index}."
             )
 
-    pdf_regions = list(statement.pdf_regions)
-    line_regions = list(statement.line_regions)
-    page_indices = page_indices_from_app_regions(pdf_regions, line_regions)
-    page_start_index, page_end_index = _page_bounds(page_indices)
+    # Geometry is resolved from the current document alignment at read time.
+    # Consumer-owned snapshots must not become a second durable source of truth.
+    pdf_regions = []
+    line_regions = []
+    page_indices = []
+    page_start_index, page_end_index = None, None
 
     (
         proof_markdown_start_offset,
@@ -213,12 +214,10 @@ def _build_statement_row_draft(
         line_starts=line_starts,
         ocr_markdown=ocr_markdown,
     )
-    proof_pdf_regions = list(statement.proof_pdf_regions)
-    proof_line_regions = list(statement.proof_line_regions)
-    proof_page_indices = page_indices_from_app_regions(
-        proof_pdf_regions, proof_line_regions
-    )
-    proof_page_start_index, proof_page_end_index = _page_bounds(proof_page_indices)
+    proof_pdf_regions = []
+    proof_line_regions = []
+    proof_page_indices = []
+    proof_page_start_index, proof_page_end_index = None, None
 
     return StatementRowDraft(
         statement_index=statement.statement_index,

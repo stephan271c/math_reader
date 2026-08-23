@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from typing import cast
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.current_pdf import (
-    CurrentPdfMarkdownConfidence,
     CurrentPdfMarkdownLineWindow,
     CurrentPdfPage,
 )
-from app.documents.alignment.reader import AlignmentIndexReader
+from app.documents.alignment.reader import (
+    AlignmentIndexReader,
+    AlignmentUnavailableError,
+)
 from app.documents.repositories.documents import DocumentsRepository
 from app.projects.snapshots import ProjectDocumentSnapshot
 
@@ -29,29 +30,33 @@ async def resolve_current_page_context(
     if not document.has_ocr:
         return unmapped
 
-    source = await DocumentsRepository(session).get_page_alignment_summary_read_source(
+    source = await DocumentsRepository(session).get_alignment_read_source(
         UUID(document.id)
     )
     if source is None:
         return unmapped
 
-    summary = await AlignmentIndexReader().get_current_page_summary(
-        source=source,
-        page_index=page_index,
-        session=session,
-    )
-    if summary is None:
+    try:
+        index = await AlignmentIndexReader().require_current_alignment_index(
+            source=source,
+            page_indices={page_index},
+            session=session,
+        )
+    except AlignmentUnavailableError:
+        return unmapped
+    if not index.mappings:
         return unmapped
 
-    assert summary.markdown_start_line is not None
-    assert summary.markdown_end_line is not None
-    assert summary.confidence is not None
+    start = min(mapping.markdown_start for mapping in index.mappings)
+    end = max(mapping.markdown_end for mapping in index.mappings)
+    start_line = source.ocr_markdown.count("\n", 0, start) + 1
+    end_line = source.ocr_markdown.count("\n", 0, max(start, end - 1)) + 1
     return CurrentPdfPage(
         page_index=page_index,
         markdown_window=CurrentPdfMarkdownLineWindow(
-            start_line=summary.markdown_start_line,
-            end_line=summary.markdown_end_line,
-            confidence=cast(CurrentPdfMarkdownConfidence, summary.confidence),
+            start_line=start_line,
+            end_line=end_line,
+            confidence="high",
         ),
     )
 

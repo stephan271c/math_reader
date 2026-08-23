@@ -16,6 +16,14 @@ from app.core.request_id import get_request_id
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.documents.exceptions import DocumentStatementNotFoundError
 from app.documents.repositories.documents import DocumentsRepository
+from app.documents.alignment.resolver import (
+    MarkdownGeometrySpan,
+    resolve_geometry_for_markdown_spans,
+)
+from app.documents.regions import (
+    page_indices_from_app_regions,
+    preferred_citation_target,
+)
 from app.documents.routes.helpers import require_basic_document
 from app.documents.schemas import (
     DocumentStatementCitationTargetRead,
@@ -28,6 +36,7 @@ from app.documents.serialization.statements import (
     serialize_statement_citation_target,
 )
 from app.statement_index.queries import StatementIndexQueries
+from app.statement_index.schemas import statement_source_span_offsets
 
 router = APIRouter()
 
@@ -114,4 +123,28 @@ async def get_document_statement_citation_target(
                 "statement_index": statement_index,
             }
         )
-    return serialize_statement_citation_target(statement)
+    spans = []
+    for source_span in (statement.source_span, statement.proof_source_span):
+        start, end = statement_source_span_offsets(source_span)
+        if start is not None and end is not None:
+            spans.append(MarkdownGeometrySpan(start, end))
+    geometry = await resolve_geometry_for_markdown_spans(
+        document_id,
+        spans,
+        session=session,
+    )
+    target = next(
+        (
+            preferred_citation_target(
+                page_indices=page_indices_from_app_regions(
+                    item.line_regions, item.pdf_regions
+                ),
+                line_regions=item.line_regions,
+                pdf_regions=item.pdf_regions,
+            )
+            for item in geometry
+            if item.line_regions or item.pdf_regions
+        ),
+        None,
+    )
+    return serialize_statement_citation_target(statement, target_payload=target)

@@ -19,7 +19,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from tests.app.documents.alignment.factories import (
     current_alignment_page,
-    valid_alignment_line_json,
+    valid_pdf_line_index,
 )
 
 _GENERATION_ID = UUID("00000000-0000-4000-8000-000000000002")
@@ -143,11 +143,13 @@ async def test_require_current_page_shards_validates_current_rows_before_partial
                 page_index=0,
                 pipeline_generation_id=source.pipeline_generation_id,
                 alignment_json={
-                    "page_index": 0,
-                    "lines": [
+                    "mappings": [
                         {
-                            **valid_alignment_line_json(),
-                            "bbox_2d": [0.0, 0.0, 100.0],
+                            "markdown_start": 0,
+                            "markdown_end": 16,
+                            "global_pdf_line_index": None,
+                            "page_index": 0,
+                            "inferred_bbox": [0.0, 0.0, 100.0],
                         }
                     ],
                 },
@@ -156,7 +158,7 @@ async def test_require_current_page_shards_validates_current_rows_before_partial
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(AlignmentInvariantError, match="bbox_2d"):
+        with pytest.raises(AlignmentInvariantError, match="inferred_bbox"):
             await AlignmentIndexReader().require_current_page_shards(
                 source=source,
                 page_indices={0, 1},
@@ -327,7 +329,7 @@ async def test_alignment_read_refreshes_an_identity_mapped_page(
                 (document_id, 0),
             )
             assert stored_page is not None
-            replacement_json = {**stored_page.alignment_json, "replacement": True}
+            replacement_json = {"version": 6, "mappings": []}
             stored_page.alignment_json = replacement_json
             await writing_session.commit()
 
@@ -344,15 +346,8 @@ async def test_alignment_read_refreshes_an_identity_mapped_page(
 @pytest.mark.parametrize(
     ("field", "value", "match"),
     [
-        ("version", 3, r"alignment_json.version"),
-        ("alignment_policy_id", "unknown-policy-v1", r"alignment_policy_id"),
-        (
-            "alignment_policy_provenance_version",
-            0,
-            r"alignment_policy_provenance_version",
-        ),
-        ("normalization_profile_id", "wrong-profile", r"normalization_profile_id"),
-        ("pdf_line_index_version", 1, r"pdf_line_index_version"),
+        ("version", 3, r"version must be"),
+        ("alignment_policy_id", "unknown-policy-v1", r"only version and mappings"),
     ],
 )
 async def test_current_page_shard_rejects_stale_or_mismatched_policy_metadata(
@@ -450,22 +445,25 @@ async def test_current_alignment_hydration_enforces_markdown_bounds(
         await session.flush()
         session.add(DocumentArtifact(document_id=document.id, ocr_revision=0))
         source = _selection_read_source(document.id, markdown_text=markdown_text)
-        line = valid_alignment_line_json()
-        line["markdown_fragments"] = [
-            {"markdown_offsets": {"start": 0, "end": len(markdown_text) + 1}}
-        ]
         session.add(
             current_alignment_page(
                 document_id=document.id,
                 pipeline_generation_id=source.pipeline_generation_id,
-                markdown_end_offset=len(markdown_text) + 1,
-                alignment_json={"lines": [line]},
+                alignment_json={
+                    "mappings": [
+                        {
+                            "markdown_start": 0,
+                            "markdown_end": len(markdown_text) + 1,
+                            "global_pdf_line_index": 0,
+                        }
+                    ]
+                },
             )
         )
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(AlignmentInvariantError, match="markdown length"):
+        with pytest.raises(AlignmentInvariantError, match="exceeds OCR Markdown"):
             await AlignmentIndexReader().require_current_alignment_index(
                 source=source,
                 page_indices={0},
@@ -484,47 +482,36 @@ def test_mutating_decoded_json_does_not_mutate_hydrated_alignment_lines() -> Non
         page_index=page.page_index,
         alignment_version=page.alignment_version,
         pipeline_generation_id=page.pipeline_generation_id,
-        pdf_line_count=page.pdf_line_count,
-        mapped_line_count=page.mapped_line_count,
-        markdown_start_offset=page.markdown_start_offset,
-        markdown_end_offset=page.markdown_end_offset,
-        markdown_start_line=page.markdown_start_line,
-        markdown_end_line=page.markdown_end_line,
-        confidence=page.confidence,
+        ocr_revision=page.ocr_revision,
+        pdf_line_index=valid_pdf_line_index(),
         alignment_json=decoded_json,
         markdown_text="Mapped markdown.",
     )
     index = alignment_shards.SelectionAlignmentIndex.from_page_shards((shard,))
 
-    decoded_json["lines"][0]["text"] = "Mutated after hydration."
+    decoded_json["mappings"][0]["markdown_end"] = 1
 
     assert index.lines[0].text == "Mapped markdown."
+    assert index.lines[0].markdown_fragments[0].markdown_end == 16
 
 
-def test_current_row_ignores_redundant_generation_in_legacy_json() -> None:
+def test_current_row_rejects_redundant_generation_in_compact_json() -> None:
     page = current_alignment_page(document_id=uuid4())
     decoded_json = {
         **page.alignment_json,
         "pipeline_generation_id": str(uuid4()),
     }
 
-    shard = alignment_shards.AlignmentPageShard.from_stored_fields(
-        page_index=page.page_index,
-        alignment_version=page.alignment_version,
-        pipeline_generation_id=page.pipeline_generation_id,
-        pdf_line_count=page.pdf_line_count,
-        mapped_line_count=page.mapped_line_count,
-        markdown_start_offset=page.markdown_start_offset,
-        markdown_end_offset=page.markdown_end_offset,
-        markdown_start_line=page.markdown_start_line,
-        markdown_end_line=page.markdown_end_line,
-        confidence=page.confidence,
-        alignment_json=decoded_json,
-        markdown_text="Mapped markdown.",
-    )
-
-    assert shard.pipeline_generation_id == page.pipeline_generation_id
-    assert shard.lines[0].text == "Mapped markdown."
+    with pytest.raises(alignment_shards.AlignmentShardInvariantError):
+        alignment_shards.AlignmentPageShard.from_stored_fields(
+            page_index=page.page_index,
+            alignment_version=page.alignment_version,
+            pipeline_generation_id=page.pipeline_generation_id,
+            ocr_revision=page.ocr_revision,
+            pdf_line_index=valid_pdf_line_index(),
+            alignment_json=decoded_json,
+            markdown_text="Mapped markdown.",
+        )
 
 
 async def test_require_current_page_shards_raises_for_malformed_current_page_json(
@@ -613,20 +600,26 @@ async def test_require_current_page_shards_requires_pdf_line_identity_fields(
         await session.flush()
         session.add(DocumentArtifact(document_id=document.id, ocr_revision=0))
         source = _selection_read_source(document.id)
-        line = valid_alignment_line_json()
-        del line["global_line_index"]
         session.add(
             current_alignment_page(
                 document_id=document.id,
                 page_index=0,
                 pipeline_generation_id=source.pipeline_generation_id,
-                alignment_json={"lines": [line]},
+                alignment_json={
+                    "mappings": [
+                        {
+                            "markdown_start": 0,
+                            "markdown_end": 16,
+                            "global_pdf_line_index": 99,
+                        }
+                    ]
+                },
             )
         )
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(AlignmentInvariantError, match="global_line_index"):
+        with pytest.raises(AlignmentInvariantError, match="missing canonical PDF line"):
             await AlignmentIndexReader().require_current_page_shards(
                 source=source,
                 page_indices={0},
@@ -644,6 +637,7 @@ def _selection_read_source(
         document_id=document_id,
         ocr_markdown=markdown_text,
         pipeline_generation_id=_GENERATION_ID,
+        pdf_line_index=valid_pdf_line_index(2),
     )
 
 

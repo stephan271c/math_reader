@@ -443,17 +443,15 @@ def test_authoritative_line_slice_serializes_without_final_candidate_generation(
         fragment_spans=[fragment],
     )
 
-    [serialized] = shard.alignment_json["lines"][0]["markdown_fragments"]
-    assert serialized == {
-        "markdown_offsets": {"start": 0, "end": len(md)},
-        "provenance": {
-            "stages": ["anchored_interpolation"],
-            "unanchored_interpolation": False,
-        },
-        "context": {
-            "core_markdown_offsets": {"start": 0, "end": len(md)},
-            "envelope_kind": "core",
-        },
+    assert shard.alignment_json == {
+        "version": 6,
+        "mappings": [
+            {
+                "markdown_start": 0,
+                "markdown_end": len(md),
+                "global_pdf_line_index": 0,
+            }
+        ],
     }
 
 
@@ -696,9 +694,9 @@ def test_authoritative_line_slices_sort_assignments_by_resolved_line_identity() 
     )
 
     assert [
-        line["markdown_fragments"][0]["markdown_offsets"]
-        for line in shard.alignment_json["lines"]
-    ] == [{"start": 0, "end": 6}, {"start": 7, "end": len(md)}]
+        (mapping["markdown_start"], mapping["markdown_end"])
+        for mapping in shard.alignment_json["mappings"]
+    ] == [(0, 6), (7, len(md))]
 
 
 def test_authoritative_line_slice_rejects_core_removed_by_trimming() -> None:
@@ -732,8 +730,7 @@ def test_authoritative_line_slice_rejects_core_removed_by_trimming() -> None:
         )
 
 
-def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity(
-) -> None:
+def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity() -> None:
     md = "First line.\nSecond line."
     first_region = _line_region(0, "First line.")
     second_region = _line_region(1, "Second line.")
@@ -757,11 +754,12 @@ def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity(
         fragment_spans=[fragment],
     )
 
-    first_offsets = shard.alignment_json["lines"][0]["markdown_fragments"][0][
-        "markdown_offsets"
-    ]
-    second_offsets = shard.alignment_json["lines"][1]["markdown_fragments"][0][
-        "markdown_offsets"
-    ]
-    assert md[first_offsets["start"] : first_offsets["end"]] == "First line."
-    assert md[second_offsets["start"] : second_offsets["end"]] == "Second line."
+    first_offsets, second_offsets = shard.alignment_json["mappings"]
+    assert (
+        md[first_offsets["markdown_start"] : first_offsets["markdown_end"]]
+        == "First line."
+    )
+    assert (
+        md[second_offsets["markdown_start"] : second_offsets["markdown_end"]]
+        == "Second line."
+    )

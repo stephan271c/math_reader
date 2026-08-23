@@ -10,7 +10,7 @@ resolution or mutate persisted statement/index data.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Final, cast
 from uuid import UUID
@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
-from app.documents.regions import AppLineRegion
+from app.documents.regions import AppLineRegion, normalize_line_regions_for_app
 from app.statement_index.schemas import (
     StatementIndexRecord,
     statement_source_span_offsets,
@@ -31,6 +31,7 @@ from doc_processing.selection.resolution import (
     SelectionOffsets,
     sentence_indices_for_span,
 )
+from doc_processing.selection.shards import SelectionAlignmentIndex
 
 STATEMENT_EXPANSION_THRESHOLD: Final = 0.5
 
@@ -163,7 +164,6 @@ class _StatementExpansionResult:
         expand_start = min(start for start, _end in ranges)
         expand_end = max(end for _start, end in ranges)
         offsets = SelectionOffsets(start=expand_start, end=expand_end)
-        line_regions = _merge_line_regions(item.statement for item in expanded)
         return cls(
             text=markdown_text[expand_start:expand_end].strip(),
             offsets=offsets,
@@ -172,7 +172,7 @@ class _StatementExpansionResult:
                 expand_start,
                 expand_end,
             ),
-            line_regions=line_regions,
+            line_regions=[],
         )
 
 
@@ -183,6 +183,7 @@ async def expand_selection_to_statements(
     sentence_spans: Sequence[MarkdownSentenceSpan],
     result: ResolvedSelectionDraft,
     session: AsyncSession,
+    alignment_index: SelectionAlignmentIndex,
 ) -> ResolvedSelectionDraft:
     """Expand final selection facts when statement coverage is high."""
     start = result.source_offsets.start
@@ -209,9 +210,14 @@ async def expand_selection_to_statements(
             return result
         queries = StatementIndexQueries(session)
         candidates = await queries.list_by_document(document_id=document_id)
+        current_regions = _current_statement_line_regions(
+            candidates,
+            alignment_index=alignment_index,
+        )
         scored = [
             _score_statement_by_line_regions(
                 statement,
+                statement_line_regions=current_regions[statement.statement_index],
                 selection_line_regions=line_regions,
             )
             for statement in candidates
@@ -229,6 +235,7 @@ async def expand_selection_to_statements(
         markdown_text=markdown_text,
         sentence_spans=sentence_spans,
         expanded=expanded,
+        alignment_index=alignment_index,
     )
 
 
@@ -238,6 +245,7 @@ def _apply_statement_expansion(
     markdown_text: str,
     sentence_spans: Sequence[MarkdownSentenceSpan],
     expanded: list[StatementSelectionMatch],
+    alignment_index: SelectionAlignmentIndex,
 ) -> ResolvedSelectionDraft:
     if not expanded:
         return result
@@ -247,12 +255,22 @@ def _apply_statement_expansion(
         sentence_spans=sentence_spans,
         expanded=expanded,
     )
+    assert expansion.offsets.start is not None and expansion.offsets.end is not None
+    current_line_regions = normalize_line_regions_for_app(
+        list(
+            alignment_index.line_regions_for_markdown_span(
+                expansion.offsets.start,
+                expansion.offsets.end,
+            )
+        ),
+        field_name="statement expansion alignment regions",
+    )
     return replace(
         result,
         text=expansion.text,
         source_offsets=expansion.offsets,
         sentence_indices=expansion.sentence_indices,
-        line_regions=expansion.line_regions,
+        line_regions=current_line_regions,
     )
 
 
@@ -372,13 +390,12 @@ def _score_statement_by_offsets(
 def _score_statement_by_line_regions(
     statement: StatementIndexRecord,
     *,
+    statement_line_regions: list[AppLineRegion],
     selection_line_regions: list[AppLineRegion],
 ) -> StatementSelectionMatch | None:
     """Score statement coverage by line geometry when source offsets are absent."""
     spans = _statement_part_spans(statement)
-    statement_regions = statement.line_regions
-    proof_regions = statement.proof_line_regions
-    all_regions = [*statement_regions, *proof_regions]
+    all_regions = statement_line_regions
     if not all_regions:
         return None
 
@@ -414,29 +431,22 @@ def _line_regions_overlap(left: AppLineRegion, right: AppLineRegion) -> bool:
     return bbox_overlap_ratio_by_smaller_area(left_rect, right_rect) > 0.15
 
 
-def _merge_line_regions(
-    statements: Iterable[StatementIndexRecord],
-) -> list[AppLineRegion]:
-    """Deduplicate statement/proof line regions in page and line order."""
-    merged: list[AppLineRegion] = []
-    seen: set[tuple[object, ...]] = set()
+def _current_statement_line_regions(
+    statements: Sequence[StatementIndexRecord],
+    *,
+    alignment_index: SelectionAlignmentIndex,
+) -> dict[int, list[AppLineRegion]]:
+    """Resolve candidate geometry from Markdown spans, never statement snapshots."""
+
+    output: dict[int, list[AppLineRegion]] = {}
     for statement in statements:
-        for region in [*statement.line_regions, *statement.proof_line_regions]:
-            key = region.identity_key
-            if key is None:
-                key = ("bbox", region.page_index, region.bbox_2d or ())
-            if key in seen:
-                continue
-            seen.add(key)
-            merged.append(region)
-    merged.sort(
-        key=lambda item: (
-            item.page_index,
-            item.global_line_index
-            if item.global_line_index is not None
-            else item.line_index
-            if item.line_index is not None
-            else -1,
+        payloads = []
+        for span in _statement_part_spans(statement):
+            payloads.extend(
+                alignment_index.line_regions_for_markdown_span(span.start, span.end)
+            )
+        output[statement.statement_index] = normalize_line_regions_for_app(
+            list(payloads),
+            field_name="statement overlap alignment regions",
         )
-    )
-    return merged
+    return output

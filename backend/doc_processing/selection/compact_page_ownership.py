@@ -1,0 +1,314 @@
+"""Pure page ownership and coarse compact-alignment rebuilding helpers."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+import math
+from typing import Any
+
+
+class CompactAlignmentRebuildError(ValueError):
+    """Canonical OCR/PDF artifacts cannot support a compact rebuild."""
+
+
+@dataclass(frozen=True, slots=True)
+class PageMarkdownRange:
+    start: int
+    end: int
+
+
+def _block_content(block: object) -> str:
+    if not isinstance(block, Mapping):
+        raise CompactAlignmentRebuildError("OCR block is malformed")
+    content = block.get("content")
+    if content is None:
+        return ""
+    if not isinstance(content, str):
+        raise CompactAlignmentRebuildError("OCR block content is malformed")
+    return content
+
+
+def partition_markdown_across_ocr_pages(
+    markdown: str,
+    ocr_pages: Sequence[Sequence[object]],
+) -> tuple[PageMarkdownRange, ...]:
+    """Partition Markdown monotonically, respecting exact future-page anchors."""
+
+    page_count = len(ocr_pages)
+    if page_count == 0:
+        if markdown:
+            raise CompactAlignmentRebuildError(
+                "non-empty Markdown requires at least one OCR page"
+            )
+        return ()
+
+    weights: list[int] = []
+    anchor_ends: dict[int, int] = {}
+    fixed_boundaries: dict[int, int] = {0: 0, page_count: len(markdown)}
+    lower_bounds = [0] * (page_count + 1)
+    upper_bounds = [len(markdown)] * (page_count + 1)
+    search_cursor = 0
+    for page_index, blocks in enumerate(ocr_pages):
+        contents = [_block_content(block) for block in blocks]
+        weights.append(sum(len(content.strip()) for content in contents))
+        page_anchor_start: int | None = None
+        page_anchor_end: int | None = None
+        for content in contents:
+            if not content.strip():
+                continue
+            position = markdown.find(content, search_cursor)
+            if position < 0:
+                continue
+            if page_anchor_start is None:
+                page_anchor_start = position
+            page_anchor_end = position + len(content)
+            search_cursor = position + len(content)
+        if page_anchor_start is not None and page_anchor_end is not None:
+            if page_index > 0:
+                fixed_boundaries[page_index] = page_anchor_start
+            upper_bounds[page_index] = min(upper_bounds[page_index], page_anchor_start)
+            lower_bounds[page_index + 1] = max(
+                lower_bounds[page_index + 1], page_anchor_end
+            )
+            anchor_ends[page_index] = page_anchor_end
+
+    # A following image-only page has no textual extent to pull its boundary
+    # forward. End the preceding exact-text page at its last exact block so all
+    # remaining Markdown is owned by the non-text page group.
+    for page_index, anchor_end in anchor_ends.items():
+        next_boundary = page_index + 1
+        if (
+            next_boundary < page_count
+            and weights[next_boundary] == 0
+            and next_boundary not in fixed_boundaries
+        ):
+            fixed_boundaries[next_boundary] = anchor_end
+
+    boundary_indices = sorted(fixed_boundaries)
+    boundaries: list[int | None] = [None] * (page_count + 1)
+    for boundary_index, offset in fixed_boundaries.items():
+        if not lower_bounds[boundary_index] <= offset <= upper_bounds[boundary_index]:
+            raise CompactAlignmentRebuildError(
+                "OCR page anchors have contradictory ownership bounds"
+            )
+        boundaries[boundary_index] = offset
+
+    for left_index, right_index in zip(boundary_indices, boundary_indices[1:]):
+        left_offset = fixed_boundaries[left_index]
+        right_offset = fixed_boundaries[right_index]
+        if right_offset < left_offset:
+            raise CompactAlignmentRebuildError(
+                "OCR page anchors are not monotonic in Markdown"
+            )
+        page_span = right_index - left_index
+        text_span = right_offset - left_offset
+        if page_span <= 1:
+            continue
+        segment_weights = weights[left_index:right_index]
+        weight_total = sum(segment_weights)
+        if weight_total == 0:
+            segment_weights = [1] * page_span
+            weight_total = page_span
+        for relative_boundary in range(1, page_span):
+            consumed_weight = sum(segment_weights[:relative_boundary])
+            target = left_offset + round(text_span * consumed_weight / weight_total)
+            if text_span >= page_span:
+                minimum = left_offset + relative_boundary
+                maximum = right_offset - (page_span - relative_boundary)
+            else:
+                minimum = left_offset
+                maximum = right_offset
+            boundary_index = left_index + relative_boundary
+            minimum = max(minimum, lower_bounds[boundary_index])
+            maximum = min(maximum, upper_bounds[boundary_index])
+            if minimum > maximum:
+                raise CompactAlignmentRebuildError(
+                    "OCR page anchors cannot form monotonic Markdown ownership"
+                )
+            boundaries[boundary_index] = max(minimum, min(target, maximum))
+
+    finalized = [int(offset) for offset in boundaries if offset is not None]
+    if len(finalized) != page_count + 1 or any(
+        start > end for start, end in zip(finalized, finalized[1:])
+    ):
+        raise CompactAlignmentRebuildError("Markdown page partition is incomplete")
+    return tuple(
+        PageMarkdownRange(start, end) for start, end in zip(finalized, finalized[1:])
+    )
+
+
+def _bbox(value: object, *, field_name: str) -> tuple[float, float, float, float]:
+    if (
+        not isinstance(value, Sequence)
+        or isinstance(value, (str, bytes))
+        or len(value) != 4
+    ):
+        raise CompactAlignmentRebuildError(f"{field_name} is malformed")
+    coordinates = (
+        float(value[0]),
+        float(value[1]),
+        float(value[2]),
+        float(value[3]),
+    )
+    if not all(math.isfinite(item) for item in coordinates) or not (
+        coordinates[0] <= coordinates[2] and coordinates[1] <= coordinates[3]
+    ):
+        raise CompactAlignmentRebuildError(f"{field_name} is malformed")
+    return coordinates
+
+
+def _union_bbox(
+    boxes: Sequence[tuple[float, float, float, float]],
+) -> list[float] | None:
+    if not boxes:
+        return None
+    return [
+        min(box[0] for box in boxes),
+        min(box[1] for box in boxes),
+        max(box[2] for box in boxes),
+        max(box[3] for box in boxes),
+    ]
+
+
+def bounded_page_geometry_bbox(
+    *,
+    ocr_page: Sequence[object],
+    page_width: float,
+    page_height: float,
+    pdf_line_bboxes: Sequence[object] = (),
+) -> list[float] | None:
+    """Return PDF-space page geometry, including image-only OCR blocks."""
+
+    ocr_boxes: list[tuple[float, float, float, float]] = []
+    for block in ocr_page:
+        _block_content(block)
+        assert isinstance(block, Mapping)
+        x0, y0, x1, y1 = _bbox(
+            block.get("bbox_2d"), field_name="canonical OCR block bbox"
+        )
+        ocr_boxes.append(
+            (
+                x0 * page_width / 1000.0,
+                y0 * page_height / 1000.0,
+                x1 * page_width / 1000.0,
+                y1 * page_height / 1000.0,
+            )
+        )
+    if ocr_boxes:
+        return _union_bbox(ocr_boxes)
+    return _union_bbox(
+        [
+            _bbox(value, field_name="canonical PDF line bbox")
+            for value in pdf_line_bboxes
+        ]
+    )
+
+
+def build_total_compact_alignment_pages(
+    *,
+    markdown: str,
+    ocr_blocks: object,
+    pdf_line_index: object,
+) -> dict[int, dict[str, Any]]:
+    """Rebuild total coarse compact mappings from canonical primitive artifacts."""
+
+    if not isinstance(markdown, str) or not isinstance(ocr_blocks, list):
+        raise CompactAlignmentRebuildError("canonical OCR artifact is malformed")
+    if not isinstance(pdf_line_index, dict):
+        raise CompactAlignmentRebuildError("canonical PDF-line artifact is malformed")
+    pages = pdf_line_index.get("pages")
+    lines = pdf_line_index.get("lines")
+    if not isinstance(pages, list) or not isinstance(lines, list):
+        raise CompactAlignmentRebuildError("canonical PDF-line artifact is malformed")
+    if len(pages) != len(ocr_blocks):
+        raise CompactAlignmentRebuildError("canonical OCR/PDF page counts differ")
+
+    page_sizes: dict[int, tuple[float, float]] = {}
+    for expected_index, page in enumerate(pages):
+        if not isinstance(page, dict) or page.get("page_index") != expected_index:
+            raise CompactAlignmentRebuildError("canonical PDF pages are malformed")
+        width = page.get("width")
+        height = page.get("height")
+        if (
+            not isinstance(width, (int, float))
+            or isinstance(width, bool)
+            or not isinstance(height, (int, float))
+            or isinstance(height, bool)
+            or not math.isfinite(float(width))
+            or not math.isfinite(float(height))
+            or width <= 0
+            or height <= 0
+        ):
+            raise CompactAlignmentRebuildError("canonical PDF page size is malformed")
+        page_sizes[expected_index] = (float(width), float(height))
+
+    line_boxes: dict[int, list[tuple[float, float, float, float]]] = {
+        page_index: [] for page_index in page_sizes
+    }
+    line_identities: set[int] = set()
+    for line in lines:
+        if not isinstance(line, dict):
+            raise CompactAlignmentRebuildError("canonical PDF line is malformed")
+        page_index = line.get("page_index")
+        global_index = line.get("global_line_index")
+        if (
+            not isinstance(page_index, int)
+            or isinstance(page_index, bool)
+            or page_index not in page_sizes
+            or not isinstance(global_index, int)
+            or isinstance(global_index, bool)
+            or global_index in line_identities
+        ):
+            raise CompactAlignmentRebuildError(
+                "canonical PDF line identity is malformed"
+            )
+        line_identities.add(global_index)
+        line_boxes[page_index].append(
+            _bbox(line.get("bbox_2d"), field_name="canonical PDF line bbox")
+        )
+
+    typed_ocr_pages: list[list[object]] = []
+    page_geometry: dict[int, list[float] | None] = {}
+    for page_index, raw_page in enumerate(ocr_blocks):
+        if not isinstance(raw_page, list):
+            raise CompactAlignmentRebuildError("canonical OCR page is malformed")
+        typed_ocr_pages.append(raw_page)
+        page_width, page_height = page_sizes[page_index]
+        page_geometry[page_index] = bounded_page_geometry_bbox(
+            ocr_page=raw_page,
+            page_width=page_width,
+            page_height=page_height,
+            pdf_line_bboxes=line_boxes[page_index],
+        )
+
+    owned_ranges = partition_markdown_across_ocr_pages(markdown, typed_ocr_pages)
+    output: dict[int, dict[str, Any]] = {}
+    for page_index, owned in enumerate(owned_ranges):
+        bbox = page_geometry[page_index]
+        mappings: list[dict[str, Any]] = []
+        if owned.start < owned.end and markdown[owned.start : owned.end].strip():
+            if bbox is None:
+                raise CompactAlignmentRebuildError(
+                    "nonblank page-owned Markdown has no bounded geometry"
+                )
+            mappings.append(
+                {
+                    "markdown_start": owned.start,
+                    "markdown_end": owned.end,
+                    "global_pdf_line_index": None,
+                    "page_index": page_index,
+                    "inferred_bbox": bbox,
+                }
+            )
+        output[page_index] = {"version": 6, "mappings": mappings}
+    return output
+
+
+__all__ = [
+    "CompactAlignmentRebuildError",
+    "PageMarkdownRange",
+    "bounded_page_geometry_bbox",
+    "build_total_compact_alignment_pages",
+    "partition_markdown_across_ocr_pages",
+]

@@ -7,11 +7,12 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
+import app.statement_index.name_search as statement_name_search_module
+from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag.retrieval_results import RetrievalResult
 from app.documents.regions import (
-    AppLineRegion,
     AppPdfRegion,
 )
 from app.statement_index.context import statement_metadata_for_retrieval_results
@@ -24,7 +25,6 @@ from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.schemas import (
     CanonicalStatementSpan,
-    StatementPageCoverage,
     StatementIndexRecord,
 )
 from app.statement_index.name_search import StatementNameSearch
@@ -459,23 +459,17 @@ async def test_statement_index_replace_persists_locations_and_relationships(
         start_line=1,
         end_line=1,
     )
-    assert payload_statement.page_coverage == StatementPageCoverage(indices=(0,))
-    assert [region.to_payload() for region in payload_statement.pdf_regions] == [
-        {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
-    ]
+    assert payload_statement.page_coverage is None
+    assert payload_statement.pdf_regions == []
     assert payload_statement.proof_source_span == CanonicalStatementSpan(
         start_offset=12,
         end_offset=29,
         start_line=2,
         end_line=2,
     )
-    assert payload_statement.proof_page_coverage == StatementPageCoverage(indices=(0,))
-    assert payload_statement.proof_pdf_regions == [
-        AppPdfRegion(page_index=0, bbox_2d=(1.0, 5.0, 3.0, 6.0))
-    ]
-    assert payload_statement.proof_line_regions == [
-        AppLineRegion(page_index=0, bbox_2d=None, block_index=0, line_index=2)
-    ]
+    assert payload_statement.proof_page_coverage is None
+    assert payload_statement.proof_pdf_regions == []
+    assert payload_statement.proof_line_regions == []
     assert payload_statement.equations == ["1.1"]
     assert payload_statement.references == []
     assert payload_statement.used_by == [1]
@@ -489,55 +483,29 @@ async def test_statement_index_replace_persists_locations_and_relationships(
         start_line=1,
         end_line=1,
     )
-    assert lemma.page_coverage == StatementPageCoverage(indices=(0,))
-    assert lemma.pdf_regions == [
-        AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0))
-    ]
-    assert lemma.line_regions == [
-        AppLineRegion(page_index=0, bbox_2d=None, block_index=0, line_index=1)
-    ]
+    assert lemma.page_coverage is None
+    assert lemma.pdf_regions == []
+    assert lemma.line_regions == []
     assert lemma.proof_source_span == CanonicalStatementSpan(
         start_offset=12,
         end_offset=29,
         start_line=2,
         end_line=2,
     )
-    assert lemma.proof_page_coverage == StatementPageCoverage(indices=(0,))
-    assert lemma.proof_pdf_regions == [
-        AppPdfRegion(page_index=0, bbox_2d=(1.0, 5.0, 3.0, 6.0))
-    ]
-    assert lemma.proof_line_regions == [
-        AppLineRegion(page_index=0, bbox_2d=None, block_index=0, line_index=2)
-    ]
+    assert lemma.proof_page_coverage is None
+    assert lemma.proof_pdf_regions == []
+    assert lemma.proof_line_regions == []
     assert lemma.equations == ["1.1"]
     assert lemma.references == []
     assert lemma.used_by == [1]
 
     assert stored_lemma is not None
-    assert stored_lemma.page_indices_json == [0]
-    assert stored_lemma.pdf_regions_json == [
-        {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
-    ]
-    assert stored_lemma.line_regions_json == [
-        {
-            "page_index": 0,
-            "bbox_2d": None,
-            "block_index": 0,
-            "line_index": 1,
-        }
-    ]
-    assert stored_lemma.proof_page_indices_json == [0]
-    assert stored_lemma.proof_pdf_regions_json == [
-        {"page_index": 0, "bbox_2d": [1.0, 5.0, 3.0, 6.0]}
-    ]
-    assert stored_lemma.proof_line_regions_json == [
-        {
-            "page_index": 0,
-            "bbox_2d": None,
-            "block_index": 0,
-            "line_index": 2,
-        }
-    ]
+    assert stored_lemma.page_indices_json == []
+    assert stored_lemma.pdf_regions_json == []
+    assert stored_lemma.line_regions_json == []
+    assert stored_lemma.proof_page_indices_json == []
+    assert stored_lemma.proof_pdf_regions_json == []
+    assert stored_lemma.proof_line_regions_json == []
     assert stored_lemma.equations == ["1.1"]
     assert stored_lemma.references == []
     assert stored_lemma.used_by == [1]
@@ -619,7 +587,7 @@ async def test_statement_index_find_overlapping_offsets_uses_half_open_boundarie
         ("page_indices_json", {"unexpected": 1}),
     ],
 )
-async def test_statement_index_hydration_failure_reports_canonical_row_identity(
+async def test_statement_index_hydration_ignores_legacy_geometry_snapshots(
     session_factory,
     field_name: str,
     malformed_value: object,
@@ -643,16 +611,15 @@ async def test_statement_index_hydration_failure_reports_canonical_row_identity(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(StatementIndexStorageInvariantError) as exc_info:
-            await StatementIndexQueries(session).get_statement(
-                document_id=document_id,
-                statement_index=0,
-            )
+        record = await StatementIndexQueries(session).get_statement(
+            document_id=document_id,
+            statement_index=0,
+        )
 
-    message = str(exc_info.value)
-    assert "durable invariant" in message
-    assert str(document_id) in message
-    assert "statement_index=0" in message
+    assert record is not None
+    assert record.page_coverage is None
+    assert record.pdf_regions == []
+    assert record.line_regions == []
 
 
 @pytest.mark.parametrize(
@@ -737,13 +704,13 @@ def test_statement_index_hydration_does_not_revalidate_or_repair_pointer_members
         system_number="8",
         statement_text="Trusted stored statement.",
         statement_text_origin="llm",
-        page_start_index=1,
-        page_end_index=3,
+        page_start_index=None,
+        page_end_index=None,
         page_indices_json=page_indices,
         pdf_regions_json=[],
         line_regions_json=[],
-        proof_page_start_index=2,
-        proof_page_end_index=5,
+        proof_page_start_index=None,
+        proof_page_end_index=None,
         proof_page_indices_json=proof_page_indices,
         proof_pdf_regions_json=[],
         proof_line_regions_json=[],
@@ -754,8 +721,8 @@ def test_statement_index_hydration_does_not_revalidate_or_repair_pointer_members
 
     record = _hydrate_statement_index_record(statement)
 
-    assert record.page_coverage == StatementPageCoverage(indices=(1, 3))
-    assert record.proof_page_coverage == StatementPageCoverage(indices=(2, 5))
+    assert record.page_coverage is None
+    assert record.proof_page_coverage is None
     assert record.equations == equations
     assert record.references == references
     assert record.used_by == used_by
@@ -1629,7 +1596,24 @@ async def test_statement_search_returns_none_for_invalid_or_missing_queries(
 
 async def test_statement_search_with_source_returns_compact_statement_artifact(
     session_factory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    async def resolve(_document_id, spans, *, session):
+        del session
+        return tuple(
+            ResolvedMarkdownGeometry(
+                span=span,
+                pdf_regions=(AppPdfRegion(page_index=1, bbox_2d=(2, 3, 4, 5)),),
+                line_regions=(),
+            )
+            for span in spans
+        )
+
+    monkeypatch.setattr(
+        statement_name_search_module,
+        "resolve_geometry_for_markdown_spans",
+        resolve,
+    )
     first_document_id, _, _ = await _seed_statement_search_index(session_factory)
 
     async with session_factory() as session:

@@ -18,8 +18,6 @@ from app.rag.drafts import (
     RagChunkDraft,
     RagEmbeddedIndexingResult,
     RagIndexingResult,
-    rag_line_regions_to_payload,
-    rag_pdf_regions_to_payload,
     rag_source_offsets_to_payload,
     rag_statement_part_memberships_to_payload,
 )
@@ -344,13 +342,11 @@ def _document_chunk_from_draft(
         markdown_end_offset=chunk.markdown_end_offset,
         markdown_start_line=chunk.markdown_start_line,
         markdown_end_line=chunk.markdown_end_line,
-        page_start_index=chunk.page_start_index,
-        page_end_index=chunk.page_end_index,
-        page_indices_json=(
-            list(chunk.page_indices) if chunk.page_indices is not None else None
-        ),
-        pdf_regions_json=rag_pdf_regions_to_payload(chunk.pdf_regions),
-        line_regions_json=rag_line_regions_to_payload(chunk.line_regions),
+        page_start_index=None,
+        page_end_index=None,
+        page_indices_json=[],
+        pdf_regions_json=[],
+        line_regions_json=[],
         statement_indices_json=(
             list(chunk.statement_indices)
             if chunk.statement_indices is not None
@@ -389,12 +385,11 @@ def _checkpoint_row_matches_chunk(
         and row.markdown_end_offset == chunk.markdown_end_offset
         and row.markdown_start_line == chunk.markdown_start_line
         and row.markdown_end_line == chunk.markdown_end_line
-        and row.page_start_index == chunk.page_start_index
-        and row.page_end_index == chunk.page_end_index
-        and row.page_indices_json
-        == (list(chunk.page_indices) if chunk.page_indices is not None else None)
-        and row.pdf_regions_json == rag_pdf_regions_to_payload(chunk.pdf_regions)
-        and row.line_regions_json == rag_line_regions_to_payload(chunk.line_regions)
+        and row.page_start_index is None
+        and row.page_end_index is None
+        and row.page_indices_json == []
+        and row.pdf_regions_json == []
+        and row.line_regions_json == []
         and row.statement_indices_json
         == (
             list(chunk.statement_indices)

@@ -167,6 +167,7 @@ async def test_dynamic_layout_cache_misses_when_persisted_alignment_appears(
                 page_index=0,
                 alignment_version=ALIGNMENT_VERSION,
                 pipeline_generation_id=generation_id,
+                ocr_revision=1,
                 alignment_json={},
             )
         )
@@ -252,6 +253,7 @@ async def test_persisted_layout_cache_invalidates_alignment_version_and_generati
                 page_index=0,
                 alignment_version=ALIGNMENT_VERSION,
                 pipeline_generation_id=generation_id,
+                ocr_revision=1,
                 alignment_json={},
             )
         )
@@ -311,9 +313,9 @@ async def test_persisted_layout_cache_invalidates_alignment_version_and_generati
         session_factory,
         document_id=document_id,
     )
-    assert restored.load_metrics.cache_hit is True
+    assert restored.load_metrics.cache_hit is False
     assert restored.alignment_mode == "persisted"
-    assert restored.layout_context is persisted.layout_context
+    assert restored.layout_context is not persisted.layout_context
 
     persisted_available = False
     async with session_factory() as session:
@@ -330,3 +332,55 @@ async def test_persisted_layout_cache_invalidates_alignment_version_and_generati
     assert stale_source.load_metrics.cache_hit is False
     assert stale_source.alignment_mode == "dynamic"
     assert stale_source.layout_context is not restored.layout_context
+
+
+async def test_persisted_layout_cache_invalidates_alignment_publication(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    generation_id = uuid4()
+    await seed_ocr_document(
+        session_factory,
+        document_id=document_id,
+        pipeline_generation_id=generation_id,
+    )
+    async with session_factory() as session:
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=0,
+                alignment_version=ALIGNMENT_VERSION,
+                pipeline_generation_id=generation_id,
+                ocr_revision=1,
+                alignment_json={},
+            )
+        )
+        await session.commit()
+
+    class PersistedAlignmentIndexReader:
+        async def require_current_alignment_index(self, **_kwargs):
+            return SelectionAlignmentIndex(lines=())
+
+    monkeypatch.setattr(
+        ocr_source_module,
+        "AlignmentIndexReader",
+        PersistedAlignmentIndexReader,
+    )
+    first = await load_pdf_backed_ocr_layout_source(
+        session_factory, document_id=document_id
+    )
+
+    async with session_factory() as session:
+        await session.execute(
+            update(DocumentAlignmentPage)
+            .where(DocumentAlignmentPage.document_id == document_id)
+            .values(alignment_build_id=uuid4())
+        )
+        await session.commit()
+
+    republished = await load_pdf_backed_ocr_layout_source(
+        session_factory, document_id=document_id
+    )
+    assert republished.load_metrics.cache_hit is False
+    assert republished.layout_context is not first.layout_context

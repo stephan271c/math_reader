@@ -15,18 +15,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.repositories.alignment import (
     DocumentAlignmentRepository,
-    PageSummaryRow,
 )
 from app.documents.alignment.sources import (
     AlignmentReadSource,
-    PageAlignmentSummaryReadSource,
 )
 from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
     AlignmentPageShard,
 )
 from doc_processing.selection.shards import (
-    AlignmentPageSummary,
     AlignmentShardInvariantError,
     AlignmentPageShardJson,
     SelectionAlignmentIndex,
@@ -62,31 +59,13 @@ class _AlignmentCurrentnessRow(Protocol):
     @property
     def pipeline_generation_id(self) -> UUID: ...
 
+    @property
+    def ocr_revision(self) -> int: ...
+
 
 class _StoredAlignmentPageRow(_AlignmentCurrentnessRow, Protocol):
     @property
     def page_index(self) -> int: ...
-
-    @property
-    def pdf_line_count(self) -> int: ...
-
-    @property
-    def mapped_line_count(self) -> int: ...
-
-    @property
-    def markdown_start_offset(self) -> int | None: ...
-
-    @property
-    def markdown_end_offset(self) -> int | None: ...
-
-    @property
-    def markdown_start_line(self) -> int | None: ...
-
-    @property
-    def markdown_end_line(self) -> int | None: ...
-
-    @property
-    def confidence(self) -> str | None: ...
 
     @property
     def alignment_json(self) -> dict[str, Any]: ...
@@ -169,6 +148,20 @@ class AlignmentIndexReader:
         except (AlignmentShardInvariantError, TypeError, ValueError) as exc:
             raise AlignmentInvariantError(str(exc)) from exc
 
+    async def require_current_document_alignment_index(
+        self,
+        *,
+        source: AlignmentReadSource,
+        session: AsyncSession,
+    ) -> SelectionAlignmentIndex:
+        """Load one complete current document alignment and build one span index."""
+
+        return await self.require_current_alignment_index(
+            source=source,
+            page_indices={page.page_index for page in source.pdf_line_index.pages},
+            session=session,
+        )
+
     async def _require_current_page_shard_models(
         self,
         *,
@@ -219,10 +212,8 @@ class AlignmentIndexReader:
         current_shards: list[AlignmentPageShard] = []
         for page in stored_pages:
             stored_page_indices.add(page.page_index)
-            if self._page_is_current(page, source.pipeline_generation_id):
-                current_shards.append(
-                    _shard_from_page(page, markdown_text=source.ocr_markdown)
-                )
+            if self._page_is_current(page, source):
+                current_shards.append(_shard_from_page(page, source=source))
             else:
                 stale_page_indices.append(page.page_index)
         missing_page_indices = [
@@ -237,47 +228,24 @@ class AlignmentIndexReader:
             current_shards=current_shards,
         )
 
-    async def get_current_page_summary(
-        self,
-        *,
-        source: PageAlignmentSummaryReadSource,
-        page_index: int,
-        session: AsyncSession,
-    ) -> AlignmentPageSummary | None:
-        """Return a mapped page summary only for a current, valid cache row."""
-
-        summary_row = await DocumentAlignmentRepository(session).get_page_summary_row(
-            document_id=source.document_id,
-            page_index=page_index,
-            expected_generation_id=source.pipeline_generation_id,
-            expected_ocr_revision=source.ocr_revision,
-        )
-        if summary_row is None:
-            return None
-        if not self._page_is_current(summary_row, source.pipeline_generation_id):
-            return None
-        summary = _summary_from_row(summary_row)
-        if not summary.is_mapped:
-            return None
-        return summary
-
     def _page_is_current(
         self,
         page: _AlignmentCurrentnessRow,
-        pipeline_generation_id: UUID,
+        source: AlignmentReadSource,
     ) -> bool:
         """Check persisted compatibility against the shard format and artifacts."""
 
         return (
             page.alignment_version == ALIGNMENT_VERSION
-            and page.pipeline_generation_id == pipeline_generation_id
+            and page.pipeline_generation_id == source.pipeline_generation_id
+            and page.ocr_revision == source.ocr_revision
         )
 
 
 def _shard_from_page(
     page: _StoredAlignmentPageRow,
     *,
-    markdown_text: str,
+    source: AlignmentReadSource,
 ) -> AlignmentPageShard:
     """Mechanically hydrate a current DB row into immutable typed lines."""
 
@@ -286,32 +254,10 @@ def _shard_from_page(
             page_index=page.page_index,
             alignment_version=page.alignment_version,
             pipeline_generation_id=page.pipeline_generation_id,
-            pdf_line_count=page.pdf_line_count,
-            mapped_line_count=page.mapped_line_count,
-            markdown_start_offset=page.markdown_start_offset,
-            markdown_end_offset=page.markdown_end_offset,
-            markdown_start_line=page.markdown_start_line,
-            markdown_end_line=page.markdown_end_line,
-            confidence=page.confidence,
+            ocr_revision=page.ocr_revision,
             alignment_json=page.alignment_json,
-            markdown_text=markdown_text,
-        )
-    except (AlignmentShardInvariantError, TypeError, ValueError) as exc:
-        raise AlignmentInvariantError(str(exc)) from exc
-
-
-def _summary_from_row(row: PageSummaryRow) -> AlignmentPageSummary:
-    """Validate materialized summary columns before exposing them to callers."""
-
-    try:
-        return AlignmentPageSummary(
-            page_index=row.page_index,
-            mapped_line_count=row.mapped_line_count,
-            markdown_start_offset=row.markdown_start_offset,
-            markdown_end_offset=row.markdown_end_offset,
-            markdown_start_line=row.markdown_start_line,
-            markdown_end_line=row.markdown_end_line,
-            confidence=row.confidence,
+            pdf_line_index=source.pdf_line_index,
+            markdown_text=source.ocr_markdown,
         )
     except (AlignmentShardInvariantError, TypeError, ValueError) as exc:
         raise AlignmentInvariantError(str(exc)) from exc

@@ -185,7 +185,7 @@ async def test_retrieval_pg_hydrates_selected_canonical_row(
     )
 
     assert [result.chunk_id for result in results] == ["chunk-canonical-pg"]
-    assert results[0].page_indices == [2, 1, 2]
+    assert results[0].page_indices == []
 
 
 class _Rows:

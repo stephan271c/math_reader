@@ -38,6 +38,7 @@ from doc_processing.selection.shards import (
     AlignmentLineReadModel,
     SelectionAlignmentIndex,
 )
+from tests.app.documents.alignment.factories import valid_pdf_line_index
 
 
 def _selection_source(
@@ -52,6 +53,7 @@ def _selection_source(
         ocr_markdown=markdown,
         pipeline_generation_id=pipeline_generation_id or uuid4(),
         ocr_revision=ocr_revision,
+        pdf_line_index=valid_pdf_line_index(),
     )
 
 
@@ -61,13 +63,16 @@ def _alignment_line(
     markdown_start: int | None,
     markdown_end: int | None,
     sentence_indices: tuple[int, ...] = (),
+    global_line_index: int = 0,
+    line_index: int = 0,
+    bbox_2d: tuple[float, float, float, float] = (0.0, 0.0, 100.0, 20.0),
 ) -> AlignmentLineReadModel:
     return AlignmentLineReadModel(
-        global_line_index=0,
+        global_line_index=global_line_index,
         page_index=0,
         block_index=0,
-        line_index=0,
-        bbox_2d=(0.0, 0.0, 100.0, 20.0),
+        line_index=line_index,
+        bbox_2d=bbox_2d,
         text=text,
         text_excerpt=text,
         markdown_fragments=(
@@ -82,8 +87,10 @@ def _alignment_line(
     )
 
 
-def _selection_alignment_index(line: AlignmentLineReadModel) -> SelectionAlignmentIndex:
-    return SelectionAlignmentIndex(lines=(line,))
+def _selection_alignment_index(
+    *lines: AlignmentLineReadModel,
+) -> SelectionAlignmentIndex:
+    return SelectionAlignmentIndex(lines=lines)
 
 
 async def _seed_statement_document(
@@ -186,8 +193,8 @@ async def test_selection_resolution_keeps_compact_geometry_without_expansion(
         },
     )
 
-    async def fake_alignment_index(self, *, source, page_indices, session):
-        del self, source, page_indices, session
+    async def fake_alignment_index(self, *, source, session):
+        del self, source, session
         return _selection_alignment_index(
             _alignment_line(
                 statement,
@@ -199,7 +206,7 @@ async def test_selection_resolution_keeps_compact_geometry_without_expansion(
 
     monkeypatch.setattr(
         AlignmentIndexReader,
-        "require_current_alignment_index",
+        "require_current_document_alignment_index",
         fake_alignment_index,
     )
 
@@ -283,20 +290,29 @@ async def test_selection_resolution_expands_statement_and_proof(
         },
     )
 
-    async def fake_alignment_index(self, *, source, page_indices, session):
-        del self, source, page_indices, session
+    async def fake_alignment_index(self, *, source, session):
+        del self, source, session
         return _selection_alignment_index(
             _alignment_line(
                 statement,
                 markdown_start=0,
                 markdown_end=len(statement),
                 sentence_indices=(0,),
-            )
+            ),
+            _alignment_line(
+                proof,
+                markdown_start=len(statement) + 1,
+                markdown_end=len(markdown),
+                sentence_indices=(1, 2, 3),
+                global_line_index=1,
+                line_index=1,
+                bbox_2d=(0.0, 20.0, 100.0, 40.0),
+            ),
         )
 
     monkeypatch.setattr(
         AlignmentIndexReader,
-        "require_current_alignment_index",
+        "require_current_document_alignment_index",
         fake_alignment_index,
     )
 
@@ -340,13 +356,13 @@ async def test_resolve_with_alignment_rejects_empty_page_geometry(
     session_factory,
     monkeypatch,
 ) -> None:
-    async def fail_alignment_index(self, *, source, page_indices, session):
-        del self, source, page_indices, session
+    async def fail_alignment_index(self, *, source, session):
+        del self, source, session
         raise AssertionError("empty selection geometry should fail before alignment")
 
     monkeypatch.setattr(
         AlignmentIndexReader,
-        "require_current_alignment_index",
+        "require_current_document_alignment_index",
         fail_alignment_index,
     )
 
@@ -371,15 +387,15 @@ async def test_resolve_with_alignment_rejects_duplicate_page_geometry(
     session_factory,
     monkeypatch,
 ) -> None:
-    async def fail_alignment_index(self, *, source, page_indices, session):
-        del self, source, page_indices, session
+    async def fail_alignment_index(self, *, source, session):
+        del self, source, session
         raise AssertionError(
             "duplicate selection geometry should fail before alignment"
         )
 
     monkeypatch.setattr(
         AlignmentIndexReader,
-        "require_current_alignment_index",
+        "require_current_document_alignment_index",
         fail_alignment_index,
     )
 
@@ -413,8 +429,8 @@ async def test_resolve_with_alignment_propagates_unavailable_alignment_without_r
     session_factory,
     monkeypatch,
 ) -> None:
-    async def unavailable_alignment_index(self, *, source, page_indices, session):
-        del self, source, page_indices, session
+    async def unavailable_alignment_index(self, *, source, session):
+        del self, source, session
         raise AlignmentUnavailableError(
             requested_page_indices=[0],
             missing_page_indices=[0],
@@ -423,7 +439,7 @@ async def test_resolve_with_alignment_propagates_unavailable_alignment_without_r
 
     monkeypatch.setattr(
         AlignmentIndexReader,
-        "require_current_alignment_index",
+        "require_current_document_alignment_index",
         unavailable_alignment_index,
     )
 
@@ -453,13 +469,13 @@ async def test_resolve_with_alignment_propagates_corrupt_alignment_without_raw_f
     session_factory,
     monkeypatch,
 ) -> None:
-    async def corrupt_alignment_index(self, *, source, page_indices, session):
-        del self, source, page_indices, session
+    async def corrupt_alignment_index(self, *, source, session):
+        del self, source, session
         raise AlignmentInvariantError("current alignment page is malformed")
 
     monkeypatch.setattr(
         AlignmentIndexReader,
-        "require_current_alignment_index",
+        "require_current_document_alignment_index",
         corrupt_alignment_index,
     )
 
@@ -487,8 +503,8 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
     document_id = uuid4()
     source = _selection_source(document_id, markdown)
 
-    async def fake_alignment_index(self, *, source, page_indices, session):
-        del self, source, page_indices, session
+    async def fake_alignment_index(self, *, source, session):
+        del self, source, session
         return _selection_alignment_index(
             _alignment_line(
                 "Markdown.",
@@ -500,7 +516,7 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
 
     monkeypatch.setattr(
         AlignmentIndexReader,
-        "require_current_alignment_index",
+        "require_current_document_alignment_index",
         fake_alignment_index,
     )
 
@@ -543,8 +559,8 @@ async def test_same_generation_ocr_republish_invalidates_bounded_sentence_span_c
         segmented_markdown.append(markdown_text)
         return original_splitter(markdown_text)
 
-    async def fake_alignment_index(self, *, source, page_indices, session):
-        del self, source, page_indices, session
+    async def fake_alignment_index(self, *, source, session):
+        del self, source, session
         return _selection_alignment_index(
             _alignment_line(
                 "No geometry match.",
@@ -561,7 +577,7 @@ async def test_same_generation_ocr_republish_invalidates_bounded_sentence_span_c
     )
     monkeypatch.setattr(
         AlignmentIndexReader,
-        "require_current_alignment_index",
+        "require_current_document_alignment_index",
         fake_alignment_index,
     )
     pages = [

@@ -54,6 +54,7 @@ class PersistedAlignmentCacheIdentity:
     alignment_version: int
     pipeline_generation_id: UUID
     page_indices: tuple[int, ...]
+    alignment_build_id: UUID
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,6 +274,7 @@ async def _load_alignment_for_ocr_source(
             pipeline_generation_id=ocr_source.pipeline_generation_id,
             ocr_revision=ocr_source.ocr_revision,
             ocr_markdown=ocr_source.content.markdown,
+            pdf_line_index=ocr_source.pdf_line_index,
         )
         alignment_index = await AlignmentIndexReader().require_current_alignment_index(
             source=alignment_source,
@@ -543,13 +545,16 @@ def _cache_key_for_built_source(
     ):
         return None
     if source.alignment_mode == "persisted":
-        alignment_identity: AlignmentCacheIdentity = PersistedAlignmentCacheIdentity(
-            alignment_version=ALIGNMENT_VERSION,
-            pipeline_generation_id=probed_source.pipeline_generation_id,
-            page_indices=tuple(
+        persisted_identity = _persisted_alignment_identity(
+            probed_source,
+            alignment_rows,
+            expected_pages=tuple(
                 page.page_index for page in ocr_source.pdf_line_index.pages
             ),
         )
+        if persisted_identity is None:
+            return None
+        alignment_identity: AlignmentCacheIdentity = persisted_identity
     else:
         alignment_identity = DynamicAlignmentCacheIdentity(
             observed_page_identities=alignment_rows
@@ -569,18 +574,24 @@ def _persisted_alignment_identity(
     *,
     expected_pages: tuple[int, ...],
 ) -> PersistedAlignmentCacheIdentity | None:
-    current_pages = tuple(
-        row.page_index
+    current_rows = tuple(
+        row
         for row in rows
         if row.alignment_version == ALIGNMENT_VERSION
         and row.pipeline_generation_id == source.pipeline_generation_id
+        and row.ocr_revision == source.ocr_revision
     )
+    current_pages = tuple(row.page_index for row in current_rows)
     if current_pages != expected_pages:
+        return None
+    build_ids = {row.alignment_build_id for row in current_rows}
+    if len(build_ids) != 1:
         return None
     return PersistedAlignmentCacheIdentity(
         alignment_version=ALIGNMENT_VERSION,
         pipeline_generation_id=source.pipeline_generation_id,
         page_indices=expected_pages,
+        alignment_build_id=next(iter(build_ids)),
     )
 
 

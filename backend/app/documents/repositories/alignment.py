@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,33 +19,21 @@ from doc_processing.selection.alignment import AlignmentPageShard
 
 
 @dataclass(frozen=True, slots=True)
-class PageSummaryRow:
-    """Scalar projection of a stored alignment page without shard JSON."""
-
-    page_index: int
-    alignment_version: int
-    pipeline_generation_id: UUID
-    mapped_line_count: int
-    markdown_start_offset: int | None
-    markdown_end_offset: int | None
-    markdown_start_line: int | None
-    markdown_end_line: int | None
-    confidence: str | None
-
-
-@dataclass(frozen=True, slots=True)
 class AlignmentPageIdentityRow:
     """Alignment provenance projection that deliberately excludes shard JSON."""
 
     page_index: int
     alignment_version: int
     pipeline_generation_id: UUID
+    ocr_revision: int
+    alignment_build_id: UUID
 
 
 def _alignment_page_from_shard(
     *,
     document_id: UUID,
     shard: AlignmentPageShard,
+    alignment_build_id: UUID,
 ) -> DocumentAlignmentPage:
     """Copy a validated shard into ORM fields without reinterpreting JSON."""
 
@@ -54,13 +42,8 @@ def _alignment_page_from_shard(
         page_index=shard.page_index,
         alignment_version=shard.alignment_version,
         pipeline_generation_id=shard.pipeline_generation_id,
-        pdf_line_count=shard.pdf_line_count,
-        mapped_line_count=shard.mapped_line_count,
-        markdown_start_offset=shard.markdown_start_offset,
-        markdown_end_offset=shard.markdown_end_offset,
-        markdown_start_line=shard.markdown_start_line,
-        markdown_end_line=shard.markdown_end_line,
-        confidence=shard.confidence,
+        ocr_revision=shard.ocr_revision,
+        alignment_build_id=alignment_build_id,
         alignment_json=shard.alignment_json,
     )
 
@@ -80,9 +63,14 @@ class DocumentAlignmentRepository:
         """Replace all page shards for a document in the current transaction."""
 
         await self.delete_alignment_pages(document_id=document_id)
+        alignment_build_id = uuid4()
         pages: list[DocumentAlignmentPage] = []
         for shard in shards:
-            page = _alignment_page_from_shard(document_id=document_id, shard=shard)
+            page = _alignment_page_from_shard(
+                document_id=document_id,
+                shard=shard,
+                alignment_build_id=alignment_build_id,
+            )
             self.session.add(page)
             pages.append(page)
         await self.session.flush()
@@ -93,8 +81,13 @@ class DocumentAlignmentRepository:
         *,
         document_id: UUID,
         shard: AlignmentPageShard,
+        alignment_build_id: UUID,
     ) -> DocumentAlignmentPage:
-        page = _alignment_page_from_shard(document_id=document_id, shard=shard)
+        page = _alignment_page_from_shard(
+            document_id=document_id,
+            shard=shard,
+            alignment_build_id=alignment_build_id,
+        )
         self.session.add(page)
         return page
 
@@ -153,6 +146,8 @@ class DocumentAlignmentRepository:
                 DocumentAlignmentPage.page_index,
                 DocumentAlignmentPage.alignment_version,
                 DocumentAlignmentPage.pipeline_generation_id,
+                DocumentAlignmentPage.ocr_revision,
+                DocumentAlignmentPage.alignment_build_id,
             )
             .join(
                 DocumentArtifact,
@@ -182,46 +177,3 @@ class DocumentAlignmentRepository:
             DocumentAlignmentPage,
             {"document_id": document_id, "page_index": page_index},
         )
-
-    async def get_page_summary_row(
-        self,
-        *,
-        document_id: UUID,
-        page_index: int,
-        expected_generation_id: UUID,
-        expected_ocr_revision: int,
-    ) -> PageSummaryRow | None:
-        """Read provenance and coverage columns without loading shard JSON."""
-
-        result = await self.session.execute(
-            select(
-                DocumentAlignmentPage.page_index,
-                DocumentAlignmentPage.alignment_version,
-                DocumentAlignmentPage.pipeline_generation_id,
-                DocumentAlignmentPage.mapped_line_count,
-                DocumentAlignmentPage.markdown_start_offset,
-                DocumentAlignmentPage.markdown_end_offset,
-                DocumentAlignmentPage.markdown_start_line,
-                DocumentAlignmentPage.markdown_end_line,
-                DocumentAlignmentPage.confidence,
-            )
-            .join(
-                DocumentArtifact,
-                DocumentArtifact.document_id == DocumentAlignmentPage.document_id,
-            )
-            .where(
-                DocumentAlignmentPage.document_id == document_id,
-                DocumentAlignmentPage.page_index == page_index,
-                DocumentArtifact.ocr_revision == expected_ocr_revision,
-                exists(
-                    select(Document.id).where(
-                        Document.id == document_id,
-                        Document.pipeline_generation_id == expected_generation_id,
-                    )
-                ),
-            )
-        )
-        row = result.one_or_none()
-        if row is None:
-            return None
-        return PageSummaryRow(*row)

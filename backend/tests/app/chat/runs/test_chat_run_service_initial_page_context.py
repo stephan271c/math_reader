@@ -14,13 +14,15 @@ from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.enums import DocumentStatus
-from app.documents.models import DocumentAlignmentPage
+from app.documents.models import DocumentAlignmentPage, DocumentArtifact
 from app.documents.repositories.documents import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 from app.projects.snapshots import ProjectDocumentSnapshot
 from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
 )
+from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
+from tests.app.documents.alignment.factories import valid_pdf_line_index
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
@@ -28,9 +30,6 @@ from tests.app.chat_request_helpers import (
     chat_submit_command,
     checkpoint_history_dependency,
     workspace_command_fields,
-)
-from tests.app.chat_run_service_helpers import (
-    _page_alignment_json,
 )
 
 
@@ -274,7 +273,7 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
     assert alignment_page is None
 
 
-async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_rebuild(
+async def test_prepare_new_run_uses_compact_alignment_mapping_without_rebuild(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -287,52 +286,32 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_reb
     )
     _, thread_id = await app_factory.create_thread(project_id=project_id)
     async with session_factory() as session:
-        source = await DocumentsRepository(
-            session
-        ).get_page_alignment_summary_read_source(document_id)
+        source = await DocumentsRepository(session).get_alignment_read_source(
+            document_id
+        )
         assert source is not None
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        line_index = valid_pdf_line_index(3)
+        artifact.pdf_line_index_json = line_index.to_payload()
+        artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
         session.add(
             DocumentAlignmentPage(
                 document_id=document_id,
                 page_index=2,
                 alignment_version=ALIGNMENT_VERSION,
                 pipeline_generation_id=source.pipeline_generation_id,
-                pdf_line_count=2,
-                mapped_line_count=2,
-                markdown_start_offset=7,
-                markdown_end_offset=20,
-                markdown_start_line=2,
-                markdown_end_line=3,
-                confidence="high",
-                alignment_json=_page_alignment_json(
-                    document_id=document_id,
-                    page_index=2,
-                    pipeline_generation_id=source.pipeline_generation_id,
-                    lines=[
+                ocr_revision=source.ocr_revision,
+                alignment_json={
+                    "version": 6,
+                    "mappings": [
                         {
-                            "page_index": 2,
-                            "global_line_index": 20,
-                            "block_index": 0,
-                            "line_index": 0,
-                            "bbox_2d": [0, 0, 100, 20],
-                            "text": "line 2",
-                            "markdown_fragments": [
-                                {"markdown_offsets": {"start": 7, "end": 13}}
-                            ],
-                        },
-                        {
-                            "page_index": 2,
-                            "global_line_index": 21,
-                            "block_index": 0,
-                            "line_index": 1,
-                            "bbox_2d": [0, 20, 100, 40],
-                            "text": "line 3",
-                            "markdown_fragments": [
-                                {"markdown_offsets": {"start": 14, "end": 20}}
-                            ],
-                        },
+                            "markdown_start": 7,
+                            "markdown_end": 20,
+                            "global_pdf_line_index": 2,
+                        }
                     ],
-                ),
+                },
             )
         )
         await session.commit()
@@ -364,7 +343,7 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_reb
     }
 
 
-async def test_prepare_new_run_ignores_stale_alignment_page_summary(
+async def test_prepare_new_run_ignores_stale_compact_alignment_page(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -380,19 +359,8 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
                 page_index=2,
                 alignment_version=ALIGNMENT_VERSION,
                 pipeline_generation_id=UUID(int=0),
-                pdf_line_count=2,
-                mapped_line_count=2,
-                markdown_start_offset=0,
-                markdown_end_offset=6,
-                markdown_start_line=99,
-                markdown_end_line=100,
-                confidence="high",
-                alignment_json=_page_alignment_json(
-                    document_id=document_id,
-                    page_index=2,
-                    pipeline_generation_id=UUID(int=0),
-                    lines=[],
-                ),
+                ocr_revision=0,
+                alignment_json={"version": 6, "mappings": []},
             )
         )
         await session.commit()

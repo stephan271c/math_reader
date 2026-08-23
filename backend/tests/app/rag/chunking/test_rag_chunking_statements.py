@@ -304,7 +304,7 @@ class TestRagStatementChunking(unittest.TestCase):
             statement_chunk["line_regions"][0]["geometry_relation"], "contained"
         )
 
-    def test_build_rag_chunks_resolves_line_regions_from_statement_highlights(
+    def test_build_rag_chunks_ignores_statement_geometry_snapshots(
         self,
     ) -> None:
         statement = "Theorem 4.1. PDF fallback regions still align to lines."
@@ -340,16 +340,8 @@ class TestRagStatementChunking(unittest.TestCase):
         statement_chunk = next(
             chunk for chunk in chunks if 4 in chunk["statement_indices"]
         )
-        self.assertEqual(len(statement_chunk["pdf_regions"]), 1)
-        self.assertEqual(
-            statement_chunk["pdf_regions"][0]["source"], "statement_highlight"
-        )
-        self.assertEqual(len(statement_chunk["line_regions"]), 1)
-        self.assertEqual(
-            statement_chunk["line_regions"][0]["global_line_index"],
-            statement_line.global_line_index,
-        )
-        self.assertEqual(statement_chunk["line_regions"][0]["source"], "alignment")
+        self.assertEqual(statement_chunk["pdf_regions"], [])
+        self.assertEqual(statement_chunk["line_regions"], [])
 
     def test_build_rag_chunks_uses_persisted_alignment_line_boxes(self) -> None:
         statement = "Theorem 4.2. Persisted line geometry is authoritative."
@@ -494,7 +486,7 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertTrue(any(chunk["statement_indices"] == [] for chunk in chunks))
         self.assertEqual(
             {tuple(chunk["page_indices"]) for chunk in owner_chunks},
-            {(0,), (1,)},
+            {()},
         )
 
     def test_build_rag_chunks_emits_oversized_contiguous_proof_atom(
@@ -620,7 +612,7 @@ class TestRagStatementChunking(unittest.TestCase):
         )
         self.assertEqual(
             {tuple(chunk["page_indices"]) for chunk in owner_chunks},
-            {(0,), (1,)},
+            {()},
         )
         self.assertTrue(
             all(
@@ -745,7 +737,7 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertEqual(len(owner_chunks), 2)
         self.assertEqual(
             {tuple(chunk["page_indices"]) for chunk in owner_chunks},
-            {(0,), (1,)},
+            {()},
         )
         self.assertTrue(any(chunk["statement_indices"] == [] for chunk in chunks))
         diagnostics = result.location_diagnostics.to_manifest_metadata()
@@ -962,7 +954,7 @@ class TestRagStatementChunking(unittest.TestCase):
         owner_chunks = [chunk for chunk in chunks if 67 in chunk["statement_indices"]]
         self.assertEqual(len(owner_chunks), 1)
         self.assertIn(proof_marker, owner_chunks[0]["text"])
-        self.assertEqual(owner_chunks[0]["page_indices"], [3])
+        self.assertEqual(owner_chunks[0]["page_indices"], [])
         self.assertIsNone(record.markdown_start_offset)
         self.assertIsNone(record.proof_markdown_start_offset)
 
@@ -1023,7 +1015,7 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertEqual(metadata.protected_atoms[0].pdf_regions, ())
         self.assertEqual(metadata.protected_atoms[0].line_regions, ())
 
-    def test_canonical_span_absorbs_its_partial_geometry_slice(self) -> None:
+    def test_canonical_span_ignores_its_partial_geometry_snapshot(self) -> None:
         markdown = "Canonical statement with partial geometry."
         span = TextSpan(0, len(markdown))
         geometry_span = TextSpan(
@@ -1070,8 +1062,8 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertEqual(projected.span, span)
         self.assertTrue(projected.canonical)
         self.assertEqual(projected.role, "canonical")
-        self.assertEqual(projected.pdf_regions[0]["page_index"], 7)
-        self.assertEqual(projected.line_regions[0]["page_index"], 7)
+        self.assertEqual(projected.pdf_regions, ())
+        self.assertEqual(projected.line_regions, ())
 
     def test_rejected_canonical_offsets_do_not_reopen_the_same_location_atom(
         self,

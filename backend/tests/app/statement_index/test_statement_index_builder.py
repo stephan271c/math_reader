@@ -590,34 +590,26 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
     assert markdown[lemma.markdown_end_offset - 1] == "\n"
     assert lemma.markdown_start_line == 1
     assert lemma.markdown_end_line == 2
-    assert lemma.page_indices == [0]
-    assert lemma.pdf_regions == [
-        AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0))
-    ]
-    assert lemma.line_regions == [
-        AppLineRegion(page_index=0, bbox_2d=None, global_line_index=3)
-    ]
+    assert lemma.page_indices == []
+    assert lemma.pdf_regions == []
+    assert lemma.line_regions == []
     assert lemma.proof_markdown_start_offset == proof_start
     assert lemma.proof_markdown_end_offset == proof_start + len(lemma_proof)
     assert lemma.proof_markdown_start_line == 3
     assert lemma.proof_markdown_end_line == 4
-    assert lemma.proof_page_indices == [1]
-    assert lemma.proof_pdf_regions == [
-        AppPdfRegion(page_index=1, bbox_2d=(5.0, 6.0, 7.0, 8.0))
-    ]
-    assert lemma.proof_line_regions == [
-        AppLineRegion(page_index=1, bbox_2d=None, block_index=0, line_index=2)
-    ]
+    assert lemma.proof_page_indices == []
+    assert lemma.proof_pdf_regions == []
+    assert lemma.proof_line_regions == []
 
     theorem = drafts[1]
     assert theorem.statement_index == 1
     assert theorem.markdown_start_offset == theorem_start
     assert theorem.markdown_start_line == 6
     assert theorem.markdown_end_line == 6
-    assert theorem.page_indices == [2]
+    assert theorem.page_indices == []
 
 
-def test_build_statement_row_drafts_derives_page_fields_from_regions() -> None:
+def test_build_statement_row_drafts_discards_consumer_geometry_snapshots() -> None:
     statement_input = _statement_input(
         {
             "statements": [
@@ -638,12 +630,14 @@ def test_build_statement_row_drafts_derives_page_fields_from_regions() -> None:
     )
     draft = build_statement_row_drafts(statement_input)[0]
 
-    assert draft.page_start_index == 2
-    assert draft.page_end_index == 2
-    assert draft.page_indices == [2]
-    assert draft.proof_page_start_index == 3
-    assert draft.proof_page_end_index == 3
-    assert draft.proof_page_indices == [3]
+    assert draft.page_start_index is None
+    assert draft.page_end_index is None
+    assert draft.page_indices == []
+    assert draft.pdf_regions == []
+    assert draft.proof_page_start_index is None
+    assert draft.proof_page_end_index is None
+    assert draft.proof_page_indices == []
+    assert draft.proof_line_regions == []
 
 
 def test_build_statement_row_drafts_accepts_line_only_locations_when_offsets_absent() -> (

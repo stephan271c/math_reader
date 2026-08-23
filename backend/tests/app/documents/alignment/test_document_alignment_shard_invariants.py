@@ -18,10 +18,14 @@ from app.documents.alignment.sources import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
+    build_pdf_line_index,
+)
 from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.documents.alignment.factories import (
     current_alignment_page,
-    valid_alignment_line_json,
+    valid_pdf_line_index,
 )
 
 _GENERATION_ID = UUID("00000000-0000-4000-8000-000000000002")
@@ -37,123 +41,102 @@ def _selection_source(
         document_id=document_id,
         ocr_markdown="Mapped markdown.",
         pipeline_generation_id=(pipeline_generation_id or _GENERATION_ID),
+        pdf_line_index=valid_pdf_line_index(),
     )
 
 
 @pytest.mark.parametrize(
     ("alignment_json", "match"),
     [
-        ([], "must be a mapping"),
-        ({}, "lines must be a list"),
-        ({"lines": {}}, "lines must be a list"),
-        ({"page_index": True, "lines": []}, "alignment_json.page_index"),
-        ({"page_index": 1, "lines": []}, "must match row page_index"),
-        ({"page_index": 0, "lines": [None]}, "line 0 must be a mapping"),
+        ([], "only version and mappings"),
+        ({"version": 3}, "version must be"),
+        ({"mappings": {}}, "mappings must be a list"),
+        ({"mappings": [None]}, "mapping must be a mapping"),
         (
             {
-                "page_index": 0,
-                "lines": [{**valid_alignment_line_json(), "page_index": True}],
+                "mappings": [
+                    {
+                        "markdown_start": True,
+                        "markdown_end": 1,
+                        "global_pdf_line_index": 0,
+                    }
+                ]
+            },
+            "markdown_start",
+        ),
+        (
+            {
+                "mappings": [
+                    {"markdown_start": 2, "markdown_end": 2, "global_pdf_line_index": 0}
+                ]
+            },
+            "markdown_start < markdown_end",
+        ),
+        (
+            {
+                "mappings": [
+                    {
+                        "markdown_start": 0,
+                        "markdown_end": 16,
+                        "global_pdf_line_index": True,
+                    }
+                ]
+            },
+            "global_pdf_line_index",
+        ),
+        (
+            {
+                "mappings": [
+                    {
+                        "markdown_start": 0,
+                        "markdown_end": 16,
+                        "global_pdf_line_index": 99,
+                    }
+                ]
+            },
+            "missing canonical PDF line",
+        ),
+        (
+            {
+                "mappings": [
+                    {
+                        "markdown_start": 0,
+                        "markdown_end": 16,
+                        "global_pdf_line_index": None,
+                    }
+                ]
             },
             "page_index",
         ),
         (
             {
-                "page_index": 0,
-                "lines": [{**valid_alignment_line_json(), "page_index": 1}],
-            },
-            "must match row page_index",
-        ),
-        (
-            {
-                "page_index": 0,
-                "lines": [{**valid_alignment_line_json(), "bbox_2d": [0, 0, 1]}],
-            },
-            "bbox_2d",
-        ),
-        (
-            {
-                "page_index": 0,
-                "lines": [
+                "mappings": [
                     {
-                        **valid_alignment_line_json(),
-                        "bbox_2d": [0, 0, float("inf"), 1],
+                        "markdown_start": 0,
+                        "markdown_end": 16,
+                        "global_pdf_line_index": None,
+                        "page_index": 0,
+                        "inferred_bbox": [0, 0, 1],
                     }
-                ],
+                ]
             },
-            "bbox_2d",
+            "inferred_bbox",
         ),
         (
             {
-                "page_index": 0,
-                "lines": [
+                "mappings": [
                     {
-                        key: value
-                        for key, value in valid_alignment_line_json().items()
-                        if key != "text"
+                        "markdown_start": 0,
+                        "markdown_end": 16,
+                        "global_pdf_line_index": None,
+                        "page_index": 1,
+                        "inferred_bbox": [0, 0, 1, 1],
                     }
-                ],
+                ]
             },
-            "text must be a string",
+            "must match its row",
         ),
-        (
-            {
-                "page_index": 0,
-                "lines": [{**valid_alignment_line_json(), "markdown_fragments": {}}],
-            },
-            "markdown_fragments must be a list",
-        ),
-        (
-            {
-                "page_index": 0,
-                "lines": [
-                    {**valid_alignment_line_json(), "markdown_fragments": [None]}
-                ],
-            },
-            "fragment 0 must be a mapping",
-        ),
-        (
-            {
-                "page_index": 0,
-                "lines": [
-                    {
-                        **valid_alignment_line_json(),
-                        "markdown_fragments": [{"markdown_offsets": {"start": 0}}],
-                    }
-                ],
-            },
-            "integer start and end",
-        ),
-        (
-            {
-                "page_index": 0,
-                "lines": [
-                    {
-                        **valid_alignment_line_json(),
-                        "markdown_fragments": [
-                            {"markdown_offsets": {"start": 2, "end": 2}}
-                        ],
-                    }
-                ],
-            },
-            "start < end",
-        ),
-        (
-            {
-                "page_index": 0,
-                "lines": [
-                    {
-                        **valid_alignment_line_json(),
-                        "markdown_fragments": [
-                            {
-                                "markdown_offsets": {"start": 0, "end": 1},
-                                "sentence_indices": [True],
-                            }
-                        ],
-                    }
-                ],
-            },
-            "sentence_indices",
-        ),
+        ({"legacy": True}, "only version and mappings"),
     ],
 )
 async def test_get_current_page_shards_raises_for_malformed_current_shards(
@@ -252,11 +235,13 @@ async def test_get_current_page_shards_validates_current_rows_before_partial_mis
                 document_id=document_id,
                 pipeline_generation_id=source.pipeline_generation_id,
                 alignment_json={
-                    "page_index": 0,
-                    "lines": [
+                    "mappings": [
                         {
-                            **valid_alignment_line_json(),
-                            "bbox_2d": [0.0, 0.0, 100.0],
+                            "markdown_start": 0,
+                            "markdown_end": 16,
+                            "global_pdf_line_index": None,
+                            "page_index": 0,
+                            "inferred_bbox": [0.0, 0.0, 100.0],
                         }
                     ],
                 },
@@ -265,7 +250,7 @@ async def test_get_current_page_shards_validates_current_rows_before_partial_mis
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(AlignmentInvariantError, match="bbox_2d"):
+        with pytest.raises(AlignmentInvariantError, match="inferred_bbox"):
             await AlignmentIndexReader().get_current_page_shards(
                 source=source,
                 page_indices={0, 1},
@@ -326,6 +311,10 @@ async def test_get_current_page_shards_returns_empty_without_alignment_rebuild(
         source_pdf=source_fixture.source_pdf,
         ocr_markdown=source_fixture.markdown_text,
         ocr_blocks_json=source_fixture.ocr_blocks,
+        pdf_line_index_json=build_pdf_line_index(
+            source_fixture.source_pdf
+        ).to_payload(),
+        pdf_line_index_version=PDF_LINE_INDEX_VERSION,
     )
     source = alignment_read_source_from_document(document)
 

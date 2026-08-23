@@ -1,0 +1,361 @@
+from __future__ import annotations
+
+import json
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+import pytest
+from sqlalchemy import Connection, create_engine, inspect, text
+
+from tests.app.db.migration_test_support import load_migration_module
+
+
+def _create_pre_compact_schema(
+    connection: Connection,
+    *,
+    malformed: bool,
+    block_kind: str = "text",
+) -> None:
+    text_block = {
+        "index": 0,
+        "label": "text",
+        "native_label": "paragraph",
+        "content": "different OCR",
+        "bbox_2d": [100, 100, 900, 300],
+        "polygon": [[100, 100], [900, 100], [900, 300], [100, 300]],
+    }
+    image_block = {
+        "index": 1,
+        "label": "image",
+        "native_label": "figure",
+        "content": None,
+        "bbox_2d": [200, 200, 800, 600],
+        "polygon": [[200, 200], [800, 200], [800, 600], [200, 600]],
+    }
+    markdown = "first second"
+    pdf_pages = [{"page_index": 0, "width": 100.0, "height": 100.0}]
+    if block_kind == "mixed":
+        blocks: object = [[text_block, image_block]]
+    elif block_kind == "image_only":
+        markdown = "first\nimage caption"
+        pdf_pages.append({"page_index": 1, "width": 100.0, "height": 100.0})
+        blocks = [
+            [{**text_block, "content": "first"}],
+            [{**image_block, "index": 0}],
+        ]
+    else:
+        blocks = [[text_block]]
+
+    connection.execute(
+        text(
+            "CREATE TABLE document_artifacts ("
+            "document_id TEXT PRIMARY KEY, pdf_line_index_json JSON NOT NULL, "
+            "ocr_revision INTEGER NOT NULL, ocr_markdown TEXT NOT NULL, "
+            "ocr_blocks_json JSON NOT NULL)"
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE TABLE document_alignment_pages ("
+            "document_id TEXT NOT NULL, page_index INTEGER NOT NULL, "
+            "alignment_version INTEGER NOT NULL, pipeline_generation_id TEXT NOT NULL, "
+            "alignment_json JSON NOT NULL, pdf_line_count INTEGER NOT NULL, "
+            "mapped_line_count INTEGER NOT NULL, markdown_start_offset INTEGER, "
+            "markdown_end_offset INTEGER, markdown_start_line INTEGER, "
+            "markdown_end_line INTEGER, confidence VARCHAR(32), "
+            "PRIMARY KEY (document_id, page_index))"
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE TABLE document_statements ("
+            "document_id TEXT NOT NULL, markdown_start_offset INTEGER, "
+            "markdown_end_offset INTEGER, proof_markdown_start_offset INTEGER, "
+            "proof_markdown_end_offset INTEGER)"
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE TABLE document_chunks ("
+            "document_id TEXT NOT NULL, markdown_start_offset INTEGER, "
+            "markdown_end_offset INTEGER)"
+        )
+    )
+    canonical_line = {
+        "page_index": 0,
+        "block_index": 0,
+        "line_index": 0,
+        "global_line_index": 0,
+        "bbox_2d": [10.0, 10.0, 90.0, 20.0],
+        "text": "first",
+    }
+    connection.execute(
+        text(
+            "INSERT INTO document_artifacts VALUES "
+            "(:document_id, :pdf, 3, :markdown, :blocks)"
+        ),
+        {
+            "document_id": "document-one",
+            "pdf": json.dumps(
+                {
+                    "pages": pdf_pages,
+                    "lines": [canonical_line],
+                }
+            ),
+            "markdown": markdown,
+            "blocks": ("not-json" if malformed else json.dumps(blocks)),
+        },
+    )
+    if block_kind == "image_only":
+        connection.execute(
+            text(
+                "INSERT INTO document_alignment_pages VALUES "
+                "(:document_id, 1, 9, :generation, :alignment, 0, 0, NULL, NULL, "
+                "NULL, NULL, NULL)"
+            ),
+            {
+                "document_id": "document-one",
+                "generation": "00000000-0000-4000-8000-000000000001",
+                "alignment": json.dumps({"lines": []}),
+            },
+        )
+    connection.execute(
+        text(
+            "INSERT INTO document_alignment_pages VALUES "
+            "(:document_id, 0, 9, :generation, :alignment, 1, 1, 0, 5, 1, 1, 'high')"
+        ),
+        {
+            "document_id": "document-one",
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "alignment": json.dumps(
+                {
+                    "lines": [
+                        {
+                            **canonical_line,
+                            "markdown_fragments": [
+                                {"markdown_offsets": {"start": 0, "end": 5}}
+                            ],
+                        }
+                    ]
+                }
+            ),
+        },
+    )
+
+
+def test_compact_alignment_migration_validates_canonical_pdf_line() -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    canonical = {
+        7: {
+            "page_index": 1,
+            "block_index": 2,
+            "line_index": 3,
+            "global_line_index": 7,
+            "bbox_2d": [1.0, 2.0, 30.0, 12.0],
+            "text": "Canonical",
+        }
+    }
+    legacy = {
+        "lines": [
+            {
+                **canonical[7],
+                "markdown_fragments": [{"markdown_offsets": {"start": 4, "end": 13}}],
+            }
+        ]
+    }
+
+    assert migration._compact_page(
+        legacy, page_index=1, canonical_lines=canonical, markdown_length=20
+    ) == {
+        "version": 6,
+        "mappings": [
+            {
+                "markdown_start": 4,
+                "markdown_end": 13,
+                "global_pdf_line_index": 7,
+            }
+        ],
+    }
+
+    legacy["lines"][0]["text"] = "Stale copy"
+    with pytest.raises(ValueError, match="differs from canonical"):
+        migration._compact_page(
+            legacy, page_index=1, canonical_lines=canonical, markdown_length=20
+        )
+
+
+def test_compact_alignment_migration_rejects_out_of_bounds_offsets() -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    canonical = {
+        0: {
+            "page_index": 0,
+            "block_index": 0,
+            "line_index": 0,
+            "global_line_index": 0,
+            "bbox_2d": [0.0, 0.0, 10.0, 10.0],
+            "text": "text",
+        }
+    }
+    legacy = {
+        "lines": [
+            {
+                **canonical[0],
+                "markdown_fragments": [{"markdown_offsets": {"start": 0, "end": 5}}],
+            }
+        ]
+    }
+
+    with pytest.raises(ValueError, match="range is malformed"):
+        migration._compact_page(
+            legacy, page_index=0, canonical_lines=canonical, markdown_length=4
+        )
+
+
+def test_compact_alignment_migration_requires_nonblank_range_coverage() -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    mappings = [{"markdown_start": 0, "markdown_end": 5, "global_pdf_line_index": 0}]
+
+    assert (
+        migration._covers_nonblank_text("first\n\nsecond", mappings, [(0, 13)]) is False
+    )
+    assert migration._covers_nonblank_text("first\n\n", mappings, [(0, 7)]) is True
+
+
+def test_compact_alignment_upgrade_preflight_aborts_with_bounded_diagnostics() -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    invalid_documents = {f"document-{index:02d}" for index in range(14)}
+
+    with pytest.raises(migration.AlignmentMigrationPreflightError) as exc_info:
+        migration._require_all_documents_convertible(invalid_documents)
+
+    message = str(exc_info.value)
+    assert "repair or reprocess" in message
+    assert "canonical OCR/PDF artifacts before upgrading" in message
+    assert "invalid_document_count=14" in message
+    assert "document-00" in message
+    assert "document-09" in message
+    assert "document-10" not in message
+
+
+@pytest.mark.parametrize(
+    ("block_kind", "expected_bbox"),
+    [
+        ("mixed", [10.0, 10.0, 90.0, 60.0]),
+        ("image_only", [20.0, 20.0, 80.0, 60.0]),
+    ],
+)
+def test_compact_alignment_upgrade_rebuilds_with_image_block_geometry(
+    monkeypatch: pytest.MonkeyPatch,
+    block_kind: str,
+    expected_bbox: list[float],
+) -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        _create_pre_compact_schema(
+            connection,
+            malformed=False,
+            block_kind=block_kind,
+        )
+        connection.commit()
+        monkeypatch.setattr(
+            migration,
+            "op",
+            Operations(MigrationContext.configure(connection)),
+        )
+        migration.upgrade()
+        rows = (
+            connection.execute(
+                text(
+                    "SELECT page_index, alignment_version, alignment_json, "
+                    "ocr_revision, alignment_build_id "
+                    "FROM document_alignment_pages ORDER BY page_index"
+                )
+            )
+            .mappings()
+            .all()
+        )
+        assert all(row["alignment_version"] == 10 for row in rows)
+        assert all(row["ocr_revision"] == 3 for row in rows)
+        assert all(row["alignment_build_id"] for row in rows)
+        payloads = [json.loads(row["alignment_json"]) for row in rows]
+        if block_kind == "image_only":
+            assert [row["page_index"] for row in rows] == [0, 1]
+            caption_start = len("first\n")
+            page_zero_mappings = payloads[0]["mappings"]
+            [image_page_mapping] = payloads[1]["mappings"]
+            assert all(
+                mapping["markdown_end"] <= caption_start
+                for mapping in page_zero_mappings
+            )
+            assert image_page_mapping == {
+                "markdown_start": len("first"),
+                "markdown_end": len("first\nimage caption"),
+                "global_pdf_line_index": None,
+                "page_index": 1,
+                "inferred_bbox": expected_bbox,
+            }
+            assert image_page_mapping["markdown_start"] <= caption_start
+        else:
+            assert payloads == [
+                {
+                    "version": 6,
+                    "mappings": [
+                        {
+                            "markdown_start": 0,
+                            "markdown_end": 12,
+                            "global_pdf_line_index": None,
+                            "page_index": 0,
+                            "inferred_bbox": expected_bbox,
+                        }
+                    ],
+                }
+            ]
+        columns = {
+            column["name"]
+            for column in inspect(connection).get_columns("document_alignment_pages")
+        }
+        assert "pdf_line_count" not in columns
+        assert {"ocr_revision", "alignment_build_id"} <= columns
+
+
+def test_compact_alignment_upgrade_rolls_back_malformed_artifact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        _create_pre_compact_schema(connection, malformed=True)
+        connection.commit()
+        monkeypatch.setattr(
+            migration,
+            "op",
+            Operations(MigrationContext.configure(connection)),
+        )
+        transaction = connection.begin()
+        with pytest.raises(
+            migration.AlignmentMigrationPreflightError,
+            match="invalid_document_count=1",
+        ):
+            migration.upgrade()
+        transaction.rollback()
+
+        row = (
+            connection.execute(
+                text(
+                    "SELECT alignment_version, alignment_json "
+                    "FROM document_alignment_pages"
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert row["alignment_version"] == 9
+        assert json.loads(row["alignment_json"])["lines"]
+        columns = {
+            column["name"]
+            for column in inspect(connection).get_columns("document_alignment_pages")
+        }
+        assert "pdf_line_count" in columns
+        assert "ocr_revision" not in columns
+        assert "alignment_build_id" not in columns

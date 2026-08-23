@@ -202,6 +202,8 @@ class DocumentsRepository:
             document_id,
             DocumentArtifact.ocr_markdown,
             DocumentArtifact.ocr_revision,
+            DocumentArtifact.pdf_line_index_json,
+            DocumentArtifact.pdf_line_index_version,
         )
         if document is None:
             return None

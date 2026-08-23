@@ -4,6 +4,8 @@ from dataclasses import replace
 from typing import Literal
 from uuid import UUID, uuid4
 
+import pytest
+
 from app.chat.agent.tool.artifacts import (
     RetrievalCitationRef,
     retrieval_artifact_source,
@@ -11,6 +13,9 @@ from app.chat.agent.tool.artifacts import (
 )
 from app.rag.chunk_contracts import RagStatementPartMembership
 from app.rag.retrieval_results import RetrievalResult
+import app.statement_index.context as statement_context
+from app.documents.alignment.resolver import ResolvedMarkdownGeometry
+from app.documents.regions import AppLineRegion
 from app.statement_index.context import statement_companions_for_retrieval_results
 from app.statement_index.location_evidence import StatementLocationEvidence
 from app.statement_index.schemas import CanonicalStatementSpan, StatementIndexRecord
@@ -151,6 +156,7 @@ class _RecordingQueries:
     def __init__(self, statements: list[StatementIndexRecord]) -> None:
         self.statements = {item.statement_index: item for item in statements}
         self.requests: list[tuple[UUID, list[int]]] = []
+        self.session = None
 
     async def get_statements_by_indices(self, **kwargs):
         indices = list(kwargs["statement_indices"])
@@ -158,9 +164,41 @@ class _RecordingQueries:
         return [self.statements[index] for index in indices if index in self.statements]
 
 
-async def test_selected_chunks_receive_only_missing_canonical_parts_in_stable_order() -> (
-    None
-):
+def _install_alignment_geometry(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def resolve(_document_id, spans, *, session):
+        del session
+        output = []
+        for span in spans:
+            if span.end - span.start == 50:
+                statement_index = (span.start - 150) // 200
+                pages = (statement_index + 10, statement_index + 11)
+            else:
+                statement_index = (span.start - 10) // 200
+                pages = (statement_index,)
+            output.append(
+                ResolvedMarkdownGeometry(
+                    span=span,
+                    pdf_regions=(),
+                    line_regions=tuple(
+                        AppLineRegion(
+                            page_index=page_index,
+                            bbox_2d=(1.0, 2.0, 3.0, 4.0),
+                        )
+                        for page_index in pages
+                    ),
+                )
+            )
+        return tuple(output)
+
+    monkeypatch.setattr(
+        statement_context, "resolve_geometry_for_markdown_spans", resolve
+    )
+
+
+async def test_selected_chunks_receive_only_missing_canonical_parts_in_stable_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_alignment_geometry(monkeypatch)
     document_id = uuid4()
     statements = [
         _statement(document_id, 1),
@@ -256,9 +294,10 @@ async def test_selected_chunks_receive_only_missing_canonical_parts_in_stable_or
     ]
 
 
-async def test_companion_artifacts_keep_primary_and_disconnected_targets_separate() -> (
-    None
-):
+async def test_companion_artifacts_keep_primary_and_disconnected_targets_separate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_alignment_geometry(monkeypatch)
     document_id = uuid4()
     statement = _statement(document_id, 4)
     result = _result(
@@ -316,19 +355,19 @@ async def test_companion_artifacts_keep_primary_and_disconnected_targets_separat
     assert [item["target"] for item in artifact["companions"]] == [
         {
             "kind": "lines",
-            "regions": [{"page_index": 14, "bbox_2d": [1, 2, 3, 4]}],
-        },
-        {
-            "kind": "lines",
-            "regions": [{"page_index": 15, "bbox_2d": [1, 2, 3, 4]}],
+            "regions": [
+                {"page_index": 14, "bbox_2d": [1.0, 2.0, 3.0, 4.0]},
+                {"page_index": 15, "bbox_2d": [1.0, 2.0, 3.0, 4.0]},
+            ],
         },
     ]
     assert all(item["partKind"] == "proof" for item in artifact["companions"])
 
 
-async def test_missing_companion_geometry_keeps_model_text_and_null_artifact_target() -> (
-    None
-):
+async def test_companion_geometry_comes_from_alignment_when_legacy_location_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_alignment_geometry(monkeypatch)
     document_id = uuid4()
     statement = replace(_statement(document_id, 5), proof_location=None)
     result = _result(
@@ -359,6 +398,12 @@ async def test_missing_companion_geometry_keeps_model_text_and_null_artifact_tar
             "statementIndex": 5,
             "name": "Theorem 5",
             "partKind": "proof",
-            "target": None,
-        }
+            "target": {
+                "kind": "lines",
+                "regions": [
+                    {"page_index": 15, "bbox_2d": [1.0, 2.0, 3.0, 4.0]},
+                    {"page_index": 16, "bbox_2d": [1.0, 2.0, 3.0, 4.0]},
+                ],
+            },
+        },
     ]
