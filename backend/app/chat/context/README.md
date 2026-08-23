@@ -1,7 +1,7 @@
 # Chat Context
 
 This package owns the typed facts and translations that turn admitted chat state
-into durable metadata and compact model-visible context. It is the boundary
+into compact product metadata and model-visible context. It is the boundary
 between project/PDF/selection state and the chat repository, prompt builder,
 turn replay, streaming persistence, and LangGraph runtime.
 
@@ -16,16 +16,15 @@ statement resolution also remain in their owning document and index packages.
 - `current_pdf.py` and `page_context.py`: immutable current-document/page facts
   and resolution of a visible PDF page to an optional OCR markdown line window.
 - `selection_types.py`: admitted immutable PDF selections, collection limits,
-  and the strict V1 SQL JSON codec.
+  runtime construction facts, and the compact product-attachment codec.
 - `project_documents.py`, `project_document_context_types.py`, and
   `model_document_status.py`: bounded document manifests, snapshot-ledger
-  diffs, durable added/changed events, and model-facing availability states.
+  diffs, generated context events, and model-facing availability states.
 - `rendering.py` and `mentioned_statements_context.py`: escaped, bounded text
   blocks for baseline manifests, reading positions, selections, document
   changes, and statement mentions.
-- `turn_context_snapshot.py`: stable ordering of per-turn context blocks, the
-  current V2 snapshot that freezes the same facts for replay, and decode-only V1
-  compatibility for historical migrations.
+- `turn_context_snapshot.py`: stable ordering of generated per-turn context
+  blocks plus decode-only snapshot compatibility for historical migrations.
 - `types.py`: the persisted context baseline, trusted
   `PreparedPdfChatContext`, and its narrow LangGraph payload projection.
 - `assistant_metadata.py` and `message_metadata_types.py`: canonical human and
@@ -42,21 +41,20 @@ module that owns a contract.
 admitted workspace, document, statement, and selection facts
     -> immutable context values
     -> baseline prompt + ordered per-turn context blocks
-    -> durable baseline / turn snapshot / message metadata
-    -> agent invocation, replay, history, and streaming consumers
+    -> checkpoint messages + compact product message metadata
+    -> agent invocation, history, and streaming consumers
 ```
 
 `app.chat.runs.turn_context` assembles the facts for a turn. Baseline context is
 rendered by `app.chat.agent.prompt`; per-turn blocks are built by
 `build_turn_context_messages` and inserted before the human message by
-`app.chat.agent.turn_input`. The same inputs are captured in a
-`TurnContextSnapshot`. Regeneration reuses its frozen model-visible wording;
-edits rebuild context from the stored facts after recomputing edit-owned facts.
+`app.chat.agent.turn_input`. LangGraph checkpoints retain those messages.
+Regeneration and edit recover the exact turn input from checkpoint ancestry.
 
 Completed assistant streams use the builders in `assistant_metadata.py` before
 `ChatRepository` serializes them. Public API projection happens later in
-`app.chat.public_metadata`, so storage models here may retain private replay and
-checkpoint facts that are not client-facing.
+`app.chat.public_metadata`; SQL metadata retains ordered display parts, compact
+human attachments, and one checkpoint id that is not client-facing.
 
 ## Usage
 
@@ -66,7 +64,7 @@ building storage dictionaries in consumers. Primary entry points include:
 - `resolve_current_page_context` for aligned visible-page context;
 - `project_documents_context_from_snapshots` and
   `project_document_context_diff` for prompt manifests and turn deltas;
-- `build_turn_context_messages` and `snapshot_from_turn_context` for one turn;
+- `build_turn_context_messages` for a new turn;
 - `project_pdf_chat_context` for the exact LangGraph runtime payload;
 - `*_to_storage` / `*_from_storage` functions at SQL JSON boundaries.
 
@@ -78,9 +76,8 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
 
 - Core admitted values are frozen; storage conversion owns UUID/string and
   tuple/list transformations and must not leak mutable aliases.
-- Persisted shapes are explicit and versioned: selection V1, turn snapshot V2,
-  baseline V4, human metadata V2, and assistant metadata V4. Canonical codecs
-  decode strictly; assistant metadata rejects unknown top-level internal JSON.
+- Persisted message shapes are compact and unversioned after migration 0082.
+  Canonical codecs decode strictly; assistant metadata rejects unknown fields.
 - PDF page indexes are zero-based, while OCR markdown lines and `read_file`
   offsets are one-based. A page cannot exist without a document identity.
 - Generated turn blocks have a stable order: added documents, changed

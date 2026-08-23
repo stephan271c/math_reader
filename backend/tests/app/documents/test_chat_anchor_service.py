@@ -15,7 +15,6 @@ from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import Document, DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
-from tests.app.chat_message_test_support import stage_synthetic_chat_message
 from tests.app.factories import AppTestFactory
 from tests.app.chat_selection_helpers import admitted_chat_selection
 
@@ -52,14 +51,17 @@ async def _create_human_message(
     thread_id: UUID,
     message_id: UUID,
 ) -> ChatMessage:
-    return stage_synthetic_chat_message(
-        session,
-        message_id=message_id,
+    message = ChatMessage(
+        id=message_id,
         thread_id=thread_id,
         role=ChatMessageRole.human,
         content="Explain this selection",
+        canonical_index=0,
+        metadata_json=None,
         turn_id=None,
     )
+    session.add(message)
+    return message
 
 
 def _service(session: AsyncSession) -> DocumentChatAnchorService:
@@ -129,25 +131,16 @@ async def test_submitted_selection_anchors_preserve_repeated_document_order(
         document_b_id,
         document_a_id,
     ]
-    assert [anchor.selected_text for anchor in stored] == [
-        expanded_text,
-        expanded_text,
-        "document B",
-        "document A again",
-    ]
+    assert [anchor.selected_text for anchor in stored] == [None, None, None, None]
     assert [anchor.selection_index for anchor in stored] == [0, 1, 2, 3]
     assert [anchor.selection_index for anchor in document_a_list] == [0, 1, 3]
     assert stored[0].id != stored[1].id
-    assert stored[0].selected_text == duplicate.text
     assert stored[0].pages_json == [
         {
             "page_index": 0,
             "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
         }
     ]
-    assert stored[0].source_offsets_json == {"start": 0, "end": len(expanded_text)}
-    assert stored[0].sentence_indices_json == [0, 1, 2, 3]
-
     assert stable is not None
     assert stable.document_id == document_a_id
     assert stable.message_id is None
@@ -280,7 +273,7 @@ async def test_first_later_selection_bearing_message_creates_thread_anchor(
     assert stable.document_id == document_id
 
 
-async def test_submitted_anchor_retains_index_after_message_is_unlinked(
+async def test_submitted_anchor_is_deleted_with_owning_human_message(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -317,9 +310,7 @@ async def test_submitted_anchor_retains_index_after_message_is_unlinked(
     async with session_factory() as session:
         anchor = await session.get(DocumentChatAnchor, created_id)
 
-    assert anchor is not None
-    assert anchor.message_id is None
-    assert anchor.selection_index == 0
+    assert anchor is None
 
 
 async def test_submitted_selection_unique_index_uses_message_position_not_document(
@@ -357,8 +348,6 @@ async def test_submitted_selection_unique_index_uses_message_position_not_docume
                             "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                         }
                     ],
-                    source_offsets_json=None,
-                    sentence_indices_json=None,
                 )
             )
 

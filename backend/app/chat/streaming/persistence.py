@@ -8,10 +8,12 @@ from uuid import UUID
 from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.assistant_metadata import (
     AssistantCitationContext,
-    AssistantMessageMetadataV4,
+    AssistantMessageMetadata,
     AssistantStatementMentionAnnotationsPart,
-    AssistantUiPartV4,
-    assistant_metadata_v4,
+    AssistantStepStartPart,
+    AssistantTextPart,
+    AssistantUiPart,
+    assistant_message_metadata,
 )
 from app.chat.context.message_metadata_types import StreamMessageMetadata
 from app.chat.context.types import PreparedPdfChatContext
@@ -22,7 +24,6 @@ from app.chat.runs.replacement import (
 from app.chat.repository import ChatRepository
 from app.chat.statement_mention_annotations import append_statement_mention_annotations
 from app.db.session import get_session_factory
-from app.llm_registry.provenance import ModelRouteSummary
 
 __all__ = [
     "citation_context_from_chat_context",
@@ -38,12 +39,10 @@ async def persist_assistant_message(
     assistant_message_id: UUID,
     turn_id: UUID,
     emitted_text: str,
-    persisted_ui_parts: Sequence[AssistantUiPartV4],
+    persisted_ui_parts: Sequence[AssistantUiPart],
     citation_context: AssistantCitationContext | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
-    model_route: ModelRouteSummary | None = None,
-    duration_seconds: int | None = None,
 ) -> AssistantStatementMentionAnnotationsPart | None:
     """Persist the assembled assistant text and replayable UI parts atomically."""
 
@@ -62,7 +61,22 @@ async def persist_assistant_message(
             thread_id=thread_id,
             replacement_plan=replacement_plan,
         )
-        finalized_ui_parts = tuple(persisted_ui_parts)
+        finalized_ui_parts = tuple(
+            part
+            for part in persisted_ui_parts
+            if not isinstance(part, AssistantStepStartPart)
+        )
+        if (
+            "".join(
+                part.text
+                for part in finalized_ui_parts
+                if isinstance(part, AssistantTextPart)
+            )
+            != emitted_text
+        ):
+            raise ValueError(
+                "Assistant emitted text contradicts its ordered display parts."
+            )
         annotation_part: AssistantStatementMentionAnnotationsPart | None = None
         if (
             citation_context is not None
@@ -78,15 +92,11 @@ async def persist_assistant_message(
             )
         await repository.create_assistant_message(
             thread_id=thread_id,
-            content=emitted_text,
             message_id=assistant_message_id,
             metadata_json=_assistant_metadata(
-                emitted_text=emitted_text,
                 persisted_ui_parts=finalized_ui_parts,
                 citation_context=citation_context,
                 canonical_checkpoint=canonical_checkpoint,
-                model_route=model_route,
-                duration_seconds=duration_seconds,
             ),
             turn_id=turn_id,
         )
@@ -98,22 +108,16 @@ async def persist_assistant_message(
 
 def _assistant_metadata(
     *,
-    emitted_text: str,
-    persisted_ui_parts: Sequence[AssistantUiPartV4],
+    persisted_ui_parts: Sequence[AssistantUiPart],
     citation_context: AssistantCitationContext | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
-    model_route: ModelRouteSummary | None = None,
-    duration_seconds: int | None = None,
-) -> AssistantMessageMetadataV4:
+) -> AssistantMessageMetadata:
     """Build canonical metadata before the repository detaches it for the ORM."""
 
-    return assistant_metadata_v4(
+    return assistant_message_metadata(
         ui_parts=persisted_ui_parts,
         citation_context=citation_context,
-        empty_response=not emitted_text,
-        canonical_checkpoint=canonical_checkpoint,
-        model_route=model_route,
-        duration_seconds=duration_seconds,
+        checkpoint_id=canonical_checkpoint.checkpoint_id,
     )
 
 

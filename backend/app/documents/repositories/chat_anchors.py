@@ -131,8 +131,6 @@ class DocumentChatAnchorRepository:
             anchor.document_id = desired_anchor.document_id
             anchor.selected_text = desired_anchor.selected_text
             anchor.pages_json = desired_anchor.pages_json
-            anchor.source_offsets_json = desired_anchor.source_offsets_json
-            anchor.sentence_indices_json = desired_anchor.sentence_indices_json
 
         for stale_anchor in existing_by_index.values():
             self.session.sync_session.delete(stale_anchor)

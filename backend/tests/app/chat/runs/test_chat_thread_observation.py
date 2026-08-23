@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import Request
 
 import app.chat.streaming.response as response_module
+from app.chat.agent.checkpoint_preflight import RetainedCheckpointPreflightError
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 from app.chat.routes import (
@@ -49,6 +50,38 @@ def _public_history_content(message: dict[str, Any]) -> str:
     return "".join(
         cast(str, part["text"]) for part in message["parts"] if part["type"] == "text"
     )
+
+
+async def test_checkpoint_preflight_degradation_keeps_history_readable(
+    client,
+    app,
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "Persisted readable question")],
+    )
+    app.state.pdf_chat_agent = None
+    app.state.pdf_chat_checkpoint_history = None
+    app.state.pdf_chat_checkpoint_forker = None
+    app.state.pdf_chat_checkpoint_preflight_failure = RetainedCheckpointPreflightError(
+        "retained checkpoint is unavailable"
+    )
+
+    history = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
+    mutation = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/stream",
+        json=_submit_body("Mutation must be rejected"),
+    )
+
+    assert history.status_code == 200
+    assert [message["text"] for message in history.json()["messages"]] == [
+        "Persisted readable question"
+    ]
+    assert mutation.status_code == 409
+    assert mutation.json()["error"]["code"] == "chat_checkpoint_unavailable"
+    assert "Stored chat history remains readable" in mutation.json()["error"]["message"]
 
 
 class _PreparationAuthority:

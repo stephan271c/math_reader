@@ -30,8 +30,6 @@ async def test_overlay_query_filters_in_database_and_projects_only_bounded_field
             thread_id=thread_id,
             selected_text="😀" * 10_000,
             pages_json=_page(2),
-            source_offsets_json={"start": 1, "end": 9_999},
-            sentence_indices_json=list(range(1_000)),
             source=DocumentChatAnchorSource.thread_anchor,
         )
         out_of_range = DocumentChatAnchor(
@@ -39,8 +37,6 @@ async def test_overlay_query_filters_in_database_and_projects_only_bounded_field
             thread_id=out_of_range_thread_id,
             selected_text="must not be returned",
             pages_json=_page(9),
-            source_offsets_json={"start": 2, "end": 5},
-            sentence_indices_json=[1, 2],
             source=DocumentChatAnchorSource.thread_anchor,
         )
         session.add_all([in_range, out_of_range])

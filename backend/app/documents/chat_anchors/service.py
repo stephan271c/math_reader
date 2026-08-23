@@ -7,7 +7,6 @@ that lets later chat turns return to the same source geometry.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from copy import deepcopy
 from uuid import UUID
 
 from app.chat.context.selection_types import ChatSelection
@@ -124,7 +123,6 @@ def _submitted_selection_anchors(
     human_message_id = human_message.id
     desired: list[DocumentChatAnchor] = []
     for selection_index, selection in enumerate(selections):
-        source_offsets = selection.source_offsets
         desired.append(
             DocumentChatAnchor(
                 document_id=selection.document_id,
@@ -132,7 +130,7 @@ def _submitted_selection_anchors(
                 message_id=human_message_id,
                 selection_index=selection_index,
                 source=DocumentChatAnchorSource.submitted_selection,
-                selected_text=selection.text,
+                selected_text=None,
                 pages_json=[
                     {
                         "page_index": page.page_index,
@@ -148,16 +146,6 @@ def _submitted_selection_anchors(
                     }
                     for page in selection.pages
                 ],
-                source_offsets_json=(
-                    {"start": source_offsets.start, "end": source_offsets.end}
-                    if source_offsets is not None and source_offsets.start is not None
-                    else None
-                ),
-                sentence_indices_json=(
-                    list(selection.sentence_indices)
-                    if selection.sentence_indices is not None
-                    else None
-                ),
             )
         )
     return desired
@@ -192,39 +180,4 @@ def _thread_anchor_from_selection(
                 ],
             }
         ],
-        source_offsets_json=None,
-        sentence_indices_json=None,
-    )
-
-
-def thread_anchor_from_submitted_selection_anchor(
-    submitted_anchor: DocumentChatAnchor,
-    *,
-    target_thread_id: UUID,
-) -> DocumentChatAnchor:
-    """Derive an independently owned stable marker from copied provenance."""
-
-    if submitted_anchor.source != DocumentChatAnchorSource.submitted_selection:
-        raise ValueError(
-            "Stable thread anchors require submitted-selection provenance."
-        )
-    try:
-        first_page = submitted_anchor.pages_json[0]
-        first_rect = first_page["rects"][0]
-        page_index = first_page["page_index"]
-        geometry = {key: first_rect[key] for key in ("x0", "y0", "x1", "y1")}
-    except (IndexError, KeyError, TypeError) as exc:
-        raise ValueError(
-            "Submitted-selection provenance has invalid geometry."
-        ) from exc
-    return DocumentChatAnchor(
-        document_id=submitted_anchor.document_id,
-        thread_id=target_thread_id,
-        message_id=None,
-        selection_index=None,
-        source=DocumentChatAnchorSource.thread_anchor,
-        selected_text=(submitted_anchor.selected_text or "")[:80],
-        pages_json=[{"page_index": page_index, "rects": [deepcopy(geometry)]}],
-        source_offsets_json=None,
-        sentence_indices_json=None,
     )

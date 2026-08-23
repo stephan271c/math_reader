@@ -39,6 +39,7 @@ StrictStatementIndex = Annotated[int, Field(strict=True, ge=0)]
 StrictString = Annotated[str, Field(strict=True)]
 
 type ChatSelectionMetadataV1 = dict[str, object]
+type CompactChatSelectionMetadata = dict[str, object]
 _StoredValue = TypeVar("_StoredValue")
 
 
@@ -875,6 +876,112 @@ def chat_selections_to_storage_v1(
     """Serialize an ordered canonical selection collection at a JSON boundary."""
 
     return [chat_selection_to_storage_v1(selection) for selection in selections]
+
+
+def compact_chat_selection_from_storage(
+    value: object,
+    *,
+    path: tuple[str | int, ...] = (),
+) -> ChatSelection:
+    """Hydrate the one compact product attachment owned by a human message.
+
+    This is intentionally separate from the decode-only V1 helpers retained for
+    historical Alembic revisions.  Steady-state reads accept no construction or
+    replay fields.
+    """
+
+    try:
+        stored, keys = _stored_object(
+            value,
+            required=frozenset(
+                {"document_id", "document_title", "selected_text", "pages"}
+            ),
+            path=path,
+        )
+        document_id_path = (*path, "document_id")
+        raw_document_id = _stored_string(stored["document_id"], path=document_id_path)
+        try:
+            document_id = UUID(raw_document_id)
+        except ValueError as exc:
+            raise _StoredSelectionStructureError(
+                "document_id must be a valid UUID string",
+                path=document_id_path,
+            ) from exc
+        pages = _stored_tuple(stored["pages"], _stored_page, path=(*path, "pages"))
+        if not pages:
+            raise _StoredSelectionStructureError(
+                "pages must not be empty", path=(*path, "pages")
+            )
+        title_value = stored["document_title"]
+        if title_value is not None and not isinstance(title_value, str):
+            raise _StoredSelectionStructureError(
+                "document_title must be a string or null",
+                path=(*path, "document_title"),
+            )
+        return ChatSelection.model_construct(
+            _fields_set=keys,
+            document_id=document_id,
+            document_title=title_value,
+            pages=pages,
+            text=_stored_string(stored["selected_text"], path=(*path, "selected_text")),
+            raw_pdf_text=None,
+            source_offsets=None,
+            sentence_indices=None,
+            statements=None,
+            selection_expansion=None,
+        )
+    except _StoredSelectionStructureError as exc:
+        raise ChatSelectionDecodeError(
+            "Stored compact chat selection is mechanically undecodable.",
+            path=exc.path,
+        ) from exc
+
+
+def compact_chat_selections_from_storage(
+    value: object,
+    *,
+    require_non_empty: bool = False,
+) -> list[ChatSelection]:
+    if not isinstance(value, list) or (require_non_empty and not value):
+        raise ChatSelectionDecodeError(
+            "Stored compact chat selections must be a"
+            f"{' non-empty' if require_non_empty else ''} JSON array."
+        )
+    return [
+        compact_chat_selection_from_storage(
+            item,
+            path=("selections", index),
+        )
+        for index, item in enumerate(value)
+    ]
+
+
+def compact_chat_selection_to_storage(
+    selection: ChatSelection,
+) -> CompactChatSelectionMetadata:
+    """Project runtime selection facts to the four product-owned fields."""
+
+    return {
+        "document_id": str(selection.document_id),
+        "document_title": selection.document_title,
+        "selected_text": selection.text,
+        "pages": [
+            {
+                "page_index": page.page_index,
+                "rects": [
+                    {"x0": rect.x0, "y0": rect.y0, "x1": rect.x1, "y1": rect.y1}
+                    for rect in page.rects
+                ],
+            }
+            for page in selection.pages
+        ],
+    }
+
+
+def compact_chat_selections_to_storage(
+    selections: Sequence[ChatSelection],
+) -> list[CompactChatSelectionMetadata]:
+    return [compact_chat_selection_to_storage(selection) for selection in selections]
 
 
 def validate_selection_collection_limits(selection_texts: Sequence[str]) -> None:

@@ -5,10 +5,8 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatRunActiveError
 from app.chat.models import ChatMessage
@@ -171,23 +169,8 @@ async def test_valid_idle_model_route_is_resolved_with_canonical_action_admissio
         ]
 
         [human] = messages
-        async with session_factory() as session:
-            stored_context = await session.scalar(
-                select(ChatMessage.turn_context_json).where(ChatMessage.id == human.id)
-            )
-        admitted_route = TurnContextSnapshot.from_metadata(
-            stored_context
-        ).requested_model_route
-        assert admitted_route is not None
-        assert (
-            admitted_route.provider_id,
-            admitted_route.model_id,
-            admitted_route.remote_model_id,
-        ) == (
-            routes.primary.provider_id,
-            routes.primary.model_id,
-            "chat-primary-model",
-        )
+        assert "turn_context_json" not in ChatMessage.__table__.c
+        assert human.metadata_json is None
     finally:
         await _cancel_and_close(app, thread_id, response)
 
@@ -302,15 +285,7 @@ async def test_active_retained_thread_rejects_route_change_before_canonical_muta
         assert model.calls["Rejected route change"] == 0
 
         [human] = messages
-        async with session_factory() as session:
-            stored_context = await session.scalar(
-                select(ChatMessage.turn_context_json).where(ChatMessage.id == human.id)
-            )
-        admitted_route = TurnContextSnapshot.from_metadata(
-            stored_context
-        ).requested_model_route
-        assert admitted_route is not None
-        assert admitted_route.model_id == routes.primary.model_id
-        assert admitted_route.model_id != routes.other_provider.model_id
+        assert "turn_context_json" not in ChatMessage.__table__.c
+        assert human.metadata_json is None
     finally:
         await _cancel_and_close(app, thread_id, first_response)

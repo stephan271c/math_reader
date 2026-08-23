@@ -12,7 +12,7 @@ from app.chat.assistant_payloads import (
     TOOL_DOCUMENT_TITLE_MAX_CHARS,
     TOOL_RESULT_PREVIEW_MAX_CHARS,
 )
-from app.chat.context.assistant_metadata import AssistantUiPartV4
+from app.chat.context.assistant_metadata import AssistantUiPart as AssistantUiPartV4
 from app.chat.streaming.mapper import AssistantStreamState
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,

@@ -7,10 +7,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-from app.chat.checkpoints import canonical_ref_from_assistant
-from app.chat.context.assistant_metadata import assistant_metadata_from_storage
-from app.chat.enums import ChatMessageRole
-from app.chat.public_metadata import project_public_chat_message_metadata
+from app.chat.context.assistant_metadata import AssistantMessageMetadataV4
 from tests.app.db.migration_test_support import load_migration_module
 from tests.postgres_support import isolated_postgres_migration_url
 
@@ -65,7 +62,7 @@ def test_unaffected_and_current_artifacts_lift_without_semantic_changes() -> Non
     migrated = migration._migrate_assistant_metadata_v4(raw)
 
     assert migrated == {**raw, "message_schema_version": 4}
-    hydrated = assistant_metadata_from_storage(migrated, message_id=uuid4())
+    hydrated = AssistantMessageMetadataV4.model_validate(migrated)
     assert hydrated.message_schema_version == 4
 
 
@@ -103,7 +100,7 @@ def test_legacy_arxiv_artifact_lifts_exact_rendered_text_to_canonical() -> None:
 
     entry = migrated["ui_parts"][0]["data"]["entries"][0]
     assert entry["canonical_text"] == "Rendered historical text."
-    assistant_metadata_from_storage(migrated, message_id=uuid4())
+    AssistantMessageMetadataV4.model_validate(migrated)
 
 
 def test_removing_only_ui_part_uses_valid_omitted_representation() -> None:
@@ -115,11 +112,10 @@ def test_removing_only_ui_part_uses_valid_omitted_representation() -> None:
     )
 
     assert migrated == {"message_schema_version": 4}
-    assert assistant_metadata_from_storage(migrated, message_id=uuid4()).ui_parts == ()
+    assert AssistantMessageMetadataV4.model_validate(migrated).ui_parts == ()
 
 
-def test_migrated_history_projects_and_reconstructs_checkpoint_reference() -> None:
-    thread_id = uuid4()
+def test_migrated_history_retains_display_and_checkpoint_reference() -> None:
     turn_id = uuid4()
     assistant_id = uuid4()
     migrated = _migration()._migrate_assistant_metadata_v4(
@@ -137,26 +133,12 @@ def test_migrated_history_projects_and_reconstructs_checkpoint_reference() -> No
         }
     )
 
-    projected = project_public_chat_message_metadata(
-        message_id=assistant_id,
-        role=ChatMessageRole.ai,
-        metadata=migrated,
-    )
-    assert projected is not None
-    assert projected.model_dump(mode="json", exclude_unset=True)["ui_parts"] == [
+    historical = AssistantMessageMetadataV4.model_validate(migrated)
+    assert historical.model_dump(mode="json", exclude_unset=True)["ui_parts"] == [
         {"type": "text", "text": "Synthetic answer.", "state": "done"}
     ]
-
-    message = SimpleNamespace(
-        id=assistant_id,
-        thread_id=thread_id,
-        role=ChatMessageRole.ai,
-        content="Synthetic answer.",
-        canonical_index=1,
-        turn_id=turn_id,
-        metadata_json=migrated,
-    )
-    ref = canonical_ref_from_assistant(message, thread_id=thread_id)
+    ref = historical.canonical_checkpoint
+    assert ref is not None
     assert ref.checkpoint_id == "synthetic-checkpoint"
     assert ref.turn_id == turn_id
     assert ref.producer_assistant_run_id == assistant_id
@@ -257,7 +239,7 @@ def test_sqlite_upgrade_lifts_persisted_assistant_row() -> None:
     engine.dispose()
 
     assert stored == {"message_schema_version": 4}
-    assistant_metadata_from_storage(stored, message_id=message_id)
+    AssistantMessageMetadataV4.model_validate(stored)
 
 
 @pytest.mark.postgres
@@ -306,4 +288,4 @@ def test_postgres_upgrade_lifts_jsonb_artifacts(
     assert stored is not None
     entry = stored["ui_parts"][0]["data"]["entries"][0]
     assert entry["canonical_text"] == "Rendered historical text."
-    assistant_metadata_from_storage(stored, message_id=message_id)
+    AssistantMessageMetadataV4.model_validate(stored)

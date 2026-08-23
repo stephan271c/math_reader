@@ -32,22 +32,16 @@ from app.chat.assistant_payloads import (
 )
 from app.chat.context.model_document_status import ModelDocumentStatus
 from app.chat.context import assistant_metadata as assistant
-from app.chat.context.message_metadata_types import (
-    CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY,
-    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
-)
 from app.chat.context.selection_types import (
     ChatSelection,
     ChatSelectionDecodeError,
-    chat_selections_from_storage_v1,
+    compact_chat_selections_from_storage,
 )
 from app.chat.enums import ChatMessageRole
 from app.documents.regions import (
     AppLineRegionPayload,
     AppPdfRegionPayload,
 )
-from app.llm_registry.schemas import LlmRouteRefSchema
-from app.llm_registry.provenance import ModelExecutionRef
 
 
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
@@ -104,10 +98,6 @@ class PublicCitationContext(_PublicMetadataModel):
         if value is not None and not value.strip():
             raise ValueError("citation document id must not be blank")
         return value
-
-
-class PublicStepStartPart(_PublicMetadataModel):
-    type: Literal["step-start"]
 
 
 class PublicTextPart(_PublicMetadataModel):
@@ -328,8 +318,7 @@ class PublicStatementMentionAnnotationsPart(_PublicMetadataModel):
 
 
 PublicUiPart = Annotated[
-    PublicStepStartPart
-    | PublicTextPart
+    PublicTextPart
     | PublicReasoningPart
     | PublicToolPart
     | PublicStatementSearchSourcePart
@@ -358,8 +347,6 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
         min_length=1,
     )
     citation_context: PublicCitationContext | MISSING = MISSING
-    model_route: LlmRouteRefSchema | MISSING = MISSING
-    duration_seconds: NonNegativeInt | MISSING = MISSING
 
     @field_serializer("selections")
     def _serialize_projected_selections(
@@ -379,12 +366,6 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
     ) -> SerializeAsAny[PublicCitationContext]:
         return cast(SerializeAsAny[PublicCitationContext], value)
 
-    @field_serializer("model_route")
-    def _serialize_projected_model_route(
-        self, value: object
-    ) -> SerializeAsAny[LlmRouteRefSchema]:
-        return cast(SerializeAsAny[LlmRouteRefSchema], value)
-
 
 def project_public_chat_message_metadata(
     *,
@@ -402,17 +383,17 @@ def project_public_chat_message_metadata(
         )
     if role == ChatMessageRole.human:
         if "selections" not in metadata:
+            if metadata:
+                raise CurrentChatMessageMetadataInvalidError(
+                    "Current human metadata contains unsupported fields."
+                )
             return None
-        schema_version = metadata.get(CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY)
-        if (
-            type(schema_version) is not int
-            or schema_version != CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION
-        ):
+        if set(metadata) != {"selections"}:
             raise CurrentChatMessageMetadataInvalidError(
-                f"Unsupported chat message metadata schema version {schema_version!r}."
+                "Current human metadata contains unsupported fields."
             )
         try:
-            selections = chat_selections_from_storage_v1(
+            selections = compact_chat_selections_from_storage(
                 metadata["selections"],
                 require_non_empty=True,
             )
@@ -447,29 +428,9 @@ def project_public_assistant_metadata(
         values["citation_context"] = PublicCitationContext.model_construct(
             current_pdf_document_id=(metadata.citation_context.current_pdf_document_id)
         )
-    route_summary = metadata.model_route
-    if route_summary is not None:
-        route = project_public_model_route_ref(route_summary.requested)
-        if route is not None:
-            values["model_route"] = route
-    if metadata.duration_seconds is not None:
-        values["duration_seconds"] = metadata.duration_seconds
     if not values:
         return None
     return PublicChatMessageMetadata.model_construct(**cast(dict[str, Any], values))
-
-
-def project_public_model_route_ref(
-    route: ModelExecutionRef | None,
-) -> LlmRouteRefSchema | None:
-    """Project one admitted execution snapshot to its registry-owned identity."""
-
-    if route is None:
-        return None
-    return LlmRouteRefSchema(
-        providerId=route.provider_id,
-        modelId=route.model_id,
-    )
 
 
 def _project_selection(selection: ChatSelection) -> PublicChatSelection:
@@ -497,9 +458,9 @@ def _project_selection(selection: ChatSelection) -> PublicChatSelection:
     return PublicChatSelection.model_construct(**cast(dict[str, Any], values))
 
 
-def _project_ui_part(part: assistant.AssistantUiPartV4) -> object:
+def _project_ui_part(part: assistant.AssistantUiPart) -> object:
     if isinstance(part, assistant.AssistantStepStartPart):
-        return PublicStepStartPart.model_construct(type=part.type)
+        raise ValueError("Ephemeral step-start parts cannot be projected from storage.")
     if isinstance(part, assistant.AssistantTextPart):
         return PublicTextPart.model_construct(
             type=part.type, text=part.text, state=part.state

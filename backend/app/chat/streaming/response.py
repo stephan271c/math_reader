@@ -48,11 +48,6 @@ from app.chat.streaming.protocol import (
 )
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.timing import duration_ms
-from app.llm_registry.provenance import (
-    ModelExecutionRef,
-    ModelRouteSummary,
-    model_route_summary,
-)
 from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
@@ -104,14 +99,6 @@ class _CompletedAssistantCheckpointHistory(Protocol):
         turn_id: UUID,
         assistant_run_id: UUID,
     ) -> CanonicalCheckpointRef: ...
-
-    async def model_execution_refs_for_checkpoint(
-        self,
-        *,
-        thread_id: UUID,
-        ref: CanonicalCheckpointRef,
-        human_message_id: UUID,
-    ) -> tuple[ModelExecutionRef, ...]: ...
 
 
 class ReaderStreamingResponse(StreamingResponse):
@@ -297,12 +284,6 @@ async def stream_chat_run(
                 assistant_run_id=state.assistant_message_id,
             )
         )
-        route_summary = await _completed_model_route_summary(
-            checkpoint_history=checkpoint_history,
-            prepared=prepared,
-            canonical_checkpoint=canonical_checkpoint,
-        )
-
         annotation_part: AssistantStatementMentionAnnotationsPart | None = None
 
         async def persist_canonical_assistant() -> None:
@@ -317,8 +298,6 @@ async def stream_chat_run(
                 citation_context=citation_context,
                 replacement_plan=prepared.replacement_plan,
                 canonical_checkpoint=canonical_checkpoint,
-                model_route=route_summary,
-                duration_seconds=max(0, round(perf_counter() - started_at)),
             )
             execution.record_durable_commit_success()
 
@@ -376,24 +355,6 @@ def _timing_status(outcome: RetainedChatRunOutcome) -> ChatStreamDeliveryStatus:
     if outcome is RetainedChatRunOutcome.CANCELLED:
         return "cancelled"
     return "failed"
-
-
-async def _completed_model_route_summary(
-    *,
-    checkpoint_history: _CompletedAssistantCheckpointHistory,
-    prepared: PreparedChatRun,
-    canonical_checkpoint: CanonicalCheckpointRef,
-) -> ModelRouteSummary | None:
-    requested = prepared.context.agent_runtime_override.execution_ref
-    if requested is None:
-        return None
-
-    actual = await checkpoint_history.model_execution_refs_for_checkpoint(
-        thread_id=prepared.thread_id,
-        ref=canonical_checkpoint,
-        human_message_id=prepared.human_message_id,
-    )
-    return model_route_summary(requested=requested, actual=actual)
 
 
 async def _finish_before_propagating_cancellation(

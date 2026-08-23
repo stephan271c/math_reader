@@ -19,6 +19,7 @@ from app.chat.runs.current_pdf import (
     should_add_new_reading_position,
 )
 from app.chat.runs.mentioned_statements import mentioned_statements_for_current_pdf
+from app.chat.runs.turn_context import should_include_checkpoint_reading_position
 from app.chat.exceptions import ChatCurrentPageInvalidError
 from app.chat.thread_workspace_state import ThreadWorkspaceState
 from app.projects.snapshots import ProjectDocumentSnapshot
@@ -423,3 +424,22 @@ def test_sparse_reading_position_sequence_uses_last_announced_position() -> None
 
     assert emitted == [False, True, False, False]
     assert last_announced == page_b
+
+
+def test_checkpoint_reading_position_announces_changed_page_once() -> None:
+    current = CurrentPdfContext(
+        name="Paper.pdf",
+        document_id=str(uuid4()),
+        page=CurrentPdfPage(page_index=7, markdown_window=None),
+    )
+
+    assert should_include_checkpoint_reading_position(
+        is_initial_turn=False,
+        current_pdf=current,
+        latest_reading_position=None,
+    )
+    assert not should_include_checkpoint_reading_position(
+        is_initial_turn=False,
+        current_pdf=current,
+        latest_reading_position=current,
+    )

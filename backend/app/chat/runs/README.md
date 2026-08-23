@@ -17,9 +17,9 @@ schema, or map model events to the UI stream. Those responsibilities live in
 - `service.py`: the main preparation boundary for new turns, edits, and
   regeneration. It selects canonical checkpoint ancestry and returns a detached
   `PreparedChatRun`.
-- `turn_context.py`, `baseline.py`, and `current_pdf.py`: resolve the versioned
-  thread baseline, current workspace PDF, reading-position events, document
-  changes, and replay-safe prompt context.
+- `turn_context.py`, `baseline.py`, and `current_pdf.py`: resolve the thread
+  baseline, live workspace PDF, and new-turn generated context. Replay input is
+  read from checkpoint messages.
 - `document_loader.py`, `selection_admission.py`, `mentioned_statements.py`, and
   `message_metadata.py`: load one transaction-consistent document catalog and
   admit trusted selections, statement mentions, and human-message metadata.
@@ -91,11 +91,10 @@ queue, subscriber registry, or disconnect cleanup state.
 - New reservations briefly take the destructive-admission gate. Delete and Fork
   hold it through their stable SQL boundary without cancelling unrelated active
   producers; the gate is always acquired before the manager condition.
-- Replay and regeneration use persisted turn-context snapshots as the authority
-  for historical facts. Edits recompute only facts affected by the edited text or
-  newly admitted workspace, such as statement mentions and current-PDF context.
+- Replay and regeneration use checkpoint ancestry and checkpoint messages as the
+  authority for historical facts. Edits replace only the selected human input.
 - Edit commands do not accept selection input; they preserve the target human
-  turn's stored selections and rebuild replay context from those facts.
+  turn's compact product attachment while replaying checkpoint-owned context.
 - Edit or regeneration replacement is planned during preparation but applied
   atomically with successful assistant persistence, including message deletion,
   human updates, and document-ledger changes.

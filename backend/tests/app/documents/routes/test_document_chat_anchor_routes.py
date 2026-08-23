@@ -2,6 +2,9 @@
 
 from uuid import UUID, uuid4
 
+import pytest
+from sqlalchemy.exc import IntegrityError
+
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatThread
 from app.documents.enums import DocumentChatAnchorSource
@@ -323,26 +326,29 @@ async def test_selected_thread_highlights_return_only_exact_linked_geometry(
         pages=[_page(1, (100, 100, 110, 110))],
     )
     async with session_factory() as session:
-        session.add_all(
-            [
-                DocumentChatAnchor(
-                    document_id=document_id,
-                    thread_id=thread_id,
-                    source=DocumentChatAnchorSource.manual,
-                    selected_text="manual",
-                    pages_json=[_page(1, (200, 200, 210, 210))],
-                ),
-                DocumentChatAnchor(
-                    document_id=document_id,
-                    thread_id=thread_id,
-                    source=DocumentChatAnchorSource.submitted_selection,
-                    selection_index=9,
-                    selected_text="unlinked",
-                    pages_json=[_page(1, (300, 300, 310, 310))],
-                ),
-            ]
+        session.add(
+            DocumentChatAnchor(
+                document_id=document_id,
+                thread_id=thread_id,
+                source=DocumentChatAnchorSource.manual,
+                selected_text="manual",
+                pages_json=[_page(1, (200, 200, 210, 210))],
+            )
         )
         await session.commit()
+        session.add(
+            DocumentChatAnchor(
+                document_id=document_id,
+                thread_id=thread_id,
+                source=DocumentChatAnchorSource.submitted_selection,
+                selection_index=9,
+                selected_text=None,
+                pages_json=[_page(1, (300, 300, 310, 310))],
+            )
+        )
+        with pytest.raises(IntegrityError):
+            await session.commit()
+        await session.rollback()
 
     response = await client.get(
         f"/api/v1/documents/{document_id}/chat-threads/{thread_id}/selection-highlights",

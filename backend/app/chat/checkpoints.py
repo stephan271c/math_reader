@@ -65,11 +65,19 @@ def canonical_ref_from_assistant(
         assistant_message,
         thread_id=thread_id,
     )
-    ref = metadata.canonical_checkpoint
-    if ref is None:  # guarded by canonical_assistant_metadata
+    checkpoint_id = metadata.checkpoint_id
+    if checkpoint_id is None:
         raise CanonicalCheckpointError(
             "Canonical assistant checkpoint reference is missing."
         )
+    row_turn_id = assistant_message.turn_id
+    if row_turn_id is None:
+        raise CanonicalCheckpointError("Canonical assistant turn identity is missing.")
+    ref = CanonicalCheckpointRef(
+        checkpoint_id=checkpoint_id,
+        turn_id=row_turn_id,
+        producer_assistant_run_id=assistant_message.id,
+    )
     ref.validate()
     return ref
 
@@ -103,21 +111,14 @@ def canonical_assistant_metadata(
         raise CanonicalCheckpointError(
             f"Canonical assistant {assistant_message.id} metadata is undecodable."
         ) from exc
-    ref = metadata.canonical_checkpoint
-    if ref is None:
+    checkpoint_id = metadata.checkpoint_id
+    if checkpoint_id is None:
         raise CanonicalCheckpointError(
             "Canonical assistant checkpoint reference is missing."
         )
     row_turn_id = assistant_message.turn_id
-    if row_turn_id is None or row_turn_id != ref.turn_id:
-        raise CanonicalCheckpointError(
-            "Canonical checkpoint reference does not match its assistant turn."
-        )
-    if assistant_message.id != ref.producer_assistant_run_id:
-        raise CanonicalCheckpointError(
-            "Canonical checkpoint producer does not match its assistant."
-        )
-    ref.validate()
+    if row_turn_id is None:
+        raise CanonicalCheckpointError("Canonical assistant turn identity is missing.")
     return metadata
 
 

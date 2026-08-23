@@ -615,7 +615,6 @@ class AppTestFactory:
         metadata_by_index: dict[int, dict[str, Any] | None] | None = None,
         with_turn_ids: bool = True,
     ) -> list[UUID]:
-        base_time = datetime(2026, 1, 1, tzinfo=UTC)
         message_ids: list[UUID] = []
         current_turn_id: UUID | None = None
         async with self._session_factory() as session:
@@ -636,27 +635,7 @@ class AppTestFactory:
                         content=content,
                         canonical_index=index,
                         metadata_json=(metadata_by_index or {}).get(index),
-                        turn_context_json=(
-                            {
-                                "version": 2,
-                                "frozen_model_context": "",
-                                "selections": (
-                                    ((metadata_by_index or {}).get(index) or {}).get(
-                                        "selections", []
-                                    )
-                                ),
-                                "project_documents_added": [],
-                                "project_documents_changed": [],
-                                "mentioned_statements": None,
-                                "emitted_reading_position": None,
-                                "last_announced_reading_position": None,
-                            }
-                            if role == ChatMessageRole.human
-                            else None
-                        ),
                         turn_id=turn_id,
-                        created_at=base_time + timedelta(seconds=index),
-                        updated_at=base_time + timedelta(seconds=index),
                     )
                 )
             await session.commit()

@@ -8,9 +8,6 @@ from langchain_core.messages import HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.message_metadata_types import (
-    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
-)
 from app.chat.context.selection_types import (
     ChatSelection,
     chat_selection_to_storage_v1,
@@ -61,7 +58,6 @@ def _selection(document_id: UUID, *, text: str) -> ChatSelection:
 
 def _selection_metadata(selection: ChatSelection) -> dict[str, object]:
     return {
-        "message_schema_version": CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
         "selections": [chat_selection_to_storage_v1(selection)],
     }
 

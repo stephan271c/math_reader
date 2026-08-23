@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import undefer
 
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -23,8 +21,7 @@ async def list_persisted_chat_messages(
     """Inspect persisted rows in the display order owned by their writer."""
 
     statement = select(ChatMessage).where(ChatMessage.thread_id == thread_id)
-    if include_turn_context:
-        statement = statement.options(undefer(ChatMessage.turn_context_json))
+    del include_turn_context
     rows = await session.scalars(
         statement.order_by(ChatMessage.canonical_index.asc(), ChatMessage.id.asc())
     )
@@ -45,7 +42,7 @@ def stage_synthetic_chat_message(
 ) -> ChatMessage:
     """Stage a raw legacy/synthetic row without expanding production writers."""
 
-    now = datetime.now(UTC)
+    del turn_context_json
     message = ChatMessage(
         id=message_id,
         thread_id=thread_id,
@@ -53,10 +50,7 @@ def stage_synthetic_chat_message(
         content=content,
         canonical_index=canonical_index,
         metadata_json=metadata_json,
-        turn_context_json=turn_context_json,
         turn_id=turn_id,
-        created_at=now,
-        updated_at=now,
     )
     session.add(message)
     return message

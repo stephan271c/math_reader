@@ -1,9 +1,4 @@
-"""Create the persisted baseline for PDF chat context.
-
-The baseline is thread metadata: it freezes the initial project document
-manifest and current-PDF state so later turns can describe only meaningful
-changes from that starting point.
-"""
+"""Build an invocation-local PDF chat baseline without SQL persistence."""
 
 from __future__ import annotations
 
@@ -21,24 +16,12 @@ async def ensure_context_baseline(
     current_pdf: CurrentPdfContext,
     document_loader: ProjectDocumentLoader,
 ) -> PdfChatContextBaseline:
-    """Return the thread baseline, creating the versioned metadata if absent."""
+    """Build the initial prompt projection; checkpoints own later continuity."""
 
-    stored_baseline = repository.get_thread_context_baseline(thread)
-    if stored_baseline is not None:
-        return stored_baseline
-
+    del repository, thread
     documents = await document_loader.list()
-    baseline = PdfChatContextBaseline(
+    return PdfChatContextBaseline(
         schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=tuple(documents),
         initial_current_pdf=current_pdf,
     )
-    repository.set_thread_context_baseline(
-        thread,
-        baseline=baseline,
-    )
-    repository.set_project_document_ledger(
-        thread,
-        snapshots=documents,
-    )
-    return baseline

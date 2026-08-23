@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 from fastapi import FastAPI
 import pytest
@@ -10,6 +11,13 @@ import pytest
 import app.chat.agent.runtime as runtime
 from app.arxiv.admission import ArxivRequestGate
 from app.arxiv.research import ArxivResearchService
+from app.chat.agent.checkpoint_preflight import (
+    RetainedCheckpointAuditEntry,
+    RetainedCheckpointAuditReport,
+    RetainedCheckpointPreflightError,
+    RetainedCheckpointStatus,
+)
+from app.chat.exceptions import ChatCheckpointUnavailableError
 from app.core.config import get_settings
 from app.main import create_app
 
@@ -20,12 +28,18 @@ class _RuntimeTracker:
         self.exited = 0
         self.created_with: list[Any] = []
         self.arxiv_services: list[ArxivResearchService] = []
+        self.preflight_calls: list[tuple[Any, Any]] = []
+        self.preflight_report = RetainedCheckpointAuditReport(entries=())
+        self.preflight_error: Exception | None = None
+        self.checkpointer_error: Exception | None = None
 
 
 def _patch_runtime(monkeypatch, tracker: _RuntimeTracker) -> None:
     @asynccontextmanager
     async def fake_generate_checkpointer():
         tracker.entered += 1
+        if tracker.checkpointer_error is not None:
+            raise tracker.checkpointer_error
         try:
             yield f"checkpointer-{tracker.entered}"
         finally:
@@ -51,12 +65,29 @@ def _patch_runtime(monkeypatch, tracker: _RuntimeTracker) -> None:
         )
         return agent
 
+    async def fake_audit_retained_checkpoint_heads(
+        *, session: Any, checkpoint_history: Any
+    ) -> RetainedCheckpointAuditReport:
+        tracker.preflight_calls.append((session, checkpoint_history))
+        if tracker.preflight_error is not None:
+            raise tracker.preflight_error
+        return tracker.preflight_report
+
     monkeypatch.setattr(runtime, "generate_checkpointer", fake_generate_checkpointer)
     monkeypatch.setattr(runtime, "create_pdf_chat_agent", fake_create_pdf_chat_agent)
+    monkeypatch.setattr(
+        runtime,
+        "audit_retained_checkpoint_heads",
+        fake_audit_retained_checkpoint_heads,
+    )
 
 
 def _install_runtime_dependencies(app: FastAPI) -> None:
-    app.state.session_factory = object()
+    @asynccontextmanager
+    async def session_factory():
+        yield object()
+
+    app.state.session_factory = session_factory
     app.state.settings = get_settings()
     app.state.embedding_runtime = object()
     app.state.arxiv_http_client = object()
@@ -73,7 +104,9 @@ async def test_start_pdf_chat_agent_stores_agent(monkeypatch) -> None:
 
     assert agent is app.state.pdf_chat_agent
     assert app.state.pdf_chat_checkpoint_history.checkpointer == "checkpointer-1"
+    assert app.state.pdf_chat_checkpoint_preflight == tracker.preflight_report
     assert tracker.entered == 1
+    assert len(tracker.preflight_calls) == 1
     assert len(tracker.arxiv_services) == 1
     assert tracker.created_with == [
         {
@@ -113,6 +146,75 @@ async def test_start_pdf_chat_agent_rejects_duplicate_start(monkeypatch) -> None
     await runtime.close_pdf_chat_agent(app)
 
 
+async def test_start_pdf_chat_agent_rejects_missing_retained_checkpoint_head(
+    monkeypatch,
+) -> None:
+    app = FastAPI()
+    _install_runtime_dependencies(app)
+    tracker = _RuntimeTracker()
+    tracker.preflight_report = RetainedCheckpointAuditReport(
+        entries=(
+            RetainedCheckpointAuditEntry(
+                thread_id=uuid4(),
+                assistant_message_id=uuid4(),
+                checkpoint_id="missing-checkpoint",
+                status=RetainedCheckpointStatus.MISSING_CHECKPOINT,
+            ),
+        )
+    )
+    _patch_runtime(monkeypatch, tracker)
+
+    agent = await runtime.start_pdf_chat_agent(app)
+
+    assert agent is None
+    assert tracker.entered == 1
+    assert tracker.exited == 0
+    assert tracker.created_with == []
+    assert getattr(app.state, "pdf_chat_agent", None) is None
+    assert isinstance(
+        app.state.pdf_chat_checkpoint_preflight_failure,
+        RetainedCheckpointPreflightError,
+    )
+    request = SimpleNamespace(app=app)
+    for dependency in (
+        runtime.get_pdf_chat_agent,
+        runtime.get_pdf_chat_checkpoint_history,
+        runtime.get_pdf_chat_checkpoint_forker,
+    ):
+        with pytest.raises(
+            ChatCheckpointUnavailableError, match="history remains readable"
+        ):
+            await dependency(request)
+
+    await runtime.close_pdf_chat_agent(app)
+    assert tracker.exited == 1
+
+
+async def test_start_pdf_chat_agent_rejects_unavailable_preflight_store(
+    monkeypatch,
+) -> None:
+    app = FastAPI()
+    _install_runtime_dependencies(app)
+    tracker = _RuntimeTracker()
+    tracker.checkpointer_error = OSError("checkpoint database unavailable")
+    _patch_runtime(monkeypatch, tracker)
+
+    agent = await runtime.start_pdf_chat_agent(app)
+
+    assert agent is None
+    assert tracker.entered == 1
+    assert tracker.exited == 0
+    assert tracker.created_with == []
+    assert isinstance(
+        app.state.pdf_chat_checkpoint_preflight_failure,
+        RetainedCheckpointPreflightError,
+    )
+    with pytest.raises(ChatCheckpointUnavailableError):
+        await runtime.get_pdf_chat_agent(SimpleNamespace(app=app))
+
+    await runtime.close_pdf_chat_agent(app)
+
+
 def test_create_app_does_not_initialize_agent_before_lifespan(monkeypatch) -> None:
     monkeypatch.setenv("OCR_ENABLED", "false")
     get_settings.cache_clear()
@@ -129,7 +231,6 @@ async def test_create_app_lifespan_starts_and_closes_agent(monkeypatch) -> None:
     tracker = _RuntimeTracker()
     _patch_runtime(monkeypatch, tracker)
     app = create_app()
-    app.state.session_factory = object()
 
     assert getattr(app.state, "pdf_chat_agent", None) is None
 

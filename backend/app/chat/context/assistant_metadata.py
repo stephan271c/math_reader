@@ -31,10 +31,6 @@ from app.chat.assistant_payloads import (
     compact_tool_input_summary,
 )
 from app.chat.checkpoints import CanonicalCheckpointRef
-from app.chat.context.message_metadata_types import (
-    CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY,
-    CURRENT_ASSISTANT_MESSAGE_METADATA_SCHEMA_VERSION,
-)
 from app.llm_registry.provenance import ModelRouteSummary
 
 __all__ = [
@@ -153,7 +149,7 @@ class AssistantStatementMentionAnnotationsPart(_CanonicalAssistantValue):
     data: AssistantStatementMentionAnnotationsData
 
 
-type AssistantUiPartV4 = Annotated[
+type AssistantUiPart = Annotated[
     AssistantStepStartPart
     | AssistantTextPart
     | AssistantReasoningPart
@@ -168,15 +164,62 @@ type AssistantUiPartV4 = Annotated[
 ]
 
 
-AssistantCheckpointRef = CanonicalCheckpointRef
+def _validate_statement_mention_part_references(
+    *,
+    ui_parts: Sequence[AssistantUiPart],
+    citation_context: AssistantCitationContext | None,
+) -> None:
+    annotation_indexes = [
+        index
+        for index, part in enumerate(ui_parts)
+        if isinstance(part, AssistantStatementMentionAnnotationsPart)
+    ]
+    current_pdf_document_id = (
+        citation_context.current_pdf_document_id
+        if citation_context is not None
+        else None
+    )
+    if not annotation_indexes and current_pdf_document_id is not None:
+        raise ValueError(
+            "current PDF assistant metadata requires statement mention annotations"
+        )
+    if not annotation_indexes:
+        return
+    if current_pdf_document_id is None:
+        raise ValueError("statement mention annotations require a current PDF document")
+    if annotation_indexes != [len(ui_parts) - 1]:
+        raise ValueError(
+            "statement mention annotations must be the final unique UI part"
+        )
+    annotation_part = ui_parts[annotation_indexes[0]]
+    if not isinstance(annotation_part, AssistantStatementMentionAnnotationsPart):
+        raise RuntimeError("statement mention annotation dispatch is inconsistent")
+    text_utf16_lengths = {
+        index: len(part.text.encode("utf-16-le")) // 2
+        for index, part in enumerate(ui_parts[: annotation_indexes[0]])
+        if isinstance(part, AssistantTextPart)
+    }
+    for occurrence in annotation_part.data.occurrences:
+        text_utf16_length = text_utf16_lengths.get(occurrence.text_part_index)
+        if text_utf16_length is None:
+            raise ValueError("statement mention references a non-text UI part")
+        if occurrence.end_utf16 > text_utf16_length:
+            raise ValueError("statement mention interval exceeds its text part")
 
 
 class AssistantMessageMetadataV4(_CanonicalAssistantValue):
+    """Frozen migration-only schema imported by immutable revision 0079.
+
+    Steady-state SQL readers intentionally use ``AssistantMessageMetadata``
+    below.  This compatibility model preserves only the historical validation
+    surface needed while Alembic traverses schema-version-four rows.
+    """
+
     message_schema_version: Literal[4]
-    ui_parts: tuple[AssistantUiPartV4, ...] = Field(default=(), min_length=1)
+    ui_parts: tuple[AssistantUiPart, ...] = Field(default=(), min_length=1)
     empty_response: Literal[True] | None = None
     citation_context: AssistantCitationContext | None = None
-    canonical_checkpoint: AssistantCheckpointRef | None = None
+    canonical_checkpoint: CanonicalCheckpointRef | None = None
     model_route: ModelRouteSummary | None = None
     duration_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
 
@@ -197,48 +240,43 @@ class AssistantMessageMetadataV4(_CanonicalAssistantValue):
 
     @model_validator(mode="after")
     def validate_statement_mention_part_references(self) -> AssistantMessageMetadataV4:
-        annotation_indexes = [
-            index
-            for index, part in enumerate(self.ui_parts)
-            if isinstance(part, AssistantStatementMentionAnnotationsPart)
-        ]
-        current_pdf_document_id = (
-            self.citation_context.current_pdf_document_id
-            if self.citation_context is not None
-            else None
+        _validate_statement_mention_part_references(
+            ui_parts=self.ui_parts,
+            citation_context=self.citation_context,
         )
-        if not annotation_indexes and current_pdf_document_id is not None:
-            raise ValueError(
-                "current PDF assistant metadata requires statement mention annotations"
-            )
-        if not annotation_indexes:
-            return self
-        if current_pdf_document_id is None:
-            raise ValueError(
-                "statement mention annotations require a current PDF document"
-            )
-        if annotation_indexes != [len(self.ui_parts) - 1]:
-            raise ValueError(
-                "statement mention annotations must be the final unique UI part"
-            )
-        annotation_part = self.ui_parts[annotation_indexes[0]]
-        if not isinstance(annotation_part, AssistantStatementMentionAnnotationsPart):
-            raise RuntimeError("statement mention annotation dispatch is inconsistent")
-        text_utf16_lengths = {
-            index: len(part.text.encode("utf-16-le")) // 2
-            for index, part in enumerate(self.ui_parts[: annotation_indexes[0]])
-            if isinstance(part, AssistantTextPart)
-        }
-        for occurrence in annotation_part.data.occurrences:
-            text_utf16_length = text_utf16_lengths.get(occurrence.text_part_index)
-            if text_utf16_length is None:
-                raise ValueError("statement mention references a non-text UI part")
-            if occurrence.end_utf16 > text_utf16_length:
-                raise ValueError("statement mention interval exceeds its text part")
         return self
 
 
-type AssistantMessageMetadata = AssistantMessageMetadataV4
+class AssistantMessageMetadata(_CanonicalAssistantValue):
+    """Product-owned assistant display state plus one compact checkpoint id."""
+
+    ui_parts: tuple[AssistantUiPart, ...] = Field(default=(), min_length=1)
+    citation_context: AssistantCitationContext | None = None
+    checkpoint_id: StrictStr | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_explicit_null_optional_members(cls, value: object) -> object:
+        if isinstance(value, Mapping):
+            for name in (
+                "citation_context",
+                "checkpoint_id",
+            ):
+                if name in value and value[name] is None:
+                    raise ValueError(f"{name} must be omitted rather than null")
+        return value
+
+    @model_validator(mode="after")
+    def validate_statement_mention_part_references(self) -> AssistantMessageMetadata:
+        if any(isinstance(part, AssistantStepStartPart) for part in self.ui_parts):
+            raise ValueError("step-start is ephemeral and cannot be persisted")
+        _validate_statement_mention_part_references(
+            ui_parts=self.ui_parts,
+            citation_context=self.citation_context,
+        )
+        return self
+
+
 type AssistantMetadataStorage = dict[str, object]
 
 
@@ -271,17 +309,7 @@ def assistant_metadata_from_storage(
     try:
         if not isinstance(raw, Mapping) or not all(isinstance(key, str) for key in raw):
             raise ValueError("expected a JSON object")
-        version = raw.get(CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY)
-        if (
-            type(version) is not int
-            or version != CURRENT_ASSISTANT_MESSAGE_METADATA_SCHEMA_VERSION
-        ):
-            raise ValueError(
-                "message_schema_version must be the current assistant version"
-            )
-        if "empty_response" in raw and raw["empty_response"] is not True:
-            raise ValueError("empty_response must be the boolean true")
-        return AssistantMessageMetadataV4.model_validate(raw)
+        return AssistantMessageMetadata.model_validate(raw)
     except (TypeError, ValueError, ValidationError) as exc:
         raise AssistantMetadataDecodeError(
             f"Stored assistant message {message_id} metadata is undecodable."
@@ -382,16 +410,16 @@ def assistant_data_part(
     raise ValueError(f"Source data does not match assistant part {part_type!r}.")
 
 
-def assistant_metadata_v4(
+def assistant_message_metadata(
     *,
-    ui_parts: Sequence[AssistantUiPartV4],
+    ui_parts: Sequence[AssistantUiPart],
     citation_context: AssistantCitationContext | None,
-    empty_response: bool,
-    canonical_checkpoint: AssistantCheckpointRef,
-    model_route: ModelRouteSummary | None = None,
-    duration_seconds: int | None = None,
-) -> AssistantMessageMetadataV4:
+    checkpoint_id: str,
+) -> AssistantMessageMetadata:
     """Construct current canonical assistant metadata once before persistence."""
+
+    if any(isinstance(part, AssistantStepStartPart) for part in ui_parts):
+        raise ValueError("step-start is ephemeral and cannot be persisted")
 
     has_current_pdf = (
         citation_context is not None
@@ -409,24 +437,16 @@ def assistant_metadata_v4(
             "current PDF metadata and final statement annotations must be paired"
         )
 
-    fields_set = {"message_schema_version", "canonical_checkpoint"}
+    if not checkpoint_id.strip():
+        raise ValueError("Assistant checkpoint id must be nonblank.")
+    fields_set = {"checkpoint_id"}
     if ui_parts:
         fields_set.add("ui_parts")
     if citation_context is not None:
         fields_set.add("citation_context")
-    if empty_response:
-        fields_set.add("empty_response")
-    if model_route is not None:
-        fields_set.add("model_route")
-    if duration_seconds is not None:
-        fields_set.add("duration_seconds")
-    return AssistantMessageMetadataV4.model_construct(
+    return AssistantMessageMetadata.model_construct(
         _fields_set=fields_set,
-        message_schema_version=CURRENT_ASSISTANT_MESSAGE_METADATA_SCHEMA_VERSION,
         ui_parts=tuple(ui_parts),
         citation_context=citation_context,
-        empty_response=True if empty_response else None,
-        canonical_checkpoint=canonical_checkpoint,
-        model_route=model_route,
-        duration_seconds=duration_seconds,
+        checkpoint_id=checkpoint_id,
     )

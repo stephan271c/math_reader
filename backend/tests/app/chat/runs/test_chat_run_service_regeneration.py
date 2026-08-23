@@ -9,15 +9,8 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.types import (
-    ChatContextBaselineInvalidError,
-    PdfChatContextBaseline,
-)
-from app.chat.context.message_metadata_types import (
-    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
-)
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatMessage, ChatThread
+from app.chat.models import ChatMessage
 from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
     InvalidChatRegenerationError,
@@ -102,7 +95,8 @@ async def test_prepare_answered_regeneration_targets_resolve_same_canonical_turn
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     checkpoint_history = _FakeCheckpointHistory(
-        before_human_checkpoint_id="cp-before-target-human"
+        before_human_checkpoint_id="cp-before-target-human",
+        replay_human_content="Explain the theorem",
     )
     admitted = await _admit_turn(
         session_factory=session_factory,
@@ -146,11 +140,8 @@ async def test_prepare_answered_regeneration_targets_resolve_same_canonical_turn
     assert assistant_target_prepared.human_message_id == prepared.human_message_id
     assert assistant_target_prepared.turn_id == prepared.turn_id
     assert assistant_target_prepared.replacement_plan == prepared.replacement_plan
-    assert prepared.canonical_base.kind == CanonicalRunBaseKind.CHECKPOINT
-    assert prepared.canonical_base.checkpoint_ref is not None
-    assert (
-        prepared.canonical_base.checkpoint_ref.checkpoint_id == "cp-before-target-human"
-    )
+    assert prepared.canonical_base.kind == CanonicalRunBaseKind.CLEAN_ROOT
+    assert prepared.canonical_base.checkpoint_ref is None
     assert isinstance(
         prepared.replacement_plan,
         AnsweredRegenerationReplacementPlan,
@@ -216,10 +207,67 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
     ]
 
 
-async def test_regeneration_uses_typed_baseline_getter_and_preserves_missing_outcome(
+async def test_regeneration_duplicate_index_zero_is_not_treated_as_initial(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    preceding_turn_id = uuid4()
+    target_turn_id = uuid4()
+    preceding_assistant_id = UUID(int=1)
+    target_human_id = UUID(int=2)
+    target_assistant_id = UUID(int=3)
+    async with session_factory() as session:
+        for message_id, role, content, turn_id in (
+            (
+                preceding_assistant_id,
+                ChatMessageRole.ai,
+                "preceding answer",
+                preceding_turn_id,
+            ),
+            (
+                target_human_id,
+                ChatMessageRole.human,
+                "target question",
+                target_turn_id,
+            ),
+            (
+                target_assistant_id,
+                ChatMessageRole.ai,
+                "target answer",
+                target_turn_id,
+            ),
+        ):
+            stage_synthetic_chat_message(
+                session,
+                message_id=message_id,
+                thread_id=thread_id,
+                role=role,
+                content=content,
+                turn_id=turn_id,
+                canonical_index=0,
+            )
+        await session.commit()
+
+    checkpoint_history = _FakeCheckpointHistory()
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(),
+        ).prepare_regeneration_for_streaming_target(
+            thread_id=thread_id,
+            target_message_id=target_assistant_id,
+            payload=chat_regenerate_command(),
+        )
+
+    assert prepared.canonical_base.kind is CanonicalRunBaseKind.CHECKPOINT
+    assert checkpoint_history.replay_allow_clean_root_calls == [False]
+
+
+async def test_regeneration_does_not_require_removed_sql_context_ledger(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     checkpoint_history = _FakeCheckpointHistory()
@@ -235,44 +283,21 @@ async def test_regeneration_uses_typed_baseline_getter_and_preserves_missing_out
         thread = await repository.get_thread_basic(thread_id)
         assert thread is not None
         assert isinstance(thread.metadata_json, dict)
-        metadata = dict(thread.metadata_json)
-        metadata.pop("context_baseline")
-        thread.metadata_json = metadata
-        await session.commit()
-
-    getter_calls: list[UUID] = []
-    original_getter = ChatRepository.get_thread_context_baseline
-
-    def track_typed_getter(
-        self: ChatRepository,
-        thread: ChatThread,
-    ) -> PdfChatContextBaseline | None:
-        getter_calls.append(thread.id)
-        return original_getter(self, thread)
-
-    monkeypatch.setattr(
-        ChatRepository,
-        "get_thread_context_baseline",
-        track_typed_getter,
-    )
+        assert "context_baseline" not in thread.metadata_json
+        assert "project_document_snapshot_ledger" not in thread.metadata_json
 
     async with session_factory() as session:
-        service = ChatRunService(
+        prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
             settings=chat_run_settings(),
+        ).prepare_regeneration_for_streaming_target(
+            thread_id=thread_id,
+            target_message_id=admitted.prepared.human_message_id,
+            payload=chat_regenerate_command(),
         )
-        with pytest.raises(
-            ChatContextBaselineInvalidError,
-            match="baseline metadata is missing for regeneration",
-        ):
-            await service.prepare_regeneration_for_streaming_target(
-                thread_id=thread_id,
-                target_message_id=admitted.prepared.human_message_id,
-                payload=chat_regenerate_command(),
-            )
 
-    assert getter_calls == [thread_id]
+    assert prepared.canonical_base.kind is CanonicalRunBaseKind.CLEAN_ROOT
 
 
 async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_changes(
@@ -358,18 +383,11 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
             thread_id,
             admitted.prepared.human_message_id,
         )
-        admitted_turn_context = await session.scalar(
-            select(ChatMessage.turn_context_json).where(
-                ChatMessage.id == admitted.prepared.human_message_id
-            )
-        )
         admitted_thread = await repository.get_thread_basic(thread_id)
         assert admitted_thread is not None
         assert isinstance(admitted_thread.metadata_json, dict)
-        frozen_baseline_metadata = deepcopy(
-            admitted_thread.metadata_json["context_baseline"]
-        )
-        frozen_baseline = PdfChatContextBaseline.from_metadata(frozen_baseline_metadata)
+        assert "context_baseline" not in admitted_thread.metadata_json
+        assert "project_document_snapshot_ledger" not in admitted_thread.metadata_json
         admitted_anchors = list(
             (
                 await session.scalars(
@@ -384,32 +402,45 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
         )
 
     assert admitted_human is not None
-    assert isinstance(admitted_turn_context, dict)
-    admitted_frozen_model_context = admitted_turn_context["frozen_model_context"]
-    assert isinstance(admitted_frozen_model_context, str)
     admitted_metadata = deepcopy(admitted_human.metadata_json)
     admitted_anchor_facts = [
         (
             UUID(str(anchor.id)),
             UUID(str(anchor.document_id)),
             anchor.selection_index,
-            anchor.selected_text,
             deepcopy(anchor.pages_json),
         )
         for anchor in admitted_anchors
     ]
 
     assert admitted_metadata == {
-        "message_schema_version": CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
-        "selections": [frozen_selection, second_frozen_selection],
+        "selections": [
+            {
+                **{
+                    key: value
+                    for key, value in frozen_selection.items()
+                    if key != "text"
+                },
+                "selected_text": frozen_selection["text"],
+            },
+            {
+                **{
+                    key: value
+                    for key, value in second_frozen_selection.items()
+                    if key != "text"
+                },
+                "selected_text": second_frozen_selection["text"],
+            },
+        ],
     }
     assert [
-        (document_id, selection_index, selected_text)
-        for _, document_id, selection_index, selected_text, _ in admitted_anchor_facts
+        (document_id, selection_index)
+        for _, document_id, selection_index, _ in admitted_anchor_facts
     ] == [
-        (original_document_id, 0, "Frozen selected theorem text"),
-        (second_document_id, 1, "Second frozen excerpt"),
+        (original_document_id, 0),
+        (second_document_id, 1),
     ]
+    assert all(anchor.selected_text is None for anchor in admitted_anchors)
 
     later_document_id = await app_factory.add_project_document(
         project_id,
@@ -480,70 +511,43 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
     assert regenerated_human is not None
     assert regenerated_human.metadata_json == admitted_metadata
     assert isinstance(thread.metadata_json, dict)
-    assert thread.metadata_json["context_baseline"] == frozen_baseline_metadata
-    assert (
-        PdfChatContextBaseline.from_metadata(thread.metadata_json["context_baseline"])
-        == frozen_baseline
-    )
-    assert regenerated.context.baseline.to_metadata() == frozen_baseline_metadata
+    assert "context_baseline" not in thread.metadata_json
+    assert "project_document_snapshot_ledger" not in thread.metadata_json
     assert [
         (
             UUID(str(anchor.id)),
             UUID(str(anchor.document_id)),
             anchor.selection_index,
-            anchor.selected_text,
             deepcopy(anchor.pages_json),
         )
         for anchor in regenerated_anchors
     ] == admitted_anchor_facts
+    assert all(anchor.selected_text is None for anchor in regenerated_anchors)
 
-    frozen_page_context = {
-        "page_index": 1,
-        "markdown_window": None,
-    }
     assert regenerated.context.current_pdf.to_metadata() == {
-        "name": "original.pdf",
-        "document_id": original_document_id_string,
-        "page": frozen_page_context,
+        "name": "later.pdf",
+        "document_id": str(later_document_id),
+        "page": {"page_index": 6, "markdown_window": None},
     }
     regenerated_route = regenerated.context.agent_runtime_override.resolved_route
     assert regenerated_route is not None
     assert regenerated_route.remote_model_id == "current-model"
-    assert (
-        regenerated.context.baseline.initial_current_pdf.to_metadata()["page"]
-        == frozen_page_context
-    )
     baseline_snapshots = regenerated.context.baseline.to_metadata()[
         "projectDocumentSnapshots"
     ]
     assert {snapshot["id"]: snapshot["title"] for snapshot in baseline_snapshots} == {
-        original_document_id_string: "original.pdf",
-        str(second_document_id): "second.pdf",
+        str(second_document_id): "renamed-second.pdf",
+        str(later_document_id): "later.pdf",
     }
-    assert "projectDocuments" not in regenerated.context.baseline.to_metadata()
 
     messages = regenerated.agent_input["messages"]
     assert len(messages) == 2
     system_message, human_message = messages
     assert isinstance(system_message, SystemMessage)
-    assert isinstance(system_message.content, str)
-    assert 'title="original.pdf"' in system_message.content
-    assert 'title="second.pdf"' in system_message.content
-    assert system_message.content.index('title="original.pdf"') < (
-        system_message.content.index('title="second.pdf"')
-    )
-    original_document_line = next(
-        line
-        for line in system_message.content.splitlines()
-        if f'document_id="{original_document_id_string}"' in line
-    )
-    assert 'current="true"' in original_document_line
-    assert system_message.content.endswith(admitted_frozen_model_context)
-    assert "later.pdf" not in system_message.content
-    assert str(later_document_id) not in system_message.content
+    assert system_message.content == "checkpoint context"
     assert isinstance(human_message, HumanMessage)
     assert human_message.id == str(admitted.prepared.human_message_id)
-    assert human_message.content == "Explain this page"
+    assert human_message.content == "checkpoint human input"
 
 
 async def test_regeneration_rejects_missing_foreign_and_stale_targets(

@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from app.chat.context.message_metadata_types import (
-    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
-    HumanChatMessageMetadataV2,
+    HumanChatMessageMetadata,
 )
 from app.chat.context.selection_types import (
     ChatSelection,
@@ -14,14 +13,11 @@ from app.chat.context.selection_types import (
 
 def message_metadata_from_selections(
     selections: Sequence[ChatSelection],
-) -> HumanChatMessageMetadataV2 | None:
+) -> HumanChatMessageMetadata | None:
     """Persist ordered human selections without observability details."""
 
     return (
-        HumanChatMessageMetadataV2.model_construct(
-            message_schema_version=CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
-            selections=tuple(selections),
-        )
+        HumanChatMessageMetadata.model_construct(selections=tuple(selections))
         if selections
         else None
     )

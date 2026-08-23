@@ -17,7 +17,7 @@ from app.chat.context.assistant_metadata import (
     AssistantStepStartPart,
     AssistantTextPart,
     AssistantToolInputPart,
-    AssistantUiPartV4,
+    AssistantUiPart,
     assistant_data_part,
     assistant_tool_input_part,
     assistant_tool_output_part,
@@ -68,7 +68,7 @@ class CompletedAssistant:
 
     assistant_message_id: UUID
     emitted_text: str
-    persisted_ui_parts: tuple[AssistantUiPartV4, ...]
+    persisted_ui_parts: tuple[AssistantUiPart, ...]
 
 
 @dataclass(slots=True)
@@ -115,7 +115,7 @@ class AssistantStreamState:
     reasoning_part_count: int = 0
     tool_steps: ToolStepLedger = field(default_factory=ToolStepLedger)
     _text_fragments: list[str] = field(default_factory=list, repr=False)
-    _ordered_ui_parts: list[AssistantUiPartV4 | _PersistedContentPartBuilder] = field(
+    _ordered_ui_parts: list[AssistantUiPart | _PersistedContentPartBuilder] = field(
         default_factory=list,
         repr=False,
     )
@@ -262,7 +262,7 @@ class AssistantStreamState:
                 raise RuntimeError(
                     "Assistant content parts must be finalized before completion."
                 )
-            persisted_ui_parts: list[AssistantUiPartV4] = []
+            persisted_ui_parts: list[AssistantUiPart] = []
             for part in self._ordered_ui_parts:
                 if isinstance(part, _PersistedContentPartBuilder):
                     persisted_part = part.persisted_part()

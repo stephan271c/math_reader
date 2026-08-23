@@ -5,9 +5,9 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat.checkpoints import CanonicalCheckpointRef as AssistantCheckpointRef
 from app.chat.context.assistant_metadata import (
-    AssistantCheckpointRef,
-    AssistantMessageMetadataV4,
+    AssistantMessageMetadata as AssistantMessageMetadataV4,
     assistant_metadata_to_storage,
 )
 from app.chat.context.current_pdf import CurrentPdfContext

@@ -3,12 +3,16 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID, uuid4
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
-from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.checkpoint_history import (
+    CheckpointTurnReplay,
+    PdfChatCheckpointHistory,
+)
 from app.chat.agent.runtime_config import pdf_chat_agent_config
-from app.chat.checkpoints import CanonicalCheckpointRef
+from app.chat.checkpoints import CanonicalCheckpointError, CanonicalCheckpointRef
+from app.chat.context.checkpoint_context import CheckpointContextFacts
 from app.chat.models import ChatMessage
 from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_POLICY_PROVENANCE_VERSION,
@@ -33,6 +37,7 @@ class _FakeCheckpointHistory:
         self,
         *,
         before_human_checkpoint_id: str | None = "cp-before-human",
+        replay_human_content: str = "checkpoint human input",
     ) -> None:
         self.before_human_checkpoint_id = before_human_checkpoint_id
         self.before_human_checkpoint_ref = (
@@ -45,6 +50,8 @@ class _FakeCheckpointHistory:
             )
         )
         self.before_turn_calls: list[tuple[UUID, UUID]] = []
+        self.replay_allow_clean_root_calls: list[bool] = []
+        self.replay_human_content = replay_human_content
         self.resolved_head_ref: CanonicalCheckpointRef | None = None
 
     async def latest_turn_replay_base(
@@ -73,6 +80,65 @@ class _FakeCheckpointHistory:
             producer_assistant_run_id=UUID(str(assistant_message.id)),
         )
         return self.resolved_head_ref
+
+    async def context_facts_for_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        ref: CanonicalCheckpointRef,
+    ) -> CheckpointContextFacts | None:
+        del thread_id, ref
+        return None
+
+    async def replay_turn_input(
+        self,
+        *,
+        thread_id: UUID,
+        canonical_final_assistant: ChatMessage,
+        human_message_id: UUID,
+        replacement_human_content: str | None = None,
+        allow_clean_root: bool = False,
+    ) -> CheckpointTurnReplay:
+        turn_id = canonical_final_assistant.turn_id
+        assert turn_id is not None
+        self.before_turn_calls.append((thread_id, turn_id))
+        self.replay_allow_clean_root_calls.append(allow_clean_root)
+        if self.before_human_checkpoint_ref is None and not allow_clean_root:
+            raise CanonicalCheckpointError("Checkpoint ancestry is truncated.")
+        return CheckpointTurnReplay(
+            base=None if allow_clean_root else self.before_human_checkpoint_ref,
+            messages=(
+                SystemMessage(content="checkpoint context"),
+                HumanMessage(
+                    content=replacement_human_content or self.replay_human_content,
+                    id=str(human_message_id),
+                ),
+            ),
+        )
+
+    async def replay_unanswered_turn_input(
+        self,
+        *,
+        thread_id: UUID,
+        human_message: ChatMessage,
+        replacement_human_content: str | None = None,
+        allow_clean_root: bool = False,
+    ) -> CheckpointTurnReplay:
+        turn_id = human_message.turn_id
+        assert turn_id is not None
+        self.replay_allow_clean_root_calls.append(allow_clean_root)
+        if self.before_human_checkpoint_ref is None and not allow_clean_root:
+            raise CanonicalCheckpointError("Checkpoint ancestry is truncated.")
+        return CheckpointTurnReplay(
+            base=None if allow_clean_root else self.before_human_checkpoint_ref,
+            messages=(
+                SystemMessage(content="checkpoint context"),
+                HumanMessage(
+                    content=replacement_human_content or human_message.content,
+                    id=str(human_message.id),
+                ),
+            ),
+        )
 
 
 async def seed_rich_checkpoint_turn(

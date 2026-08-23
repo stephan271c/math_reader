@@ -58,7 +58,7 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     messages: Mapped[list["ChatMessage"]] = relationship(
         back_populates="thread",
         cascade="all, delete-orphan",
-        order_by="ChatMessage.created_at",
+        order_by="ChatMessage.canonical_index",
     )
     chat_anchors: Mapped[list["DocumentChatAnchor"]] = relationship(
         "DocumentChatAnchor",
@@ -66,7 +66,7 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
 
-class ChatThreadCreationRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+class ChatThreadCreationRequest(UUIDPrimaryKeyMixin, Base):
     """Durable project-scoped receipt for one idempotent thread creation.
 
     The opaque client key is stored only as a SHA-256 digest. Receipts survive
@@ -96,13 +96,12 @@ class ChatThreadCreationRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
 
-class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+class ChatMessage(UUIDPrimaryKeyMixin, Base):
     """Persisted visible human or assistant message."""
 
     __tablename__ = "chat_messages"
     __table_args__ = (
         Index("ix_chat_messages_thread_id", "thread_id"),
-        Index("ix_chat_messages_thread_created_at", "thread_id", "created_at"),
         Index("ix_chat_messages_turn_id", "turn_id"),
     )
 
@@ -124,13 +123,6 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
-    )
-    # Private human-owned replay state. Public history never serializes this
-    # field, and ordinary ORM reads do not load it until the snapshot cutover.
-    turn_context_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
-        deferred=True,
     )
     # turn_id groups the human prompt and assistant answer in one replayable turn.
     turn_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)

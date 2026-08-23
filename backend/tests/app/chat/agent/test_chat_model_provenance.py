@@ -13,7 +13,7 @@ from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.model_history_lowering import model_routes_are_compatible
 from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.context.assistant_metadata import (
-    AssistantMessageMetadataV4,
+    AssistantMessageMetadata as AssistantMessageMetadataV4,
     assistant_metadata_from_storage,
     assistant_metadata_to_storage,
 )

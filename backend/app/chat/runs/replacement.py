@@ -7,17 +7,15 @@ from typing import TypeAlias
 from uuid import UUID
 
 from app.chat.context.selection_types import ChatSelection
-from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.repository import ChatRepository
 
 
 @dataclass(frozen=True, slots=True)
 class ChatMessageUpdatePlan:
-    """Content and preserved turn context for an Edit."""
+    """User-owned product content replaced by an Edit."""
 
     content: str
     selections: tuple[ChatSelection, ...]
-    turn_context: TurnContextSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +25,6 @@ class AnsweredRegenerationReplacementPlan:
     human_message_id: UUID
     turn_id: UUID
     expected_assistant_message_id: UUID
-    turn_context: TurnContextSnapshot | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +33,6 @@ class UnansweredRegenerationReplacementPlan:
 
     human_message_id: UUID
     turn_id: UUID
-    turn_context: TurnContextSnapshot | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,17 +72,10 @@ async def apply_replacement_plan(
         )
         message = loaded_messages[0]
         delete_messages = loaded_messages[1:]
-        thread = await repository.reload_thread_for_metadata_mutation(thread_id)
-
-        repository.stage_turn_context_replacement_document_ledger(
-            thread=thread,
-            turn_context=replacement_plan.human_message_update.turn_context,
-        )
         message = await repository.update_human_message_for_edit(
             message,
             content=replacement_plan.human_message_update.content,
             selections=replacement_plan.human_message_update.selections,
-            turn_context=replacement_plan.human_message_update.turn_context,
             turn_id=replacement_plan.turn_id,
         )
     elif isinstance(replacement_plan, AnsweredRegenerationReplacementPlan):
@@ -94,22 +83,8 @@ async def apply_replacement_plan(
             thread_id=thread_id,
             message_ids=(replacement_plan.expected_assistant_message_id,),
         )
-        if replacement_plan.turn_context is not None:
-            await repository.update_human_turn_context_snapshot(
-                thread_id=thread_id,
-                human_message_id=replacement_plan.human_message_id,
-                turn_id=replacement_plan.turn_id,
-                turn_context=replacement_plan.turn_context,
-            )
     elif isinstance(replacement_plan, UnansweredRegenerationReplacementPlan):
         delete_messages = []
-        if replacement_plan.turn_context is not None:
-            await repository.update_human_turn_context_snapshot(
-                thread_id=thread_id,
-                human_message_id=replacement_plan.human_message_id,
-                turn_id=replacement_plan.turn_id,
-                turn_context=replacement_plan.turn_context,
-            )
     else:
         raise TypeError("Unsupported chat replacement plan.")
 

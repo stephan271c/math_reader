@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Protocol, TypeVar, cast
@@ -16,6 +15,7 @@ from app.chat.checkpoints import (
     CanonicalCheckpointError,
     CanonicalCheckpointRef,
 )
+from app.chat.context.checkpoint_context import CheckpointContextFacts
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
 from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
@@ -25,6 +25,7 @@ from app.chat.exceptions import (
     ThreadNotFoundError,
 )
 from app.chat.agent.turn_input import build_pdf_turn_agent_input
+from app.chat.agent.checkpoint_history import CheckpointTurnReplay
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PreparedPdfChatContext
 from app.chat.runs.message_metadata import (
@@ -49,18 +50,16 @@ from app.chat.runs.regeneration import (
 )
 from app.chat.repository import ChatRepository
 from app.chat.context.selection_types import (
-    ChatSelection,
+    ChatSelectionDecodeError,
+    compact_chat_selections_from_storage,
 )
-from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.runs.document_loader import CachedProjectDocumentLoader
 from app.chat.runs.selection_admission import admit_chat_selections
 from app.chat.runs.turn_context import (
-    ResolvedTurnContext,
     resolve_new_turn_context as _resolve_new_turn_context,
     resolve_regeneration_turn_context as _resolve_regeneration_turn_context,
     resolve_replay_turn_context as _resolve_replay_turn_context,
 )
-from app.chat.thread_workspace_state import ThreadWorkspaceState
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.core.config import Settings
@@ -90,6 +89,32 @@ class ChatCheckpointHistory(Protocol):
         thread_id: UUID,
         assistant_message: ChatMessage,
     ) -> CanonicalCheckpointRef: ...
+
+    async def context_facts_for_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        ref: CanonicalCheckpointRef,
+    ) -> CheckpointContextFacts | None: ...
+
+    async def replay_turn_input(
+        self,
+        *,
+        thread_id: UUID,
+        canonical_final_assistant: ChatMessage,
+        human_message_id: UUID,
+        replacement_human_content: str | None = None,
+        allow_clean_root: bool = False,
+    ) -> CheckpointTurnReplay: ...
+
+    async def replay_unanswered_turn_input(
+        self,
+        *,
+        thread_id: UUID,
+        human_message: ChatMessage,
+        replacement_human_content: str | None = None,
+        allow_clean_root: bool = False,
+    ) -> CheckpointTurnReplay: ...
 
 
 _ChatCommand = TypeVar(
@@ -208,17 +233,6 @@ class PreparedChatRun:
         return self._replacement_plan
 
 
-@dataclass(slots=True)
-class _ReplayPreparation:
-    """Resolved replay state for an atomic human edit."""
-
-    human_message_id: UUID
-    turn_id: UUID
-    canonical_base: CanonicalRunBase
-    is_initial_turn: bool
-    resolved_context: ResolvedTurnContext
-
-
 class ChatRunService:
     """Prepare chat runs before streaming starts.
 
@@ -279,6 +293,14 @@ class ChatRunService:
                 document_loader=document_loader,
             )
             is_initial_turn = latest_visible is None
+            prior_checkpoint_context = (
+                None
+                if canonical_base.checkpoint_ref is None
+                else await self.checkpoint_history.context_facts_for_checkpoint(
+                    thread_id=thread_id,
+                    ref=canonical_base.checkpoint_ref,
+                )
+            )
             resolved_context = await _resolve_new_turn_context(
                 session=self.session,
                 repository=self.repository,
@@ -288,13 +310,14 @@ class ChatRunService:
                 selections=selections,
                 document_loader=document_loader,
                 workspace_state=workspace_state,
+                prior_checkpoint_context=prior_checkpoint_context,
+                is_initial_turn=is_initial_turn,
             )
         human_message = await self.repository.create_human_message(
             thread_id=thread_id,
             content=payload.message,
             message_id=human_message_id,
             metadata_json=_message_metadata_from_selections(selections),
-            turn_context=resolved_context.turn_context,
             turn_id=turn_id,
         )
         await DocumentChatAnchorService(
@@ -314,6 +337,7 @@ class ChatRunService:
                 generated_context_drafts=resolved_context.generated_context_drafts,
                 chat_context=resolved_context.chat_context,
                 is_initial_turn=is_initial_turn,
+                checkpoint_context_facts=resolved_context.checkpoint_context_facts,
             ),
             context=resolved_context.chat_context,
             canonical_base=canonical_base,
@@ -342,36 +366,56 @@ class ChatRunService:
             raise InvalidChatRegenerationError(
                 "The regeneration message target is stale."
             )
-        human_message = eligibility.human_message
-        canonical_base = await self._regeneration_base(
-            thread_id=thread_id,
-            eligibility=eligibility,
+        assistant_message = eligibility.assistant_message
+        try:
+            checkpoint_replay = (
+                await self.checkpoint_history.replay_unanswered_turn_input(
+                    thread_id=thread_id,
+                    human_message=eligibility.human_message,
+                    allow_clean_root=eligibility.is_initial_turn,
+                )
+                if assistant_message is None
+                else await self.checkpoint_history.replay_turn_input(
+                    thread_id=thread_id,
+                    canonical_final_assistant=assistant_message,
+                    human_message_id=eligibility.target.human_message_id,
+                    allow_clean_root=eligibility.is_initial_turn,
+                )
+            )
+        except CanonicalCheckpointError as exc:
+            raise ChatCheckpointUnavailableError(
+                "Cannot regenerate this response because its checkpoint history is unavailable."
+            ) from exc
+        canonical_base = (
+            CanonicalRunBase.clean_root()
+            if checkpoint_replay.base is None
+            else CanonicalRunBase.checkpoint(checkpoint_replay.base)
+        )
+        document_loader = CachedProjectDocumentLoader(
+            session=self.session,
+            project_id=thread.project_id,
+        )
+        workspace_state = await self.repository.read_thread_workspace_state(
+            thread,
+            project_document_ids=await document_loader.document_ids(),
         )
         resolved_context = await _resolve_regeneration_turn_context(
+            session=self.session,
             repository=self.repository,
             thread=thread,
             project_id=thread.project_id,
             payload=payload,
-            human_message_id=eligibility.target.human_message_id,
-            source_turn_id=eligibility.turn_id,
+            document_loader=document_loader,
+            workspace_state=workspace_state,
         )
         return PreparedChatRun(
             thread_id=thread_id,
             human_message_id=eligibility.target.human_message_id,
             turn_id=eligibility.turn_id,
-            agent_input=build_pdf_turn_agent_input(
-                human_message_id=eligibility.target.human_message_id,
-                human_content=human_message.content,
-                generated_context_drafts=resolved_context.generated_context_drafts,
-                chat_context=resolved_context.chat_context,
-                is_initial_turn=eligibility.is_initial_turn,
-            ),
+            agent_input={"messages": list(checkpoint_replay.messages)},
             context=resolved_context.chat_context,
             canonical_base=canonical_base,
-            replacement_plan=_regeneration_replacement_plan(
-                eligibility=eligibility,
-                turn_context=resolved_context.turn_context,
-            ),
+            replacement_plan=_regeneration_replacement_plan(eligibility=eligibility),
         )
 
     async def prepare_edit_for_streaming(
@@ -408,136 +452,88 @@ class ChatRunService:
             turn_id = human_message.turn_id
             if turn_id is None:
                 raise ChatTurnReplayUnavailableError()
-            source_turn_context = await self.repository.get_human_turn_context_snapshot(
-                thread_id=thread_id,
-                human_message_id=human_message_id,
-                turn_id=turn_id,
-            )
-            selections = source_turn_context.selections
+            raw_metadata = human_message.metadata_json
+            try:
+                selections = tuple(
+                    compact_chat_selections_from_storage(
+                        raw_metadata.get("selections", [])
+                        if isinstance(raw_metadata, dict)
+                        else []
+                    )
+                )
+            except ChatSelectionDecodeError as exc:
+                raise ChatTurnReplayUnavailableError() from exc
             following_messages = await self.repository.list_visible_messages_after(
                 thread_id=thread_id,
                 message=human_message,
             )
-            replay = await self._prepare_replay(
-                thread=thread,
+            preceding_message = await self.repository.get_visible_message_before(
                 thread_id=thread_id,
-                human_message=human_message,
+                message=human_message,
+            )
+            canonical_assistant = next(
+                (
+                    message
+                    for message in following_messages
+                    if message.role == ChatMessageRole.ai
+                ),
+                None,
+            )
+            try:
+                checkpoint_replay = (
+                    await self.checkpoint_history.replay_unanswered_turn_input(
+                        thread_id=thread_id,
+                        human_message=human_message,
+                        replacement_human_content=payload.message,
+                        allow_clean_root=preceding_message is None,
+                    )
+                    if canonical_assistant is None
+                    else await self.checkpoint_history.replay_turn_input(
+                        thread_id=thread_id,
+                        canonical_final_assistant=canonical_assistant,
+                        human_message_id=human_message_id,
+                        replacement_human_content=payload.message,
+                        allow_clean_root=preceding_message is None,
+                    )
+                )
+            except CanonicalCheckpointError as exc:
+                raise ChatCheckpointUnavailableError(
+                    "Cannot edit this message because its checkpoint history is unavailable."
+                ) from exc
+            resolved_context = await _resolve_replay_turn_context(
+                session=self.session,
+                repository=self.repository,
+                thread=thread,
+                project_id=thread.project_id,
                 payload=payload,
-                selections=selections,
                 document_loader=document_loader,
                 workspace_state=workspace_state,
-                source_turn_context=source_turn_context,
-                missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
-                canonical_assistant=next(
-                    (
-                        message
-                        for message in following_messages
-                        if message.role == ChatMessageRole.ai
-                    ),
-                    None,
-                ),
             )
-        agent_input = build_pdf_turn_agent_input(
-            human_message_id=replay.human_message_id,
-            human_content=payload.message,
-            generated_context_drafts=replay.resolved_context.generated_context_drafts,
-            chat_context=replay.resolved_context.chat_context,
-            is_initial_turn=replay.is_initial_turn,
+        canonical_base = (
+            CanonicalRunBase.clean_root()
+            if checkpoint_replay.base is None
+            else CanonicalRunBase.checkpoint(checkpoint_replay.base)
         )
 
         following_message_ids = tuple(message.id for message in following_messages)
         prepared = PreparedChatRun(
             thread_id=thread_id,
-            human_message_id=replay.human_message_id,
-            turn_id=replay.turn_id,
-            agent_input=agent_input,
-            context=replay.resolved_context.chat_context,
-            canonical_base=replay.canonical_base,
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+            agent_input={"messages": list(checkpoint_replay.messages)},
+            context=resolved_context.chat_context,
+            canonical_base=canonical_base,
             replacement_plan=EditReplacementPlan(
-                human_message_id=replay.human_message_id,
-                turn_id=replay.turn_id,
+                human_message_id=human_message_id,
+                turn_id=turn_id,
                 delete_message_ids=following_message_ids,
                 human_message_update=ChatMessageUpdatePlan(
                     content=payload.message,
                     selections=selections,
-                    turn_context=replay.resolved_context.turn_context,
                 ),
             ),
         )
         return prepared
-
-    async def _prepare_replay(
-        self,
-        *,
-        thread: ChatThread,
-        thread_id: UUID,
-        human_message: ChatMessage,
-        payload: ChatEditCommand,
-        selections: Sequence[ChatSelection],
-        document_loader: CachedProjectDocumentLoader,
-        workspace_state: ThreadWorkspaceState,
-        source_turn_context: TurnContextSnapshot,
-        missing_checkpoint_detail: str,
-        canonical_assistant: ChatMessage | None = None,
-    ) -> _ReplayPreparation:
-        """Resolve checkpoint and context for an atomic human edit."""
-
-        turn_id = human_message.turn_id
-        if turn_id is None:
-            raise ChatTurnReplayUnavailableError()
-
-        human_message_id = human_message.id
-        preceding_message = await self.repository.get_visible_message_before(
-            thread_id=thread_id,
-            message=human_message,
-        )
-        is_initial_turn = preceding_message is None
-        try:
-            if canonical_assistant is not None:
-                checkpoint_ref = await self.checkpoint_history.latest_turn_replay_base(
-                    thread_id=thread_id,
-                    canonical_final_assistant=canonical_assistant,
-                )
-                if checkpoint_ref is None:
-                    if not is_initial_turn:
-                        raise CanonicalCheckpointError(
-                            "A noninitial replay has no checkpoint predecessor."
-                        )
-                    canonical_base = CanonicalRunBase.clean_root()
-                else:
-                    canonical_base = CanonicalRunBase.checkpoint(checkpoint_ref)
-            else:
-                canonical_base = (
-                    CanonicalRunBase.clean_root()
-                    if preceding_message is None
-                    else await self._base_after_visible_message(
-                        thread_id=thread_id,
-                        message=preceding_message,
-                        missing_checkpoint_detail=missing_checkpoint_detail,
-                    )
-                )
-        except CanonicalCheckpointError as exc:
-            raise ChatCheckpointUnavailableError(missing_checkpoint_detail) from exc
-        resolved_context = await _resolve_replay_turn_context(
-            session=self.session,
-            repository=self.repository,
-            thread=thread,
-            project_id=thread.project_id,
-            payload=payload,
-            human_message_id=human_message_id,
-            source_turn_context=source_turn_context,
-            human_content=payload.message,
-            selections=selections,
-            document_loader=document_loader,
-            workspace_state=workspace_state,
-        )
-        return _ReplayPreparation(
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-            canonical_base=canonical_base,
-            is_initial_turn=is_initial_turn,
-            resolved_context=resolved_context,
-        )
 
     async def _resolve_agent_route(
         self,
@@ -560,39 +556,6 @@ class ChatRunService:
                 ),
             ),
         )
-
-    async def _regeneration_base(
-        self,
-        *,
-        thread_id: UUID,
-        eligibility: RegenerationEligibility,
-    ) -> CanonicalRunBase:
-        detail = (
-            "Cannot regenerate this response because its canonical checkpoint "
-            "ancestry is unavailable."
-        )
-        try:
-            if eligibility.assistant_message is not None:
-                checkpoint_ref = await self.checkpoint_history.latest_turn_replay_base(
-                    thread_id=thread_id,
-                    canonical_final_assistant=eligibility.assistant_message,
-                )
-                if checkpoint_ref is None:
-                    if not eligibility.is_initial_turn:
-                        raise CanonicalCheckpointError(
-                            "A noninitial regeneration has no checkpoint predecessor."
-                        )
-                    return CanonicalRunBase.clean_root()
-                return CanonicalRunBase.checkpoint(checkpoint_ref)
-            if eligibility.preceding_message is None:
-                return CanonicalRunBase.clean_root()
-            return await self._base_after_visible_message(
-                thread_id=thread_id,
-                message=eligibility.preceding_message,
-                missing_checkpoint_detail=detail,
-            )
-        except CanonicalCheckpointError as exc:
-            raise ChatCheckpointUnavailableError(detail) from exc
 
     async def _base_after_visible_message(
         self,
@@ -625,20 +588,17 @@ async def require_thread(repository: ChatRepository, thread_id: UUID) -> ChatThr
 def _regeneration_replacement_plan(
     *,
     eligibility: RegenerationEligibility,
-    turn_context: TurnContextSnapshot,
 ) -> ChatReplacementPlan:
     target = eligibility.target
     if target.expected_assistant_message_id is None:
         return UnansweredRegenerationReplacementPlan(
             human_message_id=target.human_message_id,
             turn_id=eligibility.turn_id,
-            turn_context=turn_context,
         )
     return AnsweredRegenerationReplacementPlan(
         human_message_id=target.human_message_id,
         turn_id=eligibility.turn_id,
         expected_assistant_message_id=target.expected_assistant_message_id,
-        turn_context=turn_context,
     )
 
 

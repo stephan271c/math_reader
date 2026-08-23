@@ -4,37 +4,23 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.project_documents import (
-    InvalidDocumentLedgerError,
-    project_document_context_diff,
-)
+from app.chat.context.checkpoint_context import CheckpointContextFacts
+from app.chat.context.project_documents import project_document_context_diff
 from app.chat.context.selection_types import ChatSelection
 from app.chat.context.turn_context_snapshot import (
     TurnContextBuildInputs,
     TurnContextMessage,
-    TurnContextSnapshot,
     build_turn_context_messages,
-    snapshot_from_turn_context,
 )
-from app.chat.context.types import (
-    ChatContextBaselineInvalidError,
-    PdfChatContextBaseline,
-    PreparedPdfChatContext,
-)
+from app.chat.context.types import PdfChatContextBaseline, PreparedPdfChatContext
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
-from app.chat.runs.baseline import ensure_context_baseline
-from app.chat.runs.current_pdf import (
-    resolve_current_pdf_for_workspace,
-    should_add_new_reading_position,
-    should_preserve_or_add_replay_reading_position,
-)
+from app.chat.runs.current_pdf import resolve_current_pdf_for_workspace
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.chat.runs.mentioned_statements import mentioned_statements_for_current_pdf
 from app.chat.runs.commands import (
@@ -45,28 +31,13 @@ from app.chat.runs.commands import (
 from app.chat.thread_workspace_state import ThreadWorkspaceState
 
 
-class RegenerationContextRepository(Protocol):
-    def get_thread_context_baseline(
-        self,
-        thread: ChatThread,
-    ) -> PdfChatContextBaseline | None: ...
-
-    async def get_human_turn_context_snapshot(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-        turn_id: UUID,
-    ) -> TurnContextSnapshot: ...
-
-
 @dataclass(frozen=True, slots=True)
 class ResolvedTurnContext:
     """Complete turn context after current PDF, baseline, and drafts are resolved."""
 
     generated_context_drafts: tuple[TurnContextMessage, ...]
     chat_context: PreparedPdfChatContext
-    turn_context: TurnContextSnapshot
+    checkpoint_context_facts: CheckpointContextFacts | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +46,6 @@ class ResolvedRegenerationTurnContext:
 
     generated_context_drafts: tuple[TurnContextMessage, ...]
     chat_context: PreparedPdfChatContext
-    turn_context: TurnContextSnapshot
 
 
 def chat_context(
@@ -105,10 +75,11 @@ async def resolve_new_turn_context(
     selections: Sequence[ChatSelection],
     document_loader: ProjectDocumentLoader,
     workspace_state: ThreadWorkspaceState,
+    prior_checkpoint_context: CheckpointContextFacts | None,
+    is_initial_turn: bool,
 ) -> ResolvedTurnContext:
     """Build context for a new human turn from current thread/project state."""
 
-    thread_id = thread.id
     resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=session,
         workspace_state=workspace_state,
@@ -119,42 +90,58 @@ async def resolve_new_turn_context(
         current_pdf=resolved_current_pdf,
         human_content=payload.message,
     )
-    latest_reading_position = (
-        await repository.get_latest_human_turn_context_reading_position(thread_id)
-    )
-    baseline = await ensure_context_baseline(
-        repository=repository,
-        thread=thread,
-        current_pdf=resolved_current_pdf.context,
-        document_loader=document_loader,
-    )
-    known_document_snapshots = repository.get_project_document_ledger(thread)
-    if known_document_snapshots is None:
-        raise InvalidDocumentLedgerError(
-            "Persisted project document snapshot ledger is missing."
-        )
     current_document_snapshots = tuple(await document_loader.list())
+    baseline = PdfChatContextBaseline(
+        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
+        project_document_snapshots=(
+            current_document_snapshots
+            if prior_checkpoint_context is None
+            else prior_checkpoint_context.initial_document_snapshots
+        ),
+        initial_current_pdf=(
+            resolved_current_pdf.context
+            if prior_checkpoint_context is None
+            else prior_checkpoint_context.initial_current_pdf
+        ),
+    )
+    known_document_snapshots = (
+        current_document_snapshots
+        if prior_checkpoint_context is None
+        else prior_checkpoint_context.latest_document_snapshots
+    )
     document_context_diff = project_document_context_diff(
         known_snapshots=known_document_snapshots,
         documents=current_document_snapshots,
     )
-    repository.set_project_document_ledger(
-        thread,
-        snapshots=current_document_snapshots,
+    latest_reading_position = (
+        None
+        if prior_checkpoint_context is None
+        else prior_checkpoint_context.latest_reading_position
+    )
+    include_reading_position = should_include_checkpoint_reading_position(
+        is_initial_turn=is_initial_turn,
+        current_pdf=resolved_current_pdf.context,
+        latest_reading_position=latest_reading_position,
     )
     build_inputs = TurnContextBuildInputs(
         selections=selections,
         current_pdf=resolved_current_pdf.context,
-        include_reading_position=should_add_new_reading_position(
-            current_pdf=resolved_current_pdf.context,
-            baseline=baseline,
-            latest_reading_position=latest_reading_position,
-        ),
+        include_reading_position=include_reading_position,
         project_documents_added=document_context_diff.added,
         project_documents_changed=document_context_diff.changed,
         mentioned_statements=mentioned_statements,
     )
     generated_context_drafts = build_turn_context_messages(build_inputs)
+    checkpoint_context_facts = CheckpointContextFacts(
+        initial_current_pdf=baseline.initial_current_pdf,
+        initial_document_snapshots=baseline.project_document_snapshots,
+        latest_document_snapshots=current_document_snapshots,
+        latest_reading_position=(
+            resolved_current_pdf.context
+            if is_initial_turn or include_reading_position
+            else latest_reading_position
+        ),
+    )
     return ResolvedTurnContext(
         generated_context_drafts=generated_context_drafts,
         chat_context=chat_context(
@@ -163,12 +150,7 @@ async def resolve_new_turn_context(
             baseline=baseline,
             payload=payload,
         ),
-        turn_context=snapshot_from_turn_context(
-            inputs=build_inputs,
-            messages=generated_context_drafts,
-            prior_announced_position=latest_reading_position,
-            requested_model_route=(payload.agent_runtime_override.execution_ref),
-        ),
+        checkpoint_context_facts=checkpoint_context_facts,
     )
 
 
@@ -179,110 +161,80 @@ async def resolve_replay_turn_context(
     thread: ChatThread,
     project_id: UUID,
     payload: ChatEditCommand,
-    human_message_id: UUID,
-    source_turn_context: TurnContextSnapshot,
-    human_content: str,
-    selections: Sequence[ChatSelection],
     document_loader: ProjectDocumentLoader,
     workspace_state: ThreadWorkspaceState,
 ) -> ResolvedTurnContext:
-    """Rebuild context for an edit using persisted turn records as input."""
+    """Resolve only live tool/UI context; checkpoint messages own replay input."""
 
     resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=session,
         workspace_state=workspace_state,
         document_loader=document_loader,
     )
-    baseline = await ensure_context_baseline(
-        repository=repository,
-        thread=thread,
-        current_pdf=resolved_current_pdf.context,
-        document_loader=document_loader,
-    )
-    if repository.get_project_document_ledger(thread) is None:
-        raise InvalidDocumentLedgerError(
-            "Persisted project document snapshot ledger is missing."
-        )
-    # Edits change user text, so statement mentions must be recomputed.
-    mentioned_statements = await mentioned_statements_for_current_pdf(
-        session=session,
-        current_pdf=resolved_current_pdf,
-        human_content=payload.message,
-    )
-    build_inputs = TurnContextBuildInputs(
-        selections=selections,
-        current_pdf=resolved_current_pdf.context,
-        include_reading_position=should_preserve_or_add_replay_reading_position(
-            current_pdf=resolved_current_pdf.context,
-            baseline=baseline,
-        ),
-        project_documents_added=source_turn_context.project_documents_added,
-        project_documents_changed=source_turn_context.project_documents_changed,
-        mentioned_statements=mentioned_statements,
-    )
-    generated_context_drafts = build_turn_context_messages(build_inputs)
-    prior_reading_position = (
-        await repository.get_prior_human_turn_context_reading_position(
-            thread_id=thread.id,
-            human_message_id=human_message_id,
-        )
+    snapshots = tuple(await document_loader.list())
+    baseline = PdfChatContextBaseline(
+        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
+        project_document_snapshots=snapshots,
+        initial_current_pdf=resolved_current_pdf.context,
     )
     return ResolvedTurnContext(
-        generated_context_drafts=generated_context_drafts,
+        generated_context_drafts=(),
         chat_context=chat_context(
             project_id=project_id,
             current_pdf=resolved_current_pdf.context,
             baseline=baseline,
             payload=payload,
-        ),
-        turn_context=snapshot_from_turn_context(
-            inputs=build_inputs,
-            messages=generated_context_drafts,
-            prior_announced_position=prior_reading_position,
-            requested_model_route=(payload.agent_runtime_override.execution_ref),
         ),
     )
 
 
 async def resolve_regeneration_turn_context(
     *,
-    repository: RegenerationContextRepository,
+    session: AsyncSession,
+    repository: ChatRepository,
     thread: ChatThread,
     project_id: UUID,
     payload: ChatRegenerateCommand,
-    human_message_id: UUID,
-    source_turn_id: UUID,
+    document_loader: ProjectDocumentLoader,
+    workspace_state: ThreadWorkspaceState,
 ) -> ResolvedRegenerationTurnContext:
-    """Reuse only persisted safe prompt facts for one admitted human turn."""
+    """Resolve live tool/UI context while checkpoint messages own replay input."""
 
-    baseline = repository.get_thread_context_baseline(thread)
-    if baseline is None:
-        raise ChatContextBaselineInvalidError(
-            "Persisted chat context baseline metadata is missing for regeneration."
-        )
-
-    snapshot = await repository.get_human_turn_context_snapshot(
-        thread_id=thread.id,
-        human_message_id=human_message_id,
-        turn_id=source_turn_id,
+    resolved_current_pdf = await resolve_current_pdf_for_workspace(
+        session=session,
+        workspace_state=workspace_state,
+        document_loader=document_loader,
     )
-    current_pdf = (
-        snapshot.last_announced_reading_position or baseline.initial_current_pdf
-    )
-    drafts = (
-        (TurnContextMessage(content=snapshot.frozen_model_context),)
-        if snapshot.frozen_model_context
-        else ()
+    snapshots = tuple(await document_loader.list())
+    baseline = PdfChatContextBaseline(
+        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
+        project_document_snapshots=snapshots,
+        initial_current_pdf=resolved_current_pdf.context,
     )
     return ResolvedRegenerationTurnContext(
-        generated_context_drafts=drafts,
+        generated_context_drafts=(),
         chat_context=chat_context(
             project_id=project_id,
-            current_pdf=current_pdf,
+            current_pdf=resolved_current_pdf.context,
             baseline=baseline,
             payload=payload,
         ),
-        turn_context=snapshot.with_requested_model_route(
-            payload.agent_runtime_override.execution_ref
-        ),
+    )
+
+
+def should_include_checkpoint_reading_position(
+    *,
+    is_initial_turn: bool,
+    current_pdf: CurrentPdfContext,
+    latest_reading_position: CurrentPdfContext | None,
+) -> bool:
+    """Announce each checkpoint-owned noninitial reading position only once."""
+
+    return (
+        (current_pdf.page is not None or bool(current_pdf.document_id))
+        and not is_initial_turn
+        and (
+            latest_reading_position is None
+            or current_pdf.key() != latest_reading_position.key()
+        )
     )

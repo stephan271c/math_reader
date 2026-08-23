@@ -11,9 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import ClientDisconnect
 
 import app.chat.runs.retained as retained_module
-from app.chat.context.message_metadata_types import (
-    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
-)
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatStreamCursorInvalidError
 from app.chat.routes import (
@@ -136,7 +133,6 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
             },
         }
         human.metadata_json = {
-            "message_schema_version": CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
             "selections": [selection],
             "project_document_events": [{"internal": True}],
         }

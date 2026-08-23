@@ -18,9 +18,7 @@ from app.chat.exceptions import ChatStreamCursorInvalidError, ThreadNotFoundErro
 from app.chat.forking import ChatForkService
 from app.chat.models import ChatThread
 from app.chat.public_metadata import (
-    PublicTextPart,
     project_public_chat_message_metadata,
-    project_public_model_route_ref,
 )
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import (
@@ -322,9 +320,7 @@ async def list_chat_thread_messages(
         raise ThreadNotFoundError()
     return ChatHistoryPageRead(
         canonical_revision=page.canonical_revision,
-        last_admitted_model_route=project_public_model_route_ref(
-            page.last_admitted_model_route
-        ),
+        last_admitted_model_route=None,
         messages=[_serialize_public_message(message) for message in page.messages],
         has_more=page.has_more,
         next_cursor=page.next_cursor,
@@ -705,24 +701,7 @@ def _serialize_public_message(
     parts: list[Any] = []
     if metadata is not None and "ui_parts" in metadata.model_fields_set:
         parts.extend(metadata.ui_parts)
-    raw_metadata = message.metadata_json
-    is_current = isinstance(raw_metadata, dict) and (
-        "canonical_checkpoint" in raw_metadata
-    )
-    has_public_text = any(isinstance(part, PublicTextPart) for part in parts)
-    if not is_current and not has_public_text and message.content:
-        parts.append(
-            PublicTextPart.model_construct(
-                type="text",
-                text=message.content,
-                state="done",
-            )
-        )
     values = {"id": message.id, "role": "ai", "parts": parts}
     if metadata is not None and "citation_context" in metadata.model_fields_set:
         values["citation_context"] = metadata.citation_context
-    if metadata is not None and "model_route" in metadata.model_fields_set:
-        values["model_route"] = metadata.model_route
-    if metadata is not None and "duration_seconds" in metadata.model_fields_set:
-        values["duration_seconds"] = metadata.duration_seconds
     return ChatAssistantHistoryMessageRead.model_construct(**values)

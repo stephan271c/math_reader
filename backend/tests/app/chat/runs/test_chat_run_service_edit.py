@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -13,13 +13,16 @@ import app.chat.runs.service as chat_run_service_module
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.enums import ChatMessageRole
-from app.chat.exceptions import ChatWorkspaceStateInvalidError, InvalidChatEditError
+from app.chat.exceptions import (
+    ChatTurnReplayUnavailableError,
+    ChatWorkspaceStateInvalidError,
+    InvalidChatEditError,
+)
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.context.selection_types import (
-    chat_selection_to_storage_v1,
+    compact_chat_selections_to_storage,
 )
-from app.chat.context.turn_context_snapshot import TurnContextSnapshotDecodeError
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
 from app.projects.models import ProjectDocument
 
@@ -162,10 +165,7 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
         )
 
     assert prepared.turn_id is not None
-    assert (
-        prepared.canonical_base.checkpoint_ref
-        == checkpoint_history.before_human_checkpoint_ref
-    )
+    assert prepared.canonical_base == CanonicalRunBase.clean_root()
     assert prepared.replacement_plan is not None
     assert prepared.replacement_plan.human_message_id == human_id
     assert prepared.replacement_plan.turn_id == prepared.turn_id
@@ -186,6 +186,71 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
         (human_id, ChatMessageRole.human, "old question"),
         (assistant_id, ChatMessageRole.ai, "old answer"),
     ]
+
+
+async def test_edit_duplicate_index_zero_is_not_treated_as_initial(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    previous_turn_id = uuid4()
+    target_turn_id = uuid4()
+    previous_human_id = UUID(int=1)
+    previous_assistant_id = UUID(int=2)
+    target_human_id = UUID(int=3)
+    target_assistant_id = UUID(int=4)
+    async with session_factory() as session:
+        for message_id, role, content, turn_id in (
+            (
+                previous_human_id,
+                ChatMessageRole.human,
+                "previous question",
+                previous_turn_id,
+            ),
+            (
+                previous_assistant_id,
+                ChatMessageRole.ai,
+                "previous answer",
+                previous_turn_id,
+            ),
+            (
+                target_human_id,
+                ChatMessageRole.human,
+                "target question",
+                target_turn_id,
+            ),
+            (
+                target_assistant_id,
+                ChatMessageRole.ai,
+                "target answer",
+                target_turn_id,
+            ),
+        ):
+            stage_synthetic_chat_message(
+                session,
+                message_id=message_id,
+                thread_id=thread_id,
+                role=role,
+                content=content,
+                turn_id=turn_id,
+                canonical_index=0,
+            )
+        await session.commit()
+
+    checkpoint_history = _FakeCheckpointHistory()
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            settings=chat_run_settings(),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=target_human_id,
+            payload=chat_edit_command(message="edited target"),
+        )
+
+    assert prepared.canonical_base.kind.value == "checkpoint"
+    assert checkpoint_history.replay_allow_clean_root_calls == [False]
 
 
 async def test_edit_selects_target_ancestry_not_raw_latest(
@@ -226,12 +291,14 @@ async def test_edit_selects_target_ancestry_not_raw_latest(
             message_id=first_assistant_id,
             thread_id=thread_id,
             role=ChatMessageRole.ai,
-            content="FIRST_SQL_UI_ONLY",
+            content="",
             turn_id=first.turn_id,
             canonical_index=1,
             metadata_json={
-                "message_schema_version": 4,
-                "canonical_checkpoint": first_ref.model_dump(mode="json"),
+                "ui_parts": [
+                    {"type": "text", "text": "FIRST_SQL_UI_ONLY", "state": "done"}
+                ],
+                "checkpoint_id": first_ref.checkpoint_id,
             },
         )
         await session.commit()
@@ -266,12 +333,14 @@ async def test_edit_selects_target_ancestry_not_raw_latest(
             message_id=second_assistant_id,
             thread_id=thread_id,
             role=ChatMessageRole.ai,
-            content="SECOND_SQL_UI_ONLY",
+            content="",
             turn_id=second.turn_id,
             canonical_index=3,
             metadata_json={
-                "message_schema_version": 4,
-                "canonical_checkpoint": second_ref.model_dump(mode="json"),
+                "ui_parts": [
+                    {"type": "text", "text": "SECOND_SQL_UI_ONLY", "state": "done"}
+                ],
+                "checkpoint_id": second_ref.checkpoint_id,
             },
         )
         await session.commit()
@@ -475,9 +544,19 @@ async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     historical_selections = [
-        {**_selection(document_id), "text": "first historical excerpt"},
-        {**_selection(document_id), "text": "second historical excerpt"},
+        {
+            **_selection(document_id),
+            "document_title": None,
+            "selected_text": "first historical excerpt",
+        },
+        {
+            **_selection(document_id),
+            "document_title": None,
+            "selected_text": "second historical excerpt",
+        },
     ]
+    for selection in historical_selections:
+        selection.pop("text")
     _, thread_id = await app_factory.create_thread(project_id=project_id)
     human_id, _assistant_id = await app_factory.seed_messages(
         thread_id,
@@ -509,10 +588,12 @@ async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(
         )
 
     assert prepared.replacement_plan is not None
-    assert [
-        chat_selection_to_storage_v1(selection)
-        for selection in prepared.replacement_plan.human_message_update.selections
-    ] == (historical_selections)
+    assert (
+        compact_chat_selections_to_storage(
+            prepared.replacement_plan.human_message_update.selections
+        )
+        == historical_selections
+    )
 
 
 async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collection(
@@ -532,7 +613,7 @@ async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collecti
     )
 
     async with session_factory() as session:
-        with pytest.raises(TurnContextSnapshotDecodeError, match="selections"):
+        with pytest.raises(ChatTurnReplayUnavailableError):
             await ChatRunService(
                 session,
                 checkpoint_history_dependency(
@@ -591,7 +672,8 @@ async def test_prepare_edit_omitted_selections_rejects_empty_rects(
 ) -> None:
     legacy_selection = {
         "document_id": str(uuid4()),
-        "text": "legacy selected text",
+        "document_title": None,
+        "selected_text": "legacy selected text",
         "pages": [{"page_index": 0, "rects": []}],
     }
     _, thread_id = await app_factory.create_thread()
@@ -605,7 +687,7 @@ async def test_prepare_edit_omitted_selections_rejects_empty_rects(
     )
 
     async with session_factory() as session:
-        with pytest.raises(TurnContextSnapshotDecodeError, match="selections"):
+        with pytest.raises(ChatTurnReplayUnavailableError):
             await ChatRunService(
                 session,
                 checkpoint_history_dependency(

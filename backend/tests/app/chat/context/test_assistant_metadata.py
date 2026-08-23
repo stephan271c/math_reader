@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from app.chat.context.assistant_metadata import (
     AssistantMetadataDecodeError,
-    AssistantMessageMetadataV4,
+    AssistantMessageMetadata as AssistantMessageMetadataV4,
     AssistantRagSourcesPart,
     assistant_metadata_from_storage,
     assistant_metadata_to_storage,
@@ -218,7 +218,7 @@ def _annotation_part() -> dict[str, object]:
         "data": {
             "occurrences": [
                 {
-                    "text_part_index": 2,
+                    "text_part_index": 1,
                     "start_utf16": 3,
                     "end_utf16": 14,
                     "overlap_group": None,
@@ -230,27 +230,19 @@ def _annotation_part() -> dict[str, object]:
     }
 
 
-def test_every_v4_ui_variant_and_tool_state_round_trips_exactly() -> None:
+def test_every_durable_ui_variant_and_tool_state_round_trips_exactly() -> None:
     raw_parts = [
-        {"type": "step-start"},
         {"type": "reasoning", "text": " exact reasoning ", "state": "done"},
         {"type": "text", "text": " exact answer\n", "state": "done"},
         *_tool_parts(),
         *_data_parts(),
         _annotation_part(),
     ]
-    turn_id = uuid4()
     producer_id = uuid4()
     raw = {
-        "message_schema_version": 4,
         "ui_parts": raw_parts,
-        "empty_response": True,
         "citation_context": {"current_pdf_document_id": "doc-1"},
-        "canonical_checkpoint": {
-            "checkpoint_id": "checkpoint-1",
-            "turn_id": str(turn_id),
-            "producer_assistant_run_id": str(producer_id),
-        },
+        "checkpoint_id": "checkpoint-1",
     }
     admitted = AssistantMessageMetadataV4.model_validate(raw)
     stored = assistant_metadata_to_storage(admitted)
@@ -276,7 +268,7 @@ def test_completed_tool_storage_rejects_broad_payload_fields(raw_field: str) -> 
     }
     with pytest.raises(AssistantMetadataDecodeError):
         assistant_metadata_from_storage(
-            {"message_schema_version": 4, "ui_parts": [part]},
+            {"ui_parts": [part]},
             message_id=uuid4(),
         )
 
@@ -285,7 +277,6 @@ def test_current_completed_tool_storage_requires_input_summary() -> None:
     with pytest.raises(AssistantMetadataDecodeError):
         assistant_metadata_from_storage(
             {
-                "message_schema_version": 4,
                 "ui_parts": [
                     {
                         "type": "tool-retrieve_project_context",
@@ -301,7 +292,6 @@ def test_current_completed_tool_storage_requires_input_summary() -> None:
 
 def test_hydration_preserves_nested_omission_and_required_nulls() -> None:
     raw = {
-        "message_schema_version": 4,
         "ui_parts": _data_parts(),
     }
 
@@ -320,7 +310,6 @@ def test_data_part_explicit_null_id_is_rejected_at_admission() -> None:
     with pytest.raises(ValidationError):
         AssistantMessageMetadataV4.model_validate(
             {
-                "message_schema_version": 4,
                 "ui_parts": [{**_data_parts()[1], "id": None}],
             }
         )
@@ -328,7 +317,6 @@ def test_data_part_explicit_null_id_is_rejected_at_admission() -> None:
 
 def test_reference_exact_text_and_url_round_trip_without_corpus_lookup() -> None:
     raw = {
-        "message_schema_version": 4,
         "ui_parts": [
             {
                 "type": "data-external-source-tool-result",
@@ -376,7 +364,6 @@ def test_statement_mention_annotations_reject_invalid_part_relative_intervals(
     with pytest.raises(ValidationError, match="statement mention"):
         AssistantMessageMetadataV4.model_validate(
             {
-                "message_schema_version": 4,
                 "ui_parts": [
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
                     annotation,
@@ -397,7 +384,6 @@ def test_statement_mention_storage_rejects_whitespace_only_statement_name() -> N
     with pytest.raises(AssistantMetadataDecodeError):
         assistant_metadata_from_storage(
             {
-                "message_schema_version": 4,
                 "ui_parts": [
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
                     annotation,
@@ -419,7 +405,6 @@ def test_statement_mention_storage_rejects_removed_resolution_diagnostics() -> N
     with pytest.raises(AssistantMetadataDecodeError):
         assistant_metadata_from_storage(
             {
-                "message_schema_version": 4,
                 "ui_parts": [
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
                     annotation,
@@ -437,7 +422,6 @@ def test_current_pdf_metadata_requires_finalized_statement_annotations() -> None
     ):
         AssistantMessageMetadataV4.model_validate(
             {
-                "message_schema_version": 4,
                 "ui_parts": [{"type": "text", "text": "Theorem 4.5", "state": "done"}],
                 "citation_context": {"current_pdf_document_id": "doc-1"},
             }
@@ -457,7 +441,6 @@ def test_statement_annotations_require_current_pdf_metadata() -> None:
     ):
         AssistantMessageMetadataV4.model_validate(
             {
-                "message_schema_version": 4,
                 "ui_parts": [
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
                     annotation,
@@ -471,16 +454,12 @@ def test_required_line_region_null_is_not_invented_when_omitted() -> None:
     rag_part["data"]["target"]["regions"][0].pop("bbox_2d")  # type: ignore[index,union-attr]
 
     with pytest.raises(ValidationError, match="bbox_2d"):
-        AssistantMessageMetadataV4.model_validate(
-            {"message_schema_version": 4, "ui_parts": [rag_part]}
-        )
+        AssistantMessageMetadataV4.model_validate({"ui_parts": [rag_part]})
 
 
 def test_explicit_empty_ui_parts_are_rejected_at_admission() -> None:
     with pytest.raises(ValidationError, match="at least 1 item"):
-        AssistantMessageMetadataV4.model_validate(
-            {"message_schema_version": 4, "ui_parts": []}
-        )
+        AssistantMessageMetadataV4.model_validate({"ui_parts": []})
 
 
 def test_unknown_top_level_internal_metadata_is_rejected() -> None:

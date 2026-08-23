@@ -20,8 +20,7 @@ from app.chat.assistant_payloads import (
     TOOL_INPUT_SUMMARY_MAX_CHARS,
 )
 from app.chat.context.assistant_metadata import (
-    AssistantCheckpointRef,
-    AssistantMessageMetadataV4,
+    AssistantMessageMetadata as AssistantMessageMetadataV4,
     AssistantRagCitationSource,
     AssistantRagSourcesData,
     AssistantRagSourcesPart,
@@ -30,10 +29,6 @@ from app.chat.context.assistant_metadata import (
     assistant_tool_output_part,
     assistant_metadata_to_storage,
 )
-from app.chat.context.message_metadata_types import (
-    CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY,
-    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
-)
 from app.chat.enums import ChatMessageRole
 from app.chat.public_metadata import (
     CurrentChatMessageMetadataInvalidError,
@@ -41,19 +36,11 @@ from app.chat.public_metadata import (
     PublicUiPart,
     project_public_assistant_metadata,
     project_public_chat_message_metadata,
-    project_public_model_route_ref,
 )
-from app.llm_registry.provenance import ModelExecutionRef, model_route_summary
-from app.llm_registry.adapter_compatibility import normalize_model_adapter_request
-from app.llm_registry.schemas import LlmRouteRefSchema
 
 
-def _checkpoint() -> AssistantCheckpointRef:
-    return AssistantCheckpointRef(
-        checkpoint_id="private-checkpoint",
-        turn_id=uuid4(),
-        producer_assistant_run_id=uuid4(),
-    )
+def _checkpoint_id() -> str:
+    return "private-checkpoint"
 
 
 def _public_dump(
@@ -94,9 +81,6 @@ def _rag_source() -> AssistantRagCitationSource:
 def test_public_human_selections_project_only_card_and_navigation_fields() -> None:
     document_id = str(uuid4())
     stored = {
-        CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY: (
-            CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION
-        ),
         "selections": [
             {
                 "document_id": document_id,
@@ -107,12 +91,9 @@ def test_public_human_selections_project_only_card_and_navigation_fields() -> No
                         "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                     }
                 ],
-                "text": "Selected theorem",
-                "raw_pdf_text": "private raw PDF text",
-                "source_offsets": {"start": 4, "end": 20},
+                "selected_text": "Selected theorem",
             }
         ],
-        "project_document_events": [{"internal": True}],
     }
 
     projected = project_public_chat_message_metadata(
@@ -139,31 +120,16 @@ def test_public_human_selections_project_only_card_and_navigation_fields() -> No
     }
 
 
-def test_version_four_content_preserves_exact_whitespace() -> None:
+def test_compact_assistant_content_preserves_exact_whitespace() -> None:
     metadata = AssistantMessageMetadataV4(
-        message_schema_version=4,
         ui_parts=(
             AssistantTextPart(type="text", text="  exact answer\n", state="done"),
         ),
-        canonical_checkpoint=_checkpoint(),
+        checkpoint_id=_checkpoint_id(),
     )
 
     assert _public_dump(metadata) == {
         "ui_parts": [{"type": "text", "text": "  exact answer\n", "state": "done"}]
-    }
-
-
-def test_completed_run_duration_is_projected_without_private_metadata() -> None:
-    metadata = AssistantMessageMetadataV4(
-        message_schema_version=4,
-        ui_parts=(AssistantTextPart(type="text", text="Answer", state="done"),),
-        canonical_checkpoint=_checkpoint(),
-        duration_seconds=83,
-    )
-
-    assert _public_dump(metadata) == {
-        "ui_parts": [{"type": "text", "text": "Answer", "state": "done"}],
-        "duration_seconds": 83,
     }
 
 
@@ -177,7 +143,6 @@ def test_current_completed_tool_part_missing_summary_fails_with_context() -> Non
             message_id=message_id,
             role=ChatMessageRole.ai,
             metadata={
-                "message_schema_version": 4,
                 "ui_parts": [
                     {
                         "type": "tool-statement_search",
@@ -199,9 +164,8 @@ def test_new_completed_tool_part_retains_only_bounded_input_summary() -> None:
     )
     completed = assistant_tool_output_part(pending, error_text=None)
     metadata = AssistantMessageMetadataV4(
-        message_schema_version=4,
         ui_parts=(completed,),
-        canonical_checkpoint=_checkpoint(),
+        checkpoint_id=_checkpoint_id(),
     )
 
     dumped = _public_dump(metadata)
@@ -233,9 +197,8 @@ def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
         error_text="Unable to complete this tool call.",
     )
     metadata = AssistantMessageMetadataV4(
-        message_schema_version=4,
         ui_parts=(completed,),
-        canonical_checkpoint=_checkpoint(),
+        checkpoint_id=_checkpoint_id(),
     )
 
     dumped = _public_dump(metadata)
@@ -288,9 +251,8 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
 
         for part in states:
             metadata = AssistantMessageMetadataV4(
-                message_schema_version=4,
                 ui_parts=(part,),
-                canonical_checkpoint=_checkpoint(),
+                checkpoint_id=_checkpoint_id(),
             )
             dumped = _public_dump(metadata)
             projected = dumped["ui_parts"][0]
@@ -302,7 +264,6 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
 
 def test_completed_tool_part_rejects_raw_input_and_output() -> None:
     raw = {
-        "message_schema_version": 4,
         "ui_parts": [
             {
                 "type": "tool-statement_search",
@@ -347,7 +308,6 @@ def test_completed_tool_part_rejects_raw_input_and_output() -> None:
 
 def test_failed_tool_part_rejects_raw_input_and_output() -> None:
     raw = {
-        "message_schema_version": 4,
         "ui_parts": [
             {
                 "type": "tool-read_file",
@@ -409,9 +369,8 @@ def test_source_geometry_aliases_and_optional_omission_are_preserved() -> None:
         data=AssistantRagSourcesData(sources=(_rag_source(),)),
     )
     metadata = AssistantMessageMetadataV4(
-        message_schema_version=4,
         ui_parts=(part,),
-        canonical_checkpoint=_checkpoint(),
+        checkpoint_id=_checkpoint_id(),
     )
 
     dumped = _public_dump(metadata)
@@ -450,7 +409,6 @@ def test_rag_companions_project_as_separate_closed_public_targets() -> None:
         }
     )
     metadata = AssistantMessageMetadataV4(
-        message_schema_version=4,
         ui_parts=(
             AssistantRagSourcesPart(
                 type="data-rag-sources",
@@ -458,7 +416,7 @@ def test_rag_companions_project_as_separate_closed_public_targets() -> None:
                 data=AssistantRagSourcesData(sources=(rag_source,)),
             ),
         ),
-        canonical_checkpoint=_checkpoint(),
+        checkpoint_id=_checkpoint_id(),
     )
 
     dumped = _public_dump(metadata)
@@ -492,7 +450,6 @@ def test_historical_long_source_labels_hydrate_and_project_to_new_bounds() -> No
         }
     )
     metadata = AssistantMessageMetadataV4(
-        message_schema_version=4,
         ui_parts=(
             AssistantRagSourcesPart(
                 type="data-rag-sources",
@@ -500,7 +457,7 @@ def test_historical_long_source_labels_hydrate_and_project_to_new_bounds() -> No
                 data=AssistantRagSourcesData(sources=(source,)),
             ),
         ),
-        canonical_checkpoint=_checkpoint(),
+        checkpoint_id=_checkpoint_id(),
     )
 
     dumped = _public_dump(metadata)
@@ -515,7 +472,6 @@ def test_historical_long_source_labels_hydrate_and_project_to_new_bounds() -> No
 def test_statement_mention_annotations_project_as_closed_public_contract() -> None:
     metadata = AssistantMessageMetadataV4.model_validate(
         {
-            "message_schema_version": 4,
             "ui_parts": [
                 {"type": "text", "text": "😀 Theorem 4.5", "state": "done"},
                 {
@@ -555,50 +511,6 @@ def test_statement_mention_annotations_project_as_closed_public_contract() -> No
     }
 
 
-def test_registry_requested_route_projects_without_execution_details() -> None:
-    provider_id = uuid4()
-    model_id = uuid4()
-    compatibility = normalize_model_adapter_request(
-        adapter_family="openai_compatible",
-        reasoning_effort="high",
-        thinking_enabled=False,
-    ).compatibility
-    route = ModelExecutionRef(
-        provider_id=provider_id,
-        model_id=model_id,
-        remote_model_id="private-remote-id",
-        adapter_family="openai_compatible",
-        compatibility=compatibility,
-    )
-    metadata = AssistantMessageMetadataV4(
-        message_schema_version=4,
-        canonical_checkpoint=_checkpoint(),
-        model_route=model_route_summary(requested=route, actual=(route,)),
-    )
-
-    assert _public_dump(metadata) == {
-        "model_route": {
-            "providerId": str(provider_id),
-            "modelId": str(model_id),
-        }
-    }
-
-
-def test_environment_requested_route_projects_deterministic_identity() -> None:
-    route = ModelExecutionRef(
-        schema_version=1,
-        provider_id=uuid4(),
-        model_id=uuid4(),
-        remote_model_id="environment-model",
-        adapter_family="openai_compatible",
-    )
-
-    assert project_public_model_route_ref(route) == LlmRouteRefSchema(
-        providerId=route.provider_id,
-        modelId=route.model_id,
-    )
-
-
 def test_typed_future_internal_fields_never_leak() -> None:
     class FutureRagSource(AssistantRagCitationSource):
         future_secret: StrictStr
@@ -620,9 +532,8 @@ def test_typed_future_internal_fields_never_leak() -> None:
         data=data,
     )
     metadata = FutureAssistantMetadata(
-        message_schema_version=4,
         ui_parts=(part,),
-        canonical_checkpoint=_checkpoint(),
+        checkpoint_id=_checkpoint_id(),
         future_checkpoint="also no",
     )
 
@@ -635,19 +546,9 @@ def test_typed_future_internal_fields_never_leak() -> None:
     assert "private-checkpoint" not in repr(dumped)
 
 
-def test_checkpoint_only_metadata_has_no_public_payload() -> None:
-    metadata = AssistantMessageMetadataV4(
-        message_schema_version=4,
-        canonical_checkpoint=_checkpoint(),
-    )
-
-    assert project_public_assistant_metadata(metadata) is None
-
-
 def test_unknown_top_level_internal_metadata_is_rejected() -> None:
     message_id = uuid4()
     raw = {
-        "message_schema_version": 4,
         "ui_parts": [{"type": "step-start"}],
         "private_assistant_data": {
             "retained": True,
@@ -666,7 +567,7 @@ def test_unknown_top_level_internal_metadata_is_rejected() -> None:
         )
 
 
-def test_malformed_supported_version_has_contextual_failure() -> None:
+def test_malformed_current_metadata_has_contextual_failure() -> None:
     message_id = uuid4()
     with pytest.raises(
         CurrentChatMessageMetadataInvalidError,
@@ -675,21 +576,7 @@ def test_malformed_supported_version_has_contextual_failure() -> None:
         project_public_chat_message_metadata(
             message_id=message_id,
             role=ChatMessageRole.ai,
-            metadata={"message_schema_version": 4, "ui_parts": "bad"},
-        )
-
-
-@pytest.mark.parametrize("version", [1, 2, 3, True, 5, [], {}])
-def test_unsupported_version_fails_loudly(version: object) -> None:
-    message_id = uuid4()
-    with pytest.raises(
-        CurrentChatMessageMetadataInvalidError,
-        match=rf"Stored assistant message {message_id} metadata is undecodable",
-    ):
-        project_public_chat_message_metadata(
-            message_id=message_id,
-            role=ChatMessageRole.ai,
-            metadata={"message_schema_version": version},
+            metadata={"ui_parts": "bad"},
         )
 
 
@@ -712,9 +599,7 @@ def test_public_ui_part_schema_has_one_closed_tool_lifecycle() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "field", ["selections", "ui_parts", "citation_context", "model_route"]
-)
+@pytest.mark.parametrize("field", ["selections", "ui_parts", "citation_context"])
 def test_public_metadata_absent_fields_are_omitted_and_reject_null(field: str) -> None:
     assert PublicChatMessageMetadata().model_dump(mode="json") == {}
     with pytest.raises(ValidationError):

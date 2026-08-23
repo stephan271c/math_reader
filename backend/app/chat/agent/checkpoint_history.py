@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from uuid import UUID
 
 from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from app.chat.agent.checkpoint_ancestry import (
     ParsedCheckpoint,
@@ -21,6 +23,10 @@ from app.chat.checkpoints import (
     CanonicalCheckpointError,
     CanonicalCheckpointRef,
     canonical_ref_from_assistant,
+)
+from app.chat.context.checkpoint_context import (
+    CHECKPOINT_CONTEXT_FACTS_KEY,
+    CheckpointContextFacts,
 )
 from app.chat.models import ChatMessage
 from app.llm_registry.provenance import (
@@ -77,6 +83,35 @@ class PdfChatCheckpointHistory:
         )
         await self._load_canonical_head(thread_id=thread_id, ref=ref)
         return ref
+
+    async def context_facts_for_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        ref: CanonicalCheckpointRef,
+    ) -> CheckpointContextFacts | None:
+        """Read the latest app context facts embedded in checkpoint messages."""
+
+        checkpoint = await self._load_canonical_head(thread_id=thread_id, ref=ref)
+        channel_values = checkpoint.value.checkpoint.get("channel_values")
+        if not isinstance(channel_values, Mapping):
+            raise CanonicalCheckpointError("Checkpoint channel values are invalid.")
+        messages = channel_values.get("messages")
+        if not isinstance(messages, list):
+            raise CanonicalCheckpointError("Checkpoint messages are invalid.")
+        for message in reversed(messages):
+            if not isinstance(message, HumanMessage):
+                continue
+            raw = message.response_metadata.get(CHECKPOINT_CONTEXT_FACTS_KEY)
+            if raw is None:
+                continue
+            try:
+                return CheckpointContextFacts.from_metadata(raw)
+            except (TypeError, ValueError, RuntimeError) as exc:
+                raise CanonicalCheckpointError(
+                    "Checkpoint context facts are invalid."
+                ) from exc
+        return None
 
     async def model_execution_refs_for_checkpoint(
         self,
@@ -147,6 +182,107 @@ class PdfChatCheckpointHistory:
                 f"Canonical checkpoint {final_ref.checkpoint_id} is unavailable."
             )
         return None
+
+    async def replay_turn_input(
+        self,
+        *,
+        thread_id: UUID,
+        canonical_final_assistant: ChatMessage,
+        human_message_id: UUID,
+        replacement_human_content: str | None = None,
+        allow_clean_root: bool = False,
+    ) -> "CheckpointTurnReplay":
+        """Return the exact checkpoint-owned input for one SQL-selected turn.
+
+        The SQL row supplies the implied turn and producer identity; only its
+        checkpoint id is stored.  The returned messages stop at the target human
+        input, so tool and assistant messages from the replaced execution are
+        never resubmitted.
+        """
+
+        final_ref = canonical_ref_from_assistant(
+            canonical_final_assistant, thread_id=thread_id
+        )
+        head = await self._load_canonical_head(thread_id=thread_id, ref=final_ref)
+        turn_input = _turn_input_messages(
+            head,
+            human_message_id=human_message_id,
+            replacement_human_content=replacement_human_content,
+        )
+        base = await self.latest_turn_replay_base(
+            thread_id=thread_id,
+            canonical_final_assistant=canonical_final_assistant,
+        )
+        if base is None and not allow_clean_root:
+            raise CanonicalCheckpointError(
+                "Checkpoint ancestry is truncated before the target turn."
+            )
+        return CheckpointTurnReplay(base=base, messages=tuple(turn_input))
+
+    async def replay_unanswered_turn_input(
+        self,
+        *,
+        thread_id: UUID,
+        human_message: ChatMessage,
+        replacement_human_content: str | None = None,
+        allow_clean_root: bool = False,
+    ) -> "CheckpointTurnReplay":
+        """Recover one interrupted turn only when its checkpoint branch is unique."""
+
+        turn_id = human_message.turn_id
+        if turn_id is None:
+            raise CanonicalCheckpointError("Unanswered human turn id is missing.")
+        candidates = [
+            checkpoint
+            async for checkpoint in self.checkpointer.alist(
+                pdf_chat_agent_config(str(thread_id)),
+                filter={CHAT_TURN_ID_METADATA_KEY: str(turn_id)},
+            )
+        ]
+        if not candidates:
+            raise CanonicalCheckpointError(
+                "Checkpoint history for the unanswered turn is unavailable."
+            )
+        producer_ids = {
+            checkpoint.metadata.get(CHAT_ASSISTANT_RUN_ID_METADATA_KEY)
+            for checkpoint in candidates
+            if isinstance(checkpoint.metadata, Mapping)
+        }
+        if len(producer_ids) != 1:
+            raise CanonicalCheckpointError(
+                "Unanswered turn has ambiguous checkpoint branches."
+            )
+        head_checkpoint_id = _listed_checkpoint_id(candidates[0])
+        ancestry = [
+            checkpoint
+            async for checkpoint in iter_checkpoint_ancestry(
+                checkpointer=self.checkpointer,
+                thread_id=thread_id,
+                head_checkpoint_id=head_checkpoint_id,
+            )
+        ]
+        if not ancestry or ancestry[0].ref.turn_id != turn_id:
+            raise CanonicalCheckpointError("Unanswered checkpoint turn is invalid.")
+        turn_input = _turn_input_messages(
+            ancestry[0],
+            human_message_id=human_message.id,
+            replacement_human_content=replacement_human_content,
+        )
+        base: CanonicalCheckpointRef | None = None
+        for checkpoint in ancestry[1:]:
+            if checkpoint.ref.turn_id == turn_id:
+                continue
+            if not checkpoint_ends_with_ai_message(checkpoint.value):
+                raise CanonicalCheckpointError(
+                    "Unanswered turn checkpoint predecessor is invalid."
+                )
+            base = checkpoint.ref
+            break
+        if base is None and not allow_clean_root:
+            raise CanonicalCheckpointError(
+                "Checkpoint ancestry is truncated before the unanswered turn."
+            )
+        return CheckpointTurnReplay(base=base, messages=tuple(turn_input))
 
     async def delete_thread(self, thread_id: UUID) -> None:
         """Delete the namespaced LangGraph checkpoint history for an app thread."""
@@ -230,4 +366,58 @@ def _listed_checkpoint_id(checkpoint: CheckpointTuple) -> str:
     return checkpoint_id
 
 
-__all__ = ["PdfChatCheckpointHistory"]
+def _turn_input_messages(
+    checkpoint: ParsedCheckpoint,
+    *,
+    human_message_id: UUID,
+    replacement_human_content: str | None = None,
+) -> list[BaseMessage]:
+    channel_values = checkpoint.value.checkpoint.get("channel_values")
+    if not isinstance(channel_values, Mapping):
+        raise CanonicalCheckpointError("Checkpoint channel values are invalid.")
+    messages = channel_values.get("messages")
+    if not isinstance(messages, list) or not all(
+        isinstance(message, BaseMessage) for message in messages
+    ):
+        raise CanonicalCheckpointError("Checkpoint messages are invalid.")
+    target_index = next(
+        (
+            index
+            for index, message in enumerate(messages)
+            if isinstance(message, HumanMessage)
+            and str(message.id) == str(human_message_id)
+        ),
+        None,
+    )
+    if target_index is None:
+        raise CanonicalCheckpointError(
+            "Checkpoint does not contain the target human message."
+        )
+    prior_ai_index = next(
+        (
+            index
+            for index in range(target_index - 1, -1, -1)
+            if isinstance(messages[index], AIMessage)
+        ),
+        -1,
+    )
+    turn_input = [
+        message.model_copy(deep=True)
+        for message in messages[prior_ai_index + 1 : target_index + 1]
+    ]
+    if not turn_input or not isinstance(turn_input[-1], HumanMessage):
+        raise CanonicalCheckpointError("Checkpoint turn input is invalid.")
+    if replacement_human_content is not None:
+        turn_input[-1] = turn_input[-1].model_copy(
+            update={"content": replacement_human_content}, deep=True
+        )
+    return turn_input
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointTurnReplay:
+    base: CanonicalCheckpointRef | None
+    messages: tuple[BaseMessage, ...]
+
+
+__all__ = ["CheckpointTurnReplay", "PdfChatCheckpointHistory"]

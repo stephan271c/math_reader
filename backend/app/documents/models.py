@@ -286,11 +286,11 @@ class DocumentAlignmentPage(TimestampMixin, Base):
     document: Mapped["Document"] = relationship(back_populates="alignment_pages")
 
 
-class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+class DocumentChatAnchor(UUIDPrimaryKeyMixin, Base):
     """Stored chat-to-document selection provenance.
 
-    ``pages_json`` and ``source_offsets_json`` keep API selection shapes so an
-    anchor can be rehydrated without rerunning selection resolution.
+    Submitted-selection rows are projection-only geometry. Stable thread anchors
+    may additionally retain a short product preview.
     """
 
     __tablename__ = "document_chat_anchors"
@@ -350,8 +350,7 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         CheckConstraint(
             "source != 'submitted_selection' "
-            "OR message_id IS NULL "
-            "OR selection_index IS NOT NULL",
+            "OR (message_id IS NOT NULL AND selection_index IS NOT NULL)",
             name="ck_document_chat_anchors_linked_submitted_selection_index",
         ),
     )
@@ -365,7 +364,7 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
     )
     message_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("chat_messages.id", ondelete="SET NULL"),
+        ForeignKey("chat_messages.id", ondelete="CASCADE"),
         nullable=True,
     )
     selection_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -377,10 +376,4 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     selected_text: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
     pages_json: Mapped[list[dict[str, Any]]] = mapped_column(
         NulStrippingJSON(), nullable=False
-    )
-    source_offsets_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
-    )
-    sentence_indices_json: Mapped[list[int] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
     )
