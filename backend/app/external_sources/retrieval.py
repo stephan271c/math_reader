@@ -260,6 +260,7 @@ class ExternalSourceRetrievalService:
             .where(
                 ExternalSourceDocument.source == source.value,
                 ExternalSourceDocument.normalized_title == identity,
+                ExternalSourceDocument.chunks.any(),
             )
             .options(joinedload(ExternalSourceDocument.chunks))
             .order_by(ExternalSourceDocument.source_key)
@@ -274,9 +275,9 @@ class ExternalSourceRetrievalService:
                 default=None,
             )
             if chunk is None:
-                raise ExternalSourceRetrievalInvariantError(
-                    "Exact title retrieval requires a persisted search chunk."
-                )
+                # The SQL predicate above excludes intentionally non-searchable
+                # documents. Keep mocks and concurrent replacement equally safe.
+                continue
             results.append(
                 ExternalSourceSearchResult(
                     source=source,

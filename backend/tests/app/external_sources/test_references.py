@@ -5,7 +5,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.external_sources.catalog import add_nlab_section_identities
 from app.external_sources.chunking import build_external_source_chunks
-from app.external_sources.contracts import ExternalSourceReference
+from app.external_sources.contracts import (
+    ExternalSourceChunkingConfig,
+    ExternalSourceReference,
+)
 from app.external_sources.indexing import (
     external_source_content_hash,
     external_source_embedding_fingerprint,
@@ -27,9 +30,17 @@ from app.chat.agent.tool.external_sources import external_source_fetch_impl
 class _RecordingEmbeddingRuntime:
     def __init__(self) -> None:
         self.texts: list[str] = []
+        self.batch_sizes: list[int | None] = []
 
-    def embed_texts(self, texts: list[str], **_: object) -> list[list[float]]:
+    def embed_texts(
+        self,
+        texts: list[str],
+        *,
+        batch_size: int | None = None,
+        **_: object,
+    ) -> list[list[float]]:
         self.texts.extend(texts)
+        self.batch_sizes.append(batch_size)
         return [[1.0, 2.0, 3.0] for _ in texts]
 
 
@@ -711,8 +722,41 @@ async def test_embeddings_use_model_text_without_changing_canonical_evidence() -
     )
 
     assert runtime.texts == [chunk.model_text for chunk in chunks]
+    assert runtime.batch_sizes == [8]
     assert runtime.texts != [chunk.canonical_text for chunk in chunks]
     assert chunks[0].canonical_text == source
+
+
+async def test_oversized_embedding_chunk_uses_single_item_inference_batches() -> None:
+    source = "$$\n" + "x + y = z " * 20 + "\n$$\n"
+    document = parse_nlab_document("oversized.md", source)
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(
+            soft_min_chars=0,
+            soft_max_chars=100,
+        ),
+    )
+    runtime = _RecordingEmbeddingRuntime()
+    settings = Settings(
+        _env_file=None,
+        pgvector_dimensions=3,
+        embedding_batch_size=8,
+    )
+
+    assert len(chunks) == 1
+    assert chunks[0].is_oversized
+
+    await prepare_external_source_document(
+        document,
+        chunks,
+        embedding_runtime=runtime,  # type: ignore[arg-type]
+        settings=settings,
+        upstream_revision="revision",
+        embedding_fingerprint=external_source_embedding_fingerprint(settings),
+    )
+
+    assert runtime.batch_sizes == [1]
 
 
 async def test_exact_stacks_tag_retrieval_uses_persisted_model_projection(

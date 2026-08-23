@@ -767,6 +767,49 @@ def test_chunker_omits_svg_markup_without_changing_authoritative_source() -> Non
     assert chunks[0].diagnostics == ("svg_omitted",)
 
 
+def test_chunker_skips_svg_only_candidate_after_splitting() -> None:
+    svg = '<svg width="100">' + '<path d="M 0 0 L 1 1"/>' * 20 + "</svg>"
+    source = f"{svg}\n\ncategory: svg\n"
+    document = parse_nlab_document("diagram.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=100),
+    )
+
+    assert chunks == ()
+
+
+def test_chunker_returns_no_search_chunks_for_nlab_category_metadata_only() -> None:
+    document = parse_nlab_document(
+        "metadata.md",
+        "\ncategory: empty\ncategory: svg\n",
+    )
+
+    chunks = build_external_source_chunks(document)
+
+    assert chunks == ()
+
+
+def test_chunker_preserves_short_meaningful_nlab_content() -> None:
+    source = "the gauge on a [[Zähler fixture manifold]]\n\ncategory: geometry\n"
+    document = parse_nlab_document("zahler-fixture-metric.md", source)
+
+    chunks = build_external_source_chunks(document)
+
+    assert len(chunks) == 1
+    assert chunks[0].canonical_text == source
+
+
+def test_chunker_returns_no_search_chunks_for_svg_only_document() -> None:
+    source = '<svg width="100"><path d="M 0 0 L 1 1"/></svg>\n'
+    document = parse_nlab_document("diagram.md", source)
+
+    chunks = build_external_source_chunks(document)
+
+    assert chunks == ()
+
+
 def test_chunker_reports_unsplittable_oversized_paragraph_without_hard_split() -> None:
     source = "# Atomic paragraph\n" + "continuously " * 40
     document = parse_nlab_document("atomic.md", source)

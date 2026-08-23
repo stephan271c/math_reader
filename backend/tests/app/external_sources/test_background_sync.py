@@ -26,7 +26,13 @@ from app.external_sources.models import (
     ExternalSourceSyncState,
 )
 from app.external_sources.indexing import external_source_content_hash
-from app.external_sources.indexing import external_source_embedding_fingerprint
+from app.external_sources.indexing import (
+    EXTERNAL_SOURCE_CHUNKER_VERSION,
+    EXTERNAL_SOURCE_PARSER_VERSION,
+    ExternalSourceIndexState,
+    external_source_embedding_fingerprint,
+    external_source_index_state_is_fresh,
+)
 import app.external_sources.sync as sync_module
 from app.external_sources.sync import (
     ExternalSourceSynchronizer,
@@ -137,6 +143,32 @@ def test_projection_hash_covers_title_and_parser_metadata() -> None:
             parser_inputs={"lemma": "Z1AB"},
         )
         != baseline
+    )
+
+
+def test_intentionally_empty_search_document_can_be_fresh() -> None:
+    state = ExternalSourceIndexState(
+        content_hash="omitted-content",
+        upstream_revision=None,
+        parser_version=EXTERNAL_SOURCE_PARSER_VERSION,
+        chunker_version=EXTERNAL_SOURCE_CHUNKER_VERSION,
+        embedding_fingerprint="current-embedding",
+        has_chunks=False,
+        embeddings_complete=True,
+    )
+
+    assert not external_source_index_state_is_fresh(
+        state,
+        content_hash="omitted-content",
+        upstream_revision=None,
+        embedding_fingerprint="current-embedding",
+    )
+    assert external_source_index_state_is_fresh(
+        state,
+        content_hash="omitted-content",
+        upstream_revision=None,
+        embedding_fingerprint="current-embedding",
+        allow_empty=True,
     )
 
 

@@ -171,7 +171,7 @@ async def test_external_source_retrieval_orders_exact_title_before_real_bm25_mat
     assert [result.source_rank for result in results[:2]] == [1, 2]
 
 
-async def test_exact_title_rejects_persisted_document_without_chunks(
+async def test_exact_title_omits_persisted_document_without_chunks(
     postgres_session_factory,
 ) -> None:
     document = parse_nlab_document(
@@ -183,11 +183,12 @@ async def test_exact_title_rejects_persisted_document_without_chunks(
         await ExternalSourceRepository(session).replace_document(document, ())
 
     async with postgres_session_factory() as session:
-        with pytest.raises(ExternalSourceRetrievalInvariantError, match="persisted"):
-            await ExternalSourceRetrievalService(session).search(
-                "Missing title chunk",
-                sources=(ExternalSource.NLAB,),
-            )
+        results = await ExternalSourceRetrievalService(session).search(
+            "Missing title chunk",
+            sources=(ExternalSource.NLAB,),
+        )
+
+    assert results == []
 
 
 async def test_exact_tag_rejects_persisted_section_without_representing_chunk(

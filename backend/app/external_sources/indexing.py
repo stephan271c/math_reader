@@ -106,10 +106,14 @@ async def prepare_external_source_document(
         if between_batches is not None:
             await between_batches()
         batch = chunks[offset : offset + batch_size]
+        inference_batch_size = (
+            1 if any(chunk.is_oversized for chunk in batch) else batch_size
+        )
         vectors.extend(
             await asyncio.to_thread(
                 embedding_runtime.embed_texts,
                 [chunk.model_text for chunk in batch],
+                batch_size=inference_batch_size,
             )
         )
     dimensions = settings.pgvector_dimensions
@@ -141,6 +145,7 @@ def external_source_document_is_fresh(
     content_hash: str,
     upstream_revision: str | None,
     embedding_fingerprint: str,
+    allow_empty: bool = False,
 ) -> bool:
     state = (
         ExternalSourceIndexState(
@@ -162,6 +167,7 @@ def external_source_document_is_fresh(
         content_hash=content_hash,
         upstream_revision=upstream_revision,
         embedding_fingerprint=embedding_fingerprint,
+        allow_empty=allow_empty,
     )
 
 
@@ -171,6 +177,7 @@ def external_source_index_state_is_fresh(
     content_hash: str,
     upstream_revision: str | None,
     embedding_fingerprint: str,
+    allow_empty: bool = False,
 ) -> bool:
     return bool(
         state is not None
@@ -179,7 +186,7 @@ def external_source_index_state_is_fresh(
         and state.parser_version == EXTERNAL_SOURCE_PARSER_VERSION
         and state.chunker_version == EXTERNAL_SOURCE_CHUNKER_VERSION
         and state.embedding_fingerprint == embedding_fingerprint
-        and state.has_chunks
+        and (state.has_chunks or allow_empty)
         and state.embeddings_complete
     )
 

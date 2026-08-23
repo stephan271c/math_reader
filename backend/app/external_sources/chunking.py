@@ -41,10 +41,14 @@ _DISPLAY_DOLLAR_RE = re.compile(r"(?s)\$\$.*?\$\$")
 _DISPLAY_BRACKET_RE = re.compile(r"(?s)\\\[.*?\\\]")
 _SVG_BLOCK_RE = re.compile(r"(?is)<svg\b[^>]*>.*?</svg\s*>")
 _SVG_SELF_CLOSING_RE = re.compile(r"(?is)<svg\b[^>]*/\s*>")
+_NLAB_CATEGORY_METADATA_RE = re.compile(
+    r"(?im)^[ \t]*category[ \t]*:[^\r\n]*(?:\r?\n|$)"
+)
 _MARKDOWN_TABLE_DELIMITER_RE = re.compile(
     r"^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*$"
 )
 _STORAGE_KEY_MAX_CHARS = 1024
+NLAB_SEARCH_OMISSION_POLICY_VERSION = "nlab-empty-after-svg-category-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,11 +83,10 @@ def build_external_source_chunks(
 ) -> tuple[ExternalSourceSearchChunk, ...]:
     """Build bounded passages while leaving authoritative article text intact."""
 
-    units = tuple(
-        searchable
-        for unit in _document_units(document)
-        if (searchable := _without_svg(unit)) is not None
-    )
+    if external_source_search_omission_policy(document) is not None:
+        return ()
+
+    units = _document_units(document)
     table_units = tuple(
         page
         for unit in units
@@ -103,8 +106,14 @@ def build_external_source_chunks(
             document,
             unit,
         )
-        model_text = _SVG_BLOCK_RE.sub("\n\n", model_text)
+        projected_model_text = model_text
+        model_text = _SVG_BLOCK_RE.sub("\n\n", projected_model_text)
         model_text = _SVG_SELF_CLOSING_RE.sub("\n\n", model_text)
+        if not model_text.strip():
+            continue
+        diagnostics = unit.diagnostics
+        if model_text != projected_model_text:
+            diagnostics = (*diagnostics, "svg_omitted")
         references = tuple(
             dict.fromkeys(
                 occurrence.target
@@ -151,10 +160,23 @@ def build_external_source_chunks(
                 end_offset=unit.end_offset,
                 references=references,
                 is_oversized=oversized,
-                diagnostics=unit.diagnostics,
+                diagnostics=diagnostics,
             )
         )
     return tuple(chunks)
+
+
+def external_source_search_omission_policy(
+    document: ParsedExternalSourceDocument,
+) -> str | None:
+    """Identify nLab pages containing no searchable text after known metadata."""
+
+    if document.source != "nlab":
+        return None
+    remaining = _SVG_BLOCK_RE.sub("", document.markdown)
+    remaining = _SVG_SELF_CLOSING_RE.sub("", remaining)
+    remaining = _NLAB_CATEGORY_METADATA_RE.sub("", remaining)
+    return NLAB_SEARCH_OMISSION_POLICY_VERSION if not remaining.strip() else None
 
 
 def _project_displayed_text(
@@ -434,21 +456,6 @@ def _span_unit(
         start_offset=start,
         end_offset=end,
         text=content,
-    )
-
-
-def _without_svg(unit: _Unit) -> _Unit | None:
-    """Exclude SVG drawing markup from derived search and embedding passages."""
-
-    text = _SVG_BLOCK_RE.sub("\n\n", unit.text)
-    text = _SVG_SELF_CLOSING_RE.sub("\n\n", text)
-    if text == unit.text:
-        return unit
-    if not text.strip():
-        return None
-    return replace(
-        unit,
-        diagnostics=(*unit.diagnostics, "svg_omitted"),
     )
 
 

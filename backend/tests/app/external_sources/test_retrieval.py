@@ -147,7 +147,7 @@ async def test_exact_tag_requires_representing_persisted_chunk() -> None:
         await service._exact_tag("Z0AA")
 
 
-async def test_exact_title_requires_first_persisted_chunk() -> None:
+async def test_exact_title_skips_non_searchable_document_without_chunks() -> None:
     document = ExternalSourceDocument(
         source="nlab",
         source_key="pages/synthetic/content.md",
@@ -166,8 +166,7 @@ async def test_exact_title_requires_first_persisted_chunk() -> None:
     service.session = AsyncMock(spec=AsyncSession)
     service.session.execute.return_value = result
 
-    with pytest.raises(ExternalSourceRetrievalInvariantError, match="persisted"):
-        await service._exact_titles("Synthetic", ExternalSource.NLAB, 1)
+    assert await service._exact_titles("Synthetic", ExternalSource.NLAB, 1) == []
 
 
 async def test_exact_title_projects_only_complete_persisted_chunk() -> None:

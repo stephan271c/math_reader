@@ -26,7 +26,10 @@ from app.external_sources.catalog import (
     add_stacks_tag_identity,
     stored_reference_catalog,
 )
-from app.external_sources.chunking import build_external_source_chunks
+from app.external_sources.chunking import (
+    build_external_source_chunks,
+    external_source_search_omission_policy,
+)
 from app.external_sources.contracts import ExternalSourceChunkingConfig
 from app.external_sources.indexing import (
     external_source_content_hash,
@@ -370,13 +373,19 @@ class ExternalSourceSynchronizer:
                 stacks_tags=stacks_tags,
             )
             document = resolve_document_links(document, reference_catalog)
+            omission_policy = external_source_search_omission_policy(document)
+            parser_inputs = {
+                "stacks_tags": stacks_tags,
+                "resolved_projection": resolved_projection_fingerprint(document),
+            }
+            if omission_policy is not None:
+                # Keep ordinary document hashes stable: only pages affected by
+                # this policy need their prior chunks removed.
+                parser_inputs["search_omission_policy"] = omission_policy
             content_hash = external_source_content_hash(
                 raw_source,
                 title=title,
-                parser_inputs={
-                    "stacks_tags": stacks_tags,
-                    "resolved_projection": resolved_projection_fingerprint(document),
-                },
+                parser_inputs=parser_inputs,
             )
             async with self.session_factory() as read_session:
                 existing = await read_session.scalar(
@@ -392,6 +401,7 @@ class ExternalSourceSynchronizer:
                     content_hash=content_hash,
                     upstream_revision=None,
                     embedding_fingerprint=embedding_fingerprint,
+                    allow_empty=omission_policy is not None,
                 )
             if force_rebuild or not fresh:
                 chunks = build_external_source_chunks(document, config=chunking_config)
