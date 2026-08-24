@@ -92,7 +92,6 @@ async def resolve_new_turn_context(
     )
     current_document_snapshots = tuple(await document_loader.list())
     baseline = PdfChatContextBaseline(
-        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=(
             current_document_snapshots
             if prior_checkpoint_context is None
@@ -173,7 +172,6 @@ async def resolve_replay_turn_context(
     )
     snapshots = tuple(await document_loader.list())
     baseline = PdfChatContextBaseline(
-        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=snapshots,
         initial_current_pdf=resolved_current_pdf.context,
     )
@@ -207,7 +205,6 @@ async def resolve_regeneration_turn_context(
     )
     snapshots = tuple(await document_loader.list())
     baseline = PdfChatContextBaseline(
-        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=snapshots,
         initial_current_pdf=resolved_current_pdf.context,
     )

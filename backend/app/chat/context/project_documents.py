@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from app.chat.context.model_document_status import (
     ModelDocumentStatus,
@@ -21,63 +21,12 @@ from app.projects.snapshots import (
 # API/tool listings that can return the complete project inventory.
 MAX_PROJECT_DOCUMENT_ENTRIES = 500
 MAX_PROJECT_DOCUMENT_CONTEXT_CHARS = 4000
-PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY = "project_document_snapshot_ledger"
-PROJECT_DOCUMENT_SNAPSHOT_LEDGER_SCHEMA_VERSION = 2
-
-
-class InvalidDocumentLedgerError(RuntimeError):
-    """Raised when the current bounded document ledger cannot be hydrated."""
 
 
 @dataclass(frozen=True, slots=True)
 class ProjectDocumentContextDiff:
     added: tuple[ProjectDocumentContextEvent, ...] = ()
     changed: tuple[ProjectDocumentContextEvent, ...] = ()
-
-
-def document_ledger_from_metadata(
-    raw_ledger: object,
-) -> tuple[ProjectDocumentSnapshot, ...]:
-    """Hydrate the exact current bounded ledger stored with the thread."""
-
-    if not isinstance(raw_ledger, Mapping) or frozenset(raw_ledger) != {
-        "schema_version",
-        "snapshots",
-    }:
-        raise InvalidDocumentLedgerError(
-            "Persisted project document snapshot ledger has an invalid shape."
-        )
-    if raw_ledger["schema_version"] != PROJECT_DOCUMENT_SNAPSHOT_LEDGER_SCHEMA_VERSION:
-        raise InvalidDocumentLedgerError(
-            "Persisted project document snapshot ledger has an unsupported version."
-        )
-    raw_snapshots = raw_ledger["snapshots"]
-    if not isinstance(raw_snapshots, list):
-        raise InvalidDocumentLedgerError(
-            "Persisted project document snapshot ledger must contain an array."
-        )
-    snapshots: list[ProjectDocumentSnapshot] = []
-    seen_ids: set[str] = set()
-    for raw_snapshot in raw_snapshots:
-        snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
-        if snapshot is None or snapshot.id in seen_ids:
-            raise InvalidDocumentLedgerError(
-                "Persisted project document snapshot ledger contains an invalid entry."
-            )
-        snapshots.append(snapshot)
-        seen_ids.add(snapshot.id)
-    return tuple(snapshots)
-
-
-def document_ledger_to_metadata(
-    snapshots: Sequence[ProjectDocumentSnapshot],
-) -> dict[str, object]:
-    """Serialize one latest-per-document ledger whose size is bounded by P."""
-
-    return {
-        "schema_version": PROJECT_DOCUMENT_SNAPSHOT_LEDGER_SCHEMA_VERSION,
-        "snapshots": [snapshot.to_metadata() for snapshot in snapshots],
-    }
 
 
 def project_documents_context_from_snapshots(

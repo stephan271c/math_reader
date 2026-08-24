@@ -24,7 +24,7 @@ from app.documents.models import (
     DocumentAlignmentPage,
     DocumentArtifact,
     DocumentChatAnchor,
-    DocumentStatementExtractionPart,
+    DocumentStatementExtractionCheckpoint,
 )
 from app.documents.repositories.documents import DocumentsRepository
 from app.projects.models import Project, ProjectDocument
@@ -1008,7 +1008,7 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
         )
     )
     session.add(
-        DocumentStatementExtractionPart(
+        DocumentStatementExtractionCheckpoint(
             document_id=document_id,
             pipeline_generation_id=pipeline_generation_id,
             chunk_id="chunk",
@@ -1076,8 +1076,8 @@ async def _assert_document_metadata_count(
     assert (
         await _count(
             session,
-            DocumentStatementExtractionPart,
-            DocumentStatementExtractionPart.document_id == document_id,
+            DocumentStatementExtractionCheckpoint,
+            DocumentStatementExtractionCheckpoint.document_id == document_id,
         )
         == expected_count
     )

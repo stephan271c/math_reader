@@ -186,30 +186,18 @@ def statement_name_registry_entry(
     statement_index: int,
     statement_type: str | None,
     display_name: str | None,
-    author_label: str | None,
-    system_number: str | None,
-    labels: Sequence[Mapping[str, str]] = (),
-    identifiers: Sequence[StatementNameIdentifier] | None = None,
+    identifiers: Sequence[StatementNameIdentifier],
 ) -> StatementNameRegistryEntry[TargetT]:
-    """Build one resolver row, adapting legacy flat label inputs when necessary."""
+    """Build one resolver row from the canonical normalized label authority."""
 
     canonical_type = normalize_type(statement_type)
-    resolved_identifiers = (
-        _deduplicate_identifiers(identifiers)
-        if identifiers is not None
-        else _legacy_identifiers(
-            labels=labels,
-            author_label=author_label,
-            system_number=system_number,
-        )
-    )
 
     return StatementNameRegistryEntry(
         target=target,
         statement_index=statement_index,
         canonical_type=canonical_type,
         display_name=display_name,
-        identifiers=resolved_identifiers,
+        identifiers=_deduplicate_identifiers(identifiers),
     )
 
 
@@ -250,43 +238,6 @@ def _deduplicate_identifiers(
         seen.add(key)
         deduplicated.append(identifier)
     return tuple(deduplicated)
-
-
-def _legacy_identifiers(
-    *,
-    labels: Sequence[Mapping[str, str]],
-    author_label: str | None,
-    system_number: str | None,
-) -> tuple[StatementNameIdentifier, ...]:
-    """Adapt persisted flat aliases during the staged producer migration."""
-
-    identifiers: list[StatementNameIdentifier] = []
-    seen: set[tuple[StatementNameIdentifierKind, str]] = set()
-    raw_identifiers = [(label.get("kind"), label.get("label")) for label in labels] + [
-        ("author_label", author_label),
-        ("system_number", system_number),
-    ]
-    for raw_kind, raw_label in raw_identifiers:
-        normalized_label = normalize_label_canonical(raw_label)
-        if not raw_kind or not normalized_label:
-            continue
-        kind = (
-            raw_kind
-            if raw_kind in STATEMENT_NAME_IDENTIFIER_KINDS
-            else "declared_alias"
-        )
-        typed_kind = cast(StatementNameIdentifierKind, kind)
-        key = (typed_kind, normalized_label)
-        if key in seen:
-            continue
-        seen.add(key)
-        identifiers.append(
-            StatementNameIdentifier(
-                kind=typed_kind,
-                normalized_label=normalized_label,
-            )
-        )
-    return tuple(identifiers)
 
 
 def resolve_statement_name(

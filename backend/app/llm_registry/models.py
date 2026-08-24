@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime
 import hashlib
 import json
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
@@ -21,6 +20,10 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, UUIDPrimaryKeyMixin
 from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
+from app.llm_registry.reasoning_capabilities import (
+    ModelExecutionFactsV1,
+    reasoning_control_from_execution_facts,
+)
 from doc_processing.llm_io.reasoning import ReasoningEffort
 
 
@@ -89,8 +92,10 @@ class LlmProviderModel(UUIDPrimaryKeyMixin, Base):
     adapter_family: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
     base_url: Mapped[str] = mapped_column(NulStrippingString(2048), nullable=False)
     display_name: Mapped[str] = mapped_column(NulStrippingString(512), nullable=False)
-    capability_hints: Mapped[dict[str, Any]] = mapped_column(
-        NulStrippingJSON(), default=dict, nullable=False
+    capability_hints: Mapped[ModelExecutionFactsV1] = mapped_column(
+        NulStrippingJSON(),
+        default=lambda: {"schema_version": 1, "reasoning_control": None},
+        nullable=False,
     )
     context_limit: Mapped[int | None] = mapped_column(Integer)
     output_limit: Mapped[int | None] = mapped_column(Integer)
@@ -159,6 +164,7 @@ def canonical_model_route_fingerprint(
 ) -> str:
     """Canonical identity for one immutable execution/catalog revision."""
 
+    reasoning_control_from_execution_facts(capability_hints)
     canonical = json.dumps(
         {
             "adapter_family": adapter_family,

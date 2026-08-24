@@ -244,14 +244,14 @@ async def test_retained_run_persists_completed_tool_state(
             include_turn_context=True,
         )
         persisted_human, persisted_assistant = persisted
-        assert persisted_human.turn_context_json is not None
+        assert persisted_human.metadata_json is None
         assert persisted_assistant.metadata_json is not None
         assistant_metadata = assistant_metadata_from_storage(
             persisted_assistant.metadata_json,
             message_id=persisted_assistant.id,
         )
 
-    assert assistant_metadata.canonical_checkpoint is not None
+    assert assistant_metadata.checkpoint_id is not None
     assert checkpoint_history.messages is not None
     checkpoint_refs = model_execution_refs_from_checkpoint_messages(
         checkpoint_history.messages,

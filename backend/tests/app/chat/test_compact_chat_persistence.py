@@ -69,9 +69,6 @@ def _selection() -> ChatSelection:
             ),
         ),
         text="Selected theorem",
-        raw_pdf_text="construction-only duplicate",
-        source_offsets={"start": 10, "end": 26},
-        sentence_indices=(4,),
     )
 
 
@@ -86,8 +83,8 @@ def test_compact_selection_storage_contains_only_product_attachment_fields() -> 
     }
     hydrated = compact_chat_selections_from_storage(stored, require_non_empty=True)
     assert hydrated[0].text == "Selected theorem"
-    assert hydrated[0].source_offsets is None
-    assert hydrated[0].sentence_indices is None
+    assert not hasattr(hydrated[0], "source_offsets")
+    assert not hasattr(hydrated[0], "sentence_indices")
 
     with pytest.raises(ChatSelectionDecodeError):
         compact_chat_selections_from_storage(

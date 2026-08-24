@@ -7,16 +7,10 @@ import pytest
 from langchain_core.messages import HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.selection_types import (
     ChatSelection,
-    chat_selection_to_storage_v1,
-    chat_selections_from_storage_v1,
-)
-from app.chat.context.turn_context_snapshot import (
-    TurnContextBuildInputs,
-    TurnContextMessage,
-    snapshot_from_turn_context,
+    compact_chat_selection_to_storage,
+    compact_chat_selections_from_storage,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -49,8 +43,6 @@ def _selection(document_id: UUID, *, text: str) -> ChatSelection:
                     "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                 }
             ],
-            "sentence_indices": [0],
-            "source_offsets": {"start": 2, "end": 8},
             "text": text,
         }
     )
@@ -58,25 +50,8 @@ def _selection(document_id: UUID, *, text: str) -> ChatSelection:
 
 def _selection_metadata(selection: ChatSelection) -> dict[str, object]:
     return {
-        "selections": [chat_selection_to_storage_v1(selection)],
+        "selections": [compact_chat_selection_to_storage(selection)],
     }
-
-
-def _turn_context(
-    selections: Sequence[ChatSelection],
-    *,
-    content: str = "",
-):
-    inputs = TurnContextBuildInputs(
-        selections=selections,
-        current_pdf=CurrentPdfContext(),
-    )
-    messages = (TurnContextMessage(content=content),) if content else ()
-    return snapshot_from_turn_context(
-        inputs=inputs,
-        messages=messages,
-        prior_announced_position=None,
-    )
 
 
 async def _create_anchored_human_message(
@@ -121,7 +96,7 @@ def _edit_replacement_plan(
     turn_id = uuid4()
     selections = (
         tuple(
-            chat_selections_from_storage_v1(
+            compact_chat_selections_from_storage(
                 metadata_json["selections"],
                 require_non_empty=True,
             )
@@ -136,7 +111,6 @@ def _edit_replacement_plan(
         human_message_update=ChatMessageUpdatePlan(
             content="edited prompt",
             selections=selections,
-            turn_context=_turn_context(selections),
         ),
     )
 
@@ -331,7 +305,6 @@ def test_prepared_run_rejects_each_replacement_identity_mismatch(
         human_message_update=ChatMessageUpdatePlan(
             content="edited",
             selections=(),
-            turn_context=_turn_context(()),
         ),
     )
 

@@ -17,7 +17,7 @@ from app.documents.models import (
     Document,
     DocumentAlignmentPage,
     DocumentArtifact,
-    DocumentStatementExtractionPart,
+    DocumentStatementExtractionCheckpoint,
 )
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
@@ -170,7 +170,7 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
                     ocr_revision=artifact.ocr_revision,
                     alignment_json={"page_index": 0},
                 ),
-                DocumentStatementExtractionPart(
+                DocumentStatementExtractionCheckpoint(
                     document_id=document_id,
                     pipeline_generation_id=old_generation_id,
                     chunk_id="part",
@@ -235,7 +235,7 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
         assert artifact.pdf_line_index_version is None
         for model in (
             DocumentAlignmentPage,
-            DocumentStatementExtractionPart,
+            DocumentStatementExtractionCheckpoint,
             DocumentStatement,
             DocumentChunk,
         ):

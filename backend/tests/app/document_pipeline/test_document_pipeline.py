@@ -20,7 +20,7 @@ from app.documents.models import (
     Document,
     DocumentAlignmentPage,
     DocumentArtifact,
-    DocumentStatementExtractionPart,
+    DocumentStatementExtractionCheckpoint,
 )
 from app.ingestion.extraction_cache import (
     DocumentStatementExtractionCache,
@@ -554,8 +554,8 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
         checkpoint_count = len(
             list(
                 await session.scalars(
-                    select(DocumentStatementExtractionPart).where(
-                        DocumentStatementExtractionPart.document_id == document_id
+                    select(DocumentStatementExtractionCheckpoint).where(
+                        DocumentStatementExtractionCheckpoint.document_id == document_id
                     )
                 )
             )
@@ -594,9 +594,9 @@ async def test_statement_extraction_cache_persists_and_loads_matching_parts(
 
     async with session_factory() as session:
         row = await session.scalar(
-            select(DocumentStatementExtractionPart).where(
-                DocumentStatementExtractionPart.document_id == document_id,
-                DocumentStatementExtractionPart.chunk_id == "chunk_001",
+            select(DocumentStatementExtractionCheckpoint).where(
+                DocumentStatementExtractionCheckpoint.document_id == document_id,
+                DocumentStatementExtractionCheckpoint.chunk_id == "chunk_001",
             )
         )
         assert row is not None
@@ -661,9 +661,9 @@ async def test_statement_extraction_cache_keeps_version_one_row_unreachable(
     )
     async with session_factory() as session:
         version_one_row = await session.scalar(
-            select(DocumentStatementExtractionPart).where(
-                DocumentStatementExtractionPart.document_id == document_id,
-                DocumentStatementExtractionPart.chunk_id == "chunk_001",
+            select(DocumentStatementExtractionCheckpoint).where(
+                DocumentStatementExtractionCheckpoint.document_id == document_id,
+                DocumentStatementExtractionCheckpoint.chunk_id == "chunk_001",
             )
         )
 
@@ -706,9 +706,9 @@ async def test_statement_extraction_cache_ignores_offset_mismatch_before_hydrati
     )
     async with session_factory() as session:
         row = await session.scalar(
-            select(DocumentStatementExtractionPart).where(
-                DocumentStatementExtractionPart.document_id == document_id,
-                DocumentStatementExtractionPart.chunk_id == "chunk_001",
+            select(DocumentStatementExtractionCheckpoint).where(
+                DocumentStatementExtractionCheckpoint.document_id == document_id,
+                DocumentStatementExtractionCheckpoint.chunk_id == "chunk_001",
             )
         )
         assert row is not None
@@ -747,9 +747,9 @@ async def test_statement_extraction_cache_rejects_non_object_matching_payload(
     )
     async with session_factory() as session:
         row = await session.scalar(
-            select(DocumentStatementExtractionPart).where(
-                DocumentStatementExtractionPart.document_id == document_id,
-                DocumentStatementExtractionPart.chunk_id == "chunk_001",
+            select(DocumentStatementExtractionCheckpoint).where(
+                DocumentStatementExtractionCheckpoint.document_id == document_id,
+                DocumentStatementExtractionCheckpoint.chunk_id == "chunk_001",
             )
         )
         assert row is not None
@@ -803,8 +803,8 @@ async def test_statement_extraction_cache_fences_stale_generation_load_and_store
     async with session_factory() as session:
         rows = list(
             await session.scalars(
-                select(DocumentStatementExtractionPart).where(
-                    DocumentStatementExtractionPart.document_id == document_id
+                select(DocumentStatementExtractionCheckpoint).where(
+                    DocumentStatementExtractionCheckpoint.document_id == document_id
                 )
             )
         )

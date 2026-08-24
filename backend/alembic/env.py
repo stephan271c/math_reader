@@ -22,6 +22,7 @@ from sqlalchemy.engine import Connection
 import app.db.models  # noqa: F401
 from app.core.config import get_settings
 from app.db.base import Base
+from app.db.schema_ownership import SHARED_SCHEMA_TABLES
 from app.db.types import NulStrippingJSON
 
 config = context.config
@@ -30,13 +31,6 @@ if config.config_file_name is not None:
 
 config.set_main_option("sqlalchemy.url", get_settings().alembic_database_url)
 target_metadata = Base.metadata
-
-EXTERNAL_TABLES = {
-    "checkpoint_blobs",
-    "checkpoint_migrations",
-    "checkpoint_writes",
-    "checkpoints",
-}
 
 ALEMBIC_VERSION_COLUMN_LENGTH = 255
 
@@ -97,7 +91,7 @@ def compare_type(
 def include_object(object_, name, type_, reflected, compare_to):
     del object_
     if type_ == "table" and reflected and compare_to is None:
-        return name not in EXTERNAL_TABLES
+        return name not in SHARED_SCHEMA_TABLES
     return True
 
 

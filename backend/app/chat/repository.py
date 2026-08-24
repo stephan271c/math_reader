@@ -41,6 +41,8 @@ from app.chat.exceptions import (
 )
 from app.chat.context.message_metadata_types import (
     HumanChatMessageMetadata,
+    HumanChatMessageMetadataDecodeError,
+    human_metadata_from_storage,
     human_metadata_to_storage,
 )
 from app.chat.context.assistant_metadata import (
@@ -1030,7 +1032,17 @@ def _forked_message_metadata(
     """Copy display metadata; the cloned row implies checkpoint ownership."""
 
     if message.role == ChatMessageRole.human:
-        return deepcopy(message.metadata_json)
+        try:
+            human_metadata = human_metadata_from_storage(message.metadata_json)
+        except HumanChatMessageMetadataDecodeError as exc:
+            raise CanonicalCheckpointError(
+                f"Cannot fork canonical human {message.id}: metadata is invalid."
+            ) from exc
+        return (
+            None
+            if human_metadata is None
+            else human_metadata_to_storage(human_metadata)
+        )
     if message.role != ChatMessageRole.ai:
         raise CanonicalCheckpointError(
             f"Cannot fork message {message.id} with unsupported role {message.role!r}."

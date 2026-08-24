@@ -96,7 +96,10 @@ async def _seed_registry_routes(
                     adapter_family="openai",
                     base_url="https://primary.test/v1",
                     display_name="Chat Primary Model",
-                    capability_hints={},
+                    capability_hints={
+                        "schema_version": 1,
+                        "reasoning_control": None,
+                    },
                     discovery_source="remote",
                     available=primary_available,
                 ),
@@ -108,7 +111,10 @@ async def _seed_registry_routes(
                     adapter_family="openrouter",
                     base_url="https://other.test/v1",
                     display_name="Chat Other Model",
-                    capability_hints={},
+                    capability_hints={
+                        "schema_version": 1,
+                        "reasoning_control": None,
+                    },
                     discovery_source="remote",
                     available=True,
                 ),

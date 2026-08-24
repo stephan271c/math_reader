@@ -17,9 +17,9 @@ schema, or map model events to the UI stream. Those responsibilities live in
 - `service.py`: the main preparation boundary for new turns, edits, and
   regeneration. It selects canonical checkpoint ancestry and returns a detached
   `PreparedChatRun`.
-- `turn_context.py`, `baseline.py`, and `current_pdf.py`: resolve the thread
-  baseline, live workspace PDF, and new-turn generated context. Replay input is
-  read from checkpoint messages.
+- `turn_context.py` and `current_pdf.py`: resolve checkpoint-relative document
+  facts, the live workspace PDF, and new-turn generated context. Replay input
+  is read from checkpoint messages.
 - `document_loader.py`, `selection_admission.py`, `mentioned_statements.py`, and
   `message_metadata.py`: load one transaction-consistent document catalog and
   admit trusted selections, statement mentions, and human-message metadata.
@@ -80,9 +80,9 @@ queue, subscriber registry, or disconnect cleanup state.
   The mutation lock and retained-run indexes do not coordinate independent
   processes or database writers.
 - Preparation commits any command-owned state before provider execution. For a
-  new submission this includes workspace state, the baseline and ledger, the
-  human message and anchors, and the canonical revision. Edit and regeneration
-  transcript replacements stay deferred until a successful assistant commit.
+  new submission this includes workspace state, the human message and anchors,
+  and the canonical revision. Edit and regeneration transcript replacements stay
+  deferred until a successful assistant commit.
 - SQL messages plus validated canonical checkpoint references are durable truth.
   Active indexes and buffered UI-stream bytes are bounded, process-local replay
   conveniences and disappear on restart.
@@ -97,6 +97,6 @@ queue, subscriber registry, or disconnect cleanup state.
   turn's compact product attachment while replaying checkpoint-owned context.
 - Edit or regeneration replacement is planned during preparation but applied
   atomically with successful assistant persistence, including message deletion,
-  human updates, and document-ledger changes.
+  human updates, and compact attachment changes.
 - Reader disconnect, resume, or cancellation does not own the provider task.
   Cancellation may stop execution only before the durable assistant commit wins.

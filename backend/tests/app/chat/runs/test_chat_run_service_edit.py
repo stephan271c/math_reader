@@ -50,12 +50,7 @@ def _malformed_selection_metadata(selection: dict) -> dict:
         "selections": [
             {
                 **selection,
-                "selection_expansion": {
-                    "original_offsets": {"start": 0, "end": 1},
-                    "expanded_offsets": {"start": 0, "end": 2},
-                    "threshold": 0.5,
-                    "expanded_statement_indices": [False],
-                },
+                "obsolete_resolver_payload": {"private": True},
             }
         ]
     }
@@ -635,7 +630,7 @@ async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collecti
     assert messages[0].metadata_json == malformed_metadata
 
 
-async def test_prepare_edit_ignores_non_object_public_metadata(
+async def test_prepare_edit_rejects_non_object_human_metadata(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -654,16 +649,18 @@ async def test_prepare_edit_ignores_non_object_public_metadata(
         await session.commit()
 
     async with session_factory() as session:
-        prepared = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
-            settings=chat_run_settings(),
-        ).prepare_edit_for_streaming(
-            thread_id=thread_id,
-            human_message_id=human_id,
-            payload=chat_edit_command(message="new question"),
-        )
-    assert prepared.human_message_id == human_id
+        with pytest.raises(ChatTurnReplayUnavailableError):
+            await ChatRunService(
+                session,
+                checkpoint_history_dependency(
+                    checkpoint_history=_FakeCheckpointHistory()
+                ),
+                settings=chat_run_settings(),
+            ).prepare_edit_for_streaming(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=chat_edit_command(message="new question"),
+            )
 
 
 async def test_prepare_edit_omitted_selections_rejects_empty_rects(

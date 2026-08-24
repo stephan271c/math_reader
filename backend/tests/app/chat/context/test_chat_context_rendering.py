@@ -15,6 +15,7 @@ from app.chat.context.current_pdf import (
     CurrentPdfMarkdownLineWindow,
     CurrentPdfPage,
 )
+from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.mentioned_statements_context import MentionedStatementsContext
 from app.chat.context.turn_context_snapshot import (
     TurnContextBuildInputs,
@@ -28,7 +29,6 @@ from app.chat.context.selection_types import (
     ChatSelection,
     MAX_SELECTION_COUNT,
     MAX_SELECTION_PAGES_BODY_CHARS,
-    MAX_SELECTION_STATEMENTS_BODY_CHARS,
     MAX_SELECTION_TEXT_CHARS,
 )
 from app.chat.context import rendering as selection_rendering
@@ -84,39 +84,6 @@ def _selection_snapshot(**overrides: object) -> ChatSelection:
     return admitted_chat_selection(payload)
 
 
-def _selection_with_statement_names(
-    names: list[str],
-    **overrides: object,
-) -> ChatSelection:
-    indices = list(range(1, len(names) + 1))
-    return _selection_snapshot(
-        statements=[
-            {"statement_index": index, "name": name}
-            for index, name in zip(indices, names, strict=True)
-        ],
-        selection_expansion={
-            "original_offsets": {"start": 0, "end": 1},
-            "expanded_offsets": {"start": 0, "end": 1},
-            "threshold": 0.5,
-            "expanded_statement_indices": indices,
-            "expanded_statement_names": names,
-        },
-        **overrides,
-    )
-
-
-def _statement_names_filling_body(*, overflow: int = 0) -> list[str]:
-    lengths = [280] * 6
-    lengths.append(
-        MAX_SELECTION_STATEMENTS_BODY_CHARS
-        - len("- ")
-        - sum(lengths)
-        - len("\n- ") * 6
-        + overflow
-    )
-    return [str(index) + "s" * (length - 1) for index, length in enumerate(lengths)]
-
-
 def test_pdf_chat_prompt_excludes_turn_context() -> None:
     prompt = build_pdf_chat_system_prompt(
         _prepared_pdf_chat_context(
@@ -151,30 +118,29 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
     prompt = build_pdf_chat_system_prompt(
         _prepared_pdf_chat_context(
             project_id=UUID("9db6430f-139d-4c7d-a5ea-1659c16fe3d4"),
-            context_baseline={
-                "schemaVersion": 4,
-                "projectDocumentSnapshots": [
-                    {
-                        "id": "doc-1",
-                        "title": "Paper.pdf",
-                        "status": "ocr_ready",
-                        "pipeline_generation_id": "generation-1",
-                        "ocr_revision": 1,
-                    }
-                ],
-                "initialCurrentPdf": {
-                    "name": "Paper.pdf",
-                    "document_id": "doc-1",
-                    "page": {
-                        "page_index": 6,
-                        "markdown_window": {
-                            "start_line": 201,
-                            "end_line": 246,
-                            "confidence": "high",
-                        },
-                    },
-                },
-            },
+            context_baseline=PdfChatContextBaseline(
+                project_document_snapshots=(
+                    ProjectDocumentSnapshot(
+                        id="doc-1",
+                        title="Paper.pdf",
+                        status="ocr_ready",
+                        pipeline_generation_id="generation-1",
+                        ocr_revision=1,
+                    ),
+                ),
+                initial_current_pdf=CurrentPdfContext(
+                    name="Paper.pdf",
+                    document_id="doc-1",
+                    page=CurrentPdfPage(
+                        page_index=6,
+                        markdown_window=CurrentPdfMarkdownLineWindow(
+                            start_line=201,
+                            end_line=246,
+                            confidence="high",
+                        ),
+                    ),
+                ),
+            ),
         )
     )
 
@@ -196,37 +162,6 @@ def test_generated_context_messages_precede_human_message() -> None:
         "document_title": "Active Paper.pdf",
         "pages": [{"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}],
         "text": "Selected theorem text",
-        "statements": [
-            {
-                "statement_index": 2,
-                "name": "Theorem 2",
-                "references": [1],
-                "used_by": [3],
-                "reference_names": ["Lemma 1"],
-                "used_by_names": ["Corollary 3"],
-                "matched_parts": ["statement"],
-                "coverage": 0.75,
-                "markdown_location": {
-                    "start_line": 10,
-                    "end_line": 12,
-                    "start_offset": 100,
-                    "end_offset": 180,
-                },
-                "proof_markdown_location": {
-                    "start_line": 13,
-                    "end_line": 30,
-                    "start_offset": 181,
-                    "end_offset": 620,
-                },
-            }
-        ],
-        "selection_expansion": {
-            "original_offsets": {"start": 0, "end": 22},
-            "expanded_offsets": {"start": 0, "end": 22},
-            "threshold": 0.5,
-            "expanded_statement_indices": [2],
-            "expanded_statement_names": ["Theorem 2"],
-        },
     }
     selection_snapshot = _selection_snapshot(**selection)
     document_id = str(selection_snapshot.document_id)
@@ -261,23 +196,7 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert '<active_selections count="1">' in str(messages[0].content)
     assert "Document title: Active Paper.pdf" in str(messages[0].content)
     content = str(messages[0].content)
-    assert "Statements:\n    - Theorem 2" in content
-    assert "references: Lemma 1" in content
-    assert "used_by: Corollary 3" in content
     assert "Selected theorem text" in content
-    for hidden_detail in (
-        "Expanded statements",
-        "coverage",
-        "matched",
-        "markdown_lines",
-        "markdown_offsets",
-        "proof_markdown_lines",
-        "proof_markdown_offsets",
-        "index 2",
-        "references: 1",
-        "used_by: 3",
-    ):
-        assert hidden_detail not in content
     assert isinstance(messages[1], HumanMessage)
     assert messages[1].content == "Explain this"
 
@@ -385,125 +304,12 @@ def test_active_selections_context_normalizes_and_escapes_document_title() -> No
     assert content.count("</active_selections>") == 1
 
 
-def test_active_selections_context_hides_unaccepted_statement_metadata() -> None:
-    content = render_active_selections_context(
-        [
-            _selection_snapshot(
-                pages=[
-                    {
-                        "page_index": 0,
-                        "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                    }
-                ],
-                text="Selected theorem text",
-                statements=[
-                    {
-                        "statement_index": 2,
-                        "name": "Theorem 2",
-                        "markdown_location": {
-                            "start_line": 10,
-                            "end_line": None,
-                            "start_offset": 100,
-                            "end_offset": None,
-                        },
-                        "proof_markdown_location": {
-                            "start_line": None,
-                            "end_line": 30,
-                            "start_offset": None,
-                            "end_offset": 620,
-                        },
-                    }
-                ],
-            )
-        ]
-    )
-
-    assert "Statements:" not in content
-    assert "Theorem 2" not in content
-    assert "markdown_lines" not in content
-    assert "markdown_offsets" not in content
-
-
-def test_active_selections_context_renders_only_compact_accepted_statements() -> None:
-    content = render_active_selections_context(
-        [
-            _selection_snapshot(
-                pages=[
-                    {
-                        "page_index": 0,
-                        "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                    }
-                ],
-                text="Selected text",
-                statements=[
-                    {
-                        "statement_index": 1,
-                        "name": "Hidden Lemma 1",
-                        "coverage": 0.499,
-                        "matched_parts": ["statement"],
-                    },
-                    {
-                        "statement_index": 2,
-                        "name": "Theorem & 2",
-                        "coverage": 0.5,
-                        "matched_parts": ["statement", "proof"],
-                        "references": [1, 1],
-                        "used_by": [3],
-                        "reference_names": ["Lemma <1>"],
-                        "used_by_names": ["Corollary 3"],
-                        "markdown_location": {
-                            "start_line": 10,
-                            "end_line": 12,
-                            "start_offset": 100,
-                            "end_offset": 180,
-                        },
-                    },
-                    {
-                        "statement_index": 3,
-                        "name": "Lemma 3",
-                        "coverage": 0.75,
-                    },
-                ],
-                selection_expansion={
-                    "original_offsets": {"start": 0, "end": 1},
-                    "expanded_offsets": {"start": 0, "end": 20},
-                    "threshold": 0.5,
-                    "expanded_statement_indices": [2, 3, 2],
-                    "expanded_statement_names": ["Theorem & 2", "Lemma 3"],
-                },
-            )
-        ]
-    )
-
-    assert _rendered_auxiliary_block(content, "Statements:") == (
-        "    Statements:\n"
-        "    - Theorem &amp; 2\n"
-        "      references: Lemma &lt;1&gt;\n"
-        "      used_by: Corollary 3\n"
-        "    - Lemma 3"
-    )
-    assert "Hidden Lemma 1" not in content
-    for hidden_detail in (
-        "Expanded statements",
-        "coverage",
-        "matched",
-        "markdown_lines",
-        "markdown_offsets",
-        "statement_index",
-        "references: 1",
-        "used_by: 3",
-    ):
-        assert hidden_detail not in content
-
-
-def test_selection_auxiliary_bodies_preserve_boundaries_and_truncate_overflow() -> None:
+def test_selection_pages_preserve_boundary_and_truncate_overflow() -> None:
     page_prefix = "1, "
     page_digits = MAX_SELECTION_PAGES_BODY_CHARS - len(page_prefix)
     boundary_page_number = 10 ** (page_digits - 1)
     rect = {"x0": 0, "y0": 0, "x1": 1, "y1": 1}
-    boundary_names = _statement_names_filling_body()
-    boundary_selection = _selection_with_statement_names(
-        boundary_names,
+    boundary_selection = _selection_snapshot(
         pages=[
             {"page_index": 0, "rects": [rect]},
             {"page_index": boundary_page_number - 1, "rects": [rect]},
@@ -514,21 +320,14 @@ def test_selection_auxiliary_bodies_preserve_boundaries_and_truncate_overflow() 
     boundary_content = render_active_selections_context([boundary_selection])
 
     pages_body = _rendered_auxiliary_body(boundary_content, "Pages:")
-    statements_body = _rendered_auxiliary_body(boundary_content, "Statements:")
     assert pages_body == page_prefix + str(boundary_page_number)
     assert len(pages_body) == MAX_SELECTION_PAGES_BODY_CHARS
-    assert len(statements_body) == MAX_SELECTION_STATEMENTS_BODY_CHARS
     assert _rendered_auxiliary_block(boundary_content, "Pages:") == (
         f"    Pages: {pages_body}"
     )
-    assert _rendered_auxiliary_block(boundary_content, "Statements:") == (
-        "    Statements:\n"
-        + "\n".join(f"    {line}" for line in statements_body.splitlines())
-    )
 
     overflowing_page_number = boundary_page_number * 10
-    overflow_selection = _selection_with_statement_names(
-        _statement_names_filling_body(overflow=1),
+    overflow_selection = _selection_snapshot(
         pages=[
             {"page_index": 0, "rects": [rect]},
             {"page_index": overflowing_page_number - 1, "rects": [rect]},
@@ -539,87 +338,8 @@ def test_selection_auxiliary_bodies_preserve_boundaries_and_truncate_overflow() 
     assert len(_rendered_auxiliary_body(overflow_content, "Pages:")) == (
         MAX_SELECTION_PAGES_BODY_CHARS
     )
-    assert len(_rendered_auxiliary_body(overflow_content, "Statements:")) == (
-        MAX_SELECTION_STATEMENTS_BODY_CHARS
-    )
     assert _rendered_auxiliary_body(overflow_content, "Pages:").endswith(marker)
-    assert _rendered_auxiliary_body(overflow_content, "Statements:").endswith(marker)
     assert "\n    Text:\n      x\n" in overflow_content
-
-
-def test_statement_body_counts_internal_syntax_but_not_outer_framing() -> None:
-    selection = _selection_snapshot(
-        statements=[
-            {
-                "statement_index": 1,
-                "name": "Theorem\nContinuation",
-                "reference_names": ["Lemma", "Definition"],
-                "used_by_names": ["Corollary"],
-            }
-        ],
-        selection_expansion={
-            "original_offsets": {"start": 0, "end": 1},
-            "expanded_offsets": {"start": 0, "end": 1},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1],
-        },
-    )
-    content = render_active_selections_context([selection])
-
-    assert _rendered_auxiliary_body(content, "Statements:") == (
-        "- Theorem\nContinuation\n  references: Lemma; Definition\n  used_by: Corollary"
-    )
-
-
-def test_statement_relationship_names_render_exactly_without_deduplication() -> None:
-    selection = _selection_snapshot(
-        statements=[
-            {
-                "statement_index": 1,
-                "name": "Theorem 1",
-                "reference_names": [" Lemma <1> ", " Lemma <1> "],
-            }
-        ],
-        selection_expansion={
-            "original_offsets": {"start": 0, "end": 1},
-            "expanded_offsets": {"start": 0, "end": 1},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1],
-        },
-    )
-
-    content = render_active_selections_context([selection])
-
-    assert (
-        "  references:  Lemma &lt;1&gt; ;  Lemma &lt;1&gt; "
-        in _rendered_auxiliary_body(content, "Statements:")
-    )
-
-
-def test_selection_statement_escaping_counts_escaped_atoms_in_body_budget() -> None:
-    escaped_ampersand = "&amp;"
-    boundary_names = _statement_names_filling_body()
-    boundary_names[-1] = "a" * (len(boundary_names[-1]) - 5) + "&"
-
-    boundary_content = render_active_selections_context(
-        [_selection_with_statement_names(boundary_names)]
-    )
-    boundary_body = _rendered_auxiliary_body(boundary_content, "Statements:")
-    assert len(boundary_body) == MAX_SELECTION_STATEMENTS_BODY_CHARS
-    assert boundary_body.endswith(escaped_ampersand)
-
-    overflow_names = list(boundary_names)
-    overflow_names[-1] += "x"
-    overflow_content = render_active_selections_context(
-        [_selection_with_statement_names(overflow_names)]
-    )
-    overflow_body = _rendered_auxiliary_body(overflow_content, "Statements:")
-    assert overflow_body.endswith("… [truncated]")
-    truncated_prefix = overflow_body.removesuffix("… [truncated]")
-    assert not any(
-        truncated_prefix.endswith(escaped_ampersand[:partial_length])
-        for partial_length in range(1, len(escaped_ampersand))
-    )
 
 
 def test_large_pages_collection_stops_after_body_exhaustion() -> None:
@@ -643,13 +363,12 @@ def test_large_pages_collection_stops_after_body_exhaustion() -> None:
     assert rendered.endswith("… [truncated]")
 
 
-def test_each_of_32_selections_receives_fresh_auxiliary_body_budgets() -> None:
+def test_each_of_32_selections_receives_a_fresh_page_body_budget() -> None:
     overflowing_page_number = 10**MAX_SELECTION_PAGES_BODY_CHARS
     selections = []
     for index in range(MAX_SELECTION_COUNT):
         selections.append(
-            _selection_with_statement_names(
-                _statement_names_filling_body(overflow=1),
+            _selection_snapshot(
                 document_id=str(UUID(int=index + 1)),
                 pages=[
                     {
@@ -668,11 +387,8 @@ def test_each_of_32_selections_receives_fresh_auxiliary_body_budgets() -> None:
         selection_end = content.index("  </selection>", selection_start)
         rendered_selection = content[selection_start:selection_end]
         pages_body = _rendered_auxiliary_body(rendered_selection, "Pages:")
-        statements_body = _rendered_auxiliary_body(rendered_selection, "Statements:")
         assert len(pages_body) == MAX_SELECTION_PAGES_BODY_CHARS
-        assert len(statements_body) == MAX_SELECTION_STATEMENTS_BODY_CHARS
         assert pages_body.endswith("… [truncated]")
-        assert statements_body.endswith("… [truncated]")
 
 
 def test_selection_rendering_preserves_full_text_and_ordinary_page_ordering() -> None:

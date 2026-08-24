@@ -38,11 +38,9 @@ def stage_synthetic_chat_message(
     turn_id: UUID | None,
     canonical_index: int = 0,
     metadata_json: dict[str, Any] | None = None,
-    turn_context_json: dict[str, Any] | None = None,
 ) -> ChatMessage:
     """Stage a raw legacy/synthetic row without expanding production writers."""
 
-    del turn_context_json
     message = ChatMessage(
         id=message_id,
         thread_id=thread_id,

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.assistant_metadata import AssistantTextPart
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
+from app.chat.models import ChatThread, ChatThreadCreationRequest
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.streaming.persistence import persist_assistant_message
@@ -416,7 +416,7 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
 
     assert thread is not None
     assert thread.metadata_json is not None
-    assert thread.metadata_json["context_baseline"]["schemaVersion"] == 4
+    assert "context_baseline" not in thread.metadata_json
     assert [message.role for message in all_messages] == [
         ChatMessageRole.human,
         ChatMessageRole.ai,
@@ -486,7 +486,6 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
     messages = messages_response.json()["messages"]
     assert messages[0]["role"] == "human"
     assert messages[0]["text"] == "Compare these two selections"
-    message_id = UUID(messages[0]["id"])
     assert (
         "".join(part["text"] for part in messages[1]["parts"] if part["type"] == "text")
         == "Answer 1: Compare these two selections"
@@ -556,16 +555,11 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
 
     async with session_factory() as session:
         stored_messages = await list_persisted_chat_messages(session, thread_id)
-        turn_context = await session.scalar(
-            select(ChatMessage.turn_context_json).where(ChatMessage.id == message_id)
-        )
 
     assert [message.role for message in stored_messages] == [
         ChatMessageRole.human,
         ChatMessageRole.ai,
     ]
-    assert isinstance(turn_context, dict)
-    assert '<active_selections count="2">' in turn_context["frozen_model_context"]
     human_message = next(
         message for message in stored_messages if message.role is ChatMessageRole.human
     )
@@ -579,14 +573,10 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
         "Document A",
         "Document B",
     ]
-    assert [selection["text"] for selection in stored_selections] == [
+    assert [selection["selected_text"] for selection in stored_selections] == [
         selection_a["text"],
         selection_b["text"],
     ]
-    frozen_model_context = turn_context["frozen_model_context"]
-    assert frozen_model_context.index("Alpha document context") < (
-        frozen_model_context.index("Beta document context")
-    )
 
 
 async def test_public_run_rejects_client_document_title_before_persistence(

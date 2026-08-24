@@ -1,0 +1,4233 @@
+{
+  "columns": [
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "arxiv_document_sources",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "arxiv_id",
+      "nullable": false,
+      "table": "arxiv_document_sources",
+      "type": "character varying(72)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "chat_messages",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "thread_id",
+      "nullable": false,
+      "table": "chat_messages",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "role",
+      "nullable": false,
+      "table": "chat_messages",
+      "type": "character varying(16)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "content",
+      "nullable": false,
+      "table": "chat_messages",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "metadata_json",
+      "nullable": true,
+      "table": "chat_messages",
+      "type": "jsonb"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "turn_id",
+      "nullable": true,
+      "table": "chat_messages",
+      "type": "uuid"
+    },
+    {
+      "default": "0",
+      "generated": "",
+      "identity": "",
+      "name": "canonical_index",
+      "nullable": false,
+      "table": "chat_messages",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "project_id",
+      "nullable": false,
+      "table": "chat_thread_creation_requests",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "idempotency_key_digest",
+      "nullable": false,
+      "table": "chat_thread_creation_requests",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "payload_fingerprint",
+      "nullable": false,
+      "table": "chat_thread_creation_requests",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "thread_id",
+      "nullable": true,
+      "table": "chat_thread_creation_requests",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "chat_thread_creation_requests",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "chat_threads",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "project_id",
+      "nullable": false,
+      "table": "chat_threads",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "title",
+      "nullable": false,
+      "table": "chat_threads",
+      "type": "character varying(255)"
+    },
+    {
+      "default": "CURRENT_TIMESTAMP",
+      "generated": "",
+      "identity": "",
+      "name": "updated_at",
+      "nullable": false,
+      "table": "chat_threads",
+      "type": "timestamp with time zone"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "metadata_json",
+      "nullable": true,
+      "table": "chat_threads",
+      "type": "jsonb"
+    },
+    {
+      "default": "0",
+      "generated": "",
+      "identity": "",
+      "name": "canonical_revision",
+      "nullable": false,
+      "table": "chat_threads",
+      "type": "integer"
+    },
+    {
+      "default": "false",
+      "generated": "",
+      "identity": "",
+      "name": "stable_anchor_initialized",
+      "nullable": false,
+      "table": "chat_threads",
+      "type": "boolean"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "document_alignment_pages",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "page_index",
+      "nullable": false,
+      "table": "document_alignment_pages",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "alignment_version",
+      "nullable": false,
+      "table": "document_alignment_pages",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "alignment_json",
+      "nullable": false,
+      "table": "document_alignment_pages",
+      "type": "jsonb"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "pipeline_generation_id",
+      "nullable": false,
+      "table": "document_alignment_pages",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "ocr_revision",
+      "nullable": false,
+      "table": "document_alignment_pages",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "alignment_build_id",
+      "nullable": false,
+      "table": "document_alignment_pages",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "document_artifacts",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "source_pdf",
+      "nullable": true,
+      "table": "document_artifacts",
+      "type": "bytea"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "ocr_markdown",
+      "nullable": true,
+      "table": "document_artifacts",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "ocr_blocks_json",
+      "nullable": true,
+      "table": "document_artifacts",
+      "type": "jsonb"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "annotation_revision",
+      "nullable": false,
+      "table": "document_artifacts",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "pdf_line_index_json",
+      "nullable": true,
+      "table": "document_artifacts",
+      "type": "jsonb"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "pdf_line_index_version",
+      "nullable": true,
+      "table": "document_artifacts",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "ocr_revision",
+      "nullable": false,
+      "table": "document_artifacts",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "annotations_json",
+      "nullable": false,
+      "table": "document_artifacts",
+      "type": "jsonb"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "document_chat_anchors",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "document_chat_anchors",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "thread_id",
+      "nullable": false,
+      "table": "document_chat_anchors",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "message_id",
+      "nullable": true,
+      "table": "document_chat_anchors",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "selected_text",
+      "nullable": true,
+      "table": "document_chat_anchors",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "pages_json",
+      "nullable": false,
+      "table": "document_chat_anchors",
+      "type": "jsonb"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "source",
+      "nullable": false,
+      "table": "document_chat_anchors",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "selection_index",
+      "nullable": true,
+      "table": "document_chat_anchors",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "document_chunks",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "document_chunks",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "chunk_id",
+      "nullable": false,
+      "table": "document_chunks",
+      "type": "character varying(255)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "text",
+      "nullable": false,
+      "table": "document_chunks",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "embedding",
+      "nullable": true,
+      "table": "document_chunks",
+      "type": "vector(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "markdown_start_offset",
+      "nullable": false,
+      "table": "document_chunks",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "markdown_end_offset",
+      "nullable": false,
+      "table": "document_chunks",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "search_text",
+      "nullable": false,
+      "table": "document_chunks",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "statement_part_memberships_json",
+      "nullable": false,
+      "table": "document_chunks",
+      "type": "jsonb"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "source_statement_id",
+      "nullable": false,
+      "table": "document_statement_edges",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "target_statement_id",
+      "nullable": false,
+      "table": "document_statement_edges",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "ordinal",
+      "nullable": false,
+      "table": "document_statement_edges",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "document_statement_extraction_parts",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "pipeline_generation_id",
+      "nullable": false,
+      "table": "document_statement_extraction_parts",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "chunk_id",
+      "nullable": false,
+      "table": "document_statement_extraction_parts",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "input_fingerprint",
+      "nullable": false,
+      "table": "document_statement_extraction_parts",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "normalized_result_json",
+      "nullable": false,
+      "table": "document_statement_extraction_parts",
+      "type": "jsonb"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "expires_at",
+      "nullable": false,
+      "table": "document_statement_extraction_parts",
+      "type": "timestamp with time zone"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_statement_id",
+      "nullable": false,
+      "table": "document_statement_labels",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "label_kind",
+      "nullable": false,
+      "table": "document_statement_labels",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "normalized_type",
+      "nullable": false,
+      "table": "document_statement_labels",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "normalized_label",
+      "nullable": false,
+      "table": "document_statement_labels",
+      "type": "character varying(255)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "document_statements",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "document_statements",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "statement_index",
+      "nullable": false,
+      "table": "document_statements",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "statement_type",
+      "nullable": false,
+      "table": "document_statements",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "author_label",
+      "nullable": true,
+      "table": "document_statements",
+      "type": "character varying(255)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "system_number",
+      "nullable": false,
+      "table": "document_statements",
+      "type": "character varying(255)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "statement_text",
+      "nullable": false,
+      "table": "document_statements",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "proof_text",
+      "nullable": true,
+      "table": "document_statements",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "markdown_start_offset",
+      "nullable": false,
+      "table": "document_statements",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "markdown_end_offset",
+      "nullable": false,
+      "table": "document_statements",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "proof_markdown_start_offset",
+      "nullable": true,
+      "table": "document_statements",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "proof_markdown_end_offset",
+      "nullable": true,
+      "table": "document_statements",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "document_tex_source_checkpoints",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "pipeline_generation_id",
+      "nullable": false,
+      "table": "document_tex_source_checkpoints",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "input_fingerprint",
+      "nullable": false,
+      "table": "document_tex_source_checkpoints",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "source_archive",
+      "nullable": false,
+      "table": "document_tex_source_checkpoints",
+      "type": "bytea"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "source_magic_type",
+      "nullable": false,
+      "table": "document_tex_source_checkpoints",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "expires_at",
+      "nullable": false,
+      "table": "document_tex_source_checkpoints",
+      "type": "timestamp with time zone"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "documents",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "title",
+      "nullable": false,
+      "table": "documents",
+      "type": "character varying(255)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "original_filename",
+      "nullable": false,
+      "table": "documents",
+      "type": "character varying(255)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "status",
+      "nullable": false,
+      "table": "documents",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "processing_progress_json",
+      "nullable": true,
+      "table": "documents",
+      "type": "jsonb"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "rag_indexing_state",
+      "nullable": true,
+      "table": "documents",
+      "type": "character varying(11)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "rag_indexing_run_token",
+      "nullable": true,
+      "table": "documents",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "rag_embedding_plan_key",
+      "nullable": true,
+      "table": "documents",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "pipeline_generation_id",
+      "nullable": false,
+      "table": "documents",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "statement_extraction_task_id",
+      "nullable": true,
+      "table": "documents",
+      "type": "character varying(255)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "statement_extraction_lease_expires_at",
+      "nullable": true,
+      "table": "documents",
+      "type": "timestamp with time zone"
+    },
+    {
+      "default": "'application/pdf'::character varying",
+      "generated": "",
+      "identity": "",
+      "name": "media_type",
+      "nullable": false,
+      "table": "documents",
+      "type": "character varying(255)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "external_source_documents",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "source",
+      "nullable": false,
+      "table": "external_source_documents",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "source_key",
+      "nullable": false,
+      "table": "external_source_documents",
+      "type": "character varying(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "title",
+      "nullable": false,
+      "table": "external_source_documents",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "normalized_title",
+      "nullable": false,
+      "table": "external_source_documents",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "canonical_url",
+      "nullable": false,
+      "table": "external_source_documents",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "markdown",
+      "nullable": false,
+      "table": "external_source_documents",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "content_hash",
+      "nullable": false,
+      "table": "external_source_documents",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "index_fingerprint",
+      "nullable": false,
+      "table": "external_source_documents",
+      "type": "character varying(256)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "external_source_nlab_aliases",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "external_source_nlab_aliases",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "alias",
+      "nullable": false,
+      "table": "external_source_nlab_aliases",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "external_source_reference_edges",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "external_source_reference_edges",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "target_source",
+      "nullable": false,
+      "table": "external_source_reference_edges",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "target_source_key",
+      "nullable": false,
+      "table": "external_source_reference_edges",
+      "type": "character varying(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "target_section_key",
+      "nullable": true,
+      "table": "external_source_reference_edges",
+      "type": "character varying(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "external_source_search_chunks",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "external_source_search_chunks",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "chunk_key",
+      "nullable": false,
+      "table": "external_source_search_chunks",
+      "type": "character varying(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "represented_section_keys",
+      "nullable": false,
+      "table": "external_source_search_chunks",
+      "type": "text[]"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "kind",
+      "nullable": false,
+      "table": "external_source_search_chunks",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "heading_path",
+      "nullable": false,
+      "table": "external_source_search_chunks",
+      "type": "text[]"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "search_text",
+      "nullable": false,
+      "table": "external_source_search_chunks",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "embedding",
+      "nullable": true,
+      "table": "external_source_search_chunks",
+      "type": "vector(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "model_text",
+      "nullable": false,
+      "table": "external_source_search_chunks",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "start_offset",
+      "nullable": false,
+      "table": "external_source_search_chunks",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "end_offset",
+      "nullable": false,
+      "table": "external_source_search_chunks",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "external_source_sections",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "external_source_sections",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "section_key",
+      "nullable": false,
+      "table": "external_source_sections",
+      "type": "character varying(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "kind",
+      "nullable": false,
+      "table": "external_source_sections",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "title",
+      "nullable": true,
+      "table": "external_source_sections",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "heading_path",
+      "nullable": false,
+      "table": "external_source_sections",
+      "type": "text[]"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "parent_key",
+      "nullable": true,
+      "table": "external_source_sections",
+      "type": "character varying(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "ordinal",
+      "nullable": false,
+      "table": "external_source_sections",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "start_offset",
+      "nullable": false,
+      "table": "external_source_sections",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "end_offset",
+      "nullable": false,
+      "table": "external_source_sections",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "tag",
+      "nullable": true,
+      "table": "external_source_sections",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "linked_section_keys",
+      "nullable": false,
+      "table": "external_source_sections",
+      "type": "text[]"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "label",
+      "nullable": true,
+      "table": "external_source_sections",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "source",
+      "nullable": false,
+      "table": "external_source_settings",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "enabled",
+      "nullable": false,
+      "table": "external_source_settings",
+      "type": "boolean"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "preference_version",
+      "nullable": false,
+      "table": "external_source_settings",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "source",
+      "nullable": false,
+      "table": "external_source_sync_states",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "upstream_commit",
+      "nullable": true,
+      "table": "external_source_sync_states",
+      "type": "character varying(256)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "next_run_at",
+      "nullable": true,
+      "table": "external_source_sync_states",
+      "type": "timestamp with time zone"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "lease_token",
+      "nullable": true,
+      "table": "external_source_sync_states",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "lease_expires_at",
+      "nullable": true,
+      "table": "external_source_sync_states",
+      "type": "timestamp with time zone"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "last_error_code",
+      "nullable": true,
+      "table": "external_source_sync_states",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "provider_id",
+      "nullable": false,
+      "table": "llm_provider_connections",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "base_url_override",
+      "nullable": true,
+      "table": "llm_provider_connections",
+      "type": "character varying(2048)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "api_key_ciphertext",
+      "nullable": false,
+      "table": "llm_provider_connections",
+      "type": "text"
+    },
+    {
+      "default": "true",
+      "generated": "",
+      "identity": "",
+      "name": "enabled",
+      "nullable": false,
+      "table": "llm_provider_connections",
+      "type": "boolean"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "route_fingerprint",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "provider_id",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "remote_model_id",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "character varying(512)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "provider_slug",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "adapter_family",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "base_url",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "character varying(2048)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "display_name",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "character varying(512)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "capability_hints",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "jsonb"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "context_limit",
+      "nullable": true,
+      "table": "llm_provider_models",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "output_limit",
+      "nullable": true,
+      "table": "llm_provider_models",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "discovery_source",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "character varying(32)"
+    },
+    {
+      "default": "true",
+      "generated": "",
+      "identity": "",
+      "name": "available",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "boolean"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "llm_providers",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "slug",
+      "nullable": false,
+      "table": "llm_providers",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "display_name",
+      "nullable": false,
+      "table": "llm_providers",
+      "type": "character varying(128)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "adapter_family",
+      "nullable": false,
+      "table": "llm_providers",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "default_base_url",
+      "nullable": true,
+      "table": "llm_providers",
+      "type": "character varying(2048)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "discovery_capability",
+      "nullable": false,
+      "table": "llm_providers",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "catalog_refreshed_at",
+      "nullable": true,
+      "table": "llm_providers",
+      "type": "timestamp with time zone"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "task_kind",
+      "nullable": false,
+      "table": "llm_task_authorities",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "mode",
+      "nullable": false,
+      "table": "llm_task_authorities",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "task_kind",
+      "nullable": false,
+      "table": "llm_task_selections",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "model_id",
+      "nullable": false,
+      "table": "llm_task_selections",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "reasoning_effort",
+      "nullable": true,
+      "table": "llm_task_selections",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "project_id",
+      "nullable": false,
+      "table": "project_documents",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "project_documents",
+      "type": "uuid"
+    },
+    {
+      "default": "CURRENT_TIMESTAMP",
+      "generated": "",
+      "identity": "",
+      "name": "created_at",
+      "nullable": false,
+      "table": "project_documents",
+      "type": "timestamp with time zone"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "projects",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "name",
+      "nullable": false,
+      "table": "projects",
+      "type": "character varying(255)"
+    },
+    {
+      "default": "CURRENT_TIMESTAMP",
+      "generated": "",
+      "identity": "",
+      "name": "created_at",
+      "nullable": false,
+      "table": "projects",
+      "type": "timestamp with time zone"
+    }
+  ],
+  "constraints": [
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "arxiv_document_sources_document_id_fkey",
+      "table": "arxiv_document_sources",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (document_id)",
+      "kind": "p",
+      "name": "arxiv_document_sources_pkey",
+      "table": "arxiv_document_sources",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "chat_messages_pkey",
+      "table": "chat_messages",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (thread_id) REFERENCES chat_threads(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "chat_messages_thread_id_fkey",
+      "table": "chat_messages",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "chat_thread_creation_requests_pkey",
+      "table": "chat_thread_creation_requests",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "chat_thread_creation_requests_project_id_fkey",
+      "table": "chat_thread_creation_requests",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (thread_id) REFERENCES chat_threads(id) ON DELETE SET NULL",
+      "kind": "f",
+      "name": "chat_thread_creation_requests_thread_id_fkey",
+      "table": "chat_thread_creation_requests",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (project_id, idempotency_key_digest)",
+      "kind": "u",
+      "name": "uq_chat_thread_creation_requests_project_key",
+      "table": "chat_thread_creation_requests",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "chat_threads_pkey",
+      "table": "chat_threads",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "chat_threads_project_id_fkey",
+      "table": "chat_threads",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (TRIM(BOTH FROM title) <> ''::text)",
+      "kind": "c",
+      "name": "ck_chat_threads_title_not_blank",
+      "table": "chat_threads",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_alignment_pages_document_id_fkey",
+      "table": "document_alignment_pages",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (document_id, page_index)",
+      "kind": "p",
+      "name": "document_alignment_pages_pkey",
+      "table": "document_alignment_pages",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_artifacts_document_id_fkey",
+      "table": "document_artifacts",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (document_id)",
+      "kind": "p",
+      "name": "document_artifacts_pkey",
+      "table": "document_artifacts",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (source::text <> 'submitted_selection'::text OR message_id IS NOT NULL AND selection_index IS NOT NULL)",
+      "kind": "c",
+      "name": "ck_document_chat_anchors_linked_submitted_selection_index",
+      "table": "document_chat_anchors",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (source::text <> 'manual'::text OR selection_index IS NULL)",
+      "kind": "c",
+      "name": "ck_document_chat_anchors_manual_selection_index_null",
+      "table": "document_chat_anchors",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (selection_index IS NULL OR selection_index >= 0)",
+      "kind": "c",
+      "name": "ck_document_chat_anchors_selection_index_nonnegative",
+      "table": "document_chat_anchors",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (source::text <> 'thread_anchor'::text OR selection_index IS NULL)",
+      "kind": "c",
+      "name": "ck_document_chat_anchors_thread_anchor_selection_index_null",
+      "table": "document_chat_anchors",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_chat_anchors_document_id_fkey",
+      "table": "document_chat_anchors",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (message_id) REFERENCES chat_messages(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_chat_anchors_message_id_fkey",
+      "table": "document_chat_anchors",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "document_chat_anchors_pkey",
+      "table": "document_chat_anchors",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (thread_id) REFERENCES chat_threads(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_chat_anchors_thread_id_fkey",
+      "table": "document_chat_anchors",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (markdown_start_offset >= 0 AND markdown_start_offset < markdown_end_offset)",
+      "kind": "c",
+      "name": "ck_document_chunks_markdown_offsets",
+      "table": "document_chunks",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_chunks_document_id_fkey",
+      "table": "document_chunks",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "document_chunks_pkey",
+      "table": "document_chunks",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (document_id, chunk_id)",
+      "kind": "u",
+      "name": "uq_document_chunk_id",
+      "table": "document_chunks",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (ordinal >= 0)",
+      "kind": "c",
+      "name": "ck_document_statement_edges_ordinal_nonnegative",
+      "table": "document_statement_edges",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (source_statement_id, target_statement_id)",
+      "kind": "p",
+      "name": "document_statement_edges_pkey",
+      "table": "document_statement_edges",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (source_statement_id) REFERENCES document_statements(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_statement_edges_source_statement_id_fkey",
+      "table": "document_statement_edges",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (target_statement_id) REFERENCES document_statements(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_statement_edges_target_statement_id_fkey",
+      "table": "document_statement_edges",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (source_statement_id, ordinal)",
+      "kind": "u",
+      "name": "uq_document_statement_edges_source_ordinal",
+      "table": "document_statement_edges",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_statement_extraction_parts_document_id_fkey",
+      "table": "document_statement_extraction_parts",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (document_id, pipeline_generation_id, chunk_id)",
+      "kind": "p",
+      "name": "document_statement_extraction_parts_pkey",
+      "table": "document_statement_extraction_parts",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_statement_id) REFERENCES document_statements(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_statement_labels_document_statement_id_fkey",
+      "table": "document_statement_labels",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (document_statement_id, label_kind, normalized_type, normalized_label)",
+      "kind": "p",
+      "name": "document_statement_labels_pkey",
+      "table": "document_statement_labels",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (markdown_start_offset >= 0 AND markdown_start_offset < markdown_end_offset)",
+      "kind": "c",
+      "name": "ck_doc_statements_markdown_offsets",
+      "table": "document_statements",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (proof_text IS NULL AND proof_markdown_start_offset IS NULL AND proof_markdown_end_offset IS NULL OR proof_text IS NOT NULL AND proof_markdown_start_offset IS NOT NULL AND proof_markdown_end_offset IS NOT NULL AND proof_markdown_start_offset >= 0 AND proof_markdown_start_offset < proof_markdown_end_offset)",
+      "kind": "c",
+      "name": "ck_doc_statements_proof_markdown_offsets",
+      "table": "document_statements",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (length(TRIM(BOTH FROM statement_type)) > 0)",
+      "kind": "c",
+      "name": "ck_document_statements_statement_type_nonempty",
+      "table": "document_statements",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (length(TRIM(BOTH FROM system_number)) > 0)",
+      "kind": "c",
+      "name": "ck_document_statements_system_number_nonempty",
+      "table": "document_statements",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_statements_document_id_fkey",
+      "table": "document_statements",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "document_statements_pkey",
+      "table": "document_statements",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (document_id, statement_index)",
+      "kind": "u",
+      "name": "uq_document_statements_document_statement_index",
+      "table": "document_statements",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_tex_source_checkpoints_document_id_fkey",
+      "table": "document_tex_source_checkpoints",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (document_id, pipeline_generation_id)",
+      "kind": "p",
+      "name": "document_tex_source_checkpoints_pkey",
+      "table": "document_tex_source_checkpoints",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK ((statement_extraction_task_id IS NULL) = (statement_extraction_lease_expires_at IS NULL))",
+      "kind": "c",
+      "name": "ck_documents_statement_extraction_lease_pair",
+      "table": "documents",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "documents_pkey",
+      "table": "documents",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (source::text = ANY (ARRAY['nlab'::character varying, 'stacks'::character varying, 'wikipedia'::character varying]::text[]))",
+      "kind": "c",
+      "name": "ck_external_source_documents_source",
+      "table": "external_source_documents",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "external_source_documents_pkey",
+      "table": "external_source_documents",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (source, source_key)",
+      "kind": "u",
+      "name": "uq_external_source_document_key",
+      "table": "external_source_documents",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES external_source_documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "external_source_nlab_aliases_document_id_fkey",
+      "table": "external_source_nlab_aliases",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "external_source_nlab_aliases_pkey",
+      "table": "external_source_nlab_aliases",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (document_id, alias)",
+      "kind": "u",
+      "name": "uq_external_source_nlab_alias",
+      "table": "external_source_nlab_aliases",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES external_source_documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "external_source_reference_edges_document_id_fkey",
+      "table": "external_source_reference_edges",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "external_source_reference_edges_pkey",
+      "table": "external_source_reference_edges",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (start_offset >= 0 AND end_offset > start_offset)",
+      "kind": "c",
+      "name": "ck_external_source_chunks_offsets",
+      "table": "external_source_search_chunks",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES external_source_documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "external_source_search_chunks_document_id_fkey",
+      "table": "external_source_search_chunks",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "external_source_search_chunks_pkey",
+      "table": "external_source_search_chunks",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (document_id, chunk_key)",
+      "kind": "u",
+      "name": "uq_external_source_chunk_key",
+      "table": "external_source_search_chunks",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (start_offset >= 0 AND end_offset >= start_offset)",
+      "kind": "c",
+      "name": "ck_external_source_sections_offsets",
+      "table": "external_source_sections",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES external_source_documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "external_source_sections_document_id_fkey",
+      "table": "external_source_sections",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "external_source_sections_pkey",
+      "table": "external_source_sections",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (document_id, section_key)",
+      "kind": "u",
+      "name": "uq_external_source_section_key",
+      "table": "external_source_sections",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (source::text = ANY (ARRAY['nlab'::character varying, 'stacks'::character varying, 'arxiv'::character varying, 'wikipedia'::character varying]::text[]))",
+      "kind": "c",
+      "name": "ck_external_source_settings_source",
+      "table": "external_source_settings",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (preference_version >= 1)",
+      "kind": "c",
+      "name": "ck_external_source_settings_version",
+      "table": "external_source_settings",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (source)",
+      "kind": "p",
+      "name": "external_source_settings_pkey",
+      "table": "external_source_settings",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK ((lease_token IS NULL) = (lease_expires_at IS NULL))",
+      "kind": "c",
+      "name": "ck_external_source_sync_states_lease_pair",
+      "table": "external_source_sync_states",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (source::text = ANY (ARRAY['nlab'::character varying, 'stacks'::character varying, 'wikipedia'::character varying]::text[]))",
+      "kind": "c",
+      "name": "ck_external_source_sync_states_source",
+      "table": "external_source_sync_states",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (source)",
+      "kind": "p",
+      "name": "external_source_sync_states_pkey",
+      "table": "external_source_sync_states",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (provider_id)",
+      "kind": "p",
+      "name": "llm_provider_connections_pkey",
+      "table": "llm_provider_connections",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (provider_id) REFERENCES llm_providers(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "llm_provider_connections_provider_id_fkey",
+      "table": "llm_provider_connections",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "llm_provider_models_pkey",
+      "table": "llm_provider_models",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (provider_id) REFERENCES llm_providers(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "llm_provider_models_provider_id_fkey",
+      "table": "llm_provider_models",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (route_fingerprint)",
+      "kind": "u",
+      "name": "llm_provider_models_route_fingerprint_key",
+      "table": "llm_provider_models",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "llm_providers_pkey",
+      "table": "llm_providers",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (slug)",
+      "kind": "u",
+      "name": "llm_providers_slug_key",
+      "table": "llm_providers",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (mode::text = ANY (ARRAY['registry'::character varying, 'environment'::character varying]::text[]))",
+      "kind": "c",
+      "name": "ck_llm_task_authorities_mode",
+      "table": "llm_task_authorities",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (task_kind::text = ANY (ARRAY['agent_chat'::character varying, 'statement_extraction'::character varying, 'subagent_default'::character varying]::text[]))",
+      "kind": "c",
+      "name": "ck_llm_task_authorities_task_kind",
+      "table": "llm_task_authorities",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (task_kind)",
+      "kind": "p",
+      "name": "llm_task_authorities_pkey",
+      "table": "llm_task_authorities",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (reasoning_effort IS NULL OR (reasoning_effort::text = ANY (ARRAY['default'::character varying, 'none'::character varying, 'minimal'::character varying, 'low'::character varying, 'medium'::character varying, 'high'::character varying, 'xhigh'::character varying, 'max'::character varying]::text[])))",
+      "kind": "c",
+      "name": "ck_llm_task_selections_reasoning_effort",
+      "table": "llm_task_selections",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (task_kind::text = ANY (ARRAY['agent_chat'::character varying, 'statement_extraction'::character varying, 'subagent_default'::character varying]::text[]))",
+      "kind": "c",
+      "name": "ck_llm_task_selections_task_kind",
+      "table": "llm_task_selections",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (model_id) REFERENCES llm_provider_models(id) ON DELETE RESTRICT",
+      "kind": "f",
+      "name": "llm_task_selections_model_id_fkey",
+      "table": "llm_task_selections",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (task_kind)",
+      "kind": "p",
+      "name": "llm_task_selections_pkey",
+      "table": "llm_task_selections",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "project_documents_document_id_fkey",
+      "table": "project_documents",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (project_id, document_id)",
+      "kind": "p",
+      "name": "project_documents_pkey",
+      "table": "project_documents",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "project_documents_project_id_fkey",
+      "table": "project_documents",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "projects_pkey",
+      "table": "projects",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (name)",
+      "kind": "u",
+      "name": "uq_project_name",
+      "table": "projects",
+      "validated": true
+    }
+  ],
+  "enums": [],
+  "functions": [],
+  "indexes": [
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "arxiv_document_sources_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "arxiv_document_sources",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "chat_messages_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "chat_messages",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "thread_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_chat_messages_thread_id",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "chat_messages",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "turn_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_chat_messages_turn_id",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "chat_messages",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "chat_thread_creation_requests_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "chat_thread_creation_requests",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "thread_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_chat_thread_creation_requests_thread_id",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "chat_thread_creation_requests",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "project_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "idempotency_key_digest",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_chat_thread_creation_requests_project_key",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "chat_thread_creation_requests",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "chat_threads_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "chat_threads",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "project_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_chat_threads_project_id",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "chat_threads",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "page_index",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.int4_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "document_alignment_pages_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_alignment_pages",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "document_artifacts_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_artifacts",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "document_chat_anchors_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_chat_anchors",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_document_chat_anchors_document_id",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_chat_anchors",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_document_chat_anchors_document_thread_anchor",
+      "predicate": "source::text = 'thread_anchor'::text",
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_chat_anchors",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "thread_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_document_chat_anchors_thread_document_submitted",
+      "predicate": "source::text = 'submitted_selection'::text AND message_id IS NOT NULL",
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_chat_anchors",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "thread_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_document_chat_anchors_thread_id",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_chat_anchors",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "thread_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "message_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "selection_index",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.int4_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_document_chat_anchors_submitted_selection_message_index",
+      "predicate": "source::text = 'submitted_selection'::text AND message_id IS NOT NULL",
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_chat_anchors",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "thread_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_document_chat_anchors_thread_anchor",
+      "predicate": "source::text = 'thread_anchor'::text",
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_chat_anchors",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "document_chunks_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_chunks",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "embedding",
+          "included": false,
+          "nulls": "last",
+          "opclass": "public.vector_ip_ops"
+        }
+      ],
+      "method": "hnsw",
+      "name": "ix_document_chunks_embedding_hnsw_ip",
+      "predicate": "embedding IS NOT NULL",
+      "primary": false,
+      "ready": true,
+      "reloptions": [
+        "ef_construction=64",
+        "m=16"
+      ],
+      "table": "document_chunks",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "search_text",
+          "included": false,
+          "nulls": "last",
+          "opclass": "public.text_bm25_ops"
+        }
+      ],
+      "method": "bm25",
+      "name": "ix_document_chunks_search_text_english_bm25",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [
+        "text_config=english"
+      ],
+      "table": "document_chunks",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "chunk_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_document_chunk_id",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_chunks",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "source_statement_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "target_statement_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "document_statement_edges_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_statement_edges",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "target_statement_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_document_statement_edges_target",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_statement_edges",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "source_statement_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "ordinal",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.int4_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_document_statement_edges_source_ordinal",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_statement_edges",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "pipeline_generation_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "chunk_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "document_statement_extraction_parts_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_statement_extraction_parts",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "expires_at",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.timestamptz_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_document_statement_extraction_parts_expiry",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_statement_extraction_parts",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_statement_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "label_kind",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "normalized_type",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "normalized_label",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "document_statement_labels_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_statement_labels",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "normalized_type",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "normalized_label",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_document_statement_labels_lookup",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_statement_labels",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "document_statements_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_statements",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "markdown_start_offset",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.int4_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "markdown_end_offset",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.int4_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_document_statements_markdown_offsets",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_statements",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "statement_index",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.int4_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_document_statements_document_statement_index",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_statements",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "pipeline_generation_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "document_tex_source_checkpoints_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_tex_source_checkpoints",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "expires_at",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.timestamptz_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_document_tex_source_checkpoints_expiry",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_tex_source_checkpoints",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "documents_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "documents",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "status",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_documents_status",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "documents",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "external_source_documents_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_documents",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "source",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "normalized_title",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_external_source_documents_source_normalized_title",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_documents",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "source",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "source_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_external_source_document_key",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_documents",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "external_source_nlab_aliases_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_nlab_aliases",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "alias",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_external_source_nlab_aliases_alias",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_nlab_aliases",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "alias",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_external_source_nlab_alias",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_nlab_aliases",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "external_source_reference_edges_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_reference_edges",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_external_source_reference_edges_document",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_reference_edges",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_source",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_source_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_external_source_reference_edges_target",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_reference_edges",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_source",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_source_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_external_source_reference_edge_page",
+      "predicate": "target_section_key IS NULL",
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_reference_edges",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_source",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_source_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_section_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_external_source_reference_edge_section",
+      "predicate": "target_section_key IS NOT NULL",
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_reference_edges",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "external_source_search_chunks_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_search_chunks",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "embedding",
+          "included": false,
+          "nulls": "last",
+          "opclass": "public.vector_ip_ops"
+        }
+      ],
+      "method": "hnsw",
+      "name": "ix_external_source_chunks_embedding_hnsw",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_search_chunks",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "search_text",
+          "included": false,
+          "nulls": "last",
+          "opclass": "public.text_bm25_ops"
+        }
+      ],
+      "method": "bm25",
+      "name": "ix_external_source_chunks_search_text_english_bm25",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [
+        "text_config=english"
+      ],
+      "table": "external_source_search_chunks",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "chunk_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_external_source_chunk_key",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_search_chunks",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "external_source_sections_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_sections",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "tag",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_external_source_sections_tag_document",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_sections",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "section_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_external_source_section_key",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_sections",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "source",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "external_source_settings_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_settings",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "source",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "external_source_sync_states_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_sync_states",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "provider_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "llm_provider_connections_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "llm_provider_connections",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "provider_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_llm_provider_models_provider_id",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "llm_provider_models",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "llm_provider_models_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "llm_provider_models",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "route_fingerprint",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "llm_provider_models_route_fingerprint_key",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "llm_provider_models",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "llm_providers_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "llm_providers",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "slug",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "llm_providers_slug_key",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "llm_providers",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "task_kind",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "llm_task_authorities_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "llm_task_authorities",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "task_kind",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "llm_task_selections_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "llm_task_selections",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "project_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "project_documents_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "project_documents",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "projects_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "projects",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "name",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_project_name",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "projects",
+      "unique": true,
+      "valid": true
+    }
+  ],
+  "tables": [
+    {
+      "name": "arxiv_document_sources",
+      "reloptions": []
+    },
+    {
+      "name": "chat_messages",
+      "reloptions": []
+    },
+    {
+      "name": "chat_thread_creation_requests",
+      "reloptions": []
+    },
+    {
+      "name": "chat_threads",
+      "reloptions": []
+    },
+    {
+      "name": "document_alignment_pages",
+      "reloptions": []
+    },
+    {
+      "name": "document_artifacts",
+      "reloptions": []
+    },
+    {
+      "name": "document_chat_anchors",
+      "reloptions": []
+    },
+    {
+      "name": "document_chunks",
+      "reloptions": []
+    },
+    {
+      "name": "document_statement_edges",
+      "reloptions": []
+    },
+    {
+      "name": "document_statement_extraction_parts",
+      "reloptions": []
+    },
+    {
+      "name": "document_statement_labels",
+      "reloptions": []
+    },
+    {
+      "name": "document_statements",
+      "reloptions": []
+    },
+    {
+      "name": "document_tex_source_checkpoints",
+      "reloptions": []
+    },
+    {
+      "name": "documents",
+      "reloptions": []
+    },
+    {
+      "name": "external_source_documents",
+      "reloptions": []
+    },
+    {
+      "name": "external_source_nlab_aliases",
+      "reloptions": []
+    },
+    {
+      "name": "external_source_reference_edges",
+      "reloptions": []
+    },
+    {
+      "name": "external_source_search_chunks",
+      "reloptions": []
+    },
+    {
+      "name": "external_source_sections",
+      "reloptions": []
+    },
+    {
+      "name": "external_source_settings",
+      "reloptions": []
+    },
+    {
+      "name": "external_source_sync_states",
+      "reloptions": []
+    },
+    {
+      "name": "llm_provider_connections",
+      "reloptions": []
+    },
+    {
+      "name": "llm_provider_models",
+      "reloptions": []
+    },
+    {
+      "name": "llm_providers",
+      "reloptions": []
+    },
+    {
+      "name": "llm_task_authorities",
+      "reloptions": []
+    },
+    {
+      "name": "llm_task_selections",
+      "reloptions": []
+    },
+    {
+      "name": "project_documents",
+      "reloptions": []
+    },
+    {
+      "name": "projects",
+      "reloptions": []
+    }
+  ],
+  "triggers": []
+}

@@ -24,7 +24,6 @@ def test_prepared_pdf_chat_context_retains_typed_immutable_values() -> None:
         ocr_revision=0,
     )
     baseline = PdfChatContextBaseline(
-        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=(document,),
         initial_current_pdf=current_pdf,
     )
@@ -47,7 +46,6 @@ def test_projector_preserves_exact_langgraph_payload_shape() -> None:
     document_id = uuid4()
     current_pdf = CurrentPdfContext(name="Paper.pdf", document_id=str(document_id))
     baseline = PdfChatContextBaseline(
-        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=(),
         initial_current_pdf=current_pdf,
     )

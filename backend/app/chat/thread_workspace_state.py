@@ -123,7 +123,12 @@ def workspace_state_from_metadata(
     """Mechanically hydrate the exact application-written schema-v1 shape."""
 
     try:
-        if not isinstance(raw_workspace_state, Mapping):
+        if not isinstance(raw_workspace_state, dict) or set(raw_workspace_state) != {
+            "schema_version",
+            "open_document_ids",
+            "active_document_id",
+            "page_by_document_id",
+        }:
             raise TypeError("workspace state metadata must be an object")
         schema_version = raw_workspace_state["schema_version"]
         if not (
@@ -153,7 +158,7 @@ def workspace_state_from_metadata(
         )
 
         raw_page_by_document_id = raw_workspace_state["page_by_document_id"]
-        if not isinstance(raw_page_by_document_id, Mapping) or not all(
+        if not isinstance(raw_page_by_document_id, dict) or not all(
             isinstance(document_id, str)
             and isinstance(page_number, int)
             and not isinstance(page_number, bool)

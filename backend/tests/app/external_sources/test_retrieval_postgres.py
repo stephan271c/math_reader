@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import Settings
@@ -10,15 +11,20 @@ from app.chat.agent.tool.external_sources import (
     external_source_search_impl,
 )
 from app.external_sources.chunking import build_external_source_chunks
-from app.external_sources.models import ExternalSource
-from app.external_sources.models import EXTERNAL_SOURCE_CHUNK_HNSW_INDEX_NAME
+from app.external_sources.models import (
+    EXTERNAL_SOURCE_CHUNK_BM25_INDEX_NAME,
+    EXTERNAL_SOURCE_CHUNK_HNSW_INDEX_NAME,
+    ExternalSource,
+)
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
 from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.retrieval import (
     ExternalSourceMatchKind,
     ExternalSourceRetrievalInvariantError,
     ExternalSourceRetrievalService,
+    _build_keyword_search,
 )
+from app.rag.retrieval import _rrf_candidate_limit
 from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 
 
@@ -48,6 +54,179 @@ async def test_external_source_hnsw_index_exists(postgres_session_factory) -> No
             )
         )
     assert EXTERNAL_SOURCE_CHUNK_HNSW_INDEX_NAME in indexes
+
+
+async def test_production_shaped_external_source_plan_uses_bm25_index(
+    postgres_session_factory,
+) -> None:
+    async with postgres_session_factory() as session:
+        await session.execute(
+            text(
+                """
+                INSERT INTO external_source_documents (
+                    id, source, source_key, title, normalized_title,
+                    canonical_url, markdown, content_hash, index_fingerprint
+                ) VALUES (
+                    '41000000-0000-4000-8000-000000000001', 'nlab',
+                    'pages/explain/content.md', 'Explain corpus',
+                    'explain corpus', 'https://ncatlab.org/nlab/show/Explain+corpus',
+                    'Controlled planner corpus', :content_hash, 'explain-v1'
+                )
+                """
+            ),
+            {"content_hash": "4" * 64},
+        )
+        await session.execute(
+            text(
+                """
+                INSERT INTO external_source_search_chunks (
+                    id, document_id, chunk_key, represented_section_keys,
+                    kind, heading_path, model_text, search_text,
+                    start_offset, end_offset, embedding
+                )
+                SELECT
+                    (
+                        '42000000-0000-4000-' ||
+                        lpad(to_hex(series), 4, '0') || '-' ||
+                        lpad(to_hex(series), 12, '0')
+                    )::uuid,
+                    '41000000-0000-4000-8000-000000000001'::uuid,
+                    'chunk-' || series, ARRAY[]::text[], 'passage',
+                    ARRAY[]::text[], 'model text ' || series,
+                    CASE WHEN series % 10 = 0
+                        THEN 'indexable external passage ' || series
+                        ELSE 'unrelated external passage ' || series END,
+                    0, 1, NULL
+                FROM generate_series(1, 1000) AS series
+                """
+            )
+        )
+        await session.commit()
+        await session.execute(text("ANALYZE external_source_search_chunks"))
+        await session.execute(text("ANALYZE external_source_documents"))
+
+        keyword_search = _build_keyword_search(
+            normalized_query="indexable",
+            source=ExternalSource.NLAB,
+            candidate_limit=_rrf_candidate_limit(1),
+            excluded_document_keys=set(),
+        )
+        compiled = select(keyword_search.c.chunk_id, keyword_search.c.rank).compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+        plan = "\n".join(
+            str(row)
+            for row in (
+                await session.execute(text(f"EXPLAIN (COSTS OFF) {compiled}"))
+            ).scalars()
+        )
+
+    assert (
+        "Index Scan using "
+        f"{EXTERNAL_SOURCE_CHUNK_BM25_INDEX_NAME} "
+        "on external_source_search_chunks"
+    ) in plan
+    assert "Order By: (search_text <@>" in plan
+    assert "Seq Scan on external_source_search_chunks" not in plan
+
+
+async def test_parent_child_replacement_plans_use_leading_unique_indexes(
+    postgres_session_factory,
+) -> None:
+    """Prove the dropped document-only indexes have exact leading replacements."""
+
+    target_document_id = "43000000-0000-4000-8000-000000000001"
+    async with postgres_session_factory() as session:
+        await session.execute(
+            text(
+                """
+                INSERT INTO external_source_documents (
+                    id, source, source_key, title, normalized_title,
+                    canonical_url, markdown, content_hash, index_fingerprint
+                )
+                SELECT
+                    md5('plan-document-' || series)::uuid,
+                    'nlab', 'pages/plan-' || series || '/content.md',
+                    'Plan ' || series, 'plan ' || series,
+                    'https://ncatlab.org/nlab/show/Plan+' || series,
+                    'planner corpus', md5('plan-' || series), 'plan-v1'
+                FROM generate_series(1, 500) AS series
+                """
+            )
+        )
+        await session.execute(
+            text(
+                """
+                INSERT INTO external_source_documents (
+                    id, source, source_key, title, normalized_title,
+                    canonical_url, markdown, content_hash, index_fingerprint
+                ) VALUES (
+                    :document_id, 'nlab', 'pages/target-plan/content.md',
+                    'Target plan', 'target plan',
+                    'https://ncatlab.org/nlab/show/Target+plan',
+                    'planner corpus', :content_hash, 'plan-v1'
+                )
+                """
+            ),
+            {"document_id": target_document_id, "content_hash": "9" * 64},
+        )
+        await session.execute(
+            text(
+                """
+                INSERT INTO external_source_search_chunks (
+                    id, document_id, chunk_key, represented_section_keys,
+                    kind, heading_path, model_text, search_text,
+                    start_offset, end_offset, embedding
+                )
+                SELECT md5(document.id::text || ':' || child)::uuid,
+                       document.id, 'chunk-' || child, ARRAY[]::text[],
+                       'passage', ARRAY[]::text[], 'm', 's', 0, 1, NULL
+                FROM external_source_documents AS document
+                CROSS JOIN generate_series(1, 20) AS child
+                """
+            )
+        )
+        await session.execute(
+            text(
+                """
+                INSERT INTO external_source_nlab_aliases (id, document_id, alias)
+                SELECT md5('alias:' || document.id::text || ':' || child)::uuid,
+                       document.id, 'alias-' || child
+                FROM external_source_documents AS document
+                CROSS JOIN generate_series(1, 20) AS child
+                """
+            )
+        )
+        await session.commit()
+        await session.execute(text("ANALYZE external_source_search_chunks"))
+        await session.execute(text("ANALYZE external_source_nlab_aliases"))
+
+        plans: list[str] = []
+        for statement in (
+            "SELECT chunk_key FROM external_source_search_chunks "
+            "WHERE document_id = :document_id",
+            "DELETE FROM external_source_search_chunks "
+            "WHERE document_id = :document_id",
+            "SELECT alias FROM external_source_nlab_aliases "
+            "WHERE document_id = :document_id",
+            "DELETE FROM external_source_nlab_aliases WHERE document_id = :document_id",
+        ):
+            plans.append(
+                "\n".join(
+                    str(row)
+                    for row in (
+                        await session.execute(
+                            text(f"EXPLAIN (COSTS OFF) {statement}"),
+                            {"document_id": target_document_id},
+                        )
+                    ).scalars()
+                )
+            )
+
+    assert all("uq_external_source_chunk_key" in plan for plan in plans[:2]), plans[:2]
+    assert all("uq_external_source_nlab_alias" in plan for plan in plans[2:]), plans[2:]
+    assert all("Seq Scan" not in plan for plan in plans), plans
 
 
 async def test_hybrid_rrf_keeps_both_candidate_channels_source_scoped(

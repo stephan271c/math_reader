@@ -15,7 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.routes as chat_routes
 from app.chat.agent.runtime_config import pdf_chat_agent_config
-from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatRunQuiescenceError
 from app.chat.models import ChatMessage, ChatThread
@@ -36,19 +35,6 @@ from tests.app.chat_streaming_helpers import (
 
 def _route_request(app) -> Request:
     return Request({"type": "http", "app": app, "headers": []})
-
-
-def _turn_snapshot(route: object | None) -> dict[str, object]:
-    del route
-    return TurnContextSnapshot(
-        frozen_model_context="",
-        selections=(),
-        project_documents_added=(),
-        project_documents_changed=(),
-        mentioned_statements=None,
-        emitted_reading_position=None,
-        last_announced_reading_position=None,
-    ).to_metadata()
 
 
 async def test_chat_threads_are_listed_by_project(client) -> None:
@@ -274,8 +260,6 @@ async def test_public_history_does_not_duplicate_checkpoint_model_route(
     ).json()
     thread = await _create_chat_thread(client, project["id"], title="Admitted route")
     thread_id = UUID(thread["id"])
-    first_route = {"model_id": str(uuid4()), "private_model": "private-model-a"}
-    latest_route = {"model_id": str(uuid4()), "private_model": "private-model-b"}
     first_human_id = uuid4()
     assistant_id = uuid4()
     unanswered_human_id = uuid4()
@@ -288,7 +272,6 @@ async def test_public_history_does_not_duplicate_checkpoint_model_route(
                     role=ChatMessageRole.human,
                     content="first",
                     canonical_index=0,
-                    turn_context_json=_turn_snapshot(first_route),
                 ),
                 ChatMessage(
                     id=assistant_id,
@@ -303,7 +286,6 @@ async def test_public_history_does_not_duplicate_checkpoint_model_route(
                     role=ChatMessageRole.human,
                     content="unanswered",
                     canonical_index=2,
-                    turn_context_json=_turn_snapshot(latest_route),
                 ),
             ]
         )
@@ -802,8 +784,6 @@ async def test_project_chat_thread_delete_removes_thread_messages_and_anchors(
                     "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                 }
             ],
-            source_offsets_json={"start": 0, "end": 13},
-            sentence_indices_json=[0],
         )
         session.add_all([message, anchor])
         await session.flush()

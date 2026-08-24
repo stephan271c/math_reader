@@ -57,7 +57,7 @@ async def test_worker_resolves_current_secret_from_compact_model_identity(
                 adapter_family=provider.adapter_family,
                 base_url=provider.default_base_url,
                 display_name="Stable model",
-                capability_hints={},
+                capability_hints={"schema_version": 1, "reasoning_control": None},
                 context_limit=None,
                 output_limit=None,
                 discovery_source="manual",

@@ -16,7 +16,7 @@ from app.documents.models import (
     Document,
     DocumentAlignmentPage,
     DocumentArtifact,
-    DocumentStatementExtractionPart,
+    DocumentStatementExtractionCheckpoint,
 )
 from app.ingestion.statements import StatementExtractionService
 from app.rag.config import app_rag_chunking_config
@@ -165,7 +165,7 @@ async def _seed_replay(
             )
         )
         session.add(
-            DocumentStatementExtractionPart(
+            DocumentStatementExtractionCheckpoint(
                 document_id=document_id,
                 run_key=run_key,
                 chunk_id=chunk.chunk_id,

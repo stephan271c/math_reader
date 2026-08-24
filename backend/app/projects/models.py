@@ -6,13 +6,14 @@ through membership rows so a document can belong to multiple projects.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.base import Base, UUIDPrimaryKeyMixin
 from app.db.types import NulStrippingString
 
 if TYPE_CHECKING:
@@ -20,13 +21,18 @@ if TYPE_CHECKING:
     from app.documents.models import Document
 
 
-class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+class Project(UUIDPrimaryKeyMixin, Base):
     """Workspace grouping project chat threads and document memberships."""
 
     __tablename__ = "projects"
     __table_args__ = (UniqueConstraint("name", name="uq_project_name"),)
 
     name: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
 
     document_links: Mapped[list["ProjectDocument"]] = relationship(
         back_populates="project",
@@ -38,7 +44,7 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
 
-class ProjectDocument(TimestampMixin, Base):
+class ProjectDocument(Base):
     """Project/document membership row that does not imply exclusive ownership."""
 
     __tablename__ = "project_documents"
@@ -50,6 +56,11 @@ class ProjectDocument(TimestampMixin, Base):
     document_id: Mapped[UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"),
         primary_key=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
     )
 
     project: Mapped["Project"] = relationship(back_populates="document_links")

@@ -70,7 +70,7 @@ async def test_registry_replaces_one_secret_safe_provider_connection(
             provider.id,
             ConnectionUpsert(api_key="secret-b"),
         )
-        assert second.provider_id == first.provider_id
+        assert second == first
         refreshed = await service.refresh_models(provider.id)
         by_id = {model.remote_model_id: model for model in refreshed.models}
         assert by_id["shared"].available is True
@@ -215,8 +215,8 @@ async def test_openai_compatible_explicit_refresh_uses_connection_base_url(
         stored_model = await session.get(LlmProviderModel, model.id)
         assert stored_model is not None
         assert stored_model.capability_hints == {
-            "vision": True,
-            "supported_parameters": ["tools"],
+            "schema_version": 1,
+            "reasoning_control": None,
         }
         assert stored_model.context_limit == 128_000
         assert stored_model.output_limit == 8_192

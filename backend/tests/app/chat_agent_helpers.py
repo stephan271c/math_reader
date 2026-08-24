@@ -27,11 +27,11 @@ from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import (
     PdfChatContext,
     PdfChatContextBaseline,
-    PdfChatContextBaselineMetadata,
     PdfChatModelCallContext,
     PreparedPdfChatContext,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
+from app.projects.snapshots import ProjectDocumentSnapshot
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.core.config import get_settings
@@ -145,7 +145,7 @@ def _pdf_chat_context(
     agent_base_url: str | None = None,
     agent_reasoning_effort: str | None = None,
     current_pdf: CurrentPdfContext = CurrentPdfContext(),
-    context_baseline: PdfChatContextBaselineMetadata | None = None,
+    context_baseline: PdfChatContextBaseline | None = None,
 ) -> PdfChatContext:
     del selections, context_baseline
     route_values = (agent_model, agent_provider, agent_base_url)
@@ -175,27 +175,26 @@ def _pdf_chat_context(
 def _pdf_chat_context_baseline(
     *,
     current_pdf: CurrentPdfContext = CurrentPdfContext(),
-) -> PdfChatContextBaselineMetadata:
+) -> PdfChatContextBaseline:
     baseline_document_id = current_pdf.document_id
 
-    project_document_snapshots = []
+    project_document_snapshots: tuple[ProjectDocumentSnapshot, ...] = ()
     if baseline_document_id is not None:
         title = current_pdf.name or "Current PDF"
-        project_document_snapshots = [
-            {
-                "id": baseline_document_id,
-                "title": title,
-                "status": "uploaded",
-                "pipeline_generation_id": "test-generation",
-                "ocr_revision": 0,
-            }
-        ]
+        project_document_snapshots = (
+            ProjectDocumentSnapshot(
+                id=baseline_document_id,
+                title=title,
+                status="uploaded",
+                pipeline_generation_id="test-generation",
+                ocr_revision=0,
+            ),
+        )
 
-    return {
-        "schemaVersion": 4,
-        "projectDocumentSnapshots": project_document_snapshots,
-        "initialCurrentPdf": current_pdf.to_metadata(),
-    }
+    return PdfChatContextBaseline(
+        project_document_snapshots=project_document_snapshots,
+        initial_current_pdf=current_pdf,
+    )
 
 
 def _prepared_pdf_chat_context(
@@ -203,14 +202,13 @@ def _prepared_pdf_chat_context(
     project_id: UUID,
     agent_runtime_override: AgentRuntimeOverride = AgentRuntimeOverride(),
     current_pdf: CurrentPdfContext = CurrentPdfContext(),
-    context_baseline: PdfChatContextBaselineMetadata | None = None,
+    context_baseline: PdfChatContextBaseline | None = None,
 ) -> PreparedPdfChatContext:
     return PreparedPdfChatContext(
         project_id=project_id,
         current_pdf=current_pdf,
-        baseline=PdfChatContextBaseline.from_metadata(
-            context_baseline or _pdf_chat_context_baseline(current_pdf=current_pdf)
-        ),
+        baseline=context_baseline
+        or _pdf_chat_context_baseline(current_pdf=current_pdf),
         agent_runtime_override=agent_runtime_override,
     )
 
@@ -225,7 +223,7 @@ def _pdf_chat_model_call_context(
     agent_base_url: str | None = None,
     agent_reasoning_effort: str | None = None,
     current_pdf: CurrentPdfContext = CurrentPdfContext(),
-    context_baseline: PdfChatContextBaselineMetadata | None = None,
+    context_baseline: PdfChatContextBaseline | None = None,
     correlation_request_id: str = "req_pdf_chat_test",
     correlation_thread_id: str | object = _DEFAULT_CORRELATION_UUID,
     correlation_chat_message_id: str | object = _DEFAULT_CORRELATION_UUID,

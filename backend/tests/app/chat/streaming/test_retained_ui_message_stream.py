@@ -103,13 +103,13 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         persisted = await list_persisted_chat_messages(session, thread_id)
         human, assistant = persisted
         assert assistant.metadata_json is not None
-        checkpoint = dict(assistant.metadata_json["canonical_checkpoint"])
+        checkpoint_id = assistant.metadata_json["checkpoint_id"]
         validated = await app.state.pdf_chat_checkpoint_history.resolve_canonical_head(
             thread_id=thread_id,
             assistant_message=assistant,
         )
-        assert validated.to_metadata() == checkpoint
-        assert checkpoint["producer_assistant_run_id"] == messages[1]["id"]
+        assert validated.checkpoint_id == checkpoint_id
+        assert str(validated.producer_assistant_run_id) == messages[1]["id"]
 
         selection = {
             "document_id": str(uuid4()),
@@ -120,26 +120,12 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
                     "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                 }
             ],
-            "text": "Persisted selection",
-            "raw_pdf_text": "internal raw PDF text",
-            "source_offsets": {"start": 1, "end": 20},
-            "sentence_indices": [0],
-            "statements": [{"statement_index": 0, "name": "Internal theorem"}],
-            "selection_expansion": {
-                "original_offsets": {"start": 1, "end": 20},
-                "expanded_offsets": {"start": 0, "end": 30},
-                "threshold": 0.8,
-                "expanded_statement_indices": [0],
-            },
+            "selected_text": "Persisted selection",
         }
-        human.metadata_json = {
-            "selections": [selection],
-            "project_document_events": [{"internal": True}],
-        }
+        human.metadata_json = {"selections": [selection]}
         assistant.metadata_json = {
             **assistant.metadata_json,
             "ui_parts": [
-                {"type": "step-start"},
                 {
                     "type": "tool-list_project_documents",
                     "toolCallId": "list-private",
@@ -179,11 +165,10 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
             "document_id": selection["document_id"],
             "document_title": "Historical notes",
             "pages": selection["pages"],
-            "text": "Persisted selection",
+            "text": selection["selected_text"],
         }
     ]
     assert public_messages[1]["parts"] == [
-        {"type": "step-start"},
         {
             "type": "tool-list_project_documents",
             "toolCallId": "list-private",
@@ -219,11 +204,6 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         "producer_assistant_run_id",
         "prepared_run",
         "project_document_events",
-        "raw_pdf_text",
-        "source_offsets",
-        "sentence_indices",
-        "statements",
-        "selection_expansion",
         "nested-checkpoint",
         "nested-turn",
         "nested-producer",

@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
-
 import httpx
 
 from app.llm_registry.contracts import (
     DiscoveredModel,
     DiscoveryCredential,
+    ProviderReasoningHints,
     admit_remote_model_id,
 )
 
@@ -89,7 +88,7 @@ def _normalize_models_payload(payload: object) -> tuple[DiscoveredModel, ...]:
         models[remote_id] = DiscoveredModel(
             remote_id,
             display.strip(),
-            capability_hints=_capability_hints(item),
+            provider_reasoning_hints=_provider_reasoning_hints(item),
             context_limit=_integer_limit(
                 item, ("context_limit", "context_window", "context_length")
             ),
@@ -98,16 +97,20 @@ def _normalize_models_payload(payload: object) -> tuple[DiscoveredModel, ...]:
     return tuple(models[key] for key in sorted(models))
 
 
-def _capability_hints(item: Mapping[str, Any]) -> dict[str, Any]:
+def _provider_reasoning_hints(
+    item: Mapping[str, object],
+) -> ProviderReasoningHints:
+    """Project untrusted discovery metadata to reasoning-only admission inputs."""
+
     raw = item.get("capability_hints", item.get("capabilities"))
     if raw is None:
-        hints: dict[str, Any] = {}
-    elif not isinstance(raw, Mapping) or not all(
-        isinstance(key, str) and _is_json_value(value) for key, value in raw.items()
-    ):
+        hints: ProviderReasoningHints = {}
+    elif not isinstance(raw, Mapping):
         raise ValueError("Provider returned an invalid model catalog.")
     else:
-        hints = dict(raw)
+        hints = {}
+        if "reasoning_control" in raw:
+            hints["reasoning_control"] = raw["reasoning_control"]
 
     supported_parameters = item.get("supported_parameters")
     if supported_parameters is not None:
@@ -119,19 +122,7 @@ def _capability_hints(item: Mapping[str, Any]) -> dict[str, Any]:
     return hints
 
 
-def _is_json_value(value: object) -> bool:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return True
-    if isinstance(value, list):
-        return all(_is_json_value(item) for item in value)
-    if isinstance(value, Mapping):
-        return all(
-            isinstance(key, str) and _is_json_value(item) for key, item in value.items()
-        )
-    return False
-
-
-def _integer_limit(item: Mapping[str, Any], keys: tuple[str, ...]) -> int | None:
+def _integer_limit(item: Mapping[str, object], keys: tuple[str, ...]) -> int | None:
     for key in keys:
         if key not in item or item[key] is None:
             continue
@@ -147,7 +138,7 @@ def _integer_limit(item: Mapping[str, Any], keys: tuple[str, ...]) -> int | None
     return None
 
 
-def _output_limit(item: Mapping[str, Any]) -> int | None:
+def _output_limit(item: Mapping[str, object]) -> int | None:
     direct = _integer_limit(
         item, ("output_limit", "max_output_tokens", "max_completion_tokens")
     )

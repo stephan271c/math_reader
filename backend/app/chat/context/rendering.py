@@ -6,7 +6,7 @@ line windows, and statement pointers from validated context metadata.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from html import escape
 
 from app.chat.context.current_pdf import CurrentPdfContext
@@ -18,10 +18,8 @@ from app.chat.context.project_document_context_types import (
 from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
 from app.chat.context.selection_types import (
     MAX_SELECTION_PAGES_BODY_CHARS,
-    MAX_SELECTION_STATEMENTS_BODY_CHARS,
     ChatSelectionPage,
     ChatSelection,
-    ChatSelectionStatement,
 )
 from app.statement_index.types import MentionedStatementSnapshot
 
@@ -261,9 +259,6 @@ def _render_selection_lines(selection: ChatSelection) -> list[str]:
     if document_title is not None:
         lines.append(f"Document title: {document_title}")
     lines.append(_render_selection_pages_block(selection.pages))
-    statements_block = _render_selection_statements_block(selection)
-    if statements_block is not None:
-        lines.append(statements_block)
     lines.extend(
         [
             "Text:",
@@ -433,81 +428,6 @@ def _render_selection_pages_block(
         if not body.append_unescaped(str(page_number)):
             break
     return f"Pages: {body.render()}"
-
-
-def _render_selection_statements_block(
-    selection: ChatSelection,
-) -> str | None:
-    statements = selection.statements
-    expansion = selection.selection_expansion
-    if not statements or expansion is None:
-        return None
-    accepted_indices = expansion.expanded_statement_indices
-    if not accepted_indices:
-        return None
-
-    accepted = _accepted_selection_statements(
-        statements,
-        accepted_indices,
-    )
-    body = _BoundedSelectionBody(MAX_SELECTION_STATEMENTS_BODY_CHARS)
-    seen_names: set[str] = set()
-    rendered_any = False
-    for statement in accepted:
-        name = statement.name
-        if name in seen_names:
-            continue
-        bullet = "\n- " if rendered_any else "- "
-        rendered_any = True
-        if not body.append_structure(bullet) or not body.append_escaped(name):
-            break
-        seen_names.add(name)
-        if not _append_selection_relationships(body, statement):
-            break
-    return f"Statements:\n{body.render()}" if rendered_any else None
-
-
-def _accepted_selection_statements(
-    statements: Sequence[ChatSelectionStatement],
-    accepted_indices: Sequence[int],
-) -> Iterator[ChatSelectionStatement]:
-    """Yield the resolver-accepted subsequence without rescoring coverage."""
-
-    accepted = iter(accepted_indices)
-    accepted_index = next(accepted, None)
-    seen_indices: set[int] = set()
-    for statement in statements:
-        while accepted_index in seen_indices:
-            accepted_index = next(accepted, None)
-        if accepted_index is None:
-            return
-        statement_index = statement.statement_index
-        if statement_index != accepted_index:
-            continue
-        seen_indices.add(statement_index)
-        yield statement
-        accepted_index = next(accepted, None)
-
-
-def _append_selection_relationships(
-    body: _BoundedSelectionBody,
-    statement: ChatSelectionStatement,
-) -> bool:
-    for names, label in (
-        (statement.reference_names, "references"),
-        (statement.used_by_names, "used_by"),
-    ):
-        if not names:
-            continue
-        for index, name in enumerate(names):
-            if index == 0:
-                if not body.append_structure(f"\n  {label}: "):
-                    return False
-            elif not body.append_structure("; "):
-                return False
-            if not body.append_escaped(name):
-                return False
-    return True
 
 
 def _list_of_renderable_statement_links(

@@ -3,6 +3,10 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 import logging
+import os
+from pathlib import Path
+import subprocess
+import sys
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -15,6 +19,11 @@ from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.protocol import StartChunk
 from app.core.config import Settings
 from app.core.daily_run import DailyRunGate
+from app.db.types import (
+    EmbeddingStorageConfigurationError,
+    PRODUCTION_EMBEDDING_DIMENSIONS,
+    validate_production_embedding_dimensions,
+)
 import app.ingestion.ocr_providers.mineru_runtime as mineru_runtime_module
 import app.main as main_module
 from app.settings.application_preferences import (
@@ -54,6 +63,41 @@ def test_create_app_does_not_compose_or_probe_an_ocr_provider() -> None:
     app = main_module.create_app(Settings(_env_file=None, ocr_enabled=False))
 
     assert not hasattr(app.state, "ocr_provider")
+
+
+def test_api_startup_rejects_embedding_width_outside_physical_schema() -> None:
+    with pytest.raises(
+        EmbeddingStorageConfigurationError,
+        match=str(PRODUCTION_EMBEDDING_DIMENSIONS),
+    ):
+        main_module.create_app(
+            Settings(_env_file=None, pgvector_dimensions=3, ocr_enabled=False)
+        )
+
+
+def test_embedding_width_validator_accepts_only_the_production_schema() -> None:
+    validate_production_embedding_dimensions(PRODUCTION_EMBEDDING_DIMENSIONS)
+    with pytest.raises(EmbeddingStorageConfigurationError):
+        validate_production_embedding_dimensions(PRODUCTION_EMBEDDING_DIMENSIONS - 1)
+
+
+def test_worker_import_rejects_embedding_width_before_task_registration() -> None:
+    environment = os.environ.copy()
+    environment["PGVECTOR_DIMENSIONS"] = "3"
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import app.celery_app"],
+        cwd=Path(__file__).resolve().parents[2],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "EmbeddingStorageConfigurationError" in result.stderr
+    assert str(PRODUCTION_EMBEDDING_DIMENSIONS) in result.stderr
 
 
 async def test_lifespan_captures_only_active_ocr_preference_without_mineru_probe(

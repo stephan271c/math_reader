@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
@@ -34,8 +33,10 @@ from app.chat.context.model_document_status import ModelDocumentStatus
 from app.chat.context import assistant_metadata as assistant
 from app.chat.context.selection_types import (
     ChatSelection,
-    ChatSelectionDecodeError,
-    compact_chat_selections_from_storage,
+)
+from app.chat.context.message_metadata_types import (
+    HumanChatMessageMetadataDecodeError,
+    human_metadata_from_storage,
 )
 from app.chat.enums import ChatMessageRole
 from app.documents.schemas import CitationRegionRead
@@ -343,34 +344,23 @@ def project_public_chat_message_metadata(
 ) -> PublicChatMessageMetadata | None:
     """Hydrate one canonical row and project its closed public allowlist."""
 
+    if role == ChatMessageRole.human:
+        try:
+            canonical = human_metadata_from_storage(metadata)
+        except HumanChatMessageMetadataDecodeError as exc:
+            raise CurrentChatMessageMetadataInvalidError(str(exc)) from exc
+        if canonical is None:
+            return None
+        return PublicChatMessageMetadata.model_construct(
+            selections=[
+                _project_selection(selection) for selection in canonical.selections
+            ]
+        )
     if metadata is None:
         return None
-    if not isinstance(metadata, Mapping):
+    if not isinstance(metadata, dict):
         raise CurrentChatMessageMetadataInvalidError(
             "Current chat message metadata must be an object or null."
-        )
-    if role == ChatMessageRole.human:
-        if "selections" not in metadata:
-            if metadata:
-                raise CurrentChatMessageMetadataInvalidError(
-                    "Current human metadata contains unsupported fields."
-                )
-            return None
-        if set(metadata) != {"selections"}:
-            raise CurrentChatMessageMetadataInvalidError(
-                "Current human metadata contains unsupported fields."
-            )
-        try:
-            selections = compact_chat_selections_from_storage(
-                metadata["selections"],
-                require_non_empty=True,
-            )
-        except ChatSelectionDecodeError as exc:
-            raise CurrentChatMessageMetadataInvalidError(
-                "Current human selections are mechanically undecodable."
-            ) from exc
-        return PublicChatMessageMetadata.model_construct(
-            selections=[_project_selection(selection) for selection in selections]
         )
     if role != ChatMessageRole.ai:
         return None

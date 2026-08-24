@@ -2,12 +2,9 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatRunService
 from app.documents.models import Document
 from tests.app.chat_message_test_support import (
@@ -23,7 +20,7 @@ from tests.app.chat_run_service_helpers import _FakeCheckpointHistory
 from tests.app.factories import AppTestFactory
 
 
-async def test_document_delta_is_stored_only_in_the_human_snapshot(
+async def test_document_delta_is_rendered_without_durable_turn_snapshot(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -69,18 +66,13 @@ async def test_document_delta_is_stored_only_in_the_human_snapshot(
         )
         await session.commit()
 
+    context_message = prepared.agent_input["messages"][0]
+    assert "<project_document_changed>" in str(context_message.content)
+    assert "Renamed.pdf" in str(context_message.content)
     async with session_factory() as session:
-        turn_context = await session.scalar(
-            select(ChatMessage.turn_context_json).where(
-                ChatMessage.id == prepared.human_message_id
-            )
-        )
         stored_messages = await list_persisted_chat_messages(session, thread_id)
 
-    changed = TurnContextSnapshot.from_metadata(turn_context).project_documents_changed
-    assert [event.snapshot.title for event in changed] == ["Renamed.pdf"]
-    assert isinstance(turn_context, dict)
-    assert "<project_document_changed>" in turn_context["frozen_model_context"]
+    assert stored_messages[-1].metadata_json is None
     assert [message.role for message in stored_messages] == [
         ChatMessageRole.human,
         ChatMessageRole.ai,

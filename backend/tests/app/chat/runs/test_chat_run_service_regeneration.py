@@ -532,10 +532,8 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
     regenerated_route = regenerated.context.agent_runtime_override.resolved_route
     assert regenerated_route is not None
     assert regenerated_route.remote_model_id == "current-model"
-    baseline_snapshots = regenerated.context.baseline.to_metadata()[
-        "projectDocumentSnapshots"
-    ]
-    assert {snapshot["id"]: snapshot["title"] for snapshot in baseline_snapshots} == {
+    baseline_snapshots = regenerated.context.baseline.project_document_snapshots
+    assert {snapshot.id: snapshot.title for snapshot in baseline_snapshots} == {
         str(second_document_id): "renamed-second.pdf",
         str(later_document_id): "later.pdf",
     }

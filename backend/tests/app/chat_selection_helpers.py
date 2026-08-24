@@ -19,6 +19,20 @@ def admitted_chat_selection(
             document_title=document_title,
         )
 
-    admitted_payload = dict(value)
-    admitted_payload.setdefault("document_title", document_title)
-    return ChatSelection.model_validate(admitted_payload)
+    request_payload = dict(value)
+    admitted_title = request_payload.pop("document_title", document_title)
+    for obsolete_field in (
+        "raw_pdf_text",
+        "source_offsets",
+        "sentence_indices",
+        "statements",
+        "selection_expansion",
+    ):
+        request_payload.pop(obsolete_field, None)
+    if not isinstance(admitted_title, str):
+        raise TypeError("admitted chat selection title must be a string")
+    request = ActiveSelectionRequest.model_validate(request_payload)
+    return ChatSelection.from_admitted_request(
+        request,
+        document_title=admitted_title,
+    )

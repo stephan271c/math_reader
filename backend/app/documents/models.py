@@ -26,7 +26,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.base import Base, UUIDPrimaryKeyMixin
 from app.db.types import (
     NulStrippingJSON,
     NulStrippingString,
@@ -98,7 +98,7 @@ class Document(UUIDPrimaryKeyMixin, Base):
         Uuid, default=uuid4, nullable=False
     )
     status: Mapped[DocumentStatus] = mapped_column(
-        Enum(DocumentStatus, native_enum=False),
+        Enum(DocumentStatus, native_enum=False, length=32),
         default=DocumentStatus.uploaded,
         nullable=False,
     )
@@ -170,7 +170,7 @@ class Document(UUIDPrimaryKeyMixin, Base):
     )
 
 
-class DocumentArtifact(TimestampMixin, Base):
+class DocumentArtifact(Base):
     """One-to-one artifact row for PDFs, OCR outputs, and annotations."""
 
     __tablename__ = "document_artifacts"
@@ -250,11 +250,6 @@ class DocumentStatementExtractionCheckpoint(Base):
     )
 
 
-# Compatibility import for callers outside the processing boundary. New code should
-# use the checkpoint name, which reflects that rows disappear after publication.
-DocumentStatementExtractionPart = DocumentStatementExtractionCheckpoint
-
-
 class DocumentTexSourceCheckpoint(Base):
     """Temporary generation-owned arXiv/TeX source input for statement work."""
 
@@ -278,7 +273,7 @@ class DocumentTexSourceCheckpoint(Base):
     )
 
 
-class DocumentAlignmentPage(TimestampMixin, Base):
+class DocumentAlignmentPage(Base):
     """Persisted per-page alignment shard used by selection resolution.
 
     ``alignment_json`` is a stable shard payload; the pipeline generation owns
@@ -389,7 +384,7 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, Base):
     )
     selection_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source: Mapped[DocumentChatAnchorSource] = mapped_column(
-        Enum(DocumentChatAnchorSource, native_enum=False),
+        Enum(DocumentChatAnchorSource, native_enum=False, length=32),
         default=DocumentChatAnchorSource.manual,
         nullable=False,
     )

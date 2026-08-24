@@ -24,6 +24,7 @@ from app.document_pipeline.task_names import (
     DOCUMENT_RAG_TASK_NAME,
     DOCUMENT_STATEMENTS_TASK_NAME,
 )
+from app.db.types import validate_production_embedding_dimensions
 from app.external_sources.task_names import (
     EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
     EXTERNAL_SOURCE_SYNC_TASK_NAME,
@@ -39,6 +40,7 @@ from app.settings.application_preferences import get_process_boot_ocr_preference
 
 
 settings = get_settings()
+validate_production_embedding_dimensions(settings.pgvector_dimensions)
 logger = logging.getLogger(__name__)
 mineru_process_state = MineruProcessState()
 mineru_executable_resolver = MineruExecutableResolver()

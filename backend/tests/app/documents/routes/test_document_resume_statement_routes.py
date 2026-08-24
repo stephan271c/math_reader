@@ -10,7 +10,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
     DocumentArtifact,
-    DocumentStatementExtractionPart,
+    DocumentStatementExtractionCheckpoint,
 )
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 from tests.app.documents.routes.document_enqueue_scenarios import (
@@ -214,7 +214,7 @@ async def test_resume_document_statements_republishes_pending_work_without_clear
         assert document is not None
         document.status = DocumentStatus.statements_pending
         session.add(
-            DocumentStatementExtractionPart(
+            DocumentStatementExtractionCheckpoint(
                 document_id=document_id,
                 pipeline_generation_id=document.pipeline_generation_id,
                 chunk_id="chunk-0",
@@ -236,8 +236,8 @@ async def test_resume_document_statements_republishes_pending_work_without_clear
     async with session_factory() as session:
         remaining = await session.scalar(
             select(func.count())
-            .select_from(DocumentStatementExtractionPart)
-            .where(DocumentStatementExtractionPart.document_id == document_id)
+            .select_from(DocumentStatementExtractionCheckpoint)
+            .where(DocumentStatementExtractionCheckpoint.document_id == document_id)
         )
     assert remaining == 1
 

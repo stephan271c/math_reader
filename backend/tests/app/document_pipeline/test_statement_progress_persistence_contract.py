@@ -15,7 +15,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
     DocumentArtifact,
-    DocumentStatementExtractionPart,
+    DocumentStatementExtractionCheckpoint,
 )
 from app.ingestion.statements import StatementExtractionService
 from app.statement_index.models import DocumentStatement
@@ -151,8 +151,8 @@ async def test_statement_progress_persistence_failure_is_best_effort(
         assert statements == []
         cached_parts = (
             await session.scalars(
-                select(DocumentStatementExtractionPart).where(
-                    DocumentStatementExtractionPart.document_id == document_id
+                select(DocumentStatementExtractionCheckpoint).where(
+                    DocumentStatementExtractionCheckpoint.document_id == document_id
                 )
             )
         ).all()
@@ -239,8 +239,8 @@ async def test_statement_resume_after_paid_parts_recreates_only_cheap_tail(
     async with session_factory() as session:
         parts = list(
             await session.scalars(
-                select(DocumentStatementExtractionPart).where(
-                    DocumentStatementExtractionPart.document_id == document_id
+                select(DocumentStatementExtractionCheckpoint).where(
+                    DocumentStatementExtractionCheckpoint.document_id == document_id
                 )
             )
         )

@@ -23,7 +23,6 @@ from app.chat.agent.runtime_config import (
     pdf_chat_agent_config,
 )
 from app.chat.checkpoints import CanonicalCheckpointRef
-from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
 from app.chat.repository import ChatRepository
@@ -36,7 +35,6 @@ from app.documents.models import DocumentChatAnchor
 from app.projects.models import Project
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat.agent.checkpoint_test_support import _run_turn
-from tests.app.chat_selection_helpers import admitted_chat_selection
 from tests.app.chat_request_helpers import (
     chat_submit_command,
     checkpoint_history_dependency,
@@ -322,21 +320,6 @@ async def test_postgres_regeneration_replacement_is_atomic_on_constraint_failure
             (ChatMessageRole.ai, "canonical answer"),
         ],
     )
-    selection = admitted_chat_selection(
-        _selection(document_id),
-        document_title="Anchored source",
-    )
-    turn_context_payload = dict(
-        TurnContextSnapshot(
-            frozen_model_context="<active_selections>durable</active_selections>",
-            selections=(selection,),
-            project_documents_added=(),
-            project_documents_changed=(),
-            mentioned_statements=None,
-            emitted_reading_position=None,
-            last_announced_reading_position=None,
-        ).to_metadata()
-    )
     anchor_id = uuid4()
     anchor_pages = [
         {
@@ -351,7 +334,6 @@ async def test_postgres_regeneration_replacement_is_atomic_on_constraint_failure
         assert old_assistant is not None
         assert old_assistant.turn_id is not None
         turn_id = old_assistant.turn_id
-        human.turn_context_json = turn_context_payload
         session.add(
             DocumentChatAnchor(
                 id=anchor_id,
@@ -362,8 +344,6 @@ async def test_postgres_regeneration_replacement_is_atomic_on_constraint_failure
                 source=DocumentChatAnchorSource.submitted_selection,
                 selected_text="selected theorem",
                 pages_json=anchor_pages,
-                source_offsets_json={"start": 3, "end": 19},
-                sentence_indices_json=[2, 5],
             )
         )
         await session.commit()
@@ -422,7 +402,6 @@ async def test_postgres_regeneration_replacement_is_atomic_on_constraint_failure
         (human_id, "question"),
         (old_assistant_id, "canonical answer"),
     ]
-    assert messages[0].turn_context_json == turn_context_payload
     assert replacement is None
     assert len(anchors) == 1
     [anchor] = anchors
@@ -434,8 +413,6 @@ async def test_postgres_regeneration_replacement_is_atomic_on_constraint_failure
     assert anchor.source is DocumentChatAnchorSource.submitted_selection
     assert anchor.selected_text == "selected theorem"
     assert anchor.pages_json == anchor_pages
-    assert anchor.source_offsets_json == {"start": 3, "end": 19}
-    assert anchor.sentence_indices_json == [2, 5]
 
 
 async def test_postgres_thread_idempotency_race_converges_without_orphan(

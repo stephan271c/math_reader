@@ -18,14 +18,14 @@ statement resolution also remain in their owning document and index packages.
 - `selection_types.py`: admitted immutable PDF selections, collection limits,
   runtime construction facts, and the compact product-attachment codec.
 - `project_documents.py`, `project_document_context_types.py`, and
-  `model_document_status.py`: bounded document manifests, snapshot-ledger
+  `model_document_status.py`: bounded document manifests, checkpoint-relative
   diffs, generated context events, and model-facing availability states.
 - `rendering.py` and `mentioned_statements_context.py`: escaped, bounded text
   blocks for baseline manifests, reading positions, selections, document
   changes, and statement mentions.
 - `turn_context_snapshot.py`: stable ordering of generated per-turn context
-  blocks plus decode-only snapshot compatibility for historical migrations.
-- `types.py`: the persisted context baseline, trusted
+  blocks plus a frozen decoder used only by historical Alembic migrations.
+- `types.py`: the invocation-owned context baseline, trusted
   `PreparedPdfChatContext`, and its narrow LangGraph payload projection.
 - `assistant_metadata.py` and `message_metadata_types.py`: canonical human and
   assistant message metadata, typed UI/tool parts, and storage codecs.
@@ -84,6 +84,6 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
   documents, reading position, mentioned statements, then active selections.
 - Model-facing manifests and selection auxiliaries are escaped and bounded;
   truncation is explicit, while admitted selection text itself is preserved.
-- `PreparedPdfChatContext` contains the durable baseline, but
+- `PreparedPdfChatContext` contains an invocation-owned baseline, but
   `project_pdf_chat_context` exposes only project ID, current PDF metadata, and
   runtime override to LangGraph.

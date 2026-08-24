@@ -218,8 +218,6 @@ def statement_name_registry_from_document_records(
             statement_index=record.statement.statement_index,
             statement_type=record.statement.statement_type,
             display_name=statement_display_name(record.statement),
-            author_label=record.statement.author_label,
-            system_number=record.statement.system_number,
             identifiers=statement_name_identifiers(record.statement.labels),
         )
         for record in records

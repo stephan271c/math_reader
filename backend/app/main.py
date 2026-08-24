@@ -33,6 +33,7 @@ from app.core.daily_run import DailyRunGate
 from app.core.exception_handlers import register_exception_handlers
 from app.core.request_id import request_id_middleware
 from app.db.session import get_session_factory
+from app.db.types import validate_production_embedding_dimensions
 from app.ingestion.maintenance import (
     run_daily_processing_checkpoint_prune,
 )
@@ -138,6 +139,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the FastAPI app with configured state, middleware, handlers, and routes."""
 
     settings = settings or get_settings()
+    validate_production_embedding_dimensions(settings.pgvector_dimensions)
     configure_logging(settings)
     app = FastAPI(title=settings.app_name, lifespan=_lifespan)
     session_factory = get_session_factory()

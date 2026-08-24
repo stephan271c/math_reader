@@ -8,7 +8,9 @@ from pydantic import BaseModel, ConfigDict
 
 from app.chat.context.selection_types import (
     ChatSelection,
+    ChatSelectionDecodeError,
     CompactChatSelectionMetadata,
+    compact_chat_selections_from_storage,
     compact_chat_selections_to_storage,
 )
 
@@ -31,6 +33,33 @@ class HumanChatMessageMetadata(BaseModel):
     selections: tuple[ChatSelection, ...]
 
 
+class HumanChatMessageMetadataDecodeError(ValueError):
+    """Raised when one current human SQL metadata value is noncanonical."""
+
+
+def human_metadata_from_storage(
+    value: object,
+) -> HumanChatMessageMetadata | None:
+    """Decode the sole nullable current human-message metadata representation."""
+
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"selections"}:
+        raise HumanChatMessageMetadataDecodeError(
+            "Current human metadata must be null or have the exact selections field."
+        )
+    try:
+        selections = compact_chat_selections_from_storage(
+            value["selections"],
+            require_non_empty=True,
+        )
+    except ChatSelectionDecodeError as exc:
+        raise HumanChatMessageMetadataDecodeError(
+            "Current human selections are mechanically undecodable."
+        ) from exc
+    return HumanChatMessageMetadata.model_construct(selections=tuple(selections))
+
+
 def human_metadata_to_storage(
     metadata: HumanChatMessageMetadata,
 ) -> dict[str, object]:
@@ -40,3 +69,13 @@ def human_metadata_to_storage(
             compact_chat_selections_to_storage(metadata.selections),
         ),
     }
+
+
+__all__ = [
+    "CitationContextMetadata",
+    "HumanChatMessageMetadata",
+    "HumanChatMessageMetadataDecodeError",
+    "StreamMessageMetadata",
+    "human_metadata_from_storage",
+    "human_metadata_to_storage",
+]

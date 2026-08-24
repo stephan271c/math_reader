@@ -19,10 +19,6 @@ from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.context.assistant_metadata import (
     AssistantMessageMetadataV4,
 )
-from app.chat.context.turn_context_snapshot import (
-    TurnContextSnapshot,
-    TurnContextSnapshotDecodeError,
-)
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.llm_registry.provenance import (
     HistoricalEnvironmentModelIdentity,
@@ -57,19 +53,6 @@ def _execution_ref(*, model: str = "model-a") -> ModelExecutionRef:
         model_id=uuid4(),
         compatibility=compatibility,
     )
-
-
-def _turn_snapshot(*, version: int = 4) -> dict[str, object]:
-    return {
-        "version": version,
-        "frozen_model_context": "",
-        "selections": [],
-        "project_documents_added": [],
-        "project_documents_changed": [],
-        "mentioned_statements": None,
-        "emitted_reading_position": None,
-        "last_announced_reading_position": None,
-    }
 
 
 def _migration_execution_ref(*, model: str) -> MigrationModelExecutionRef:
@@ -235,36 +218,6 @@ def test_historical_environment_identity_is_typed_and_non_executable() -> None:
     assert "base_url" not in rendered["historical_environment"]
     with pytest.raises(ModelHistoryLoweringError, match="cannot be used"):
         lower_model_history([], target=historical)
-
-
-def test_current_turn_snapshot_rejects_pre_migration_wide_versions() -> None:
-    current = TurnContextSnapshot.from_metadata(_turn_snapshot())
-    legacy_v3 = _turn_snapshot(version=3) | {
-        "version": 3,
-        "requested_model_route": {
-            "schema_version": 2,
-            "provider_id": str(uuid4()),
-            "model_id": str(uuid4()),
-            "remote_model_id": "old-model",
-            "adapter_family": "openai",
-            "compatibility": {
-                "schema_version": 1,
-                "adapter_family": "openai",
-                "adapter_version": 1,
-                "reasoning_effort": None,
-                "thinking_mode": None,
-            },
-        },
-    }
-    stored = current.to_metadata()
-
-    with pytest.raises(TurnContextSnapshotDecodeError, match="unsupported version"):
-        TurnContextSnapshot.from_metadata(_turn_snapshot(version=2))
-    with pytest.raises(TurnContextSnapshotDecodeError, match="unsupported version"):
-        TurnContextSnapshot.from_metadata(legacy_v3)
-    assert stored["version"] == 4
-    assert "requested_model_route" not in stored
-    assert TurnContextSnapshot.from_metadata(stored) == current
 
 
 def test_legacy_ai_message_origin_is_unknown_but_malformed_present_ref_fails() -> None:

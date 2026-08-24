@@ -476,12 +476,12 @@ async def test_stream_timing_is_attempted_without_affecting_settlement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     persisted = 0
-    persisted_duration: int | None = None
+    persisted_arguments: dict[str, Any] | None = None
 
     async def persist_assistant(**kwargs: Any) -> None:
-        nonlocal persisted, persisted_duration
+        nonlocal persisted, persisted_arguments
         persisted += 1
-        persisted_duration = kwargs["duration_seconds"]
+        persisted_arguments = kwargs
 
     monkeypatch.setattr(response_module, "persist_assistant_message", persist_assistant)
     execution = RetainedChatRunExecution()
@@ -500,7 +500,8 @@ async def test_stream_timing_is_attempted_without_affecting_settlement(
 
     assert chunks[-1] == FinishChunk(finishReason="stop")
     assert persisted == 1
-    assert persisted_duration is not None and persisted_duration >= 0
+    assert persisted_arguments is not None
+    assert "duration_seconds" not in persisted_arguments
     assert recorder.attempts == 1
     assert recorder.records[0].status == "completed"
     assert execution.delivery_terminal is not None

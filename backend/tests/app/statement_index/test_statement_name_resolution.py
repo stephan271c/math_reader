@@ -299,8 +299,16 @@ def _occurrence_registry(
             statement_index=statement_index,
             statement_type=statement_type,
             display_name=display_name,
-            author_label=author_label,
-            system_number=None,
+            identifiers=(
+                ()
+                if author_label is None
+                else (
+                    StatementNameIdentifier(
+                        kind="author_label",
+                        normalized_label=author_label,
+                    ),
+                )
+            ),
         )
         for target, statement_index, statement_type, display_name, author_label in rows
     )
@@ -520,15 +528,12 @@ def test_occurrence_python_span_converts_astral_prefix_to_utf16_offsets() -> Non
     ) == (12, 23)
 
 
-def test_structured_identifiers_take_precedence_over_legacy_flat_aliases() -> None:
+def test_structured_identifiers_are_the_only_resolver_authority() -> None:
     entry = statement_name_registry_entry(
         target="theorem-45",
         statement_index=4,
         statement_type="theorem",
         display_name="Theorem 4.5",
-        author_label="4.5",
-        system_number="T4.5",
-        labels=({"kind": "alias", "type": "theorem", "label": "legacy-main"},),
         identifiers=(
             StatementNameIdentifier(
                 kind="declared_alias",
@@ -572,8 +577,6 @@ def test_typed_identifier_deduplication_retains_the_first_instance() -> None:
         statement_index=4,
         statement_type="theorem",
         display_name="Theorem 4.5",
-        author_label=None,
-        system_number=None,
         identifiers=(first, duplicate),
     )
 
@@ -606,27 +609,6 @@ def test_statement_name_identifier_rejects_noncanonical_labels() -> None:
         )
 
 
-def test_legacy_flat_alias_adapter_retains_discoverable_identifiers() -> None:
-    entry = statement_name_registry_entry(
-        target="theorem-45",
-        statement_index=4,
-        statement_type="theorem",
-        display_name="Theorem 4.5",
-        author_label="4.5",
-        system_number="T4.5",
-        labels=({"kind": "latex", "type": "theorem", "label": "thm:main"},),
-    )
-
-    assert {
-        (identifier.kind, identifier.normalized_label)
-        for identifier in entry.identifiers
-    } == {
-        ("author_label", "4.5"),
-        ("system_number", "t4.5"),
-        ("declared_alias", "thm:main"),
-    }
-
-
 @pytest.mark.parametrize("case", VOCABULARIES["prose_alias_cases"])
 def test_external_prose_alias_vocabulary_resolves_publicly(
     case: dict[str, str],
@@ -637,8 +619,12 @@ def test_external_prose_alias_vocabulary_resolves_publicly(
             statement_index=0,
             statement_type=case["canonical_type"],
             display_name=f"{case['canonical_type'].title()} 1",
-            author_label="1",
-            system_number=None,
+            identifiers=(
+                StatementNameIdentifier(
+                    kind="author_label",
+                    normalized_label="1",
+                ),
+            ),
         ),
     )
 

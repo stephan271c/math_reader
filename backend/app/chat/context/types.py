@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import ClassVar, Literal, NotRequired, TypedDict
+from typing import NotRequired, TypedDict
 from uuid import UUID
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -12,113 +11,20 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from app.chat.context.current_pdf import (
     CurrentPdfContext,
     CurrentPdfContextMetadata,
-    CurrentPdfStateInvariantError,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.llm_registry.provenance import ModelExecutionRef
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
-    ProjectDocumentSnapshotMetadata,
 )
-
-_CONTEXT_BASELINE_V4_KEYS = frozenset(
-    (
-        "schemaVersion",
-        "projectDocumentSnapshots",
-        "initialCurrentPdf",
-    )
-)
-
-
-class ChatContextBaselineInvalidError(RuntimeError):
-    """Raised when a present persisted context baseline cannot be hydrated."""
-
-
-class PdfChatContextBaselineMetadata(TypedDict):
-    schemaVersion: Literal[4]
-    projectDocumentSnapshots: list[ProjectDocumentSnapshotMetadata]
-    initialCurrentPdf: CurrentPdfContextMetadata
 
 
 @dataclass(frozen=True, slots=True)
 class PdfChatContextBaseline:
-    """Persisted baseline used to detect context changes across chat turns."""
+    """Invocation-owned baseline used to configure one prepared chat run."""
 
-    SCHEMA_VERSION: ClassVar[Literal[4]] = 4
-
-    schema_version: Literal[4]
     project_document_snapshots: tuple[ProjectDocumentSnapshot, ...]
     initial_current_pdf: CurrentPdfContext
-
-    def to_metadata(self) -> PdfChatContextBaselineMetadata:
-        return {
-            "schemaVersion": self.schema_version,
-            "projectDocumentSnapshots": [
-                snapshot.to_metadata() for snapshot in self.project_document_snapshots
-            ],
-            "initialCurrentPdf": self.initial_current_pdf.to_metadata(),
-        }
-
-    @classmethod
-    def from_metadata(cls, raw_baseline: object) -> "PdfChatContextBaseline":
-        """Hydrate one supported app-written baseline representation."""
-
-        if not isinstance(raw_baseline, Mapping):
-            raise ChatContextBaselineInvalidError(
-                "Persisted chat context baseline metadata is invalid: "
-                "the present value must be an object."
-            )
-
-        schema_version = raw_baseline.get("schemaVersion")
-        if type(schema_version) is not int or schema_version != cls.SCHEMA_VERSION:
-            raise ChatContextBaselineInvalidError(
-                "Persisted chat context baseline metadata is invalid: "
-                f"unsupported schema version {schema_version!r}."
-            )
-
-        try:
-            actual_keys = frozenset(raw_baseline)
-            if actual_keys != _CONTEXT_BASELINE_V4_KEYS:
-                details: list[str] = []
-                missing = _CONTEXT_BASELINE_V4_KEYS - actual_keys
-                if missing:
-                    details.append(f"missing keys {sorted(missing)!r}")
-                unexpected = actual_keys - _CONTEXT_BASELINE_V4_KEYS
-                if unexpected:
-                    details.append(
-                        f"unexpected keys {sorted((repr(key) for key in unexpected))!r}"
-                    )
-                raise ValueError(f"version 4 baseline has {' and '.join(details)}")
-
-            raw_snapshots = raw_baseline["projectDocumentSnapshots"]
-            if not isinstance(raw_snapshots, list):
-                raise TypeError("projectDocumentSnapshots must be an array")
-            snapshots: list[ProjectDocumentSnapshot] = []
-            for index, raw_snapshot in enumerate(raw_snapshots):
-                if not isinstance(raw_snapshot, Mapping):
-                    raise TypeError(
-                        f"projectDocumentSnapshots[{index}] must be an object"
-                    )
-                snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
-                if snapshot is None:
-                    raise TypeError(
-                        f"projectDocumentSnapshots[{index}] has an invalid canonical shape"
-                    )
-                snapshots.append(snapshot)
-
-            return cls(
-                schema_version=cls.SCHEMA_VERSION,
-                project_document_snapshots=tuple(snapshots),
-                initial_current_pdf=CurrentPdfContext.from_metadata(
-                    raw_baseline["initialCurrentPdf"],
-                    context="chat context baseline",
-                ),
-            )
-        except (KeyError, TypeError, ValueError, CurrentPdfStateInvariantError) as exc:
-            raise ChatContextBaselineInvalidError(
-                "Persisted chat context baseline metadata is invalid: "
-                f"version 4 is mechanically undecodable ({exc})."
-            ) from exc
 
 
 class PdfChatContext(TypedDict):

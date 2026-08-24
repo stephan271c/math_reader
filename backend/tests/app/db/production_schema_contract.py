@@ -1,0 +1,727 @@
+"""Exact, test-owned PostgreSQL production catalog contract.
+
+The checked JSON manifest is the single schema inventory.  This module owns its
+catalog projection, exact comparator, coverage annotations, and Markdown renderer;
+production code deliberately does not import it.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Mapping
+import copy
+from dataclasses import dataclass
+import json
+from pathlib import Path
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+
+MANIFEST_PATH = Path(__file__).with_name("production_schema_manifest.json")
+REPORT_PATH = Path(__file__).parents[4] / "docs" / "production-schema.md"
+TEST_EXPECTED_SHARED_TABLES = frozenset(
+    {
+        "alembic_version",
+        "checkpoint_blobs",
+        "checkpoint_migrations",
+        "checkpoint_writes",
+        "checkpoints",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class TableAuthority:
+    purpose: str
+    reader: str
+    maintenance: str
+    retention: str
+
+
+@dataclass(frozen=True, slots=True)
+class JsonContract:
+    owner: str
+    contract: str
+    versioning: str
+
+
+@dataclass(frozen=True, slots=True)
+class TimestampBehavior:
+    purpose: str
+    writer: str
+
+
+# Exact-cover annotations: tests prove there are neither omissions nor stale keys.
+TABLE_AUTHORITIES: dict[str, TableAuthority] = {
+    "arxiv_document_sources": TableAuthority(
+        "Exact imported arXiv identity",
+        "arXiv repository",
+        "replace with document import identity",
+        "document lifetime",
+    ),
+    "chat_messages": TableAuthority(
+        "Visible canonical conversation messages",
+        "chat history and replay",
+        "chat repository",
+        "thread lifetime",
+    ),
+    "chat_thread_creation_requests": TableAuthority(
+        "Consumed idempotency receipts",
+        "thread-create admission",
+        "chat repository",
+        "project lifetime",
+    ),
+    "chat_threads": TableAuthority(
+        "Conversation identity and mutable title/head state",
+        "chat routes and repository",
+        "chat repository",
+        "project lifetime",
+    ),
+    "document_alignment_pages": TableAuthority(
+        "Current generation-owned alignment cache",
+        "selection/alignment reader",
+        "alignment publisher",
+        "replaced by generation; document lifetime",
+    ),
+    "document_artifacts": TableAuthority(
+        "One current PDF/OCR/annotation artifact projection",
+        "document, alignment, and RAG repositories",
+        "document pipeline and annotation service",
+        "document lifetime",
+    ),
+    "document_chat_anchors": TableAuthority(
+        "Stable and submitted chat selection provenance",
+        "chat/selection repositories",
+        "chat anchor service",
+        "thread/document lifetime",
+    ),
+    "document_chunks": TableAuthority(
+        "Final RAG text plus derived search vectors",
+        "RAG retrieval",
+        "generation-fenced RAG publisher",
+        "replaced by document generation",
+    ),
+    "document_statement_edges": TableAuthority(
+        "Normalized statement reference graph",
+        "statement index",
+        "all-or-nothing statement publisher",
+        "replaced by document generation",
+    ),
+    "document_statement_extraction_parts": TableAuthority(
+        "Paid extraction chunk checkpoint",
+        "statement extraction resume",
+        "checkpoint cache",
+        "temporary; expires_at and publication cleanup",
+    ),
+    "document_statement_labels": TableAuthority(
+        "Normalized statement lookup aliases",
+        "statement search/resolution",
+        "all-or-nothing statement publisher",
+        "replaced by document generation",
+    ),
+    "document_statements": TableAuthority(
+        "Published statement text and Markdown ranges",
+        "statement search/context and RAG",
+        "all-or-nothing statement publisher",
+        "replaced by document generation",
+    ),
+    "document_tex_source_checkpoints": TableAuthority(
+        "Generation-fenced TeX input checkpoint",
+        "statement extraction",
+        "checkpoint cache",
+        "temporary; expires_at and publication cleanup",
+    ),
+    "documents": TableAuthority(
+        "Document identity and processing state machine",
+        "project/document/pipeline services",
+        "document pipeline",
+        "until last project membership is removed",
+    ),
+    "external_source_documents": TableAuthority(
+        "Canonical mutable external-source snapshot",
+        "external-source tools and retrieval",
+        "source synchronization replace",
+        "until next source snapshot",
+    ),
+    "external_source_nlab_aliases": TableAuthority(
+        "Derived nLab alias lookup",
+        "external-source catalog",
+        "source synchronization replace",
+        "parent snapshot lifetime",
+    ),
+    "external_source_reference_edges": TableAuthority(
+        "Compact cross-source reference projection",
+        "external-source reader",
+        "source synchronization replace",
+        "parent snapshot lifetime",
+    ),
+    "external_source_search_chunks": TableAuthority(
+        "Derived external-source search passages/vectors",
+        "external-source retrieval",
+        "source synchronization replace",
+        "parent snapshot lifetime",
+    ),
+    "external_source_sections": TableAuthority(
+        "Authoritative structural offsets into source Markdown",
+        "external-source tools/catalog",
+        "source synchronization replace",
+        "parent snapshot lifetime",
+    ),
+    "external_source_settings": TableAuthority(
+        "Version-fenced product source preferences",
+        "settings and sync admission",
+        "settings service",
+        "durable singleton per source",
+    ),
+    "external_source_sync_states": TableAuthority(
+        "Source commit, schedule, and renewable lease",
+        "sync scheduler/workers",
+        "external-source synchronization",
+        "durable singleton per indexed source",
+    ),
+    "llm_provider_connections": TableAuthority(
+        "Current encrypted provider credential and endpoint",
+        "LLM registry execution",
+        "connection service",
+        "provider lifetime; rotated in place",
+    ),
+    "llm_provider_models": TableAuthority(
+        "Immutable execution route revisions",
+        "task resolution and history provenance",
+        "serialized registry admission",
+        "retained while referenced",
+    ),
+    "llm_providers": TableAuthority(
+        "Global provider product identity/catalog state",
+        "LLM registry",
+        "provider maintenance",
+        "application lifetime",
+    ),
+    "llm_task_authorities": TableAuthority(
+        "Explicit registry/environment authority mode",
+        "LLM task resolution",
+        "task authority command",
+        "durable singleton per task",
+    ),
+    "llm_task_selections": TableAuthority(
+        "Selected immutable registry route and reasoning",
+        "LLM task resolution",
+        "task selection command",
+        "durable singleton per configured task",
+    ),
+    "project_documents": TableAuthority(
+        "Ordered project/document membership",
+        "project document listings",
+        "project repository",
+        "membership lifetime",
+    ),
+    "projects": TableAuthority(
+        "Workspace identity",
+        "project routes",
+        "project repository",
+        "until user deletion",
+    ),
+}
+
+JSON_CONTRACTS: dict[str, JsonContract] = {
+    "chat_messages.metadata_json": JsonContract(
+        "app.chat.context.message_metadata_types and app.chat.context.assistant_metadata",
+        "role-discriminated human/assistant metadata",
+        "strict current codecs; migrated before steady reads",
+    ),
+    "chat_threads.metadata_json": JsonContract(
+        "app.chat.thread_workspace_state and app.chat.repository",
+        "thread workspace state plus fork-naming scalars",
+        "workspace schema_version is strict; repository owns the closed fork metadata keys",
+    ),
+    "document_alignment_pages.alignment_json": JsonContract(
+        "doc_processing.layout.alignment",
+        "one page alignment shard",
+        "alignment_version column plus strict field hydration",
+    ),
+    "document_artifacts.annotations_json": JsonContract(
+        "app.documents.schemas",
+        "annotation snapshot",
+        "version field and strict request/response schema",
+    ),
+    "document_artifacts.ocr_blocks_json": JsonContract(
+        "doc_processing.layout.artifacts.ocr_blocks",
+        "OCR block payload",
+        "typed payload version",
+    ),
+    "document_artifacts.pdf_line_index_json": JsonContract(
+        "doc_processing.layout.artifacts.pdf_line_index",
+        "PDF line index payload",
+        "pdf_line_index_version column",
+    ),
+    "document_chat_anchors.pages_json": JsonContract(
+        "app.chat.context.selection_types",
+        "compact selection pages/rectangles",
+        "strict canonical selection codec",
+    ),
+    "document_chunks.statement_part_memberships_json": JsonContract(
+        "app.rag.chunk_contracts",
+        "statement-part membership projection",
+        "strict current payload",
+    ),
+    "document_statement_extraction_parts.normalized_result_json": JsonContract(
+        "doc_processing statement extraction",
+        "normalized paid chunk result",
+        "temporary checkpoint contract; discarded after publish",
+    ),
+    "documents.processing_progress_json": JsonContract(
+        "app.documents.progress",
+        "bounded current processing progress",
+        "strict Pydantic contract; nullable state projection",
+    ),
+    "llm_provider_models.capability_hints": JsonContract(
+        "app.llm_registry.reasoning_capabilities.ModelExecutionFactsV1",
+        "exact {schema_version: 1, reasoning_control: null | {kind, options, default}} immutable execution facts",
+        "derived once at catalog/manual admission, strictly decoded at runtime, and frozen into the route fingerprint",
+    ),
+}
+
+TIMESTAMP_BEHAVIORS: dict[str, TimestampBehavior] = {
+    "chat_threads.updated_at": TimestampBehavior(
+        "conversation activity order and optimistic observation",
+        "chat repository on visible mutation",
+    ),
+    "document_statement_extraction_parts.expires_at": TimestampBehavior(
+        "temporary checkpoint retention boundary", "checkpoint publisher"
+    ),
+    "document_tex_source_checkpoints.expires_at": TimestampBehavior(
+        "temporary source retention boundary", "checkpoint publisher"
+    ),
+    "documents.statement_extraction_lease_expires_at": TimestampBehavior(
+        "renewable statement-worker ownership", "pipeline state service"
+    ),
+    "external_source_sync_states.lease_expires_at": TimestampBehavior(
+        "renewable source-sync ownership", "sync scheduler/worker"
+    ),
+    "external_source_sync_states.next_run_at": TimestampBehavior(
+        "semantic next synchronization schedule", "sync scheduler"
+    ),
+    "llm_providers.catalog_refreshed_at": TimestampBehavior(
+        "last successful remote catalog observation", "registry refresh"
+    ),
+    "project_documents.created_at": TimestampBehavior(
+        "stable project membership pagination order", "database default"
+    ),
+    "projects.created_at": TimestampBehavior(
+        "stable project listing order", "database default"
+    ),
+}
+
+DROPPED_INDEX_RATIONALE = {
+    "ix_external_source_chunks_document": "uq_external_source_chunk_key already begins with document_id; test_parent_child_replacement_plans_use_leading_unique_indexes proves production-shaped replacement selects/deletes use it.",
+    "ix_external_source_nlab_aliases_document": "uq_external_source_nlab_alias already begins with document_id; test_parent_child_replacement_plans_use_leading_unique_indexes proves production-shaped replacement selects/deletes use it.",
+}
+
+
+class CatalogMismatch(AssertionError):
+    """An exact application-owned catalog comparison failed."""
+
+
+def load_manifest() -> dict[str, Any]:
+    return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
+
+def compare_catalog(expected: Mapping[str, Any], actual: Mapping[str, Any]) -> None:
+    """Compare canonical JSON catalogs exactly, including row multiplicity."""
+
+    if expected == actual:
+        return
+    messages: list[str] = []
+    for section in sorted(set(expected) | set(actual)):
+        expected_rows = Counter(_stable_json(row) for row in expected.get(section, []))
+        actual_rows = Counter(_stable_json(row) for row in actual.get(section, []))
+        missing = sorted((expected_rows - actual_rows).elements())
+        unexpected = sorted((actual_rows - expected_rows).elements())
+        if missing:
+            messages.append(f"{section}: missing {missing}")
+        if unexpected:
+            messages.append(f"{section}: unexpected {unexpected}")
+    if not messages:
+        return
+    raise CatalogMismatch("Production catalog mismatch:\n" + "\n".join(messages))
+
+
+def with_unexpected_object(
+    catalog: Mapping[str, Any],
+    *,
+    section: str,
+    row: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Inject one app-owned catalog row without mutating the authority."""
+
+    if section not in {
+        "tables",
+        "constraints",
+        "indexes",
+        "functions",
+        "triggers",
+    }:
+        raise ValueError(f"Unsupported negative-fixture section {section!r}.")
+    changed = copy.deepcopy(catalog)
+    changed[section].append(dict(row))
+    changed[section].sort(key=_stable_json)
+    return changed
+
+
+def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
+    """Capture every application-owned object in the connection's current schema."""
+
+    schema = connection.scalar(sa.text("SELECT current_schema()"))
+    parameters = {"schema": schema}
+    table_rows = connection.execute(
+        sa.text(
+            """
+            SELECT c.relname, COALESCE(c.reloptions, ARRAY[]::text[])
+            FROM pg_class AS c
+            JOIN pg_namespace AS n ON n.oid = c.relnamespace
+            WHERE n.nspname = :schema AND c.relkind IN ('r', 'p')
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_depend AS d
+                JOIN pg_extension AS e ON e.oid = d.refobjid
+                WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid
+                  AND d.refclassid = 'pg_extension'::regclass
+                  AND d.deptype = 'e'
+              )
+            ORDER BY c.relname
+            """
+        ),
+        parameters,
+    ).all()
+    all_tables = {row[0] for row in table_rows}
+    # This test-owned oracle is intentionally independent of Alembic's production
+    # ownership constant; a separate test proves the two exact sets agree.
+    app_tables = all_tables - TEST_EXPECTED_SHARED_TABLES
+
+    tables = [
+        {"name": name, "reloptions": sorted(options or [])}
+        for name, options in table_rows
+        if name in app_tables
+    ]
+    columns = [
+        {
+            "table": table,
+            "name": name,
+            "type": type_name,
+            "nullable": not not_null,
+            "default": _normalize_sql(default),
+            "generated": generated or "",
+            "identity": identity or "",
+        }
+        for table, name, _position, type_name, not_null, default, generated, identity in connection.execute(
+            sa.text(
+                """
+                SELECT c.relname, a.attname, a.attnum,
+                       pg_catalog.format_type(a.atttypid, a.atttypmod),
+                       a.attnotnull, pg_get_expr(ad.adbin, ad.adrelid, true),
+                       a.attgenerated, a.attidentity
+                FROM pg_attribute AS a
+                JOIN pg_class AS c ON c.oid = a.attrelid
+                JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                LEFT JOIN pg_attrdef AS ad
+                  ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+                WHERE n.nspname = :schema AND c.relkind IN ('r', 'p')
+                  AND a.attnum > 0 AND NOT a.attisdropped
+                ORDER BY c.relname, a.attnum
+                """
+            ),
+            parameters,
+        ).all()
+        if table in app_tables
+    ]
+    constraints = [
+        {
+            "table": table,
+            "name": name,
+            "kind": kind,
+            "definition": _normalize_sql(definition),
+            "deferrable": deferrable,
+            "deferred": deferred,
+            "validated": validated,
+        }
+        for table, name, kind, definition, deferrable, deferred, validated in connection.execute(
+            sa.text(
+                """
+                SELECT c.relname, con.conname, con.contype,
+                       pg_get_constraintdef(con.oid, true), con.condeferrable,
+                       con.condeferred, con.convalidated
+                FROM pg_constraint AS con
+                JOIN pg_class AS c ON c.oid = con.conrelid
+                JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                WHERE n.nspname = :schema AND con.contype <> 'n'
+                ORDER BY c.relname, con.conname
+                """
+            ),
+            parameters,
+        ).all()
+        if table in app_tables
+    ]
+    indexes: list[dict[str, Any]] = []
+    for row in connection.execute(
+        sa.text(
+            """
+            SELECT t.relname, i.relname, x.indisunique, x.indisprimary,
+                   x.indisvalid, x.indisready, am.amname,
+                   pg_get_expr(x.indpred, x.indrelid, true),
+                   COALESCE(i.reloptions, ARRAY[]::text[]), x.indnkeyatts,
+                   x.indnatts, x.indoption::smallint[], x.indclass::oid[],
+                   x.indcollation::oid[]
+            FROM pg_index AS x
+            JOIN pg_class AS i ON i.oid = x.indexrelid
+            JOIN pg_class AS t ON t.oid = x.indrelid
+            JOIN pg_namespace AS n ON n.oid = t.relnamespace
+            JOIN pg_am AS am ON am.oid = i.relam
+            WHERE n.nspname = :schema
+            ORDER BY t.relname, i.relname
+            """
+        ),
+        parameters,
+    ).all():
+        table = row[0]
+        if table not in app_tables:
+            continue
+        elements: list[dict[str, Any]] = []
+        for position in range(row[10]):
+            expression = connection.scalar(
+                sa.text(
+                    "SELECT pg_get_indexdef(to_regclass(:index_name), :position, true)"
+                ),
+                {"index_name": row[1], "position": position + 1},
+            )
+            option = row[11][position] if position < len(row[11]) else 0
+            opclass_oid = row[12][position] if position < len(row[12]) else 0
+            collation_oid = row[13][position] if position < len(row[13]) else 0
+            elements.append(
+                {
+                    "expression": _normalize_sql(expression),
+                    "included": position >= row[9],
+                    "direction": None
+                    if position >= row[9]
+                    else ("desc" if option & 1 else "asc"),
+                    "nulls": None
+                    if position >= row[9]
+                    else ("first" if option & 2 else "last"),
+                    "opclass": _regclass_name(connection, "pg_opclass", opclass_oid),
+                    "collation": _regclass_name(
+                        connection, "pg_collation", collation_oid
+                    ),
+                }
+            )
+        indexes.append(
+            {
+                "table": table,
+                "name": row[1],
+                "unique": row[2],
+                "primary": row[3],
+                "valid": row[4],
+                "ready": row[5],
+                "method": row[6],
+                "predicate": _normalize_sql(row[7]),
+                "reloptions": sorted(row[8] or []),
+                "elements": elements,
+            }
+        )
+    enums = [
+        {"name": name, "values": values}
+        for name, values in connection.execute(
+            sa.text(
+                """
+                SELECT t.typname, array_agg(e.enumlabel ORDER BY e.enumsortorder)
+                FROM pg_type AS t
+                JOIN pg_namespace AS n ON n.oid = t.typnamespace
+                JOIN pg_enum AS e ON e.enumtypid = t.oid
+                WHERE n.nspname = :schema
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pg_depend AS d
+                    WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid
+                      AND d.refclassid = 'pg_extension'::regclass
+                      AND d.deptype = 'e'
+                  )
+                GROUP BY t.typname ORDER BY t.typname
+                """
+            ),
+            parameters,
+        ).all()
+    ]
+    functions = [
+        {
+            "name": name,
+            "identity_arguments": args,
+            "definition": _normalize_sql(definition),
+        }
+        for name, args, definition in connection.execute(
+            sa.text(
+                """
+                SELECT p.proname, pg_get_function_identity_arguments(p.oid),
+                       pg_get_functiondef(p.oid)
+                FROM pg_proc AS p
+                JOIN pg_namespace AS n ON n.oid = p.pronamespace
+                WHERE n.nspname = :schema
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pg_depend AS d
+                    WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
+                      AND d.refclassid = 'pg_extension'::regclass
+                      AND d.deptype = 'e'
+                  )
+                ORDER BY p.proname, pg_get_function_identity_arguments(p.oid)
+                """
+            ),
+            parameters,
+        ).all()
+    ]
+    triggers = [
+        {"table": table, "name": name, "definition": _normalize_sql(definition)}
+        for table, name, definition in connection.execute(
+            sa.text(
+                """
+                SELECT c.relname, t.tgname, pg_get_triggerdef(t.oid, true)
+                FROM pg_trigger AS t
+                JOIN pg_class AS c ON c.oid = t.tgrelid
+                JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                WHERE n.nspname = :schema AND NOT t.tgisinternal
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pg_depend AS d
+                    WHERE d.classid = 'pg_trigger'::regclass AND d.objid = t.oid
+                      AND d.refclassid = 'pg_extension'::regclass
+                      AND d.deptype = 'e'
+                  )
+                ORDER BY c.relname, t.tgname
+                """
+            ),
+            parameters,
+        ).all()
+        if table in app_tables
+    ]
+    return {
+        "tables": tables,
+        "columns": columns,
+        "constraints": constraints,
+        "indexes": indexes,
+        "enums": enums,
+        "functions": functions,
+        "triggers": triggers,
+    }
+
+
+def render_report(manifest: Mapping[str, Any]) -> str:
+    """Render the checked developer report byte-for-byte from one authority."""
+
+    columns_by_table: dict[str, list[Mapping[str, Any]]] = {}
+    for column in manifest["columns"]:
+        columns_by_table.setdefault(column["table"], []).append(column)
+    json_by_table: dict[str, list[tuple[str, JsonContract]]] = {}
+    for key, contract in JSON_CONTRACTS.items():
+        table, column = key.split(".", 1)
+        json_by_table.setdefault(table, []).append((column, contract))
+    lines = [
+        "# Production schema",
+        "",
+        "This report is generated from the exact PostgreSQL catalog manifest and its exact-cover ownership annotations. Edit the manifest/annotations, then regenerate; do not hand-edit this file.",
+        "",
+        "Shared ownership is limited to `alembic_version` and LangGraph checkpoint tables (`checkpoint_migrations`, `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`). PostgreSQL extension-owned objects are compared through their installed extension boundary, not claimed by the application.",
+        "",
+    ]
+    for table in manifest["tables"]:
+        name = table["name"]
+        authority = TABLE_AUTHORITIES[name]
+        lines.extend(
+            [
+                f"## `{name}`",
+                "",
+                authority.purpose + ".",
+                "",
+                f"- Reader: {authority.reader}.",
+                f"- Maintenance: {authority.maintenance}.",
+                f"- Retention: {authority.retention}.",
+                "- Columns: "
+                + ", ".join(
+                    f"`{column['name']}` {column['type']}"
+                    + (" nullable" if column["nullable"] else " not null")
+                    for column in columns_by_table[name]
+                )
+                + ".",
+            ]
+        )
+        for column, contract in sorted(json_by_table.get(name, [])):
+            lines.append(
+                f"- JSON `{column}`: {contract.contract}; owner `{contract.owner}`; {contract.versioning}."
+            )
+        lines.append("")
+    lines.extend(["## Timestamp behaviors", ""])
+    for key, behavior in sorted(TIMESTAMP_BEHAVIORS.items()):
+        lines.append(f"- `{key}`: {behavior.purpose}; writer: {behavior.writer}.")
+    lines.extend(["", "## Deliberate denormalization and dropped indexes", ""])
+    lines.append(
+        "Search text, embeddings, normalized titles, content hashes, and compact lookup rows are measured read/index projections owned by replace-all publishers; canonical document Markdown and statement rows remain their authority."
+    )
+    lines.append("")
+    for name, rationale in sorted(DROPPED_INDEX_RATIONALE.items()):
+        lines.append(f"- `{name}`: {rationale}")
+    lines.extend(["", "## Query-plan contracts", ""])
+    lines.append(
+        "- Document RAG BM25 top-k planning is enforced by `test_production_shaped_keyword_plans_use_bm25_index_at_both_scopes`; project- and document-scoped plans must use `ix_document_chunks_search_text_english_bm25` without a chunk sequential scan."
+    )
+    lines.append(
+        "- External-source BM25 top-k planning is enforced by `test_production_shaped_external_source_plan_uses_bm25_index`; the source-scoped plan must use `ix_external_source_chunks_search_text_english_bm25` without a chunk sequential scan."
+    )
+    lines.append(
+        "- External-source child replacement planning is enforced by `test_parent_child_replacement_plans_use_leading_unique_indexes`; select/delete predicates on `document_id` must use `uq_external_source_chunk_key` and `uq_external_source_nlab_alias` after the redundant child indexes are dropped."
+    )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_manifest_and_report(connection: Connection) -> None:
+    """Regenerate both checked files from one reviewed live PostgreSQL catalog."""
+
+    manifest = capture_postgres_catalog(connection)
+    MANIFEST_PATH.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    REPORT_PATH.write_text(render_report(manifest), encoding="utf-8")
+
+
+def _normalize_sql(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return value.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _stable_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _regclass_name(connection: Connection, catalog: str, oid: int) -> str | None:
+    if not oid:
+        return None
+    return connection.scalar(
+        sa.text(
+            f"SELECT n.nspname || '.' || c.{'opcname' if catalog == 'pg_opclass' else 'collname'} FROM {catalog} AS c JOIN pg_namespace AS n ON n.oid = c.{'opcnamespace' if catalog == 'pg_opclass' else 'collnamespace'} WHERE c.oid = :oid"
+        ),
+        {"oid": oid},
+    )
+
+
+__all__ = [
+    "CatalogMismatch",
+    "DROPPED_INDEX_RATIONALE",
+    "JSON_CONTRACTS",
+    "MANIFEST_PATH",
+    "REPORT_PATH",
+    "TEST_EXPECTED_SHARED_TABLES",
+    "TABLE_AUTHORITIES",
+    "TIMESTAMP_BEHAVIORS",
+    "capture_postgres_catalog",
+    "compare_catalog",
+    "load_manifest",
+    "render_report",
+    "with_unexpected_object",
+    "write_manifest_and_report",
+]

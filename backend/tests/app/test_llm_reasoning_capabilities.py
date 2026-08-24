@@ -3,7 +3,11 @@ from __future__ import annotations
 import pytest
 
 from app.llm_registry import reasoning_capabilities
-from app.llm_registry.reasoning_capabilities import reasoning_control_for_model
+from app.llm_registry.reasoning_capabilities import (
+    freeze_model_execution_facts,
+    reasoning_control_for_model,
+    reasoning_control_from_execution_facts,
+)
 
 
 def _stub_litellm_metadata(
@@ -171,3 +175,46 @@ def test_litellm_provider_wide_parameters_do_not_enable_non_reasoning_model(
     )
 
     assert control is None
+
+
+def test_execution_facts_freeze_only_typed_reasoning_control() -> None:
+    facts = freeze_model_execution_facts(
+        provider_slug="zai",
+        remote_model_id="glm-5.3",
+        provider_hints={"vision": True, "mutable_provider_note": {"x": 1}},
+    )
+
+    assert facts == {
+        "schema_version": 1,
+        "reasoning_control": {
+            "kind": "effort",
+            "options": ["low", "high", "max"],
+            "default": "max",
+        },
+    }
+    assert reasoning_control_from_execution_facts(facts) == (
+        reasoning_control_for_model(
+            provider_slug="zai", remote_model_id="glm-5.3", capability_hints={}
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        {},
+        {"schema_version": True, "reasoning_control": None},
+        {"schema_version": 1, "reasoning_control": None, "unknown": True},
+        {
+            "schema_version": 1,
+            "reasoning_control": {
+                "kind": "effort",
+                "options": ["low", 1],
+                "default": "low",
+            },
+        },
+    ],
+)
+def test_execution_facts_reject_noncanonical_storage(facts: object) -> None:
+    with pytest.raises(ValueError):
+        reasoning_control_from_execution_facts(facts)

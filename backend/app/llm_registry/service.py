@@ -34,7 +34,10 @@ from app.llm_registry.models import (
     LlmTaskAuthority,
     LlmTaskSelection,
 )
-from app.llm_registry.reasoning_capabilities import reasoning_control_for_model
+from app.llm_registry.reasoning_capabilities import (
+    freeze_model_execution_facts,
+    reasoning_control_from_execution_facts,
+)
 from app.llm_registry.schemas import (
     CatalogRead,
     ConnectionStatusRead,
@@ -218,7 +221,11 @@ class LlmRegistryService:
             adapter_family=provider.adapter_family,
             base_url=base_url,
             display_name=payload.display_name or payload.remote_model_id,
-            capability_hints={},
+            capability_hints=freeze_model_execution_facts(
+                provider_slug=provider.slug,
+                remote_model_id=payload.remote_model_id,
+                provider_hints={},
+            ),
             context_limit=None,
             output_limit=None,
             discovery_source="manual",
@@ -386,10 +393,8 @@ class LlmRegistryService:
         _, _, model = await self._model_records(
             payload.model_id, require_available=True
         )
-        reasoning_control = reasoning_control_for_model(
-            provider_slug=model.provider_slug,
-            remote_model_id=model.remote_model_id,
-            capability_hints=model.capability_hints,
+        reasoning_control = reasoning_control_from_execution_facts(
+            model.capability_hints
         )
         if (
             payload.reasoning_effort not in {None, "default"}
@@ -446,10 +451,8 @@ class LlmRegistryService:
         provider, connection, model = await self._model_records(
             route_ref.model_id, require_available=True
         )
-        reasoning_control = reasoning_control_for_model(
-            provider_slug=model.provider_slug,
-            remote_model_id=model.remote_model_id,
-            capability_hints=model.capability_hints,
+        reasoning_control = reasoning_control_from_execution_facts(
+            model.capability_hints
         )
         if reasoning_effort in {None, "default"} and reasoning_control is not None:
             reasoning_effort = reasoning_control.default
@@ -488,10 +491,8 @@ class LlmRegistryService:
         )
         if connection is None or not connection.enabled:
             raise ConflictError("Referenced LLM model connection is unavailable.")
-        reasoning_control = reasoning_control_for_model(
-            provider_slug=model.provider_slug,
-            remote_model_id=model.remote_model_id,
-            capability_hints=model.capability_hints,
+        reasoning_control = reasoning_control_from_execution_facts(
+            model.capability_hints
         )
         if reasoning_effort in {None, "default"} and reasoning_control is not None:
             reasoning_effort = reasoning_control.default
@@ -655,6 +656,11 @@ class LlmRegistryService:
             .values(available=False)
         )
         for item in discovered:
+            execution_facts = freeze_model_execution_facts(
+                provider_slug=provider.slug,
+                remote_model_id=item.remote_model_id,
+                provider_hints=item.provider_reasoning_hints,
+            )
             manual = next(
                 (
                     candidate
@@ -684,7 +690,7 @@ class LlmRegistryService:
                         adapter_family=provider.adapter_family,
                         base_url=base_url,
                         remote_model_id=item.remote_model_id,
-                        capability_hints=item.capability_hints,
+                        capability_hints=execution_facts,
                         context_limit=item.context_limit,
                         output_limit=item.output_limit,
                     )
@@ -699,7 +705,7 @@ class LlmRegistryService:
                     adapter_family=provider.adapter_family,
                     base_url=base_url,
                     display_name=item.display_name,
-                    capability_hints=item.capability_hints,
+                    capability_hints=execution_facts,
                     context_limit=item.context_limit,
                     output_limit=item.output_limit,
                     discovery_source="remote",
@@ -818,10 +824,8 @@ class LlmRegistryService:
 
     @staticmethod
     def _model_read(model: LlmProviderModel) -> ModelRead:
-        reasoning_control = reasoning_control_for_model(
-            provider_slug=model.provider_slug,
-            remote_model_id=model.remote_model_id,
-            capability_hints=model.capability_hints,
+        reasoning_control = reasoning_control_from_execution_facts(
+            model.capability_hints
         )
         return ModelRead(
             id=model.id,

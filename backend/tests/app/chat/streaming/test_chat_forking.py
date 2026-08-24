@@ -703,8 +703,6 @@ async def test_fork_copies_only_relational_anchor_prefix(
                     "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                 }
             ],
-            source_offsets_json={"start": 0, "end": 6},
-            sentence_indices_json=[0],
         )
         later_anchor = DocumentChatAnchor(
             document_id=document_id,
@@ -719,8 +717,6 @@ async def test_fork_copies_only_relational_anchor_prefix(
                     "rects": [{"x0": 5, "y0": 6, "x1": 7, "y1": 8}],
                 }
             ],
-            source_offsets_json={"start": 7, "end": 12},
-            sentence_indices_json=[1],
         )
         session.add_all([prefix_anchor, later_anchor])
         await session.flush()
@@ -787,8 +783,6 @@ async def test_fork_copies_only_relational_anchor_prefix(
                 "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
             }
         ]
-        assert copied_anchor.source_offsets_json == {"start": 0, "end": 6}
-        assert copied_anchor.sentence_indices_json == [0]
         assert stable_anchor.id not in {prefix_anchor.id, copied_anchor.id}
         assert stable_anchor.thread_id == fork_thread_id
         assert stable_anchor.document_id == document_id
@@ -796,8 +790,6 @@ async def test_fork_copies_only_relational_anchor_prefix(
         assert stable_anchor.selection_index is None
         assert stable_anchor.selected_text == "prefix anchor"
         assert stable_anchor.pages_json == copied_anchor.pages_json
-        assert stable_anchor.source_offsets_json is None
-        assert stable_anchor.sentence_indices_json is None
 
         source_rows_after = await list_persisted_chat_messages(
             session, source_thread_id

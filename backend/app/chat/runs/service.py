@@ -28,6 +28,10 @@ from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.agent.checkpoint_history import CheckpointTurnReplay
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PreparedPdfChatContext
+from app.chat.context.message_metadata_types import (
+    HumanChatMessageMetadataDecodeError,
+    human_metadata_from_storage,
+)
 from app.chat.runs.message_metadata import (
     message_metadata_from_selections as _message_metadata_from_selections,
 )
@@ -49,10 +53,6 @@ from app.chat.runs.regeneration import (
     resolve_regeneration_eligibility,
 )
 from app.chat.repository import ChatRepository
-from app.chat.context.selection_types import (
-    ChatSelectionDecodeError,
-    compact_chat_selections_from_storage,
-)
 from app.chat.runs.document_loader import CachedProjectDocumentLoader
 from app.chat.runs.selection_admission import admit_chat_selections
 from app.chat.runs.turn_context import (
@@ -453,17 +453,13 @@ class ChatRunService:
             turn_id = human_message.turn_id
             if turn_id is None:
                 raise ChatTurnReplayUnavailableError()
-            raw_metadata = human_message.metadata_json
             try:
-                selections = tuple(
-                    compact_chat_selections_from_storage(
-                        raw_metadata.get("selections", [])
-                        if isinstance(raw_metadata, dict)
-                        else []
-                    )
+                human_metadata = human_metadata_from_storage(
+                    human_message.metadata_json
                 )
-            except ChatSelectionDecodeError as exc:
+            except HumanChatMessageMetadataDecodeError as exc:
                 raise ChatTurnReplayUnavailableError() from exc
+            selections = () if human_metadata is None else human_metadata.selections
             following_messages = await self.repository.list_visible_messages_after(
                 thread_id=thread_id,
                 message=human_message,

@@ -1,58 +1,29 @@
 from __future__ import annotations
 
+import pytest
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.checkpoints import CanonicalCheckpointRef as AssistantCheckpointRef
 from app.chat.context.assistant_metadata import (
-    AssistantMessageMetadata as AssistantMessageMetadataV4,
+    AssistantTextPart,
+    assistant_message_metadata,
 )
-from app.chat.context.current_pdf import CurrentPdfContext, CurrentPdfPage
-from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
-from app.chat.context.turn_context_snapshot import TurnContextSnapshot
-from app.chat.context.types import PdfChatContextBaseline
+from app.chat.checkpoints import CanonicalCheckpointError
+from app.chat.context.message_metadata_types import HumanChatMessageMetadata
+from app.chat.context.selection_types import (
+    ChatSelection,
+    ChatSelectionPage,
+    ChatSelectionRect,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.runs.current_pdf import should_add_new_reading_position
-from app.projects.snapshots import ProjectDocumentSnapshot
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
 
 
-def _assistant_metadata(
-    *, turn_id: UUID, assistant_id: UUID
-) -> AssistantMessageMetadataV4:
-    return AssistantMessageMetadataV4(
-        message_schema_version=4,
-        canonical_checkpoint=AssistantCheckpointRef(
-            checkpoint_id=str(uuid4()),
-            turn_id=turn_id,
-            producer_assistant_run_id=assistant_id,
-        ),
-    )
-
-
-def _snapshot(
-    *,
-    frozen: str,
-    added: tuple[ProjectDocumentContextEvent, ...] = (),
-    last_reading: CurrentPdfContext | None = None,
-) -> TurnContextSnapshot:
-    return TurnContextSnapshot(
-        frozen_model_context=frozen,
-        selections=(),
-        project_documents_added=added,
-        project_documents_changed=(),
-        mentioned_statements=None,
-        emitted_reading_position=None,
-        last_announced_reading_position=last_reading,
-    )
-
-
-async def test_fork_copies_visible_prefix_snapshot_ledger_and_sparse_state(
+async def test_fork_copies_only_visible_prefix_and_explicit_workspace(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -63,103 +34,47 @@ async def test_fork_copies_visible_prefix_snapshot_ledger_and_sparse_state(
         project_id=project_id,
         title="Fork source",
     )
-    baseline_document = ProjectDocumentSnapshot(
-        id="baseline-doc",
-        title="Baseline.pdf",
-        status="uploaded",
-        pipeline_generation_id="baseline-generation",
-        ocr_revision=0,
-    )
-    added_document = ProjectDocumentSnapshot(
-        id=str(document_id),
-        title="Historical Current.pdf",
-        status="uploaded",
-        pipeline_generation_id="historical-generation",
-        ocr_revision=0,
-    )
-    reading = CurrentPdfContext(
-        name="Historical Current.pdf",
-        document_id=str(document_id),
-        page=CurrentPdfPage(page_index=4, markdown_window=None),
-    )
-    source_human_id = uuid4()
-    source_assistant_id = uuid4()
-    source_turn_id = uuid4()
-    second_human_id = uuid4()
-    second_assistant_id = uuid4()
-    second_turn_id = uuid4()
+    first_human_id = uuid4()
+    first_assistant_id = uuid4()
+    first_turn_id = uuid4()
     later_human_id = uuid4()
-    baseline = PdfChatContextBaseline(
-        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
-        project_document_snapshots=(baseline_document,),
-        initial_current_pdf=CurrentPdfContext(
-            name="Baseline.pdf",
-            document_id=baseline_document.id,
-            page=CurrentPdfPage(page_index=0, markdown_window=None),
-        ),
-    )
-    source_snapshot = _snapshot(
-        frozen="exact historical fork bytes",
-        added=(
-            ProjectDocumentContextEvent(
-                snapshot=added_document,
-                model_status="no_ocr_markdown",
+    selection = ChatSelection(
+        document_id=document_id,
+        document_title="Current.pdf",
+        pages=(
+            ChatSelectionPage(
+                page_index=0,
+                rects=(ChatSelectionRect(x0=1, y0=2, x1=3, y1=4),),
             ),
         ),
-        last_reading=reading,
+        text="Selected fork fact",
     )
 
     async with session_factory() as session:
         repository = ChatRepository(session)
-        source_thread = await repository.get_thread_basic(source_thread_id)
-        assert source_thread is not None
-        repository.set_thread_context_baseline(source_thread, baseline=baseline)
-        repository.set_project_document_ledger(
-            source_thread,
-            snapshots=(baseline_document, added_document),
-        )
         await repository.create_human_message(
             thread_id=source_thread_id,
             content="First question",
-            message_id=source_human_id,
-            turn_context=source_snapshot,
-            turn_id=source_turn_id,
+            message_id=first_human_id,
+            turn_id=first_turn_id,
+            metadata_json=HumanChatMessageMetadata(selections=(selection,)),
         )
         await repository.create_assistant_message(
             thread_id=source_thread_id,
-            content="First answer",
-            message_id=source_assistant_id,
-            turn_id=source_turn_id,
-            metadata_json=_assistant_metadata(
-                turn_id=source_turn_id,
-                assistant_id=source_assistant_id,
-            ),
-        )
-        await repository.create_human_message(
-            thread_id=source_thread_id,
-            content="Second question",
-            message_id=second_human_id,
-            turn_context=_snapshot(
-                frozen="second historical fork bytes",
-                last_reading=reading,
-            ),
-            turn_id=second_turn_id,
-        )
-        await repository.create_assistant_message(
-            thread_id=source_thread_id,
-            content="Second answer",
-            message_id=second_assistant_id,
-            turn_id=second_turn_id,
-            metadata_json=_assistant_metadata(
-                turn_id=second_turn_id,
-                assistant_id=second_assistant_id,
+            message_id=first_assistant_id,
+            turn_id=first_turn_id,
+            metadata_json=assistant_message_metadata(
+                ui_parts=(
+                    AssistantTextPart(type="text", text="First answer", state="done"),
+                ),
+                citation_context=None,
+                checkpoint_id="checkpoint-1",
             ),
         )
         await repository.create_human_message(
             thread_id=source_thread_id,
             content="Later question",
             message_id=later_human_id,
-            turn_context=_snapshot(frozen="later bytes"),
             turn_id=uuid4(),
         )
         await session.commit()
@@ -167,7 +82,7 @@ async def test_fork_copies_visible_prefix_snapshot_ledger_and_sparse_state(
     async with session_factory() as session:
         repository = ChatRepository(session)
         source_thread = await repository.get_thread_basic(source_thread_id)
-        target = await repository.get_message(source_thread_id, second_assistant_id)
+        target = await repository.get_message(source_thread_id, first_assistant_id)
         assert source_thread is not None and target is not None
         clone = await repository.fork_thread_at_message(
             source_thread=source_thread,
@@ -181,63 +96,69 @@ async def test_fork_copies_visible_prefix_snapshot_ledger_and_sparse_state(
 
     async with session_factory() as session:
         repository = ChatRepository(session)
-        fork_messages = await list_persisted_chat_messages(
-            session,
-            fork_thread_id,
-            include_turn_context=True,
-        )
-        fork_thread = await repository.get_thread_basic(fork_thread_id)
-        copied_snapshot = await session.scalar(
-            select(ChatMessage.turn_context_json).where(
-                ChatMessage.id == clone.message_id_map[source_human_id]
-            )
-        )
-        source_snapshot_json = await session.scalar(
-            select(ChatMessage.turn_context_json).where(
-                ChatMessage.id == source_human_id
-            )
-        )
-        copied_reading = (
-            await repository.get_latest_human_turn_context_reading_position(
-                fork_thread_id
-            )
-        )
+        fork_messages = await list_persisted_chat_messages(session, fork_thread_id)
+        fork_workspace = await repository.get_thread_workspace_read(fork_thread_id)
 
     assert [(message.role, message.content) for message in fork_messages] == [
         (ChatMessageRole.human, "First question"),
-        (ChatMessageRole.ai, "First answer"),
-        (ChatMessageRole.human, "Second question"),
-        (ChatMessageRole.ai, "Second answer"),
+        (ChatMessageRole.ai, ""),
     ]
     assert later_human_id not in clone.message_id_map
-    assert copied_snapshot == source_snapshot_json
-    assert copied_snapshot is not source_snapshot_json
-    assert copied_snapshot["frozen_model_context"] == "exact historical fork bytes"
-    for source_assistant_message_id in (
-        source_assistant_id,
-        second_assistant_id,
-    ):
-        copied_assistant = next(
-            message
-            for message in fork_messages
-            if message.id == clone.message_id_map[source_assistant_message_id]
-        )
-        assert copied_assistant.metadata_json is not None
-        assert copied_assistant.metadata_json["canonical_checkpoint"][
-            "producer_assistant_run_id"
-        ] == str(clone.message_id_map[source_assistant_message_id])
-    assert fork_thread is not None and isinstance(fork_thread.metadata_json, dict)
-    assert fork_thread.canonical_revision == 1
-    ledger = fork_thread.metadata_json["project_document_snapshot_ledger"]
-    assert ledger["schema_version"] == 2
-    assert [snapshot["id"] for snapshot in ledger["snapshots"]] == [
-        baseline_document.id,
-        str(document_id),
-    ]
-    assert ledger["snapshots"][1]["title"] == "Historical Current.pdf"
-    assert copied_reading == reading
-    assert not should_add_new_reading_position(
-        current_pdf=reading,
-        baseline=baseline,
-        latest_reading_position=copied_reading,
+    assert set(clone.message_id_map) == {first_human_id, first_assistant_id}
+    assert fork_messages[1].metadata_json == {
+        "ui_parts": [{"type": "text", "text": "First answer", "state": "done"}],
+        "checkpoint_id": "checkpoint-1",
+    }
+    assert fork_messages[0].metadata_json == {
+        "selections": [
+            {
+                "document_id": str(document_id),
+                "document_title": "Current.pdf",
+                "selected_text": "Selected fork fact",
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+                    }
+                ],
+            }
+        ]
+    }
+    assert fork_workspace is not None
+    assert fork_workspace.thread.canonical_revision == 1
+    assert fork_workspace.workspace_state.open_document_ids == (document_id,)
+    assert fork_workspace.workspace_state.active_document_id == document_id
+    assert fork_workspace.workspace_state.page_by_document_id == {document_id: 5}
+
+
+async def test_fork_rejects_malformed_human_metadata(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, source_thread_id = await app_factory.create_thread(title="Malformed fork")
+    human_id, assistant_id = await app_factory.seed_messages(
+        source_thread_id,
+        [
+            (ChatMessageRole.human, "Question"),
+            (ChatMessageRole.ai, "Answer"),
+        ],
     )
+    async with session_factory() as session:
+        human = await session.get(ChatMessage, human_id)
+        assert human is not None
+        human.metadata_json = {"unsupported": []}
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        source_thread = await repository.get_thread_basic(source_thread_id)
+        target = await repository.get_message(source_thread_id, assistant_id)
+        assert source_thread is not None and target is not None
+        with pytest.raises(CanonicalCheckpointError, match="canonical human"):
+            await repository.fork_thread_at_message(
+                source_thread=source_thread,
+                assistant_message=target,
+                open_document_ids=(),
+                active_document_id=None,
+                page_by_document_id={},
+            )

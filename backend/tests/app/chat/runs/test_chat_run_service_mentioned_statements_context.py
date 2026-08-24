@@ -4,8 +4,6 @@ from langchain_core.messages import SystemMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.mentioned_statements_context import MentionedStatementsContext
-from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatRunService
@@ -77,7 +75,6 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
         )
         await session.commit()
 
-    human_message_id = prepared.human_message_id
     assert len(prepared.agent_input["messages"]) == 2
     context_message = prepared.agent_input["messages"][0]
     assert isinstance(context_message, SystemMessage)
@@ -95,11 +92,6 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
     assert "Proof body should not be injected" not in context_message.content
 
     async with session_factory() as session:
-        turn_context = await session.scalar(
-            select(ChatMessage.turn_context_json).where(
-                ChatMessage.id == human_message_id
-            )
-        )
         stored_messages = list(
             (
                 await session.scalars(
@@ -109,45 +101,7 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
         )
 
     assert [message.role for message in stored_messages] == [ChatMessageRole.human]
-    snapshot = TurnContextSnapshot.from_metadata(turn_context).mentioned_statements
-    assert isinstance(snapshot, MentionedStatementsContext)
-    snapshot_metadata = {
-        "document_id": snapshot.document_id,
-        "document_title": snapshot.document_title,
-        "mentioned_statements": [
-            statement.to_metadata() for statement in snapshot.mentioned_statements
-        ],
-    }
-    assert snapshot_metadata == {
-        "document_id": str(document_id),
-        "document_title": "OCR document",
-        "mentioned_statements": [
-            {
-                "statement_index": 1,
-                "name": "Lemma 4.5",
-                "reference_names": ["Theorem 4.1"],
-                "used_by_names": [],
-                "markdown_start_line": 120,
-                "markdown_end_line": 128,
-                "proof_markdown_start_line": 129,
-                "proof_markdown_end_line": 160,
-            },
-            {
-                "statement_index": 0,
-                "name": "Theorem 4.1",
-                "reference_names": [],
-                "used_by_names": ["Lemma 4.5"],
-                "markdown_start_line": None,
-                "markdown_end_line": None,
-                "proof_markdown_start_line": None,
-                "proof_markdown_end_line": None,
-            },
-        ],
-    }
-    assert all(
-        "document_id" not in statement and "document_title" not in statement
-        for statement in snapshot_metadata["mentioned_statements"]
-    )
+    assert stored_messages[0].metadata_json is None
 
 
 async def test_prepare_new_run_injects_mentions_for_document_added_after_baseline(

@@ -15,7 +15,6 @@ from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
 from app.chat.checkpoints import CanonicalCheckpointRef
-from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatSelectionContextInvalidError,
@@ -234,13 +233,13 @@ def test_canonical_run_base_rejects_clean_root_as_canonical_reference() -> None:
         )
 
 
-async def test_compact_selection_without_offsets_survives_edit_regeneration(
+async def test_compact_selection_survives_edit_and_regeneration(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-    selection = _selection_for(document_id, text_value="offset-free selection")
+    selection = _selection_for(document_id, text_value="compact selection")
     checkpoint_history = _FakeCheckpointHistory()
 
     async with session_factory() as session:
@@ -256,6 +255,10 @@ async def test_compact_selection_without_offsets_survives_edit_regeneration(
         )
         await session.commit()
 
+    admitted_system = admitted.agent_input["messages"][0]
+    assert isinstance(admitted_system, SystemMessage)
+    assert "compact selection" in admitted_system.content
+
     async with session_factory() as session:
         message = await session.get(ChatMessage, admitted.human_message_id)
         anchor = await session.scalar(
@@ -266,9 +269,13 @@ async def test_compact_selection_without_offsets_survives_edit_regeneration(
 
     assert message is not None
     assert message.metadata_json is not None
-    assert "source_offsets" not in message.metadata_json["selections"][0]
+    assert set(message.metadata_json["selections"][0]) == {
+        "document_id",
+        "document_title",
+        "pages",
+        "selected_text",
+    }
     assert anchor is not None
-    assert anchor.source_offsets_json is None
 
     async with session_factory() as session:
         edited = await ChatRunService(
@@ -306,12 +313,19 @@ async def test_compact_selection_without_offsets_survives_edit_regeneration(
 
     assert edited_message is not None
     assert edited_message.metadata_json is not None
-    assert "source_offsets" not in edited_message.metadata_json["selections"][0]
+    assert set(edited_message.metadata_json["selections"][0]) == {
+        "document_id",
+        "document_title",
+        "pages",
+        "selected_text",
+    }
     assert edited_anchor is not None
-    assert edited_anchor.source_offsets_json is None
+    edited_system = edited.agent_input["messages"][0]
+    assert isinstance(edited_system, SystemMessage)
+    assert edited_system.content == "checkpoint context"
     regenerated_system = regenerated.agent_input["messages"][0]
     assert isinstance(regenerated_system, SystemMessage)
-    assert "offset-free selection" in regenerated_system.content
+    assert regenerated_system.content == "checkpoint context"
 
 
 async def test_later_new_run_uses_latest_canonical_assistant_base(
@@ -547,15 +561,12 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert workspace_state.open_document_ids == (document_id,)
     assert workspace_state.active_document_id == document_id
     assert workspace_state.page_by_document_id == {document_id: 4}
-    baseline = thread.metadata_json["context_baseline"]
-    assert baseline["schemaVersion"] == 4
-    assert baseline["initialCurrentPdf"] == prepared.context.current_pdf.to_metadata()
-    assert "projectDocuments" not in baseline
-    assert "projectDocumentIds" not in baseline
-    assert baseline["projectDocumentSnapshots"][0]["id"] == str(document_id)
-    assert baseline["projectDocumentSnapshots"][0]["title"] == "Scoped document"
-    assert baseline["projectDocumentSnapshots"][0]["status"] == "uploaded"
-    assert "has_ocr" not in baseline["projectDocumentSnapshots"][0]
+    assert "context_baseline" not in thread.metadata_json
+    assert prepared.context.baseline.initial_current_pdf == prepared.context.current_pdf
+    [baseline_snapshot] = prepared.context.baseline.project_document_snapshots
+    assert baseline_snapshot.id == str(document_id)
+    assert baseline_snapshot.title == "Scoped document"
+    assert baseline_snapshot.status == "uploaded"
     assert [(message.id, message.role, message.content) for message in messages] == [
         (message_id, ChatMessageRole.human, "Explain the proof")
     ]
@@ -670,11 +681,6 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
 
     async with session_factory() as session:
         messages = await list_persisted_chat_messages(session, thread_id)
-        turn_context_json = await session.scalar(
-            select(ChatMessage.turn_context_json).where(
-                ChatMessage.id == prepared.human_message_id
-            )
-        )
         anchors = list(
             (
                 await session.scalars(
@@ -691,10 +697,7 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
     assert messages == human_messages
     assert human_messages[0].metadata_json is not None
     persisted_selections = human_messages[0].metadata_json["selections"]
-    assert [item["text"] for item in persisted_selections] == expected_texts
-    assert turn_context_json is not None
-    assert '<active_selections count="32">' in turn_context_json["frozen_model_context"]
-    assert [item["text"] for item in turn_context_json["selections"]] == expected_texts
+    assert [item["selected_text"] for item in persisted_selections] == expected_texts
     assert [item["document_title"] for item in persisted_selections] == [
         "Document B" if document_id == document_b_id else "Document A"
         for document_id in document_ids
@@ -781,11 +784,10 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
         )
 
     assert thread is not None
+    assert thread.metadata_json is not None
+    assert "context_baseline" not in thread.metadata_json
     baseline_ids = {
-        snapshot["id"]
-        for snapshot in thread.metadata_json["context_baseline"][
-            "projectDocumentSnapshots"
-        ]
+        snapshot.id for snapshot in prepared.context.baseline.project_document_snapshots
     }
     assert baseline_ids == {str(initial_document_id)}
     assert human is not None
@@ -900,18 +902,8 @@ async def test_new_turn_document_diff_has_history_independent_sql_work(
             event.remove(engine.sync_engine, "before_cursor_execute", count_selects)
             event.remove(ChatMessage, "load", count_message_loads)
 
-        async with session_factory() as session:
-            turn_context = await session.scalar(
-                select(ChatMessage.turn_context_json).where(
-                    ChatMessage.id == prepared.human_message_id
-                )
-            )
-        changed_titles = [
-            record.snapshot.title
-            for record in TurnContextSnapshot.from_metadata(
-                turn_context
-            ).project_documents_changed
-        ]
+        prompt = str(prepared.agent_input["messages"][0].content)
+        changed_titles = ["Renamed.pdf"] if "Renamed.pdf" in prompt else []
         return select_count, loaded_messages, changed_titles
 
     short_work = await prepare_after_history(0)

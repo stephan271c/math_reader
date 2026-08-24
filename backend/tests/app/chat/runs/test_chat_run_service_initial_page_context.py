@@ -61,8 +61,9 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "<reading_position>" not in prepared.agent_input["messages"][0].content
-    baseline_page = prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"]
-    assert baseline_page == {
+    baseline_page = prepared.context.baseline.initial_current_pdf.page
+    assert baseline_page is not None
+    assert baseline_page.to_metadata() == {
         "page_index": 6,
         "markdown_window": None,
     }
@@ -166,17 +167,16 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
     assert membership_calls == 0
     assert initial_thread_loads == [thread_id]
     assert thread_reloads == []
-    baseline_metadata = prepared.context.baseline.to_metadata()
-    assert "projectDocumentIds" not in baseline_metadata
-    snapshots = baseline_metadata["projectDocumentSnapshots"]
+    snapshots = prepared.context.baseline.project_document_snapshots
     assert len(snapshots) == 1
-    assert snapshots[0]["id"] == str(document_id)
-    assert snapshots[0]["title"] == "Scoped document"
-    assert snapshots[0]["status"] == "uploaded"
-    assert "has_ocr" not in snapshots[0]
-    assert isinstance(snapshots[0]["pipeline_generation_id"], str)
-    assert snapshots[0]["ocr_revision"] == 0
-    assert prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"] == {
+    assert snapshots[0].id == str(document_id)
+    assert snapshots[0].title == "Scoped document"
+    assert snapshots[0].status == "uploaded"
+    assert isinstance(snapshots[0].pipeline_generation_id, str)
+    assert snapshots[0].ocr_revision == 0
+    page = prepared.context.baseline.initial_current_pdf.page
+    assert page is not None
+    assert page.to_metadata() == {
         "page_index": 6,
         "markdown_window": None,
     }
@@ -260,8 +260,9 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
             ),
         )
 
-    baseline_page = prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"]
-    assert baseline_page == {
+    baseline_page = prepared.context.baseline.initial_current_pdf.page
+    assert baseline_page is not None
+    assert baseline_page.to_metadata() == {
         "page_index": 2,
         "markdown_window": None,
     }
@@ -333,7 +334,9 @@ async def test_prepare_new_run_uses_compact_alignment_mapping_without_rebuild(
             ),
         )
 
-    assert prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"] == {
+    page = prepared.context.baseline.initial_current_pdf.page
+    assert page is not None
+    assert page.to_metadata() == {
         "page_index": 2,
         "markdown_window": {
             "start_line": 2,
@@ -382,7 +385,9 @@ async def test_prepare_new_run_ignores_stale_compact_alignment_page(
             ),
         )
 
-    assert prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"] == {
+    page = prepared.context.baseline.initial_current_pdf.page
+    assert page is not None
+    assert page.to_metadata() == {
         "page_index": 2,
         "markdown_window": None,
     }

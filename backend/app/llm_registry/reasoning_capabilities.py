@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TypedDict, cast
 import litellm
 
 from doc_processing.llm_io.reasoning import (
@@ -43,6 +44,91 @@ class ModelReasoningControl:
             raise ValueError("Effort controls must expose concrete provider levels.")
         if self.kind == "toggle" and self.options != ("none", "default"):
             raise ValueError("Thinking toggles must expose Off and On.")
+
+
+class StoredReasoningControlV1(TypedDict):
+    kind: ReasoningControlKind
+    options: list[ReasoningEffort]
+    default: ReasoningEffort
+
+
+class ModelExecutionFactsV1(TypedDict):
+    schema_version: int
+    reasoning_control: StoredReasoningControlV1 | None
+
+
+def freeze_model_execution_facts(
+    *,
+    provider_slug: str,
+    remote_model_id: str,
+    provider_hints: Mapping[str, object],
+) -> ModelExecutionFactsV1:
+    """Freeze the only provider-derived fact that changes execution behavior."""
+
+    control = reasoning_control_for_model(
+        provider_slug=provider_slug,
+        remote_model_id=remote_model_id,
+        capability_hints=provider_hints,
+    )
+    return {
+        "schema_version": 1,
+        "reasoning_control": (
+            None
+            if control is None
+            else {
+                "kind": control.kind,
+                "options": list(control.options),
+                "default": control.default,
+            }
+        ),
+    }
+
+
+def reasoning_control_from_execution_facts(
+    value: object,
+) -> ModelReasoningControl | None:
+    """Strictly decode the immutable version-1 execution-fact contract."""
+
+    if not isinstance(value, Mapping) or set(value) != {
+        "schema_version",
+        "reasoning_control",
+    }:
+        raise ValueError("model execution facts must have the exact V1 fields")
+    version = value["schema_version"]
+    if isinstance(version, bool) or not isinstance(version, int) or version != 1:
+        raise ValueError("model execution facts have an unsupported schema version")
+    raw_control = value["reasoning_control"]
+    if raw_control is None:
+        return None
+    if not isinstance(raw_control, Mapping) or set(raw_control) != {
+        "kind",
+        "options",
+        "default",
+    }:
+        raise ValueError("model reasoning control must have the exact V1 fields")
+    kind = raw_control["kind"]
+    raw_options = raw_control["options"]
+    raw_default = raw_control["default"]
+    if (
+        not isinstance(kind, str)
+        or kind not in {"effort", "toggle"}
+        or not isinstance(raw_options, list)
+        or not all(isinstance(option, str) for option in raw_options)
+        or not isinstance(raw_default, str)
+    ):
+        raise ValueError("model reasoning control contains invalid scalar types")
+    try:
+        options = tuple(validate_reasoning_effort(option) for option in raw_options)
+        default = validate_reasoning_effort(raw_default)
+    except ValueError:
+        raise ValueError("model reasoning control contains an invalid value") from None
+    if default is None or any(option is None for option in options):
+        raise ValueError("model reasoning control cannot contain null values")
+    return ModelReasoningControl(
+        kind=cast(ReasoningControlKind, kind),
+        options=cast(tuple[ReasoningEffort, ...], options),
+        default=default,
+    )
 
 
 def reasoning_control_for_model(
@@ -273,4 +359,10 @@ def _explicit_control(value: object) -> ModelReasoningControl | None:
         return None
 
 
-__all__ = ["ModelReasoningControl", "reasoning_control_for_model"]
+__all__ = [
+    "ModelExecutionFactsV1",
+    "ModelReasoningControl",
+    "freeze_model_execution_facts",
+    "reasoning_control_for_model",
+    "reasoning_control_from_execution_facts",
+]

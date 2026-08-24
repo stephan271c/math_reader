@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import MappingProxyType
 from uuid import uuid4
 
 import pytest
@@ -171,6 +172,29 @@ def test_present_undecodable_workspace_metadata_fails_loudly(
         match="Persisted thread workspace state metadata is invalid",
     ):
         workspace_state_from_metadata(metadata)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda value: value | {"extra": True},
+        lambda value: {
+            key: item for key, item in value.items() if key != "active_document_id"
+        },
+        lambda value: MappingProxyType(value),
+        lambda value: value | {"page_by_document_id": MappingProxyType({})},
+    ],
+)
+def test_workspace_metadata_requires_exact_plain_v1_containers(mutation) -> None:
+    value = {
+        "schema_version": 1,
+        "open_document_ids": [],
+        "active_document_id": None,
+        "page_by_document_id": {},
+    }
+
+    with pytest.raises(ThreadWorkspaceStateInvariantError):
+        workspace_state_from_metadata(mutation(value))
 
 
 @pytest.mark.parametrize(

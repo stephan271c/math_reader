@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
+    DateTime,
     Enum,
     ForeignKey,
     Index,
@@ -14,10 +17,12 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     Uuid,
+    func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.base import Base, UUIDPrimaryKeyMixin
 from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
 from app.chat.enums import ChatMessageRole
 
@@ -26,11 +31,17 @@ if TYPE_CHECKING:
     from app.projects.models import Project
 
 
-class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+class ChatThread(UUIDPrimaryKeyMixin, Base):
     """Project-owned conversation whose messages and anchors delete with it."""
 
     __tablename__ = "chat_threads"
-    __table_args__ = (Index("ix_chat_threads_project_id", "project_id"),)
+    __table_args__ = (
+        Index("ix_chat_threads_project_id", "project_id"),
+        CheckConstraint(
+            "trim(title) <> ''",
+            name="ck_chat_threads_title_not_blank",
+        ),
+    )
 
     project_id: Mapped[UUID] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"),
@@ -52,6 +63,12 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        onupdate=func.now(),
+        nullable=False,
     )
 
     project: Mapped["Project"] = relationship(back_populates="chat_threads")
@@ -110,7 +127,7 @@ class ChatMessage(UUIDPrimaryKeyMixin, Base):
         nullable=False,
     )
     role: Mapped[ChatMessageRole] = mapped_column(
-        Enum(ChatMessageRole, native_enum=False),
+        Enum(ChatMessageRole, native_enum=False, length=16),
         nullable=False,
     )
     content: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)

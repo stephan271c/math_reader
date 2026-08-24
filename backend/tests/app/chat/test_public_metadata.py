@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import MappingProxyType
 from uuid import uuid4
 
 import pytest
@@ -119,6 +120,38 @@ def test_public_human_selections_project_only_card_and_navigation_fields() -> No
             }
         ]
     }
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {},
+        {"unowned": []},
+        {"selections": []},
+        {"selections": [], "unowned": True},
+        MappingProxyType({"selections": []}),
+    ],
+)
+def test_human_metadata_accepts_only_exact_dict_selection_shape(
+    metadata: object,
+) -> None:
+    with pytest.raises(CurrentChatMessageMetadataInvalidError):
+        project_public_chat_message_metadata(
+            message_id=uuid4(),
+            role=ChatMessageRole.human,
+            metadata=metadata,
+        )
+
+
+def test_human_metadata_null_is_the_canonical_no_selection_shape() -> None:
+    assert (
+        project_public_chat_message_metadata(
+            message_id=uuid4(),
+            role=ChatMessageRole.human,
+            metadata=None,
+        )
+        is None
+    )
 
 
 def test_compact_assistant_content_preserves_exact_whitespace() -> None:

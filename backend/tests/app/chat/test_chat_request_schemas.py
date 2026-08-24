@@ -174,11 +174,12 @@ def test_active_selection_compact_anchors_are_reused_as_immutable_domain_values(
 
     assert selection.pages[0] is request.pages[0]
     assert selection.pages[0].rects[0] is request.pages[0].rects[0]
-    assert selection.source_offsets is None
-    assert selection.sentence_indices is None
-    assert selection.raw_pdf_text is None
-    assert selection.statements is None
-    assert selection.selection_expansion is None
+    assert set(ChatSelection.model_fields) == {
+        "document_id",
+        "document_title",
+        "pages",
+        "text",
+    }
 
 
 @pytest.mark.parametrize(

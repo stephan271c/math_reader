@@ -160,8 +160,6 @@ class StatementNameSearch:
                     candidate.author_label,
                     candidate.system_number,
                 ),
-                author_label=candidate.author_label,
-                system_number=candidate.system_number,
                 identifiers=statement_name_identifiers(tuple(candidate.labels)),
             )
             for candidate in matches

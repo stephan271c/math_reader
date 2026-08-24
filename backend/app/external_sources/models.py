@@ -21,7 +21,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.base import Base, UUIDPrimaryKeyMixin
 from app.db.types import (
     NulStrippingString,
     NulStrippingStringList,
@@ -67,7 +67,7 @@ class ExternalSourcePreferenceSource(StrEnum):
     WIKIPEDIA = "wikipedia"
 
 
-class ExternalSourceSetting(TimestampMixin, Base):
+class ExternalSourceSetting(Base):
     """One authoritative, versioned access preference for an external source."""
 
     __tablename__ = "external_source_settings"
@@ -219,7 +219,6 @@ class ExternalSourceSearchChunk(UUIDPrimaryKeyMixin, Base):
         UniqueConstraint(
             "document_id", "chunk_key", name="uq_external_source_chunk_key"
         ),
-        Index("ix_external_source_chunks_document", "document_id"),
         CheckConstraint(
             "start_offset >= 0 AND end_offset > start_offset",
             name="ck_external_source_chunks_offsets",
@@ -322,7 +321,6 @@ class ExternalSourceNlabAlias(UUIDPrimaryKeyMixin, Base):
     __table_args__ = (
         UniqueConstraint("document_id", "alias", name="uq_external_source_nlab_alias"),
         Index("ix_external_source_nlab_aliases_alias", "alias"),
-        Index("ix_external_source_nlab_aliases_document", "document_id"),
     )
 
     document_id: Mapped[UUID] = mapped_column(

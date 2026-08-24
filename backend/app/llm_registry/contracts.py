@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol, TypedDict
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -94,11 +94,22 @@ class DiscoveryCredential:
     api_key: ApiKeySecret = field(repr=False)
 
 
+class ProviderReasoningHints(TypedDict, total=False):
+    reasoning_control: object
+    supported_parameters: list[str]
+
+
+def _empty_provider_reasoning_hints() -> ProviderReasoningHints:
+    return {}
+
+
 @dataclass(frozen=True, slots=True)
 class DiscoveredModel:
     remote_model_id: str
     display_name: str
-    capability_hints: dict[str, Any] = field(default_factory=dict)
+    provider_reasoning_hints: ProviderReasoningHints = field(
+        default_factory=_empty_provider_reasoning_hints
+    )
     context_limit: int | None = None
     output_limit: int | None = None
 

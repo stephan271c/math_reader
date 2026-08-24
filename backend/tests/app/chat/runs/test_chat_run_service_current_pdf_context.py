@@ -28,7 +28,6 @@ from app.statement_index.types import MentionedStatementSnapshot
 
 def _baseline(current_pdf: CurrentPdfContext) -> PdfChatContextBaseline:
     return PdfChatContextBaseline(
-        schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=(),
         initial_current_pdf=current_pdf,
     )

@@ -19,7 +19,7 @@ from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import (
     Document,
     DocumentArtifact,
-    DocumentStatementExtractionPart,
+    DocumentStatementExtractionCheckpoint,
 )
 from app.ingestion.extraction_config_handoff import ModelExtractionConfigReference
 from app.core.config import get_settings
@@ -95,7 +95,7 @@ async def _model_reference(
                 adapter_family=provider_row.adapter_family,
                 base_url=base_url,
                 display_name=model,
-                capability_hints={},
+                capability_hints={"schema_version": 1, "reasoning_control": None},
                 context_limit=None,
                 output_limit=None,
                 discovery_source="manual",
@@ -603,8 +603,8 @@ async def test_output_retry_failure_is_resumable_with_fresh_missing_chunk_budget
         }
         failed_parts = list(
             await session.scalars(
-                select(DocumentStatementExtractionPart).where(
-                    DocumentStatementExtractionPart.document_id == document_id
+                select(DocumentStatementExtractionCheckpoint).where(
+                    DocumentStatementExtractionCheckpoint.document_id == document_id
                 )
             )
         )
@@ -639,9 +639,9 @@ async def test_output_retry_failure_is_resumable_with_fresh_missing_chunk_budget
         assert resumed_document.status == DocumentStatus.chunks_pending
         resumed_parts = list(
             await session.scalars(
-                select(DocumentStatementExtractionPart)
-                .where(DocumentStatementExtractionPart.document_id == document_id)
-                .order_by(DocumentStatementExtractionPart.chunk_id)
+                select(DocumentStatementExtractionCheckpoint)
+                .where(DocumentStatementExtractionCheckpoint.document_id == document_id)
+                .order_by(DocumentStatementExtractionCheckpoint.chunk_id)
             )
         )
         assert resumed_parts == []
