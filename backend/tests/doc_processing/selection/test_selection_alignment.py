@@ -444,6 +444,53 @@ def test_page_ownership_uses_later_repeated_header_with_ordered_context() -> Non
     assert markdown[owned_ranges[1].start :].startswith("Shared\nEnd one")
 
 
+def test_page_ownership_prefers_first_equal_coverage_compact_anchor() -> None:
+    markdown = "Intro\nEnd zero\nShared\nInserted Shared\nEnd one"
+    first_header_start = markdown.index("Shared")
+    blocks: OcrBlocksPayload = [
+        [
+            _ocr_block(index=0, content="Intro"),
+            _ocr_block(index=1, content="End zero"),
+        ],
+        [
+            _ocr_block(index=0, content="Shared"),
+            _ocr_block(index=1, content="End one"),
+        ],
+    ]
+
+    owned_ranges = partition_markdown_across_ocr_pages(markdown, blocks)
+
+    assert owned_ranges == (
+        PageMarkdownRange(start=0, end=first_header_start),
+        PageMarkdownRange(start=first_header_start, end=len(markdown)),
+    )
+    assert markdown[owned_ranges[1].start : owned_ranges[1].end] == (
+        "Shared\nInserted Shared\nEnd one"
+    )
+
+
+def test_page_ownership_prefers_first_anchor_before_repeated_leading_block() -> None:
+    markdown = "Intro\nEnd zero\nShared\nInserted Shared\nMiddle\nEnd one"
+    first_header_start = markdown.index("Shared")
+    blocks: OcrBlocksPayload = [
+        [
+            _ocr_block(index=0, content="Intro"),
+            _ocr_block(index=1, content="End zero"),
+        ],
+        [
+            _ocr_block(index=0, content="Shared"),
+            _ocr_block(index=1, content="Middle"),
+            _ocr_block(index=2, content="End one"),
+        ],
+    ]
+
+    owned_ranges = partition_markdown_across_ocr_pages(markdown, blocks)
+
+    assert owned_ranges[0] == PageMarkdownRange(0, first_header_start)
+    assert owned_ranges[1] == PageMarkdownRange(first_header_start, len(markdown))
+    assert "Inserted Shared" in markdown[owned_ranges[1].start : owned_ranges[1].end]
+
+
 def test_repeated_header_ownership_keeps_inserted_markdown_total_and_ordered() -> None:
     markdown = "Intro\nShared\nInserted zero\nEnd zero\nShared\nInserted one\nEnd one"
     second_header_start = markdown.rindex("Shared")
@@ -754,6 +801,66 @@ class TestIterAlignmentPageShards:
             for mapping in shard.alignment_json["mappings"]
         )
         assert all(start < end for start, end in all_ranges)
+
+    def test_repaired_page_anchor_bounds_every_compact_mapping(self) -> None:
+        markdown = "Intro\nEnd zero\nShared\nInserted Shared\nEnd one"
+        pdf_bytes = _build_multi_page_pdf_bytes(
+            [["Intro", "End zero"], ["Shared", "End one"]]
+        )
+        pdf_line_index = build_pdf_line_index(pdf_bytes)
+        blocks: OcrBlocksPayload = [
+            [
+                _ocr_block(
+                    index=0,
+                    content="Intro",
+                    bbox_2d=_bbox_as_ocr_1000_units(pdf_bytes, 0),
+                ),
+                _ocr_block(
+                    index=1,
+                    content="End zero",
+                    bbox_2d=_bbox_as_ocr_1000_units(pdf_bytes, 0),
+                ),
+            ],
+            [
+                _ocr_block(
+                    index=0,
+                    content="Shared",
+                    bbox_2d=_bbox_as_ocr_1000_units(pdf_bytes, 1),
+                ),
+                _ocr_block(
+                    index=1,
+                    content="End one",
+                    bbox_2d=_bbox_as_ocr_1000_units(pdf_bytes, 1),
+                ),
+            ],
+        ]
+        owned_ranges = partition_markdown_across_ocr_pages(markdown, blocks)
+
+        shards = list(
+            iter_alignment_page_shards(
+                document_id="test-doc",
+                source=AlignmentSourceSnapshot(
+                    pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
+                    content=CanonicalOcrContent(markdown=markdown, blocks=blocks),
+                ),
+                pdf_line_index=pdf_line_index,
+            )
+        )
+
+        assert owned_ranges[1].start == markdown.index("Shared")
+        for shard in shards:
+            owned_range = owned_ranges[shard.page_index]
+            for mapping in shard.alignment_json["mappings"]:
+                assert owned_range.start <= mapping["markdown_start"]
+                assert mapping["markdown_end"] <= owned_range.end
+                assert (
+                    sum(
+                        item.start <= mapping["markdown_start"]
+                        and mapping["markdown_end"] <= item.end
+                        for item in owned_ranges
+                    )
+                    == 1
+                )
 
     def test_skipped_earlier_ocr_blocks_do_not_shift_page_local_selection_mapping(
         self,

@@ -149,8 +149,8 @@ def _page_anchor_candidate(
                 previous_blocks + next_blocks,
                 previous_characters,
                 previous_blocks,
-                -(current_end - position),
                 -position,
+                -(current_end - position),
             )
             if best_score is None or score > best_score:
                 best_score = score
