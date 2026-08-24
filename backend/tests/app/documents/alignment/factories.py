@@ -13,10 +13,7 @@ from doc_processing.layout.artifacts.pdf_line_index import (
     normalize_geometry_match_text,
 )
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.selection.alignment import (
-    ALIGNMENT_SHARD_VERSION,
-    ALIGNMENT_VERSION,
-)
+from doc_processing.selection.alignment import ALIGNMENT_VERSION
 
 _OMITTED: Final = object()
 
@@ -49,7 +46,6 @@ def valid_alignment_shard_json(
     mapped: bool = True,
 ) -> dict[str, Any]:
     return {
-        "version": ALIGNMENT_SHARD_VERSION,
         "mappings": (
             [
                 {
@@ -131,4 +127,4 @@ def _alignment_json_with_current_metadata(
 ) -> Any:
     if not isinstance(alignment_json, dict):
         return alignment_json
-    return {"version": ALIGNMENT_SHARD_VERSION, "mappings": [], **alignment_json}
+    return {"mappings": [], **alignment_json}

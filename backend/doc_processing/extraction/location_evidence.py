@@ -83,7 +83,7 @@ class ProductionGeometrySlicePayload(TypedDict):
 
 
 class StatementLocationPayload(TypedDict):
-    schema_version: Literal["statement-location-v5"]
+    schema_version: Literal["statement-location-v1"]
     text_locations: list[ProductionTextLocationPayload]
     geometry_slices: list[ProductionGeometrySlicePayload]
 
@@ -729,7 +729,7 @@ def _production_location_payload(
     location: ProductionStatementLocation,
 ) -> StatementLocationPayload:
     return {
-        "schema_version": "statement-location-v5",
+        "schema_version": "statement-location-v1",
         "text_locations": [
             {
                 "source_kind": text_location.source_kind,
@@ -760,7 +760,7 @@ def rich_statement_location_payload(
     highlight_scope: Literal["statement", "proof"] = "statement",
     atoms: Sequence[StatementLocationAtom] = (),
 ) -> dict[str, object]:
-    """Serialize rich v4 evidence for extraction diagnostics, never publication."""
+    """Serialize rich extraction evidence for diagnostics, never publication."""
 
     if highlight_scope == "statement":
         location = apply_statement_highlight_safety_guard(location, validation)

@@ -40,7 +40,7 @@ def _resolution_diagnostic(reference: dict[str, Any]) -> dict[str, Any]:
     diagnostics = reference["candidate_resolutions"]
     assert isinstance(diagnostics, list) and len(diagnostics) == 1
     diagnostic = diagnostics[0]
-    assert diagnostic["schema_version"] == "absolute-reference-resolution-v2"
+    assert diagnostic["schema_version"] == "absolute-reference-resolution-v1"
     return diagnostic
 
 

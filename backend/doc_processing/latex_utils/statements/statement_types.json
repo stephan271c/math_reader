@@ -1,5 +1,5 @@
 {
-  "profile_id": "statement-type-v2",
+  "profile_id": "statement-type-v1",
   "identifier_kinds": ["author_label", "system_number", "declared_alias"],
   "edit_distance": {
     "short_canonical_max_length": 7,

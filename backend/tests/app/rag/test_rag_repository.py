@@ -150,12 +150,11 @@ def _seed_completed_checkpoints(session, result: RagEmbeddedIndexingResult) -> N
         DocumentAlignmentPage(
             document_id=result.document_id,
             page_index=0,
-            alignment_version=10,
+            alignment_version=1,
             pipeline_generation_id=_GENERATION_ID,
             ocr_revision=result.ocr_revision,
             alignment_build_id=uuid4(),
             alignment_json={
-                "version": 6,
                 "mappings": [
                     {
                         "markdown_start": 0,
@@ -221,7 +220,6 @@ async def test_store_rag_result_rejects_chunk_without_drawable_current_geometry(
         )
         assert page is not None
         page.alignment_json = {
-            "version": 6,
             "mappings": [
                 {
                     "markdown_start": 0,

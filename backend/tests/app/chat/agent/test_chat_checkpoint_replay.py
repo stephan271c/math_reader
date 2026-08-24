@@ -318,7 +318,6 @@ async def test_submit_stream_lowers_the_exact_selected_rich_checkpoint(
             turn_id=first.turn_id,
             canonical_index=1,
             metadata_json={
-                "message_schema_version": 4,
                 "canonical_checkpoint": first_ref.model_dump(mode="json"),
             },
         )
@@ -361,7 +360,6 @@ async def test_submit_stream_lowers_the_exact_selected_rich_checkpoint(
             turn_id=second.turn_id,
             canonical_index=3,
             metadata_json={
-                "message_schema_version": 4,
                 "canonical_checkpoint": second_ref.model_dump(mode="json"),
             },
         )
@@ -758,7 +756,7 @@ async def test_latest_turn_replay_base_rejects_invalid_predecessor(
             return checkpoint
         if corruption == "thread":
             config = deepcopy(checkpoint.config)
-            config["configurable"]["thread_id"] = "pdf_chat_agent_v2:wrong-thread"
+            config["configurable"]["thread_id"] = "pdf_chat_agent_v1:wrong-thread"
             return checkpoint._replace(config=config)
         if corruption == "namespace":
             config = deepcopy(checkpoint.config)
@@ -873,7 +871,7 @@ async def test_latest_turn_replay_base_rejects_parent_config_outside_scope(
             return checkpoint._replace(parent_config=parent_config)
         configurable = parent_config["configurable"]
         if corruption == "thread":
-            configurable["thread_id"] = "pdf_chat_agent_v2:wrong-thread"
+            configurable["thread_id"] = "pdf_chat_agent_v1:wrong-thread"
         else:
             configurable["checkpoint_ns"] = "wrong-namespace"
         return checkpoint._replace(parent_config=parent_config)

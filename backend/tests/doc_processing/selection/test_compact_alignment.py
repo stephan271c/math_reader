@@ -39,7 +39,6 @@ def test_compact_mapping_hydrates_canonical_lines_and_resolves_batched_ranges() 
     page_zero = AlignmentPageShard(
         page_index=0,
         alignment_json={
-            "version": 6,
             "mappings": [
                 {
                     "markdown_start": 0,
@@ -56,7 +55,6 @@ def test_compact_mapping_hydrates_canonical_lines_and_resolves_batched_ranges() 
     page_one = AlignmentPageShard(
         page_index=1,
         alignment_json={
-            "version": 6,
             "mappings": [
                 {
                     "markdown_start": 6,
@@ -130,7 +128,6 @@ def test_unmatched_admitted_fragment_persists_only_bounded_inferred_geometry() -
     )
 
     assert shard.alignment_json == {
-        "version": 6,
         "mappings": [
             {
                 "markdown_start": 0,
@@ -324,7 +321,6 @@ def test_mixed_canonical_and_inferred_geometry_is_spatially_ordered() -> None:
     shard = AlignmentPageShard(
         page_index=0,
         alignment_json={
-            "version": 6,
             "mappings": [
                 {"markdown_start": 0, "markdown_end": 3, "global_pdf_line_index": 0},
                 {

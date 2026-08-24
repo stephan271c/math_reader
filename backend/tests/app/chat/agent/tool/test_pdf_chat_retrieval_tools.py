@@ -682,7 +682,7 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                             ],
                             "line_regions": [{"page_index": 2, "global_line_index": 9}],
                             "statement_location": {
-                                "schema_version": "statement-location-v5",
+                                "schema_version": "statement-location-v1",
                                 "text_locations": [
                                     {
                                         "source_kind": "statement",

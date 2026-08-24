@@ -18,8 +18,7 @@ from doc_processing.layout.artifacts.pdf_line_index import PdfLine, PdfLineIndex
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.text_spans import SpanOverlapIndex
 
-ALIGNMENT_VERSION = 10
-ALIGNMENT_SHARD_VERSION = 6
+ALIGNMENT_VERSION = 1
 
 
 class AlignmentShardInvariantError(ValueError):
@@ -35,7 +34,6 @@ class AlignmentMappingJson(TypedDict):
 
 
 class AlignmentPageShardJson(TypedDict):
-    version: int
     mappings: list[AlignmentMappingJson]
 
 
@@ -422,13 +420,9 @@ class AlignmentPageShard:
         if not isinstance(self.pdf_line_index, PdfLineIndex):
             raise AlignmentShardInvariantError("canonical PDF line index is required")
         payload = self.alignment_json
-        if not isinstance(payload, dict) or set(payload) != {"version", "mappings"}:
+        if not isinstance(payload, dict) or set(payload) != {"mappings"}:
             raise AlignmentShardInvariantError(
-                "alignment JSON must contain only version and mappings"
-            )
-        if payload.get("version") != ALIGNMENT_SHARD_VERSION:
-            raise AlignmentShardInvariantError(
-                f"alignment JSON version must be {ALIGNMENT_SHARD_VERSION}"
+                "alignment JSON must contain only mappings"
             )
         raw_mappings = payload.get("mappings")
         if not isinstance(raw_mappings, list):
@@ -656,7 +650,6 @@ def parse_alignment_line_read_models(
 
 
 __all__ = [
-    "ALIGNMENT_SHARD_VERSION",
     "ALIGNMENT_VERSION",
     "AlignmentFragmentJson",
     "AlignmentFragmentReadModel",

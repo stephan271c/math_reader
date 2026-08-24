@@ -83,12 +83,11 @@ def _current_alignment_page(document: Document, *, ocr_revision: int):
     return DocumentAlignmentPage(
         document_id=document.id,
         page_index=0,
-        alignment_version=10,
+        alignment_version=1,
         pipeline_generation_id=document.pipeline_generation_id,
         ocr_revision=ocr_revision,
         alignment_build_id=uuid4(),
         alignment_json={
-            "version": 6,
             "mappings": [
                 {
                     "markdown_start": 0,
@@ -303,7 +302,7 @@ async def test_statement_state_storage_claims_matching_source_and_replaces_outpu
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[],
             ocr_revision=1,
-            pdf_line_index_version=2,
+            pdf_line_index_version=1,
             pdf_line_index_json={
                 "pages": [{"page_index": 0, "width": 100.0, "height": 100.0}],
                 "lines": [],
@@ -369,7 +368,7 @@ async def test_late_same_generation_statement_delivery_preserves_current_rag_wor
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[],
             ocr_revision=1,
-            pdf_line_index_version=2,
+            pdf_line_index_version=1,
             pdf_line_index_json={
                 "pages": [{"page_index": 0, "width": 100.0, "height": 100.0}],
                 "lines": [],

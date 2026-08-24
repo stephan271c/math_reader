@@ -1211,11 +1211,11 @@ def test_extraction_run_key_changes_when_cache_schema_version_changes(
     monkeypatch.setattr(
         extraction_runner_module, "EXTRACTION_CHECKPOINT_SCHEMA_VERSION", 1
     )
-    version_one_key = build_extraction_run_key(**inputs)
-    monkeypatch.setattr(
-        extraction_runner_module, "EXTRACTION_CHECKPOINT_SCHEMA_VERSION", 3
-    )
     current_key = build_extraction_run_key(**inputs)
+    monkeypatch.setattr(
+        extraction_runner_module, "EXTRACTION_CHECKPOINT_SCHEMA_VERSION", 2
+    )
+    future_key = build_extraction_run_key(**inputs)
 
-    assert extraction_runner_module.EXTRACTION_CHECKPOINT_SCHEMA_VERSION == 3
-    assert current_key != version_one_key
+    assert extraction_runner_module.EXTRACTION_CHECKPOINT_SCHEMA_VERSION == 2
+    assert future_key != current_key

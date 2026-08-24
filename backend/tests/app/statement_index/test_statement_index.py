@@ -1033,7 +1033,7 @@ async def _seed_statement_search_index(session_factory):
                                 {"page_index": 1, "global_line_index": 3}
                             ],
                             "proof_location": {
-                                "schema_version": "statement-location-v5",
+                                "schema_version": "statement-location-v1",
                                 "text_locations": [
                                     {
                                         "source_kind": "proof",

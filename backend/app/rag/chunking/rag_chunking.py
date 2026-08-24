@@ -37,7 +37,7 @@ from .contracts import (
     RagStatementSpanValidationSnapshot,
 )
 
-CHUNKER_VERSION = "6"
+CHUNKER_VERSION = "1"
 _BOUNDARY_PRIORITY = DEFAULT_BOUNDARY_PRIORITY
 _SKIPPED_EXAMPLE_LIMIT = 10
 _IntervalT = TypeVar("_IntervalT")

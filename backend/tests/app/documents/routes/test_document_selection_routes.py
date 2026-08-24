@@ -15,10 +15,7 @@ from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_POLICY_PROVENANCE_VERSION,
 )
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
-from doc_processing.selection.alignment import (
-    ALIGNMENT_SHARD_VERSION,
-    ALIGNMENT_VERSION,
-)
+from doc_processing.selection.alignment import ALIGNMENT_VERSION
 
 
 @pytest.mark.parametrize(
@@ -81,7 +78,6 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
         stale_generation_id = uuid4()
         assert stale_generation_id != document.pipeline_generation_id
         stale_alignment_json = {
-            "version": ALIGNMENT_SHARD_VERSION,
             "source_alignment_version": ALIGNMENT_VERSION,
             "document_id": str(document_id),
             "page_index": 0,
@@ -206,7 +202,6 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
         document = await session.get(Document, document_id)
         assert document is not None
         current_alignment_json = {
-            "version": ALIGNMENT_SHARD_VERSION,
             "source_alignment_version": ALIGNMENT_VERSION,
             "alignment_policy_id": ALIGNMENT_POLICY_ID,
             "alignment_policy_provenance_version": ALIGNMENT_POLICY_PROVENANCE_VERSION,

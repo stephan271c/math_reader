@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
-ABSOLUTE_RESOLUTION_DIAGNOSTIC_VERSION = "absolute-reference-resolution-v2"
+ABSOLUTE_RESOLUTION_DIAGNOSTIC_VERSION = "absolute-reference-resolution-v1"
 
 
 def _strict_int(value: object) -> int | None:

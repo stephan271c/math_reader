@@ -465,7 +465,6 @@ def test_explicit_empty_ui_parts_are_rejected_at_admission() -> None:
 def test_unknown_top_level_internal_metadata_is_rejected() -> None:
     message_id = uuid4()
     raw = {
-        "message_schema_version": 4,
         "ui_parts": [{"type": "step-start"}],
         "private_assistant_data": {
             "retained": True,
@@ -487,7 +486,7 @@ def test_malformed_supported_version_fails_with_message_context() -> None:
         match=rf"Stored assistant message {message_id} metadata is undecodable",
     ):
         assistant_metadata_from_storage(
-            {"message_schema_version": 4, "ui_parts": [{}]},
+            {"ui_parts": [{}]},
             message_id=message_id,
         )
 
@@ -516,7 +515,6 @@ def test_hydration_rejects_non_boolean_true_empty_response(
     ):
         assistant_metadata_from_storage(
             {
-                "message_schema_version": 4,
                 "ui_parts": [{"type": "step-start"}],
                 "empty_response": empty_response,
             },

@@ -317,7 +317,7 @@ async def test_alignment_read_refreshes_an_identity_mapped_page(
                 (document_id, 0),
             )
             assert stored_page is not None
-            replacement_json = {"version": 6, "mappings": []}
+            replacement_json = {"mappings": []}
             stored_page.alignment_json = replacement_json
             await writing_session.commit()
 
@@ -334,8 +334,8 @@ async def test_alignment_read_refreshes_an_identity_mapped_page(
 @pytest.mark.parametrize(
     ("field", "value", "match"),
     [
-        ("version", 3, r"version must be"),
-        ("alignment_policy_id", "unknown-policy-v1", r"only version and mappings"),
+        ("version", 3, r"only mappings"),
+        ("alignment_policy_id", "unknown-policy-v1", r"only mappings"),
     ],
 )
 async def test_current_page_shard_rejects_stale_or_mismatched_policy_metadata(

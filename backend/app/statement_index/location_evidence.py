@@ -1,6 +1,6 @@
 """Coarse statement-location evidence owned by the application.
 
-The v5 contract deliberately contains no extraction method, boundary evidence,
+The v1 contract deliberately contains no extraction method, boundary evidence,
 anomaly, or policy vocabulary. Text locations describe Markdown capabilities;
 geometry slices separately bound PDF/line geometry to exact contained subspans.
 """
@@ -27,7 +27,7 @@ from app.statement_index.contracts import StatementIndexContractError
 from doc_processing.text_spans import TextSpan
 
 
-STATEMENT_LOCATION_SCHEMA_VERSION = "statement-location-v5"
+STATEMENT_LOCATION_SCHEMA_VERSION = "statement-location-v1"
 MAX_TEXT_LOCATIONS = 16
 MAX_GEOMETRY_SLICES = 16
 MAX_GEOMETRY_SLICE_REGIONS = 64
@@ -59,9 +59,9 @@ class GeometrySlicePayload(TypedDict):
 
 
 class StatementLocationEvidencePayload(TypedDict):
-    """Exact v5 JSON representation admitted and written by the application."""
+    """Exact v1 JSON representation admitted and written by the application."""
 
-    schema_version: Literal["statement-location-v5"]
+    schema_version: Literal["statement-location-v1"]
     text_locations: list[TextLocationPayload]
     geometry_slices: list[GeometrySlicePayload]
 
@@ -152,7 +152,7 @@ class TextLocation:
 
     @classmethod
     def from_canonical_payload(cls, value: TextLocationPayload) -> Self:
-        """Mechanically hydrate one application-written v5 text location."""
+        """Mechanically hydrate one application-written v1 text location."""
 
         span = value["span"]
         location = object.__new__(cls)
@@ -285,7 +285,7 @@ class GeometrySlice:
 
     @classmethod
     def from_canonical_payload(cls, value: GeometrySlicePayload) -> Self:
-        """Mechanically hydrate one application-written v5 geometry slice."""
+        """Mechanically hydrate one application-written v1 geometry slice."""
 
         span = value["span"]
         geometry = object.__new__(cls)
@@ -501,7 +501,7 @@ class StatementLocationEvidence:
 
     @classmethod
     def from_canonical_payload(cls, value: StatementLocationEvidencePayload) -> Self:
-        """Mechanically hydrate application-written v5 SQL without re-admission."""
+        """Mechanically hydrate application-written v1 SQL without re-admission."""
 
         evidence = object.__new__(cls)
         object.__setattr__(

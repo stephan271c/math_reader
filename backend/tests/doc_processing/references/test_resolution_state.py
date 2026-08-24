@@ -120,7 +120,7 @@ def test_reference_resolution_state_detaches_nested_candidates_at_boundaries() -
 
 def test_reference_resolution_state_hydrates_only_valid_versioned_diagnostics() -> None:
     valid = {
-        "schema_version": "absolute-reference-resolution-v2",
+        "schema_version": "absolute-reference-resolution-v1",
         "identity": {"namespace": "author_label"},
         "mention_context": {"locality_basis": "offset"},
         "guards": {"self_removed_indices": []},

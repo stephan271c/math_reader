@@ -39,7 +39,6 @@ from doc_processing.layout.artifacts.pdf_line_index import (
 )
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.selection.alignment import (
-    ALIGNMENT_SHARD_VERSION,
     AlignmentBuildInvariantError,
     build_alignment_page_shard_from_fragments,
     iter_alignment_page_shards,
@@ -259,7 +258,7 @@ def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
         fragment_spans=[fragment],
     )
 
-    assert shard.alignment_json == {"version": ALIGNMENT_SHARD_VERSION, "mappings": []}
+    assert shard.alignment_json == {"mappings": []}
 
 
 def test_duplicate_fragment_offsets_merge_provenance_without_duplicate_truth() -> None:
@@ -301,7 +300,6 @@ def test_duplicate_fragment_offsets_merge_provenance_without_duplicate_truth() -
     )
 
     assert shard.alignment_json == {
-        "version": ALIGNMENT_SHARD_VERSION,
         "mappings": [
             {
                 "markdown_start": 0,
@@ -557,8 +555,7 @@ class TestIterAlignmentPageShards:
         shard = shards[0]
         payload = shard.alignment_json
         assert shard.page_index == 0
-        assert set(payload) == {"version", "mappings"}
-        assert payload["version"] == ALIGNMENT_SHARD_VERSION
+        assert set(payload) == {"mappings"}
         assert payload["mappings"] == [
             {
                 "markdown_start": 0,
@@ -652,7 +649,6 @@ class TestIterAlignmentPageShards:
             source_pdf=pdf_bytes,
         )
 
-        assert payload["version"] == ALIGNMENT_SHARD_VERSION
         assert len(payload["mappings"]) == 2
         assert payload["mappings"][0]["global_pdf_line_index"] == 0
         assert payload["mappings"][1]["global_pdf_line_index"] == 1
@@ -932,7 +928,7 @@ class TestIterAlignmentPageShards:
             line_texts=["Alpha x + y", "Beta z conclusion."],
         )
 
-        assert set(payload) == {"version", "mappings"}
+        assert set(payload) == {"mappings"}
         assert len(payload["mappings"]) == 2
 
     @pytest.mark.parametrize(
@@ -970,7 +966,6 @@ class TestIterAlignmentPageShards:
         )
 
         assert payload == {
-            "version": ALIGNMENT_SHARD_VERSION,
             "mappings": [
                 {
                     "markdown_start": 0,
@@ -1193,7 +1188,7 @@ class TestIterAlignmentPageShards:
         # Should be fully JSON-serializable.
         serialized = json.dumps(payload)
         deserialized = json.loads(serialized)
-        assert deserialized["version"] == ALIGNMENT_SHARD_VERSION
+        assert set(deserialized) == {"mappings"}
         assert len(deserialized["mappings"]) == 6
         assert any(
             mapping["global_pdf_line_index"] is None

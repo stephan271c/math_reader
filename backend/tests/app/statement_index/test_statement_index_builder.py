@@ -109,7 +109,7 @@ def test_build_statement_row_drafts_keeps_coarse_evidence_separate_from_offsets(
     assert not hasattr(drafts[0], "statement_location")
 
 
-def test_v5_payload_has_exact_coarse_vocabulary_and_round_trips() -> None:
+def test_current_payload_has_exact_coarse_vocabulary_and_round_trips() -> None:
     location = _text_location(span=(4, 14))
     geometry = GeometrySlice(
         text_location_index=0,
@@ -134,7 +134,7 @@ def test_v5_payload_has_exact_coarse_vocabulary_and_round_trips() -> None:
 
     assert admitted == evidence
     assert evidence.to_payload() == {
-        "schema_version": "statement-location-v5",
+        "schema_version": "statement-location-v1",
         "text_locations": [
             {
                 "source_kind": "statement",
@@ -166,7 +166,7 @@ def test_v5_payload_has_exact_coarse_vocabulary_and_round_trips() -> None:
     )
 
 
-def test_v5_admission_rejects_rich_unknown_and_partial_payloads() -> None:
+def test_current_admission_rejects_rich_unknown_and_partial_payloads() -> None:
     evidence = _location_evidence(canonical=False)
     assert (
         validate_statement_location_payload(
@@ -199,7 +199,7 @@ def test_v5_admission_rejects_rich_unknown_and_partial_payloads() -> None:
         )
 
     old = {
-        "schema_version": "statement-location-v4",
+        "schema_version": "statement-location-obsolete",
         "policy_id": "statement-location-ordered-v1",
         "atoms": [],
     }
@@ -209,7 +209,7 @@ def test_v5_admission_rejects_rich_unknown_and_partial_payloads() -> None:
         )
 
 
-def test_v5_admission_validates_roles_sources_and_capabilities() -> None:
+def test_current_admission_validates_roles_sources_and_capabilities() -> None:
     payload = _location_evidence(canonical=False)
     payload["text_locations"][0]["source_kind"] = "proof"
     with pytest.raises(StatementIndexContractError, match="source kind disagrees"):
@@ -461,7 +461,7 @@ def _stored_statement_row(*, location_json: object) -> SimpleNamespace:
 def test_repository_does_not_decode_discarded_location_schema() -> None:
     row = _stored_statement_row(
         location_json={
-            "schema_version": "statement-location-v4",
+            "schema_version": "statement-location-obsolete",
             "policy_id": "statement-location-ordered-v1",
             "atoms": [],
         }
@@ -471,14 +471,14 @@ def test_repository_does_not_decode_discarded_location_schema() -> None:
     assert not hasattr(record, "statement_location")
 
 
-def test_repository_does_not_republish_legacy_v5_evidence() -> None:
+def test_repository_does_not_republish_discarded_location_evidence() -> None:
     evidence = StatementLocationEvidence((_text_location(),))
     record = _hydrate_statement_index_record(
         _stored_statement_row(location_json=evidence.to_payload())
     )
 
     assert not hasattr(record, "statement_location")
-    assert STATEMENT_LOCATION_SCHEMA_VERSION == "statement-location-v5"
+    assert STATEMENT_LOCATION_SCHEMA_VERSION == "statement-location-v1"
 
 
 def test_build_statement_row_draft_accepts_proof_before_statement() -> None:

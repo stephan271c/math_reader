@@ -29,7 +29,7 @@ async def seed_document(
             document_id=document_id,
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[],
-            pdf_line_index_version=2,
+            pdf_line_index_version=1,
             pdf_line_index_json={
                 "pages": [{"page_index": 0, "width": 100.0, "height": 100.0}],
                 "lines": [],
@@ -41,12 +41,11 @@ async def seed_document(
             DocumentAlignmentPage(
                 document_id=document_id,
                 page_index=0,
-                alignment_version=10,
+                alignment_version=1,
                 pipeline_generation_id=pipeline_generation_id,
                 ocr_revision=0,
                 alignment_build_id=uuid4(),
                 alignment_json={
-                    "version": 6,
                     "mappings": [
                         {
                             "markdown_start": 0,

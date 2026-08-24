@@ -12,7 +12,7 @@ from typing import Final, Literal, get_args
 
 StatementLocationPolicyId = Literal["statement-location-ordered-v1"]
 STATEMENT_LOCATION_POLICY_ID: Final = get_args(StatementLocationPolicyId)[0]
-StatementLocationSchemaVersion = Literal["statement-location-v4"]
+StatementLocationSchemaVersion = Literal["statement-location-extraction-v1"]
 STATEMENT_LOCATION_SCHEMA_VERSION: Final = get_args(StatementLocationSchemaVersion)[0]
 MAX_LOCATION_EVIDENCE_ATOMS: Final = 16
 MAX_LOCATION_ATOM_REGIONS: Final = 64

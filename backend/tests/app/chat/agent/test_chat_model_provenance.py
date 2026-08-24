@@ -124,25 +124,6 @@ def test_compatibility_distinguishes_toggle_modes_and_graded_none() -> None:
     assert not model_routes_are_compatible(toggle_off, graded_none)
 
 
-def test_current_normalization_rejects_buggy_version_one_native_reuse() -> None:
-    current = normalize_model_adapter_request(
-        adapter_family="openrouter",
-        reasoning_effort="none",
-        reasoning_control_kind="effort",
-        thinking_enabled=False,
-    ).compatibility
-    historical = current.model_copy(update={"adapter_version": 1})
-    current_ref = ModelExecutionRef(
-        provider_slug="openrouter",
-        remote_model_id="model-a",
-        compatibility=current,
-    )
-    historical_ref = current_ref.model_copy(update={"compatibility": historical})
-
-    assert current.adapter_version == 2
-    assert not model_routes_are_compatible(historical_ref, current_ref)
-
-
 def test_environment_and_registry_routes_share_effective_adapter_semantics() -> None:
     route = ResolvedLlmRoute(
         provider_slug="openai",

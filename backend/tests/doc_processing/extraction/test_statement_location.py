@@ -1156,7 +1156,7 @@ def test_current_location_payload_serializes_only_coarse_v5_facts() -> None:
     payload = statement_location_payload(location, validation)
 
     assert payload == {
-        "schema_version": "statement-location-v5",
+        "schema_version": "statement-location-v1",
         "text_locations": [],
         "geometry_slices": [],
     }

@@ -67,7 +67,6 @@ from doc_processing.selection.compact_page_ownership import (
     partition_markdown_across_ocr_pages,
 )
 from doc_processing.selection.shards import (
-    ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION as ALIGNMENT_VERSION,
     AlignmentFragmentJson,
     AlignmentLineJson,
@@ -1311,7 +1310,6 @@ def build_alignment_page_shard_from_fragments(
         document_id=document_id,
     )
     alignment_json: AlignmentPageShardJson = {
-        "version": ALIGNMENT_SHARD_VERSION,
         "mappings": mappings,
     }
 

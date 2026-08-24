@@ -50,7 +50,7 @@ from .progress import (
 
 logger = logging.getLogger(__name__)
 
-EXTRACTION_CHECKPOINT_SCHEMA_VERSION = 3
+EXTRACTION_CHECKPOINT_SCHEMA_VERSION = 1
 OUTPUT_ATTEMPT_MAX = 2
 
 _OUTPUT_CORRECTIONS = {

@@ -20,7 +20,7 @@ from app.rag.models import DocumentChunk
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 
 
-RAG_EMBEDDING_CACHE_VERSION = 2
+RAG_EMBEDDING_CACHE_VERSION = 1
 
 
 class RAGAdmissionOutcome(StrEnum):

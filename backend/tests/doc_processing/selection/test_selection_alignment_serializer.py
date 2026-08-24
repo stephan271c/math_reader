@@ -299,7 +299,6 @@ def test_authoritative_line_slice_serializes_without_final_candidate_generation(
     )
 
     assert shard.alignment_json == {
-        "version": 6,
         "mappings": [
             {
                 "markdown_start": 0,

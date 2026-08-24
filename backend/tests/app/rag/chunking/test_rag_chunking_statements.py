@@ -827,7 +827,7 @@ class TestRagStatementChunking(unittest.TestCase):
             [(4, "partial"), (5, "mismatch")],
         )
         self.assertEqual(_statement_indices(result.chunks[0]), [1, 2, 3, 4, 5])
-        self.assertEqual(result.chunker.version, "6")
+        self.assertEqual(result.chunker.version, "1")
         self.assertEqual(result.chunker.config, config)
         self.assertEqual(
             result.chunker.config.to_plan_config(),

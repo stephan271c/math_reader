@@ -25,6 +25,20 @@ migration-only adapters should be removed rather than retained speculatively. Th
 does not apply to versions that invalidate checkpoints, caches, exported artifacts,
 or other data that legitimately outlives one process run.
 
+## Pre-release internal format policy
+
+Application-owned persisted formats begin at version `1`. Before a supported release
+or deployment exists, change the version-1 contract in place and rewrite or regenerate
+local data instead of incrementing a historical development counter. Keep one version
+at each durable boundary: do not duplicate a relational row version inside its JSON
+payload.
+
+Use a schema version for serialized shape, a descriptive policy or algorithm identifier
+for provenance, and an input fingerprint for cache identity. A behavior-only change does
+not require a schema bump. Increment a version only when identified existing data must
+remain distinguishable or readable. Third-party protocol versions and research formats
+with retained historical records are outside this policy.
+
 ## Structure
 
 - `base.py`: `Base`, database-managed timestamp columns, and app-generated UUID

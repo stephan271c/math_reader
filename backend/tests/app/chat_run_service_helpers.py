@@ -23,10 +23,7 @@ from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_NORMALIZATION_PROFILE_ID,
 )
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
-from doc_processing.selection.alignment import (
-    ALIGNMENT_SHARD_VERSION,
-    ALIGNMENT_VERSION,
-)
+from doc_processing.selection.alignment import ALIGNMENT_VERSION
 from tests.app.chat_agent_helpers import (
     ScriptedToolChatModel,
     _pdf_chat_model_call_context,
@@ -204,7 +201,6 @@ def _page_alignment_json(
     lines: list[dict[str, Any]],
 ) -> dict[str, Any]:
     return {
-        "version": ALIGNMENT_SHARD_VERSION,
         "source_alignment_version": ALIGNMENT_VERSION,
         "alignment_policy_id": ALIGNMENT_POLICY_ID,
         "alignment_policy_provenance_version": ALIGNMENT_POLICY_PROVENANCE_VERSION,

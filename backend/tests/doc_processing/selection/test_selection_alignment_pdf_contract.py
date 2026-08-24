@@ -366,7 +366,7 @@ def test_blank_middle_pdf_page_uses_empty_ocr_page_without_fallback_records() ->
 
     assert [shard.page_index for shard in shards] == [0, 1, 2]
     assert shards[1].lines == ()
-    assert shards[1].alignment_json == {"version": 6, "mappings": []}
+    assert shards[1].alignment_json == {"mappings": []}
     assert shards[0].lines[0].text == page_zero
     assert shards[2].lines[0].text == page_two
     assert shards[0].mappings

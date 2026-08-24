@@ -35,7 +35,7 @@ class ModelExecutionRef(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal[3] = 3
+    schema_version: Literal[1] = 1
     provider_slug: _BoundedIdentity
     remote_model_id: _BoundedIdentity
     compatibility: ModelAdapterCompatibility

@@ -7,7 +7,7 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 
 
-PDF_CHAT_CHECKPOINT_NS = "pdf_chat_agent_v2"
+PDF_CHAT_CHECKPOINT_NS = "pdf_chat_agent_v1"
 # LangGraph interprets an omitted checkpoint id as the raw latest checkpoint.
 # Supplying this reserved, impossible-to-generate id explicitly starts a new
 # root branch while retaining the app thread's checkpoint scope.

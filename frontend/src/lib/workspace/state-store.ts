@@ -69,7 +69,7 @@ export interface WorkspaceActions {
 
 export type WorkspaceState = PersistedWorkspaceState & WorkspaceActions;
 
-export const WORKSPACE_STATE_STORE_VERSION = 2;
+export const WORKSPACE_STATE_STORE_VERSION = 1;
 
 function withoutProject(
   projects: PersistedWorkspaceState["projects"],
@@ -234,6 +234,10 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
       name: "math-reader:workspace-state",
       version: WORKSPACE_STATE_STORE_VERSION,
       migrate: migrateWorkspaceState,
+      merge: (persistedState, currentState) => ({
+        ...currentState,
+        ...migrateWorkspaceState(persistedState),
+      }),
       partialize: partializeWorkspaceState,
     },
   ),

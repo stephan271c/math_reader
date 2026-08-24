@@ -18,7 +18,7 @@ from doc_processing.latex_utils.syntax.rendered import (
     RENDERED_CHARACTER_TRANSLATION,
 )
 
-PDF_LINE_INDEX_VERSION = 2
+PDF_LINE_INDEX_VERSION = 1
 
 
 class PdfLineIndexBuildError(ValueError):

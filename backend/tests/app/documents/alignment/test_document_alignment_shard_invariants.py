@@ -48,8 +48,8 @@ def _selection_source(
 @pytest.mark.parametrize(
     ("alignment_json", "match"),
     [
-        ([], "only version and mappings"),
-        ({"version": 3}, "version must be"),
+        ([], "only mappings"),
+        ({"version": 3}, "only mappings"),
         ({"mappings": {}}, "mappings must be a list"),
         ({"mappings": [None]}, "mapping must be a mapping"),
         (
@@ -136,7 +136,7 @@ def _selection_source(
             },
             "must match its row",
         ),
-        ({"legacy": True}, "only version and mappings"),
+        ({"legacy": True}, "only mappings"),
     ],
 )
 async def test_get_current_page_shards_raises_for_malformed_current_shards(

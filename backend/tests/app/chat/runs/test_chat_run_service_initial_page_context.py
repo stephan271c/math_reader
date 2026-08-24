@@ -304,7 +304,6 @@ async def test_prepare_new_run_uses_compact_alignment_mapping_without_rebuild(
                 pipeline_generation_id=source.pipeline_generation_id,
                 ocr_revision=source.ocr_revision,
                 alignment_json={
-                    "version": 6,
                     "mappings": [
                         {
                             "markdown_start": 7,
@@ -363,7 +362,7 @@ async def test_prepare_new_run_ignores_stale_compact_alignment_page(
                 alignment_version=ALIGNMENT_VERSION,
                 pipeline_generation_id=UUID(int=0),
                 ocr_revision=0,
-                alignment_json={"version": 6, "mappings": []},
+                alignment_json={"mappings": []},
             )
         )
         await session.commit()

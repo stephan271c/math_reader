@@ -217,8 +217,6 @@ async def test_retrieval_geometry_tracks_current_alignment_without_chunk_rewrite
             pipeline_generation_id=generation,
             title="Current RAG geometry",
             original_filename="current-rag-geometry.pdf",
-            file_size=len(fixture.source_pdf),
-            checksum_sha256="a" * 64,
             status=DocumentStatus.indexed,
         )
         session.add(document)
@@ -238,12 +236,11 @@ async def test_retrieval_geometry_tracks_current_alignment_without_chunk_rewrite
             DocumentAlignmentPage(
                 document_id=document.id,
                 page_index=0,
-                alignment_version=10,
+                alignment_version=1,
                 pipeline_generation_id=generation,
                 ocr_revision=1,
                 alignment_build_id=build_id,
                 alignment_json={
-                    "version": 6,
                     "mappings": [
                         {
                             "markdown_start": 0,
@@ -284,7 +281,6 @@ async def test_retrieval_geometry_tracks_current_alignment_without_chunk_rewrite
         assert alignment is not None
         alignment.alignment_build_id = uuid4()
         alignment.alignment_json = {
-            "version": 6,
             "mappings": [
                 {
                     "markdown_start": 0,

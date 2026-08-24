@@ -27,8 +27,6 @@ async def test_resolver_loads_one_current_document_alignment_for_multiple_spans(
             pipeline_generation_id=generation,
             title="Compact alignment",
             original_filename="compact.pdf",
-            file_size=len(fixture.source_pdf),
-            checksum_sha256="a" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -47,11 +45,10 @@ async def test_resolver_loads_one_current_document_alignment_for_multiple_spans(
             DocumentAlignmentPage(
                 document_id=document.id,
                 page_index=0,
-                alignment_version=10,
+                alignment_version=1,
                 pipeline_generation_id=generation,
                 ocr_revision=4,
                 alignment_json={
-                    "version": 6,
                     "mappings": [
                         {
                             "markdown_start": 0,
@@ -95,8 +92,6 @@ async def test_resolver_rejects_stale_generation_or_ocr_revision(
             pipeline_generation_id=current_generation,
             title="Stale alignment",
             original_filename="stale.pdf",
-            file_size=len(fixture.source_pdf),
-            checksum_sha256="b" * 64,
             status=DocumentStatus.ocr_ready,
         )
         session.add(document)
@@ -114,12 +109,12 @@ async def test_resolver_rejects_stale_generation_or_ocr_revision(
             DocumentAlignmentPage(
                 document_id=document.id,
                 page_index=0,
-                alignment_version=10,
+                alignment_version=1,
                 pipeline_generation_id=(
                     current_generation if generation_is_current else uuid4()
                 ),
                 ocr_revision=row_revision,
-                alignment_json={"version": 6, "mappings": []},
+                alignment_json={"mappings": []},
             )
         )
         document_id = document.id

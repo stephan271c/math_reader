@@ -32,7 +32,6 @@ from doc_processing.layout.artifacts.pdf_line_index import (
     build_pdf_line_index,
 )
 from doc_processing.selection.alignment import (
-    ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION,
     AlignmentPageShard,
 )
@@ -82,7 +81,7 @@ async def _assert_single_current_alignment_page(
     page = pages[0]
     assert page.page_index == 0
     assert page.pipeline_generation_id == pipeline_generation_id
-    assert set(page.alignment_json) == {"version", "mappings"}
+    assert set(page.alignment_json) == {"mappings"}
 
     read_source = AlignmentReadSource(
         document_id=document_id,
@@ -167,7 +166,6 @@ def _test_alignment_shard(
     return AlignmentPageShard(
         page_index=0,
         alignment_json={
-            "version": ALIGNMENT_SHARD_VERSION,
             "mappings": [],
         },
         pipeline_generation_id=pipeline_generation_id,
@@ -484,7 +482,7 @@ async def test_alignment_json_db_boundary_does_not_persist_generated_line_text(
         )
 
     assert page is not None
-    assert page.alignment_json == {"version": ALIGNMENT_SHARD_VERSION, "mappings": []}
+    assert page.alignment_json == {"mappings": []}
 
 
 async def test_rebuild_document_alignment_uses_loaded_source(

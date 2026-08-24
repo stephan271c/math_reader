@@ -475,7 +475,7 @@ def build_total_compact_alignment_pages(
                     "inferred_bbox": bbox,
                 }
             )
-        output[page_index] = {"version": 6, "mappings": mappings}
+        output[page_index] = {"mappings": mappings}
     return output
 
 

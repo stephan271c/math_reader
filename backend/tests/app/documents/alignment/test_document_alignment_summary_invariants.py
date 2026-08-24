@@ -28,7 +28,6 @@ def test_current_alignment_payload_does_not_persist_summary_or_policy_metadata()
     page = current_alignment_page(document_id=uuid4())
 
     assert page.alignment_json == {
-        "version": 6,
         "mappings": [
             {
                 "markdown_start": 0,

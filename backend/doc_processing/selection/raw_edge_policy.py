@@ -20,7 +20,7 @@ from doc_processing.matching.normalization import (
     RenderedAlignmentTokens,
 )
 
-SELECTION_DIRECTIONAL_POLICY_ID = "selection-directional-evidence-v2"
+SELECTION_DIRECTIONAL_POLICY_ID = "selection-directional-evidence-v1"
 
 # A Markdown candidate may add math/formatting tokens, but it may not grow
 # without bound.  This is an explicit token budget rather than a second

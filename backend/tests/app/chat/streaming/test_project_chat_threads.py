@@ -351,15 +351,9 @@ async def test_current_assistant_text_is_serialized_exactly_once(
                 canonical_index=0,
                 turn_id=turn_id,
                 metadata_json={
-                    "message_schema_version": 4,
                     "ui_parts": [
                         {"type": "text", "text": "only once", "state": "done"}
                     ],
-                    "canonical_checkpoint": {
-                        "checkpoint_id": "current",
-                        "turn_id": str(turn_id),
-                        "producer_assistant_run_id": str(assistant_id),
-                    },
                 },
             )
         )

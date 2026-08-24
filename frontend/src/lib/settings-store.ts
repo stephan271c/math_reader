@@ -47,8 +47,12 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: "lg:chat:settings",
-      version: 5,
+      version: 1,
       migrate: migrateSettingsState,
+      merge: (persistedState, currentState) => ({
+        ...currentState,
+        ...(migrateSettingsState(persistedState) as PersistedSettingsState),
+      }),
       partialize: (state): PersistedSettingsState => ({
         extractionChunkLimit: state.extractionChunkLimit,
       }),
