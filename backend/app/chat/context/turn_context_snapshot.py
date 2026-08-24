@@ -17,26 +17,6 @@ from app.chat.context.rendering import (
 from app.chat.context.selection_types import ChatSelection
 
 
-class TurnContextSnapshotDecodeError(ValueError):
-    """Thin compatibility error retained for immutable revision 0050."""
-
-
-class TurnContextSnapshotV1:
-    """Thin lazy alias retained solely for immutable revision 0050."""
-
-    @classmethod
-    def from_metadata(cls, value: object) -> None:
-        from app.migration_compat.chat_context_v1 import (
-            TurnContextSnapshotDecodeError as LegacyDecodeError,
-            TurnContextSnapshotV1 as LegacySnapshot,
-        )
-
-        try:
-            LegacySnapshot.from_metadata(value)
-        except LegacyDecodeError as exc:
-            raise TurnContextSnapshotDecodeError(str(exc)) from exc
-
-
 @dataclass(frozen=True, slots=True)
 class TurnContextMessage:
     content: str
@@ -79,7 +59,5 @@ def build_turn_context_messages(
 __all__ = [
     "TurnContextBuildInputs",
     "TurnContextMessage",
-    "TurnContextSnapshotDecodeError",
-    "TurnContextSnapshotV1",
     "build_turn_context_messages",
 ]

@@ -8,6 +8,20 @@ import pytest_asyncio
 
 from tests.app.observability.recording import install_telemetry_capture
 
+_BUILTIN_LLM_PROVIDERS = (
+    ("zai", "Z.ai", "zai", "https://api.z.ai/api/paas/v4", "remote"),
+    ("openai", "OpenAI", "openai", "https://api.openai.com/v1", "remote"),
+    ("openai-compatible", "OpenAI-compatible", "openai_compatible", None, "manual"),
+    (
+        "openrouter",
+        "OpenRouter",
+        "openrouter",
+        "https://openrouter.ai/api/v1",
+        "remote",
+    ),
+    ("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com/v1", "remote"),
+)
+
 if TYPE_CHECKING:
     from datetime import datetime
     from pathlib import Path
@@ -82,7 +96,6 @@ async def session_factory(
     from app.db.base import Base
     from app.db.session import get_engine, get_session_factory
     from app.llm_registry.models import LlmProvider
-    from tests.app.db.migration_test_support import load_migration_module
 
     database_path = tmp_path / "test.sqlite3"
     database_url = f"sqlite+aiosqlite:///{database_path}"
@@ -103,7 +116,6 @@ async def session_factory(
         event.listen(engine.sync_engine, "connect", _enable_sqlite_foreign_keys)
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
-        provider_manifest = load_migration_module("0069_add_llm_registry.py")
         await connection.execute(
             LlmProvider.__table__.insert(),
             [
@@ -120,7 +132,7 @@ async def session_factory(
                     adapter_family,
                     default_base_url,
                     discovery_capability,
-                ) in provider_manifest.PROVIDERS
+                ) in _BUILTIN_LLM_PROVIDERS
             ],
         )
 

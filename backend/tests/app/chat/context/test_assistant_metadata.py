@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from app.chat.context.assistant_metadata import (
     AssistantMetadataDecodeError,
-    AssistantMessageMetadata as AssistantMessageMetadataV4,
+    AssistantMessageMetadata,
     AssistantRagSourcesPart,
     assistant_metadata_from_storage,
     assistant_metadata_to_storage,
@@ -244,7 +244,7 @@ def test_every_durable_ui_variant_and_tool_state_round_trips_exactly() -> None:
         "citation_context": {"current_pdf_document_id": "doc-1"},
         "checkpoint_id": "checkpoint-1",
     }
-    admitted = AssistantMessageMetadataV4.model_validate(raw)
+    admitted = AssistantMessageMetadata.model_validate(raw)
     stored = assistant_metadata_to_storage(admitted)
 
     hydrated = assistant_metadata_from_storage(stored, message_id=producer_id)
@@ -308,7 +308,7 @@ def test_hydration_preserves_nested_omission_and_required_nulls() -> None:
 
 def test_data_part_explicit_null_id_is_rejected_at_admission() -> None:
     with pytest.raises(ValidationError):
-        AssistantMessageMetadataV4.model_validate(
+        AssistantMessageMetadata.model_validate(
             {
                 "ui_parts": [{**_data_parts()[1], "id": None}],
             }
@@ -362,7 +362,7 @@ def test_statement_mention_annotations_reject_invalid_part_relative_intervals(
     occurrence["end_utf16"] = end_utf16  # type: ignore[index]
 
     with pytest.raises(ValidationError, match="statement mention"):
-        AssistantMessageMetadataV4.model_validate(
+        AssistantMessageMetadata.model_validate(
             {
                 "ui_parts": [
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
@@ -420,7 +420,7 @@ def test_current_pdf_metadata_requires_finalized_statement_annotations() -> None
         ValidationError,
         match="current PDF assistant metadata requires statement mention annotations",
     ):
-        AssistantMessageMetadataV4.model_validate(
+        AssistantMessageMetadata.model_validate(
             {
                 "ui_parts": [{"type": "text", "text": "Theorem 4.5", "state": "done"}],
                 "citation_context": {"current_pdf_document_id": "doc-1"},
@@ -439,7 +439,7 @@ def test_statement_annotations_require_current_pdf_metadata() -> None:
         ValidationError,
         match="statement mention annotations require a current PDF document",
     ):
-        AssistantMessageMetadataV4.model_validate(
+        AssistantMessageMetadata.model_validate(
             {
                 "ui_parts": [
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
@@ -454,12 +454,12 @@ def test_required_line_region_null_is_not_invented_when_omitted() -> None:
     rag_part["data"]["target"]["regions"][0].pop("bbox_2d")  # type: ignore[index,union-attr]
 
     with pytest.raises(ValidationError, match="bbox_2d"):
-        AssistantMessageMetadataV4.model_validate({"ui_parts": [rag_part]})
+        AssistantMessageMetadata.model_validate({"ui_parts": [rag_part]})
 
 
 def test_explicit_empty_ui_parts_are_rejected_at_admission() -> None:
     with pytest.raises(ValidationError, match="at least 1 item"):
-        AssistantMessageMetadataV4.model_validate({"ui_parts": []})
+        AssistantMessageMetadata.model_validate({"ui_parts": []})
 
 
 def test_unknown_top_level_internal_metadata_is_rejected() -> None:

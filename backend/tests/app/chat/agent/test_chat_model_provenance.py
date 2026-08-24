@@ -14,16 +14,11 @@ from app.chat.agent.model_history_lowering import (
     model_routes_are_compatible,
 )
 from app.chat.agent.runtime_config import pdf_chat_agent_config
-from app.chat.context.assistant_metadata import (
-    AssistantMessageMetadataV4,
-)
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.llm_registry.provenance import (
     MODEL_EXECUTION_REF_METADATA_KEY,
     ModelExecutionRef,
     ModelExecutionRefDecodeError,
-    MigrationModelExecutionRef,
-    ModelRouteSummary,
     model_execution_ref_from_message,
     model_execution_ref_from_route,
     environment_model_execution_ref,
@@ -49,23 +44,6 @@ def _execution_ref(*, model: str = "model-a") -> ModelExecutionRef:
         provider_slug="openai-compatible",
         remote_model_id=model,
         compatibility=compatibility,
-    )
-
-
-def _migration_execution_ref(*, model: str) -> MigrationModelExecutionRef:
-    return MigrationModelExecutionRef(
-        schema_version=2,
-        provider_id=uuid4(),
-        model_id=uuid4(),
-        remote_model_id=model,
-        adapter_family="openai_compatible",
-        compatibility_version=None,
-        reasoning_mode=None,
-        compatibility=normalize_model_adapter_request(
-            adapter_family="openai_compatible",
-            reasoning_effort="medium",
-            thinking_enabled=False,
-        ).compatibility,
     )
 
 
@@ -336,49 +314,3 @@ async def test_every_model_output_is_annotated_before_checkpointing(
         ref=checkpoint_ref,
         human_message_id=human_id,
     ) == (execution_ref, execution_ref)
-
-
-def test_legacy_sql_route_summary_round_trips_for_migration() -> None:
-    admitted = _migration_execution_ref(model="admitted")
-    summary = ModelRouteSummary(
-        requested=admitted,
-        actual=(admitted,),
-    )
-    producer_id = uuid4()
-    turn_id = uuid4()
-    metadata = AssistantMessageMetadataV4(
-        message_schema_version=4,
-        canonical_checkpoint={
-            "checkpoint_id": "checkpoint-route-summary",
-            "turn_id": turn_id,
-            "producer_assistant_run_id": producer_id,
-        },
-        model_route=summary,
-    )
-
-    stored = metadata.model_dump(mode="json", exclude_unset=True)
-    hydrated = AssistantMessageMetadataV4.model_validate(stored)
-
-    assert hydrated.model_route == summary
-
-
-def test_legacy_model_route_summary_remains_bounded_for_migration() -> None:
-    segments = tuple(
-        _migration_execution_ref(model=f"runtime-segment-{index}")
-        for index in range(12)
-    )
-
-    summary = ModelRouteSummary(
-        requested=segments[0],
-        actual=segments,
-    )
-
-    assert summary.actual == segments
-    with pytest.raises(ValueError, match="at most 12 items"):
-        ModelRouteSummary(
-            requested=segments[0],
-            actual=(
-                *segments,
-                _migration_execution_ref(model="runtime-segment-overflow"),
-            ),
-        )

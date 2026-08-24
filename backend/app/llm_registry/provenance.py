@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal
 from uuid import UUID
 
 from langchain_core.messages import AIMessage, BaseMessage
@@ -10,10 +10,8 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    StrictInt,
     StrictStr,
     ValidationError,
-    model_validator,
 )
 
 from app.llm_registry.adapter_compatibility import (
@@ -25,7 +23,6 @@ from app.llm_registry.task_routing import ResolvedLlmRoute
 
 
 MODEL_EXECUTION_REF_METADATA_KEY = "math_reader_model_execution_ref"
-_LEGACY_MODEL_ROUTE_SUMMARY_MAX_ROUTES = 12
 _BoundedIdentity = Annotated[StrictStr, Field(min_length=1, max_length=512)]
 
 
@@ -42,55 +39,6 @@ class ModelExecutionRef(BaseModel):
     provider_slug: _BoundedIdentity
     remote_model_id: _BoundedIdentity
     compatibility: ModelAdapterCompatibility
-
-
-class MigrationModelExecutionRef(BaseModel):
-    """Decode-only legacy checkpoint identity used by pre-cutover migrations."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    schema_version: Literal[1, 2]
-    provider_id: UUID
-    model_id: UUID
-    remote_model_id: _BoundedIdentity
-    adapter_family: Annotated[StrictStr, Field(min_length=1, max_length=64)]
-    compatibility_version: Annotated[StrictInt, Field(ge=1, le=65535)] | None = None
-    reasoning_mode: Annotated[StrictStr, Field(min_length=1, max_length=64)] | None = (
-        None
-    )
-    compatibility: ModelAdapterCompatibility | None = None
-
-    @model_validator(mode="after")
-    def validate_versioned_compatibility(self) -> Self:
-        if self.schema_version == 1:
-            if self.compatibility is not None:
-                raise ValueError(
-                    "Version-1 execution refs cannot contain compatibility."
-                )
-            return self
-        if self.compatibility is None:
-            raise ValueError("Version-2 execution refs require adapter compatibility.")
-        if self.compatibility.adapter_family != self.adapter_family:
-            raise ValueError(
-                "Execution ref adapter family does not match compatibility."
-            )
-        if self.compatibility_version is not None or self.reasoning_mode is not None:
-            raise ValueError(
-                "Version-2 execution refs cannot contain legacy compatibility."
-            )
-        return self
-
-
-class ModelRouteSummary(BaseModel):
-    """Decode-only SQL projection retained for migration-only legacy input."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    requested: MigrationModelExecutionRef
-    actual: tuple[MigrationModelExecutionRef, ...] = Field(
-        min_length=1,
-        max_length=_LEGACY_MODEL_ROUTE_SUMMARY_MAX_ROUTES,
-    )
 
 
 def model_execution_ref_from_route(
@@ -230,8 +178,6 @@ __all__ = [
     "ModelExecutionRef",
     "ModelExecutionRefDecodeError",
     "ModelAdapterCompatibility",
-    "MigrationModelExecutionRef",
-    "ModelRouteSummary",
     "annotate_model_response_message",
     "environment_model_execution_ref",
     "model_execution_ref_from_message",

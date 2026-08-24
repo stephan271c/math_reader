@@ -21,7 +21,7 @@ from app.chat.assistant_payloads import (
     TOOL_INPUT_SUMMARY_MAX_CHARS,
 )
 from app.chat.context.assistant_metadata import (
-    AssistantMessageMetadata as AssistantMessageMetadataV4,
+    AssistantMessageMetadata,
     AssistantRagCitationSource,
     AssistantRagSourcesData,
     AssistantRagSourcesPart,
@@ -46,7 +46,7 @@ def _checkpoint_id() -> str:
 
 
 def _public_dump(
-    metadata: AssistantMessageMetadataV4,
+    metadata: AssistantMessageMetadata,
 ) -> dict[str, object]:
     projected = project_public_chat_message_metadata(
         message_id=uuid4(),
@@ -155,7 +155,7 @@ def test_human_metadata_null_is_the_canonical_no_selection_shape() -> None:
 
 
 def test_compact_assistant_content_preserves_exact_whitespace() -> None:
-    metadata = AssistantMessageMetadataV4(
+    metadata = AssistantMessageMetadata(
         ui_parts=(
             AssistantTextPart(type="text", text="  exact answer\n", state="done"),
         ),
@@ -197,7 +197,7 @@ def test_new_completed_tool_part_retains_only_bounded_input_summary() -> None:
         title="Using statement search",
     )
     completed = assistant_tool_output_part(pending, error_text=None)
-    metadata = AssistantMessageMetadataV4(
+    metadata = AssistantMessageMetadata(
         ui_parts=(completed,),
         checkpoint_id=_checkpoint_id(),
     )
@@ -230,7 +230,7 @@ def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
         pending,
         error_text="Unable to complete this tool call.",
     )
-    metadata = AssistantMessageMetadataV4(
+    metadata = AssistantMessageMetadata(
         ui_parts=(completed,),
         checkpoint_id=_checkpoint_id(),
     )
@@ -284,7 +284,7 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
         )
 
         for part in states:
-            metadata = AssistantMessageMetadataV4(
+            metadata = AssistantMessageMetadata(
                 ui_parts=(part,),
                 checkpoint_id=_checkpoint_id(),
             )
@@ -402,7 +402,7 @@ def test_source_geometry_projects_only_drawable_regions() -> None:
         id="retrieve-1",
         data=AssistantRagSourcesData(sources=(_rag_source(),)),
     )
-    metadata = AssistantMessageMetadataV4(
+    metadata = AssistantMessageMetadata(
         ui_parts=(part,),
         checkpoint_id=_checkpoint_id(),
     )
@@ -431,7 +431,7 @@ def test_source_geometry_rejects_zero_area_internal_rectangles() -> None:
     payload = _rag_source().model_dump(mode="json", by_alias=True)
     payload["target"]["regions"][0]["bbox_2d"] = [1, 2, 1, 4]  # type: ignore[index]
     source = AssistantRagCitationSource.model_validate(payload)
-    metadata = AssistantMessageMetadataV4(
+    metadata = AssistantMessageMetadata(
         ui_parts=(
             AssistantRagSourcesPart(
                 type="data-rag-sources",
@@ -470,7 +470,7 @@ def test_rag_companions_project_as_separate_closed_public_targets() -> None:
             ],
         }
     )
-    metadata = AssistantMessageMetadataV4(
+    metadata = AssistantMessageMetadata(
         ui_parts=(
             AssistantRagSourcesPart(
                 type="data-rag-sources",
@@ -512,7 +512,7 @@ def test_historical_long_source_labels_hydrate_and_project_to_new_bounds() -> No
             "snippet": "s" * 400,
         }
     )
-    metadata = AssistantMessageMetadataV4(
+    metadata = AssistantMessageMetadata(
         ui_parts=(
             AssistantRagSourcesPart(
                 type="data-rag-sources",
@@ -533,7 +533,7 @@ def test_historical_long_source_labels_hydrate_and_project_to_new_bounds() -> No
 
 
 def test_statement_mention_annotations_project_as_closed_public_contract() -> None:
-    metadata = AssistantMessageMetadataV4.model_validate(
+    metadata = AssistantMessageMetadata.model_validate(
         {
             "ui_parts": [
                 {"type": "text", "text": "😀 Theorem 4.5", "state": "done"},
@@ -578,7 +578,7 @@ def test_typed_future_internal_fields_never_leak() -> None:
     class FutureRagSource(AssistantRagCitationSource):
         future_secret: StrictStr
 
-    class FutureAssistantMetadata(AssistantMessageMetadataV4):
+    class FutureAssistantMetadata(AssistantMessageMetadata):
         future_checkpoint: StrictStr
 
     source = FutureRagSource.model_validate(

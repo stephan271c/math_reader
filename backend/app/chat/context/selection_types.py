@@ -12,7 +12,6 @@ from app.selection.geometry import StrictSelectionRect
 
 if TYPE_CHECKING:
     from app.chat.schemas import ActiveSelectionRequest
-    from app.migration_compat.chat_context_v1 import LegacyChatSelection
 
 
 MAX_SELECTION_COUNT: Final = 32
@@ -29,24 +28,6 @@ class ChatSelectionDecodeError(ValueError):
     def __init__(self, message: str, *, path: JsonPath = ()) -> None:
         super().__init__(message)
         self.path = path
-
-
-def chat_selections_from_storage_v1(
-    value: object,
-    *,
-    require_non_empty: bool = False,
-) -> list[LegacyChatSelection]:
-    """Thin alias retained solely because immutable revision 0056 imports it."""
-
-    from app.migration_compat.chat_context_v1 import (
-        LegacyChatSelectionDecodeError,
-        chat_selections_from_storage_v1 as decode_legacy,
-    )
-
-    try:
-        return list(decode_legacy(value, require_non_empty=require_non_empty))
-    except LegacyChatSelectionDecodeError as exc:
-        raise ChatSelectionDecodeError(str(exc), path=exc.path) from exc
 
 
 class ChatSelectionRect(StrictSelectionRect):
@@ -258,7 +239,6 @@ __all__ = [
     "ChatSelectionDecodeError",
     "ChatSelectionPage",
     "ChatSelectionRect",
-    "chat_selections_from_storage_v1",
     "compact_chat_selection_from_storage",
     "compact_chat_selection_to_storage",
     "compact_chat_selections_from_storage",

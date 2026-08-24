@@ -1,12 +1,10 @@
-"""Shared infrastructure for focused Alembic migration tests."""
+"""Shared infrastructure for the baseline Alembic test."""
 
 from __future__ import annotations
 
-import importlib.util
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from types import ModuleType
 
 from alembic.config import Config
 import pytest
@@ -14,16 +12,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
 from app.core.config import get_settings
-
-
-def load_migration_module(filename: str) -> ModuleType:
-    path = Path("alembic/versions") / filename
-    spec = importlib.util.spec_from_file_location(f"test_migration_{path.stem}", path)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 @contextmanager

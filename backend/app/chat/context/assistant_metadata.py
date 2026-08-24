@@ -1,4 +1,4 @@
-"""Canonical version-four assistant metadata and its strict SQL JSON codec."""
+"""Canonical assistant metadata and its strict SQL JSON codec."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Annotated, Literal, cast
 from uuid import UUID
 
-from pydantic import Field, StrictInt, StrictStr, ValidationError, model_validator
+from pydantic import Field, StrictStr, ValidationError, model_validator
 
 from app.chat.assistant_payloads import (
     AssistantCitationLineTarget,
@@ -30,8 +30,6 @@ from app.chat.assistant_payloads import (
     PDF_CHAT_TOOL_INPUT_TYPES,
     compact_tool_input_summary,
 )
-from app.chat.checkpoints import CanonicalCheckpointRef
-from app.llm_registry.provenance import ModelRouteSummary
 
 __all__ = [
     "AssistantCitationLineTarget",
@@ -205,46 +203,6 @@ def _validate_statement_mention_part_references(
             raise ValueError("statement mention references a non-text UI part")
         if occurrence.end_utf16 > text_utf16_length:
             raise ValueError("statement mention interval exceeds its text part")
-
-
-class AssistantMessageMetadataV4(_CanonicalAssistantValue):
-    """Frozen migration-only schema imported by immutable revision 0079.
-
-    Steady-state SQL readers intentionally use ``AssistantMessageMetadata``
-    below.  This compatibility model preserves only the historical validation
-    surface needed while Alembic traverses schema-version-four rows.
-    """
-
-    message_schema_version: Literal[4]
-    ui_parts: tuple[AssistantUiPart, ...] = Field(default=(), min_length=1)
-    empty_response: Literal[True] | None = None
-    citation_context: AssistantCitationContext | None = None
-    canonical_checkpoint: CanonicalCheckpointRef | None = None
-    model_route: ModelRouteSummary | None = None
-    duration_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def reject_explicit_null_optional_members(cls, value: object) -> object:
-        if isinstance(value, Mapping):
-            for name in (
-                "empty_response",
-                "citation_context",
-                "canonical_checkpoint",
-                "model_route",
-                "duration_seconds",
-            ):
-                if name in value and value[name] is None:
-                    raise ValueError(f"{name} must be omitted rather than null")
-        return value
-
-    @model_validator(mode="after")
-    def validate_statement_mention_part_references(self) -> AssistantMessageMetadataV4:
-        _validate_statement_mention_part_references(
-            ui_parts=self.ui_parts,
-            citation_context=self.citation_context,
-        )
-        return self
 
 
 class AssistantMessageMetadata(_CanonicalAssistantValue):

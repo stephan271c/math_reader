@@ -128,16 +128,18 @@ async def test_arxiv_source_storage_is_minimal_and_drops_forensic_enum(
 ) -> None:
     async with postgres_database.engine.connect() as connection:
         columns = tuple(
-            await connection.execute(
-                text(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema = :schema_name "
-                    "AND table_name = 'arxiv_document_sources' "
-                    "ORDER BY ordinal_position"
-                ),
-                {"schema_name": postgres_database.schema},
-            )
-        ).scalars()
+            (
+                await connection.execute(
+                    text(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_schema = :schema_name "
+                        "AND table_name = 'arxiv_document_sources' "
+                        "ORDER BY ordinal_position"
+                    ),
+                    {"schema_name": postgres_database.schema},
+                )
+            ).scalars()
+        )
         enum_count = await connection.scalar(
             text(
                 "SELECT COUNT(*) FROM pg_type AS t "

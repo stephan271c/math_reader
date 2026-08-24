@@ -10,6 +10,21 @@ Domain models, repositories, and transaction decisions remain in packages such a
 come from `app.core.config`; Alembic revisions under `backend/alembic/versions` own
 schema evolution rather than this package creating or upgrading production tables.
 
+## Pre-release schema policy
+
+The repository currently supports one bootstrap revision,
+`0001_current_schema`. Until a data-bearing release explicitly establishes a durable
+upgrade boundary, schema changes update that baseline in place instead of adding a
+new revision. Historical local databases are not a supported compatibility surface;
+preserve needed data with an explicit export and recreate or validate-and-restamp the
+database against the current exact schema.
+
+Add a new Alembic revision only after identifying a supported deployed revision and
+stating which durable data must survive the upgrade. Unshipped JSON shapes and
+migration-only adapters should be removed rather than retained speculatively. This
+does not apply to versions that invalidate checkpoints, caches, exported artifacts,
+or other data that legitimately outlives one process run.
+
 ## Structure
 
 - `base.py`: `Base`, database-managed timestamp columns, and app-generated UUID
