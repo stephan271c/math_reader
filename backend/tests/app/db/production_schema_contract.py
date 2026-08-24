@@ -631,34 +631,16 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
         ).all()
         if table in app_tables
     ]
-    supports_nulls_not_distinct = bool(
-        connection.scalar(
-            sa.text(
-                """
-                SELECT EXISTS (
-                    SELECT 1
-                    FROM pg_attribute
-                    WHERE attrelid = 'pg_catalog.pg_index'::regclass
-                      AND attname = 'indnullsnotdistinct'
-                      AND NOT attisdropped
-                )
-                """
-            )
-        )
-    )
-    nulls_not_distinct_projection = (
-        "x.indnullsnotdistinct" if supports_nulls_not_distinct else "NULL::boolean"
-    )
     indexes: list[dict[str, Any]] = []
     for row in connection.execute(
         sa.text(
-            f"""
+            """
             SELECT t.relname, i.relname, x.indisunique, x.indisprimary,
                    x.indisvalid, x.indisready, am.amname,
                    pg_get_expr(x.indpred, x.indrelid, true),
                    COALESCE(i.reloptions, ARRAY[]::text[]), x.indnkeyatts,
                    x.indnatts, x.indoption::smallint[], x.indclass::oid[],
-                   x.indcollation::oid[], {nulls_not_distinct_projection}
+                   x.indcollation::oid[], x.indnullsnotdistinct
             FROM pg_index AS x
             JOIN pg_class AS i ON i.oid = x.indexrelid
             JOIN pg_class AS t ON t.oid = x.indrelid
@@ -711,9 +693,8 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
             "predicate": _normalize_sql(row[7]),
             "reloptions": sorted(row[8] or []),
             "elements": elements,
+            "nulls_not_distinct": row[14],
         }
-        if supports_nulls_not_distinct:
-            index["nulls_not_distinct"] = row[14]
         indexes.append(index)
     enums = [
         {"name": name, "values": values}
@@ -828,7 +809,8 @@ def render_report(manifest: Mapping[str, Any]) -> str:
         "",
         "Application-owned non-table relations: "
         + ", ".join(
-            f"{kind.replace('_', ' ')} `{row['name']}`"
+            f"{kind.replace('_', ' ')} `{row['name']}` "
+            f"(persistence `{row['persistence']}`)"
             for section, kind in (
                 ("views", "view"),
                 ("materialized_views", "materialized_view"),

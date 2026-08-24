@@ -347,7 +347,9 @@ def test_checked_manifest_rows_require_semantic_catalog_fields() -> None:
     ):
         assert all("persistence" in row for row in manifest[section])
     assert all("collation" in row for row in manifest["columns"])
-    assert all("nulls_not_distinct" in row for row in manifest["indexes"])
+    assert all(
+        isinstance(row.get("nulls_not_distinct"), bool) for row in manifest["indexes"]
+    )
 
 
 def test_manifest_mismatch_diagnostics_are_identity_and_count_only() -> None:
@@ -408,6 +410,10 @@ def test_production_schema_report_is_generated_byte_for_byte() -> None:
 def test_production_schema_report_renders_new_semantic_properties() -> None:
     report = render_report(load_manifest())
 
+    assert (
+        "sequence `external_source_projection_generations_id_seq` "
+        "(persistence `p`)" in report
+    )
     assert "- Persistence: `p`." in report
     assert "collate `pg_catalog.default`" in report
     assert "unique NULLS DISTINCT" in report
