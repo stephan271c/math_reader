@@ -1322,10 +1322,6 @@
       "ModelRead": {
         "additionalProperties": false,
         "properties": {
-          "available": {
-            "title": "Available",
-            "type": "boolean"
-          },
           "display_name": {
             "title": "Display Name",
             "type": "string"
@@ -1353,7 +1349,6 @@
           "remote_model_id",
           "display_name",
           "editable",
-          "available",
           "reasoning_control"
         ],
         "title": "ModelRead",

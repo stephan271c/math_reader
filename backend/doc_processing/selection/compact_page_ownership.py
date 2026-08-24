@@ -29,6 +29,136 @@ def _block_content(block: object) -> str:
     return content
 
 
+def _ordered_content_coverage(
+    markdown: str,
+    contents: Sequence[str],
+    *,
+    start: int,
+    end: int,
+) -> tuple[int, int, int]:
+    """Return matched characters, block count, and the final ordered match end."""
+
+    matched_characters = 0
+    matched_blocks = 0
+    cursor = start
+    for content in contents:
+        stripped_length = len(content.strip())
+        if stripped_length == 0:
+            continue
+        position = markdown.find(content, cursor, end)
+        if position < 0:
+            continue
+        cursor = position + len(content)
+        matched_characters += stripped_length
+        matched_blocks += 1
+    return matched_characters, matched_blocks, cursor
+
+
+def _page_anchor_candidate(
+    markdown: str,
+    contents_by_page: Sequence[Sequence[str]],
+    *,
+    page_index: int,
+    next_textual_page_index: int | None,
+    search_cursor: int,
+    previous_anchor_start: int,
+) -> tuple[int, int] | None:
+    """Choose an ordered page anchor, disambiguating repeated first blocks."""
+
+    contents = contents_by_page[page_index]
+    for content_index, content in enumerate(contents):
+        if not content.strip():
+            continue
+        first_position = markdown.find(content, search_cursor)
+        if first_position < 0:
+            continue
+
+        candidate_positions = {first_position}
+        candidate_positions.add(markdown.rfind(content, search_cursor))
+        if page_index > 0:
+            _, _, previous_end = _ordered_content_coverage(
+                markdown,
+                contents_by_page[page_index - 1],
+                start=previous_anchor_start,
+                end=len(markdown),
+            )
+            candidate_positions.add(
+                markdown.find(content, max(search_cursor, previous_end))
+            )
+        next_page_contents: Sequence[str] = (
+            contents_by_page[next_textual_page_index]
+            if next_textual_page_index is not None
+            else ()
+        )
+        for contextual_contents in (
+            contents[content_index + 1 :],
+            next_page_contents,
+        ):
+            for contextual_content in contextual_contents:
+                if not contextual_content.strip():
+                    continue
+                contextual_position = markdown.find(
+                    contextual_content,
+                    first_position + len(content),
+                )
+                if contextual_position >= 0:
+                    candidate_positions.add(
+                        markdown.rfind(
+                            content,
+                            search_cursor,
+                            contextual_position,
+                        )
+                    )
+                    break
+
+        best_score: tuple[int, ...] | None = None
+        best_candidate: tuple[int, int] | None = None
+        for position in sorted(item for item in candidate_positions if item >= 0):
+            anchor_end = position + len(content)
+            current_characters, current_blocks, current_end = _ordered_content_coverage(
+                markdown,
+                contents[content_index + 1 :],
+                start=anchor_end,
+                end=len(markdown),
+            )
+            current_characters += len(content.strip())
+            current_blocks += 1
+
+            previous_characters = previous_blocks = 0
+            if page_index > 0:
+                previous_characters, previous_blocks, _ = _ordered_content_coverage(
+                    markdown,
+                    contents_by_page[page_index - 1],
+                    start=previous_anchor_start,
+                    end=position,
+                )
+
+            next_characters = next_blocks = 0
+            if next_textual_page_index is not None:
+                next_characters, next_blocks, _ = _ordered_content_coverage(
+                    markdown,
+                    next_page_contents,
+                    start=current_end,
+                    end=len(markdown),
+                )
+
+            score = (
+                current_characters,
+                current_blocks,
+                previous_characters + next_characters,
+                previous_blocks + next_blocks,
+                previous_characters,
+                previous_blocks,
+                -(current_end - position),
+                -position,
+            )
+            if best_score is None or score > best_score:
+                best_score = score
+                best_candidate = (position, anchor_end)
+        return best_candidate
+    return None
+
+
 def partition_markdown_across_ocr_pages(
     markdown: str,
     ocr_pages: Sequence[Sequence[object]],
@@ -50,20 +180,35 @@ def partition_markdown_across_ocr_pages(
     lower_bounds = [0] * (page_count + 1)
     upper_bounds = [len(markdown)] * (page_count + 1)
     page_anchor_starts: dict[int, int] = {}
-    search_cursor = 0
-    for page_index, blocks in enumerate(ocr_pages):
+    for blocks in ocr_pages:
         contents = [_block_content(block) for block in blocks]
         contents_by_page.append(contents)
         weights.append(sum(len(content.strip()) for content in contents))
-        for content in contents:
-            if not content.strip():
-                continue
-            position = markdown.find(content, search_cursor)
-            if position < 0:
-                continue
-            page_anchor_starts[page_index] = position
-            search_cursor = position + len(content)
-            break
+
+    next_textual_pages: list[int | None] = [None] * page_count
+    next_textual_page_index: int | None = None
+    for page_index in range(page_count - 1, -1, -1):
+        next_textual_pages[page_index] = next_textual_page_index
+        if weights[page_index] > 0:
+            next_textual_page_index = page_index
+
+    search_cursor = 0
+    previous_anchor_start = 0
+    for page_index in range(page_count):
+        candidate = _page_anchor_candidate(
+            markdown,
+            contents_by_page,
+            page_index=page_index,
+            next_textual_page_index=next_textual_pages[page_index],
+            search_cursor=search_cursor,
+            previous_anchor_start=previous_anchor_start,
+        )
+        if candidate is None:
+            continue
+        page_anchor_start, anchor_end = candidate
+        page_anchor_starts[page_index] = page_anchor_start
+        previous_anchor_start = page_anchor_start
+        search_cursor = anchor_end
 
     # Once the first ordered anchor of each page is known, admit further anchors
     # only before the following page's first anchor. A late block on page N must

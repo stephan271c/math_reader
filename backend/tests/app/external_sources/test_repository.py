@@ -5,13 +5,15 @@ from contextlib import suppress
 from dataclasses import replace
 
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import ExternalSourceChunkingConfig
 from app.external_sources.models import (
+    ExternalSourceCatalogIdentity,
+    ExternalSourceProjectionGeneration,
     ExternalSourceProjectionStale,
     ExternalSourceResolutionDependency,
     ExternalSourceDocument,
@@ -407,6 +409,232 @@ async def test_target_identity_change_invalidates_only_dependent_documents(
     assert dependencies
 
 
+async def test_many_identity_changes_use_one_dependency_query_and_deduplicate_owner(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    section_count = 24
+    old_target = parse_nlab_document(
+        "pages/target/content.md",
+        "".join(
+            f"# Old section {index}\nOld {index}.\n" for index in range(section_count)
+        ),
+        title="Synthetic_fixture_target",
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            old_target, build_external_source_chunks(old_target)
+        )
+    async with session_factory() as session:
+        catalog = await stored_reference_catalog(session)
+    dependent = resolve_document_links(
+        parse_nlab_document(
+            "pages/dependent/content.md",
+            "\n".join(
+                f"[[Target#Old section {index}]]" for index in range(section_count)
+            ),
+            title="Dependent",
+        ),
+        catalog,
+    )
+    assert all(
+        occurrence.resolution_status == "resolved"
+        for occurrence in dependent.link_occurrences
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            dependent, build_external_source_chunks(dependent)
+        )
+
+    new_target = parse_nlab_document(
+        old_target.source_key,
+        "".join(
+            f"# New section {index}\nNew {index}.\n" for index in range(section_count)
+        ),
+        title="Synthetic_fixture_target",
+    )
+    statements: list[str] = []
+
+    def record_statement(
+        _connection: object,
+        _cursor: object,
+        statement: str,
+        _parameters: object,
+        _context: object,
+        _executemany: bool,
+    ) -> None:
+        statements.append(" ".join(statement.casefold().split()))
+
+    async with session_factory() as session, session.begin():
+        bind = session.get_bind()
+        event.listen(bind, "before_cursor_execute", record_statement)
+        try:
+            await ExternalSourceRepository(session).replace_document(
+                new_target, build_external_source_chunks(new_target)
+            )
+        finally:
+            event.remove(bind, "before_cursor_execute", record_statement)
+
+    dependency_queries = [
+        statement
+        for statement in statements
+        if statement.startswith("select")
+        and "external_source_resolution_dependencies" in statement
+    ]
+    identity_queries = [
+        statement
+        for statement in statements
+        if statement.startswith("select")
+        and "external_source_catalog_identities" in statement
+    ]
+    assert len(dependency_queries) == 1
+    assert len(identity_queries) == 1
+    async with session_factory() as session:
+        stale = list(await session.scalars(select(ExternalSourceProjectionStale)))
+        generation_before = await session.get(ExternalSourceProjectionGeneration, 1)
+        assert generation_before is not None
+        generation_value = generation_before.generation
+    assert [(row.owner_source, row.owner_source_key) for row in stale] == [
+        ("nlab", dependent.source_key)
+    ]
+
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            new_target, build_external_source_chunks(new_target)
+        )
+    async with session_factory() as session:
+        generation_after = await session.get(ExternalSourceProjectionGeneration, 1)
+    assert generation_after is not None
+    assert generation_after.generation == generation_value
+
+
+async def test_hash_equal_identity_different_dependency_does_not_cross_invalidate(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    unresolved_documents = {
+        name: resolve_document_links(
+            parse_nlab_document(
+                f"pages/{name.casefold()}/content.md",
+                f"See [[{name}]].\n",
+                title=f"{name} owner",
+            ),
+            ExternalSourceReferenceCatalog(),
+        )
+        for name in ("Synthetic_missing_entry", "Other")
+    }
+    async with session_factory() as session, session.begin():
+        repository = ExternalSourceRepository(session)
+        for document in unresolved_documents.values():
+            await repository.replace_document(
+                document, build_external_source_chunks(document)
+            )
+
+    async with session_factory() as session, session.begin():
+        missing_exact = await session.scalar(
+            select(ExternalSourceResolutionDependency)
+            .join(ExternalSourceDocument)
+            .where(
+                ExternalSourceDocument.source_key
+                == unresolved_documents["Synthetic_missing_entry"].source_key,
+                ExternalSourceResolutionDependency.lookup_kind == "exact",
+            )
+        )
+        other_exact = await session.scalar(
+            select(ExternalSourceResolutionDependency)
+            .join(ExternalSourceDocument)
+            .where(
+                ExternalSourceDocument.source_key
+                == unresolved_documents["Other"].source_key,
+                ExternalSourceResolutionDependency.lookup_kind == "exact",
+            )
+        )
+        assert missing_exact is not None and other_exact is not None
+        other_exact.lookup_hash = missing_exact.lookup_hash
+
+    target = parse_nlab_document(
+        "pages/target/content.md", "Now admitted.\n", title="Synthetic_missing_entry"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            target, build_external_source_chunks(target)
+        )
+    async with session_factory() as session:
+        stale = list(await session.scalars(select(ExternalSourceProjectionStale)))
+    assert [(row.owner_source, row.owner_source_key) for row in stale] == [
+        ("nlab", unresolved_documents["Synthetic_missing_entry"].source_key)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("old_markdown", "old_title", "lookup", "new_markdown", "new_title"),
+    (
+        ("Old page.\n", "Former title", "Former title", "Old page.\n", "New title"),
+        (
+            "# Former section\nOld section.\n",
+            "Synthetic_fixture_target",
+            "Target#Former section",
+            "# New section\nNew section.\n",
+            "Synthetic_fixture_target",
+        ),
+        (
+            "!redirect [[Former alias]]\nCurrent page.\n",
+            "Synthetic_fixture_target",
+            "Former alias",
+            "Current page.\n",
+            "Synthetic_fixture_target",
+        ),
+    ),
+)
+async def test_first_reconciliation_uses_legacy_identity_projection_for_removals(
+    session_factory: async_sessionmaker[AsyncSession],
+    old_markdown: str,
+    old_title: str,
+    lookup: str,
+    new_markdown: str,
+    new_title: str,
+) -> None:
+    target_key = "pages/target/content.md"
+    old_target = parse_nlab_document(target_key, old_markdown, title=old_title)
+    async with session_factory() as session, session.begin():
+        stored_target = await ExternalSourceRepository(session).replace_document(
+            old_target, build_external_source_chunks(old_target)
+        )
+        target_id = stored_target.id
+
+    async with session_factory() as session:
+        catalog = await stored_reference_catalog(session)
+    dependent = resolve_document_links(
+        parse_nlab_document(
+            "pages/dependent/content.md",
+            f"See [[{lookup}]].\n",
+            title="Dependent",
+        ),
+        catalog,
+    )
+    assert dependent.link_occurrences[0].resolution_status == "resolved"
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            dependent, build_external_source_chunks(dependent)
+        )
+        await session.execute(
+            delete(ExternalSourceCatalogIdentity).where(
+                ExternalSourceCatalogIdentity.document_id == target_id
+            )
+        )
+
+    new_target = parse_nlab_document(target_key, new_markdown, title=new_title)
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            new_target, build_external_source_chunks(new_target)
+        )
+
+    async with session_factory() as session:
+        stale = await session.get(
+            ExternalSourceProjectionStale,
+            ("nlab", dependent.source_key),
+        )
+    assert stale is not None
+
+
 async def test_new_target_invalidates_unresolved_lookup_and_generation_clear_is_cas(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -449,6 +677,67 @@ async def test_new_target_invalidates_unresolved_lookup_and_generation_clear_is_
             ExternalSourceProjectionStale, ("nlab", unresolved.source_key)
         )
         assert current is not None and current.generation > first_generation
+
+
+async def test_metadata_refresh_cannot_clear_a_newer_observed_invalidation(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    target = wikipedia_article_to_document(
+        "Synthetic_fixture_target", "Target title", "<p>Target text.</p>"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            target, build_external_source_chunks(target)
+        )
+    async with session_factory() as session:
+        catalog = await stored_reference_catalog(session)
+    source_document = parse_nlab_document(
+        "pages/source/content.md",
+        "See [target](https://en.wikipedia.org/wiki/Synthetic_fixture_target).\n",
+        title="Source",
+    )
+    dependent = resolve_document_links(source_document, catalog)
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            dependent, build_external_source_chunks(dependent)
+        )
+
+    first_rename = wikipedia_article_to_document(
+        "Synthetic_fixture_target", "First rename", "<p>Target text.</p>"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            first_rename, build_external_source_chunks(first_rename)
+        )
+    async with session_factory() as session:
+        observed = await session.get(
+            ExternalSourceProjectionStale, ("nlab", dependent.source_key)
+        )
+        assert observed is not None
+        observed_generation = observed.generation
+
+    second_rename = wikipedia_article_to_document(
+        "Synthetic_fixture_target", "Second rename", "<p>Target text.</p>"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            second_rename, build_external_source_chunks(second_rename)
+        )
+    async with session_factory() as session:
+        catalog = await stored_reference_catalog(session)
+    refreshed = resolve_document_links(source_document, catalog)
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).refresh_projection_metadata(
+            refreshed,
+            observed_stale_generation=observed_generation,
+        )
+
+    async with session_factory() as session:
+        current = await session.get(
+            ExternalSourceProjectionStale, ("nlab", dependent.source_key)
+        )
+    assert current is not None
+    assert current.generation > observed_generation
 
 
 async def test_newer_projection_invalidation_survives_concurrent_generation_clear(

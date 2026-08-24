@@ -818,6 +818,10 @@ def _compact_mappings_from_lines(
         if page_markdown_end is not None
         else max((fragment.end for fragment in fragment_spans), default=0)
     )
+    if not 0 <= inference_start <= inference_end <= len(markdown_text):
+        raise AlignmentBuildInvariantError(
+            f"Alignment page {page_index} has an invalid owned Markdown range."
+        )
 
     mappings: list[AlignmentMappingJson] = []
     seen: set[tuple[int, int, int | None, tuple[float, ...] | None]] = set()
@@ -830,6 +834,10 @@ def _compact_mappings_from_lines(
             start = offsets.get("start")
             end = offsets.get("end")
             if not _is_non_bool_int(start) or not _is_non_bool_int(end) or start >= end:
+                continue
+            start = max(start, inference_start)
+            end = min(end, inference_end)
+            if start >= end:
                 continue
             key = (start, end, global_line_index, None)
             if key in seen:
@@ -978,6 +986,17 @@ def _compact_mappings_from_lines(
             else 2**63,
         )
     )
+    for mapping in mappings:
+        if not (
+            inference_start
+            <= mapping["markdown_start"]
+            < mapping["markdown_end"]
+            <= inference_end
+        ):
+            raise AlignmentBuildInvariantError(
+                "Alignment mapping escaped its page-owned Markdown range "
+                f"for page {page_index}."
+            )
     return mappings
 
 
@@ -1184,6 +1203,7 @@ def iter_alignment_page_shards(
 
     markdown_cursor = 0
     previous_page_markdown_start: int | None = None
+    previous_pages_mapping_end = 0
     try:
         owned_ranges = partition_markdown_across_ocr_pages(markdown_text, ocr_blocks)
     except CompactAlignmentRebuildError as exc:
@@ -1217,6 +1237,29 @@ def iter_alignment_page_shards(
             owned_markdown_end=owned_range.end,
         )
         previous_page_markdown_start = page_search_start
+        for mapping in shard.alignment_json["mappings"]:
+            overlap_end = min(
+                previous_pages_mapping_end,
+                mapping["markdown_end"],
+            )
+            if (
+                mapping["markdown_start"] < overlap_end
+                and markdown_text[mapping["markdown_start"] : overlap_end].strip()
+            ):
+                raise AlignmentBuildInvariantError(
+                    "Nonblank Markdown received compact geometry from multiple "
+                    f"pages at page {page_index}."
+                )
+        previous_pages_mapping_end = max(
+            previous_pages_mapping_end,
+            max(
+                (
+                    mapping["markdown_end"]
+                    for mapping in shard.alignment_json["mappings"]
+                ),
+                default=0,
+            ),
+        )
         yield shard
 
 

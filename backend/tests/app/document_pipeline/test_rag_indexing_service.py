@@ -246,19 +246,8 @@ async def test_document_pipeline_service_stores_rag_chunks(
         if event.correlation.document_id == document_id
         and event.event_name == "document_pipeline.rag.input_load.completed"
     )
-    assert input_load_event.fields is not None
-    for field_name in (
-        "alignment_mode",
-        "alignment_fallback_reason",
-        "ocr_layout_cache_hit",
-        "ocr_layout_database_hydration_ms",
-        "ocr_layout_alignment_hydration_ms",
-        "ocr_layout_context_construction_ms",
-        "ocr_layout_cache_build_duration_ms",
-        "ocr_layout_cache_entry_count",
-        "ocr_layout_cache_eviction_count",
-    ):
-        assert field_name not in input_load_event.fields
+    assert input_load_event.status == "completed"
+    assert input_load_event.duration_ms is not None
 
 
 async def test_dynamic_alignment_input_cannot_publish_final_chunks(

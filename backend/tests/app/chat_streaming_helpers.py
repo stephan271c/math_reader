@@ -24,11 +24,12 @@ from app.chat.schemas import ChatStreamRequest
 from app.chat.streaming.protocol import StreamChunk
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.db.session import get_session_factory
+from app.observability.contracts import DiagnosticEvent
 from tests.app.chat_agent_helpers import (
     _prepared_pdf_chat_context,
     create_test_pdf_chat_agent,
 )
-from tests.app.observability.recording import CapturedDiagnostic, diagnostic_events
+from tests.app.observability.recording import diagnostic_events
 
 
 _EMPTY_SUCCESS_CHUNK_TYPES = ("start", "finish", "[DONE]")
@@ -174,12 +175,12 @@ async def _messages(client, thread_id: str) -> list[dict]:
 async def _chat_stream_timing_events(
     session_factory,
     thread_id: UUID,
-) -> list[CapturedDiagnostic]:
+) -> list[DiagnosticEvent]:
     """Return captured stream diagnostics through the former query helper seam."""
 
     del session_factory
     return [
-        CapturedDiagnostic(event)
+        event
         for event in diagnostic_events
         if event.event_name == "chat.stream"
         and event.correlation.thread_id == thread_id

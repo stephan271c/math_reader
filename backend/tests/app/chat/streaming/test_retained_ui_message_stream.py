@@ -410,8 +410,7 @@ async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
     assert not hasattr(timing, "message")
     assert timing.error_type == "RuntimeError"
     assert not hasattr(timing, "error_message")
-    assert timing.payload_json == {}
-    assert diagnostic_failure not in repr(vars(timing))
+    assert diagnostic_failure not in repr(timing)
     failed_resume = await client.get(
         f"/api/v1/chat/threads/{thread['id']}/streams/"
         f"{failed.headers[RESUMABLE_STREAM_ID_HEADER]}",
@@ -483,12 +482,11 @@ async def test_pre_commit_retained_delivery_limit_and_timing_settle_as_failed(
     )
     assert len(timing_events) == 1
     timing = timing_events[0]
-    assert timing.correlation_json["request_id"] == f"req-{thread['id']}"
+    assert timing.correlation.request_id == f"req-{thread['id']}"
     assert timing.status == "failed"
     assert timing.error_type == "_RetainedBufferLimitError"
     assert not hasattr(timing, "error_message")
-    assert timing.payload_json == {}
-    assert sensitive_content not in repr(vars(timing))
+    assert sensitive_content not in repr(timing)
 
 
 async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant(
@@ -639,7 +637,6 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
         assert not hasattr(timing, "message")
         assert timing.error_type == "_RetainedBufferLimitError"
         assert not hasattr(timing, "error_message")
-        assert timing.payload_json == {}
 
         terminal = await client.get(
             f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}",

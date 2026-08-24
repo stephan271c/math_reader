@@ -13,9 +13,6 @@ from app.llm_registry.contracts import (
 )
 
 
-_MAX_INTEGER_LIMIT = 2_147_483_647
-
-
 class UnsupportedDiscoveryError(RuntimeError):
     pass
 
@@ -78,23 +75,24 @@ def _normalize_models_payload(payload: object) -> tuple[DiscoveredModel, ...]:
             raise ValueError("Provider returned an invalid model catalog.")
         if remote_id in models:
             raise ValueError("Provider returned duplicate model identities.")
-        display = item.get("display_name") or item.get("name") or remote_id
-        if (
-            not isinstance(display, str)
-            or not display.strip()
-            or len(display.strip()) > 512
-        ):
-            raise ValueError("Provider returned an invalid model catalog.")
+        display = _display_name(item, remote_id)
         models[remote_id] = DiscoveredModel(
             remote_id,
-            display.strip(),
+            display,
             provider_reasoning_hints=_provider_reasoning_hints(item),
-            context_limit=_integer_limit(
-                item, ("context_limit", "context_window", "context_length")
-            ),
-            output_limit=_output_limit(item),
         )
     return tuple(models[key] for key in sorted(models))
+
+
+def _display_name(item: Mapping[str, object], remote_id: str) -> str:
+    for key in ("display_name", "name"):
+        value = item.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip() or len(value.strip()) > 512:
+            raise ValueError("Provider returned an invalid model catalog.")
+        return value.strip()
+    return remote_id
 
 
 def _provider_reasoning_hints(
@@ -120,33 +118,3 @@ def _provider_reasoning_hints(
             raise ValueError("Provider returned an invalid model catalog.")
         hints["supported_parameters"] = list(supported_parameters)
     return hints
-
-
-def _integer_limit(item: Mapping[str, object], keys: tuple[str, ...]) -> int | None:
-    for key in keys:
-        if key not in item or item[key] is None:
-            continue
-        value = item[key]
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, int)
-            or value <= 0
-            or value > _MAX_INTEGER_LIMIT
-        ):
-            raise ValueError("Provider returned an invalid model catalog.")
-        return value
-    return None
-
-
-def _output_limit(item: Mapping[str, object]) -> int | None:
-    direct = _integer_limit(
-        item, ("output_limit", "max_output_tokens", "max_completion_tokens")
-    )
-    if direct is not None:
-        return direct
-    top_provider = item.get("top_provider")
-    if top_provider is None:
-        return None
-    if not isinstance(top_provider, Mapping):
-        raise ValueError("Provider returned an invalid model catalog.")
-    return _integer_limit(top_provider, ("max_completion_tokens",))

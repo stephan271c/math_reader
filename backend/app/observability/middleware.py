@@ -29,6 +29,7 @@ async def request_timing_middleware(
     call_next: Callable[[Request], Awaitable[Response]],
 ) -> Response:
     settings: Settings = request.app.state.settings
+    recorder = require_diagnostic_recorder(request)
     started_at = perf_counter()
     status_code = 500
     error_type: str | None = None
@@ -64,36 +65,16 @@ async def request_timing_middleware(
                 extra={"request_id": get_request_id(request)},
             )
         else:
-            await _record_request_diagnostic_best_effort(
-                request=request,
-                status_code=status_code,
-                duration_ms=duration_ms,
-                error_type=error_type,
-                failed=failed,
+            await recorder.record(
+                DiagnosticEvent(
+                    event_name="http.request",
+                    level="error" if failed else "warning",
+                    status=str(status_code),
+                    duration_ms=duration_ms,
+                    error_type=error_type,
+                    correlation=CorrelationSnapshot(request_id=get_request_id(request)),
+                )
             )
-
-
-async def _record_request_diagnostic_best_effort(
-    *,
-    request: Request,
-    status_code: int,
-    duration_ms: int,
-    error_type: str | None,
-    failed: bool,
-) -> None:
-    try:
-        recorder = require_diagnostic_recorder(request)
-        event = DiagnosticEvent(
-            event_name="http.request",
-            level="error" if failed else "warning",
-            status=str(status_code),
-            duration_ms=duration_ms,
-            error_type=error_type,
-            correlation=CorrelationSnapshot(request_id=get_request_id(request)),
-        )
-        await recorder.record(event)
-    except Exception:  # noqa: BLE001
-        logger.warning("Failed to emit HTTP request telemetry.")
 
 
 def _route_path(request: Request) -> str | None:

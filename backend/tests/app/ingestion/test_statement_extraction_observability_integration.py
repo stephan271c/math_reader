@@ -15,6 +15,7 @@ from app.documents.repositories.artifacts import (
 )
 from app.document_pipeline.state import StatementPublicationSourceStaleError
 from app.ingestion.statements import StatementExtractionService
+from app.observability.contracts import DiagnosticEvent
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig,
@@ -35,7 +36,6 @@ from tests.app.statement_pipeline_fakes import (
 )
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 from tests.app.observability.recording import (
-    CapturedDiagnostic,
     CapturedUsage,
     diagnostic_events,
     llm_usage_records,
@@ -99,10 +99,10 @@ async def _seed_document(
 async def _statement_observability_events(
     session_factory,
     document_id,
-) -> list[CapturedDiagnostic]:
+) -> list[DiagnosticEvent]:
     del session_factory
     return [
-        CapturedDiagnostic(event)
+        event
         for event in diagnostic_events
         if event.correlation.document_id == document_id
         and event.correlation.pipeline_phase == "statement_extraction"
@@ -127,25 +127,25 @@ async def _llm_usage_events(session_factory, document_id) -> list[CapturedUsage]
     ]
 
 
-def _chunk_events(events: list[CapturedDiagnostic]) -> list[CapturedDiagnostic]:
+def _chunk_events(events: list[DiagnosticEvent]) -> list[DiagnosticEvent]:
     return [
         event
         for event in events
-        if event.event_type.startswith(
+        if event.event_name.startswith(
             "document_pipeline.statement_extraction.chunk_completed."
         )
     ]
 
 
 def _output_attempt_events(
-    events: list[CapturedDiagnostic],
-) -> list[CapturedDiagnostic]:
-    return [event for event in events if ".output_attempt." in event.event_type]
+    events: list[DiagnosticEvent],
+) -> list[DiagnosticEvent]:
+    return [event for event in events if ".output_attempt." in event.event_name]
 
 
 def _single_terminal_chunk_event(
-    events: list[CapturedDiagnostic],
-) -> CapturedDiagnostic:
+    events: list[DiagnosticEvent],
+) -> DiagnosticEvent:
     terminal_events = [
         event for event in _chunk_events(events) if event.status == "completed"
     ]
@@ -156,10 +156,10 @@ def _single_terminal_chunk_event(
 def _persisted_payload_text(
     *,
     usage_events: list[CapturedUsage],
-    stage_events: list[CapturedDiagnostic],
+    stage_events: list[DiagnosticEvent],
 ) -> str:
     values = [usage_event._record for usage_event in usage_events]
-    values.extend(event._event for event in stage_events)
+    values.extend(stage_events)
     return " ".join(str(value) for value in values)
 
 
@@ -190,15 +190,11 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
     )
 
     events = await _statement_observability_events(session_factory, document_id)
-    event_by_type = {event.event_type: event for event in events}
+    event_by_type = {event.event_name: event for event in events}
     assert "document_pipeline.statement_extraction.source_ocr.loaded" in event_by_type
     assert (
         "document_pipeline.statement_extraction.source_ocr.failed" not in event_by_type
     )
-    source_loaded = event_by_type[
-        "document_pipeline.statement_extraction.source_ocr.loaded"
-    ]
-    assert source_loaded.payload_json == {}
     assert len(calls) == 1
     progress_logs = [
         record.message
@@ -245,12 +241,11 @@ async def test_stale_statement_storage_is_observed_as_skipped(
         )
 
     events = await _statement_observability_events(session_factory, document_id)
-    by_type = {event.event_type: event for event in events}
+    by_type = {event.event_name: event for event in events}
     skipped = by_type[
         "document_pipeline.statement_extraction.resolved_statements.skipped"
     ]
     assert skipped.status == "skipped"
-    assert skipped.payload_json == {}
     assert (
         "document_pipeline.statement_extraction.resolved_statements.failed"
         not in by_type
@@ -306,12 +301,8 @@ async def test_statement_extraction_service_persists_joinable_observability(
     usage_event = usage_events[0]
     stage_events = await _statement_observability_events(session_factory, document_id)
 
-    by_type = {event.event_type: event for event in stage_events}
+    by_type = {event.event_name: event for event in stage_events}
     assert "document_pipeline.statement_extraction.source_ocr.loaded" in by_type
-    assert (
-        by_type["document_pipeline.statement_extraction.source_ocr.loaded"].payload_json
-        == {}
-    )
     assert (
         by_type["document_pipeline.statement_extraction.tex_extract.skipped"].status
         == "skipped"
@@ -336,10 +327,9 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert {event.status for event in chunk_events} == {"completed"}
     terminal_event = _single_terminal_chunk_event(stage_events)
     assert terminal_event.status == "completed"
-    assert terminal_event.payload_json == {}
-    assert terminal_event.correlation_json["document_id"] == str(document_id)
+    assert terminal_event.correlation.document_id == document_id
     assert not any(
-        event.event_type.startswith(
+        event.event_name.startswith(
             (
                 "document_pipeline.statement_extraction.llm_chunk_request.",
                 "document_pipeline.statement_extraction.llm_chunk_normalization.",
@@ -477,12 +467,9 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
     assert len(output_attempts) == 2
     failed_attempt, completed_attempt = output_attempts
     assert failed_attempt.status == "failed"
-    assert failed_attempt.payload_json == {}
     assert completed_attempt.status == "completed"
-    assert completed_attempt.payload_json == {}
     if detail is PipelineDiagnosticDetail.VERBOSE:
-        terminal_event = _single_terminal_chunk_event(stage_events)
-        assert terminal_event.payload_json == {}
+        assert _single_terminal_chunk_event(stage_events).status == "completed"
     else:
         assert _chunk_events(stage_events) == []
 
@@ -568,7 +555,6 @@ async def test_standard_exhausted_output_retry_persists_two_safe_failures(
     assert len(output_attempts) == 2
     assert _chunk_events(stage_events) == []
     assert all(event.status == "failed" for event in output_attempts)
-    assert all(event.payload_json == {} for event in output_attempts)
     persisted_text = _persisted_payload_text(
         usage_events=usage_events,
         stage_events=stage_events,
@@ -654,7 +640,7 @@ async def test_statement_extraction_standard_keeps_safe_attempt_without_chunks(
     )
 
     events = await _statement_observability_events(session_factory, document_id)
-    by_type = {event.event_type: event for event in events}
+    by_type = {event.event_name: event for event in events}
     assert "document_pipeline.statement_extraction.source_ocr.loaded" in by_type
     assert "document_pipeline.statement_extraction.chunks_planned.completed" in by_type
     assert (
@@ -668,15 +654,8 @@ async def test_statement_extraction_standard_keeps_safe_attempt_without_chunks(
     assert len(output_attempts) == 1
     attempt = output_attempts[0]
     assert attempt.status == "completed"
-    assert attempt.payload_json == {}
     assert _chunk_events(events) == []
     assert not any(event.status == "started" for event in events)
-    assert (
-        by_type[
-            "document_pipeline.statement_extraction.checkpoint_summary.completed"
-        ].payload_json
-        == {}
-    )
 
 
 async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(
@@ -704,7 +683,7 @@ async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(
         )
 
     events = await _statement_observability_events(session_factory, document_id)
-    event_by_type = {event.event_type: event for event in events}
+    event_by_type = {event.event_name: event for event in events}
     failed = event_by_type["document_pipeline.statement_extraction.source_ocr.failed"]
     assert failed.error_type == "DocumentPdfLineIndexUnavailableError"
     assert not hasattr(failed, "error_message")

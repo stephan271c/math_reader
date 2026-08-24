@@ -51,7 +51,6 @@ from app.observability.contracts import (
     DiagnosticEvent,
 )
 from tests.app.observability.recording import (
-    CapturedDiagnostic,
     CapturedUsage,
     diagnostic_events,
     llm_usage_records,
@@ -196,9 +195,7 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
         turn_id = str(assistant_row.turn_id)
         usage_events = [CapturedUsage(record) for record in llm_usage_records]
         timing_events = [
-            CapturedDiagnostic(event)
-            for event in diagnostic_events
-            if event.event_name == "chat.stream"
+            event for event in diagnostic_events if event.event_name == "chat.stream"
         ]
 
     assert len(usage_events) == 1
@@ -219,16 +216,13 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     assert usage_event.total_tokens == 14
     assert len(timing_events) == 1
     timing_event = timing_events[0]
-    assert timing_event.correlation_json == {
-        "chat_message_id": assistant["id"],
-        "chat_turn_id": turn_id,
-        "project_id": project["id"],
-        "request_id": "req_chat_usage",
-        "thread_id": thread["id"],
-    }
+    assert str(timing_event.correlation.chat_message_id) == assistant["id"]
+    assert str(timing_event.correlation.chat_turn_id) == turn_id
+    assert str(timing_event.correlation.project_id) == project["id"]
+    assert timing_event.correlation.request_id == "req_chat_usage"
+    assert str(timing_event.correlation.thread_id) == thread["id"]
     assert timing_event.status == "completed"
     assert timing_event.level == "info"
-    assert timing_event.payload_json == {}
     assert not hasattr(timing_event, "error_message")
     assert timing_event.duration_ms is not None
 
@@ -315,9 +309,7 @@ async def test_pipeline_detail_off_preserves_failed_stream_diagnostic(
     assert len(logs) == 1
     async with session_factory() as session:
         timings = [
-            CapturedDiagnostic(event)
-            for event in diagnostic_events
-            if event.event_name == "chat.stream"
+            event for event in diagnostic_events if event.event_name == "chat.stream"
         ]
         messages = (
             await session.scalars(

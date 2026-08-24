@@ -166,8 +166,8 @@ async def test_stop_route_is_idempotent_and_targets_active_run_at_handling_time(
     )
     assert len(timing_events) == 1
     timing = timing_events[0]
-    assert timing.correlation_json["request_id"] == f"req-{thread['id']}"
-    assert timing.correlation_json["request_id"] not in {
+    assert timing.correlation.request_id == f"req-{thread['id']}"
+    assert timing.correlation.request_id not in {
         "req-resume-before-stop",
         "req-stop",
         "req-stop-repeat",
@@ -334,8 +334,8 @@ async def test_stop_during_canonical_persistence_commits_one_complete_assistant(
     )
     assert len(timing_events) == 1
     timing = timing_events[0]
-    assert timing.correlation_json["request_id"] == f"req-{thread['id']}"
-    assert timing.correlation_json["request_id"] != "req-stop-during-persist"
+    assert timing.correlation.request_id == f"req-{thread['id']}"
+    assert timing.correlation.request_id != "req-stop-during-persist"
     assert timing.status == "completed"
     assert timing.error_type is None
     assert not hasattr(timing, "error_message")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -62,13 +62,8 @@ class LlmProviderModel(Base):
         default=lambda: {"schema_version": 1, "reasoning_control": None},
         nullable=False,
     )
-    context_limit: Mapped[int | None] = mapped_column(Integer)
-    output_limit: Mapped[int | None] = mapped_column(Integer)
     discovery_source: Mapped[str] = mapped_column(
         NulStrippingString(32), nullable=False
-    )
-    available: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default="true", nullable=False
     )
     provider: Mapped[LlmProvider] = relationship(back_populates="models")
 

@@ -16,8 +16,8 @@ extraction algorithms belong to `doc_processing`; RAG execution and leases belon
 - `composition.py`: constructs extraction-config and admitted-RAG dispatchers backed
   by the document pipeline publisher.
 - `schemas.py` and `exceptions.py`: extraction setting validation and enqueue errors.
-- `extraction_config_handoff.py`: compact model/environment task references and
-  worker-side `ExtractionConfigResolver`.
+- `extraction_config_handoff.py`: one compact symbolic provider/model task reference
+  and the worker-side `ExtractionConfigResolver`.
 - `extraction_config_dispatcher.py`: generation-fenced lowering and publication of
   non-secret worker references.
 - `maintenance.py`: bounded expiry cleanup for temporary processing checkpoints.
@@ -38,7 +38,7 @@ extraction algorithms belong to `doc_processing`; RAG execution and leases belon
 HTTP admission
   -> validate source/config and stage document status
   -> commit worker-visible state
-  -> publish compact model/environment reference with the Celery task
+  -> publish one compact symbolic provider/model reference with the Celery task
   -> OCR provider -> canonical OCR + PDF line index + alignment cache
   -> statement runner -> checkpointed chunks + optional TeX reconciliation
   -> source-fenced statement publication
@@ -47,9 +47,11 @@ HTTP admission
 
 Request handlers resolve extraction settings and ask `DocumentIngestService` whether
 work should be enqueued. `ExtractionConfigHandoffDispatcher` lowers that resolution to
-a compact symbolic provider/model identity, then calls the pipeline
-publisher. Task runners in `app.document_pipeline.tasks` resolve current routing and
-credentials before invoking the services here.
+a compact symbolic provider/model identity, then calls the pipeline publisher. The
+same closed reference shape is stored on a pending document and sent through Celery.
+Task runners in `app.document_pipeline.tasks` resolve it against the provider's current
+connection, endpoint, catalog facts, and credential immediately before invoking the
+services here.
 
 OCR loads the source PDF after a current-generation preflight. It admits provider
 output as `CanonicalOcrContent`, builds the PDF line index, and stores OCR artifacts
@@ -77,11 +79,11 @@ their own sessions.
   Initial admission and OCR/RAG retries avoid duplicate work. Statement resume
   republishes `statements_pending` work only after its renewable task lease is
   absent or expired, under the ownership contract in `app.document_pipeline`.
-- Request credentials never cross the task boundary. Registry references resolve the
-  model's current route and secret at worker execution time; environment references
-  resolve credentials from the worker's settings.
-- A failed enqueue triggers best-effort deletion of any newly created handoff row;
-  consumed and expired rows remain governed by retention pruning.
+- Request credentials never cross the task boundary. The one symbolic provider/model
+  reference resolves current provider state and its secret only at worker execution.
+- The pending document retains its symbolic extraction reference while statement work
+  may still be published or repaired. The reference is cleared when that pending work
+  settles; there is no separate handoff row or handoff cleanup lifecycle.
 - OCR publication is conditional on the pipeline generation still being current and
   the source PDF artifact still being present. OCR artifacts and alignment hashes
   must describe the same source snapshot; unsupported alignment may be omitted

@@ -95,10 +95,7 @@ async def _model_reference(
                 remote_model_id=model,
                 display_name=model,
                 capability_hints={"schema_version": 1, "reasoning_control": None},
-                context_limit=None,
-                output_limit=None,
                 discovery_source="manual",
-                available=True,
             )
             session.add(model_row)
         await session.commit()

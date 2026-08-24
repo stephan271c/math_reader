@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import inspect
 
 from app.core.exceptions import ConflictError, ServiceUnavailableError
+from app.llm_registry.discovery import _normalize_models_payload
 from app.llm_registry.models import LlmProviderModel
 from app.llm_registry.schemas import (
     ConnectionUpdate,
@@ -24,6 +25,40 @@ class _SequencedTransport(httpx.AsyncBaseTransport):
         response = self.responses.pop(0)
         response.request = request
         return response
+
+
+@pytest.mark.parametrize("malformed_display", [{}, [], 0, False, ""])
+def test_discovery_rejects_explicit_falsy_malformed_display_metadata(
+    malformed_display: object,
+) -> None:
+    with pytest.raises(ValueError, match="invalid model catalog"):
+        _normalize_models_payload(
+            {
+                "data": [
+                    {
+                        "id": "model-id",
+                        "display_name": malformed_display,
+                        "name": "must-not-mask-malformed-display-name",
+                    }
+                ]
+            }
+        )
+
+
+def test_discovery_falls_back_only_when_display_metadata_is_absent_or_null() -> None:
+    discovered = _normalize_models_payload(
+        {
+            "data": [
+                {"id": "id-fallback", "display_name": None, "name": None},
+                {"id": "name-fallback", "display_name": None, "name": "Named"},
+            ]
+        }
+    )
+
+    assert [(model.remote_model_id, model.display_name) for model in discovered] == [
+        ("id-fallback", "id-fallback"),
+        ("name-fallback", "Named"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -85,6 +120,80 @@ async def test_remote_refresh_atomically_replaces_mutable_cache_after_validation
             ("first", "Changed"),
             ("new", "New"),
         }
+
+
+@pytest.mark.asyncio
+async def test_discovery_ignores_irrelevant_malformed_token_limit_metadata(
+    session_factory,
+) -> None:
+    payload = {
+        "data": [
+            {
+                "id": "valid-model",
+                "name": "Valid model",
+                "context_limit": {"unexpected": "shape"},
+                "context_window": False,
+                "output_limit": "many",
+                "max_output_tokens": -1,
+                "max_completion_tokens": [],
+                "top_provider": "not-an-object",
+            }
+        ]
+    }
+    async with (
+        session_factory() as session,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _request: httpx.Response(200, json=payload)
+            )
+        ) as client,
+    ):
+        service = LlmRegistryService(session, client=client)
+        await service.put_connection("openai", ConnectionUpsert(api_key="secret"))
+
+        refreshed = await service.refresh_models("openai")
+
+    assert [(row.remote_model_id, row.display_name) for row in refreshed.models] == [
+        ("valid-model", "Valid model")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_discovery_still_rejects_malformed_consumed_model_facts_atomically(
+    session_factory,
+) -> None:
+    transport = _SequencedTransport(
+        [
+            httpx.Response(200, json={"data": [{"id": "retained"}]}),
+            httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "replacement",
+                            "display_name": "Replacement",
+                            "capabilities": "not-an-object",
+                        }
+                    ]
+                },
+            ),
+        ]
+    )
+    async with (
+        session_factory() as session,
+        httpx.AsyncClient(transport=transport) as client,
+    ):
+        service = LlmRegistryService(session, client=client)
+        await service.put_connection("openai", ConnectionUpsert(api_key="secret"))
+        await service.refresh_models("openai")
+
+        with pytest.raises(
+            ServiceUnavailableError, match="cached catalog was retained"
+        ):
+            await service.refresh_models("openai")
+        retained = await service.list_models("openai")
+
+    assert [row.remote_model_id for row in retained.models] == ["retained"]
 
 
 @pytest.mark.asyncio
@@ -219,10 +328,7 @@ def test_registry_orm_has_no_uuid_fingerprint_or_authority_residue() -> None:
         "remote_model_id",
         "display_name",
         "capability_hints",
-        "context_limit",
-        "output_limit",
         "discovery_source",
-        "available",
     }
     assert tuple(column.key for column in inspect(LlmProviderModel).primary_key) == (
         "provider_slug",

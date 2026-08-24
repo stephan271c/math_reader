@@ -57,10 +57,10 @@ def _create_pre_compact_schema(
     connection.execute(
         text(
             "CREATE TABLE document_artifacts ("
-            "document_id TEXT PRIMARY KEY, pdf_line_index_json JSON NOT NULL, "
-            "pdf_line_index_version INTEGER NOT NULL, "
-            "ocr_revision INTEGER NOT NULL, ocr_markdown TEXT NOT NULL, "
-            "ocr_blocks_json JSON NOT NULL)"
+            "document_id TEXT PRIMARY KEY, pdf_line_index_json JSON, "
+            "pdf_line_index_version INTEGER, "
+            "ocr_revision INTEGER NOT NULL, ocr_markdown TEXT, "
+            "ocr_blocks_json JSON)"
         )
     )
     connection.execute(
@@ -239,6 +239,40 @@ def test_compact_alignment_migration_requires_nonblank_range_coverage() -> None:
     assert migration._covers_nonblank_text("first\n\n", mappings, [(0, 7)]) is True
 
 
+def test_compact_alignment_migration_rejects_cross_page_legacy_mapping() -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    pages = {
+        0: {
+            "version": 6,
+            "mappings": [
+                {
+                    "markdown_start": 0,
+                    "markdown_end": 10,
+                    "global_pdf_line_index": 0,
+                }
+            ],
+        },
+        1: {
+            "version": 6,
+            "mappings": [
+                {
+                    "markdown_start": 6,
+                    "markdown_end": 14,
+                    "global_pdf_line_index": 1,
+                }
+            ],
+        },
+    }
+
+    assert not migration._mappings_follow_page_ownership(
+        pages,
+        (
+            migration.PageMarkdownRange(0, 6),
+            migration.PageMarkdownRange(6, 14),
+        ),
+    )
+
+
 def test_compact_alignment_upgrade_preflight_aborts_with_bounded_diagnostics() -> None:
     migration = load_migration_module("0083_compact_alignment.py")
     invalid_documents = {f"document-{index:02d}" for index in range(14)}
@@ -353,16 +387,77 @@ def test_compact_alignment_upgrade_retains_exact_complete_conversion(
                 text("SELECT alignment_json FROM document_alignment_pages")
             ).scalar_one()
         )
-        assert payload == {
-            "version": 6,
-            "mappings": [
-                {
-                    "markdown_start": 0,
-                    "markdown_end": 5,
-                    "global_pdf_line_index": 0,
-                }
-            ],
+    assert payload == {
+        "version": 6,
+        "mappings": [
+            {
+                "markdown_start": 0,
+                "markdown_end": 5,
+                "global_pdf_line_index": 0,
+            }
+        ],
+    }
+
+
+def test_compact_alignment_upgrade_rebuilds_legacy_mapping_outside_page_ownership(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        _create_pre_compact_schema(
+            connection,
+            malformed=False,
+            block_kind="image_only",
+        )
+        legacy = json.loads(
+            connection.execute(
+                text(
+                    "SELECT alignment_json FROM document_alignment_pages "
+                    "WHERE page_index = 0"
+                )
+            ).scalar_one()
+        )
+        legacy["lines"][0]["markdown_fragments"][0]["markdown_offsets"] = {
+            "start": 0,
+            "end": len("first\nimage caption"),
         }
+        connection.execute(
+            text(
+                "UPDATE document_alignment_pages SET alignment_json = :alignment "
+                "WHERE page_index = 0"
+            ),
+            {"alignment": json.dumps(legacy)},
+        )
+        connection.commit()
+        monkeypatch.setattr(
+            migration,
+            "op",
+            Operations(MigrationContext.configure(connection)),
+        )
+
+        migration.upgrade()
+
+        payloads = {
+            row["page_index"]: json.loads(row["alignment_json"])
+            for row in connection.execute(
+                text(
+                    "SELECT page_index, alignment_json "
+                    "FROM document_alignment_pages ORDER BY page_index"
+                )
+            ).mappings()
+        }
+        assert payloads[0]["mappings"] == [
+            {
+                "markdown_start": 0,
+                "markdown_end": len("first"),
+                "global_pdf_line_index": None,
+                "page_index": 0,
+                "inferred_bbox": [10.0, 10.0, 90.0, 30.0],
+            }
+        ]
+        assert payloads[1]["mappings"][0]["markdown_start"] == len("first")
+        assert payloads[1]["mappings"][0]["markdown_end"] == len("first\nimage caption")
 
 
 def test_compact_alignment_upgrade_keeps_retained_ranges_drawable(
@@ -518,6 +613,99 @@ def test_compact_alignment_upgrade_rolls_back_malformed_artifact(
         )
         assert row["alignment_version"] == 9
         assert json.loads(row["alignment_json"])["lines"]
+        columns = {
+            column["name"]
+            for column in inspect(connection).get_columns("document_alignment_pages")
+        }
+        assert "pdf_line_count" in columns
+        assert "ocr_revision" not in columns
+        assert "alignment_build_id" not in columns
+
+
+def test_compact_alignment_upgrade_skips_unused_pre_line_index_ocr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        _create_pre_compact_schema(
+            connection,
+            malformed=False,
+            alignment_pages=set(),
+        )
+        connection.execute(
+            text(
+                "UPDATE document_artifacts SET ocr_revision = 0, "
+                "pdf_line_index_json = NULL, pdf_line_index_version = NULL"
+            )
+        )
+        connection.commit()
+        monkeypatch.setattr(
+            migration,
+            "op",
+            Operations(MigrationContext.configure(connection)),
+        )
+
+        migration.upgrade()
+
+        assert (
+            connection.execute(
+                text("SELECT COUNT(*) FROM document_alignment_pages")
+            ).scalar_one()
+            == 0
+        )
+        columns = {
+            column["name"]
+            for column in inspect(connection).get_columns("document_alignment_pages")
+        }
+        assert "pdf_line_count" not in columns
+        assert {"ocr_revision", "alignment_build_id"} <= columns
+
+
+@pytest.mark.parametrize(
+    ("ocr_revision", "has_retained_range"),
+    [(0, True), (3, False)],
+    ids=("retained-range", "current-revision"),
+)
+def test_compact_alignment_upgrade_rejects_required_incomplete_ocr(
+    monkeypatch: pytest.MonkeyPatch,
+    ocr_revision: int,
+    has_retained_range: bool,
+) -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        _create_pre_compact_schema(
+            connection,
+            malformed=False,
+            alignment_pages=set(),
+        )
+        connection.execute(
+            text(
+                "UPDATE document_artifacts SET ocr_revision = :ocr_revision, "
+                "pdf_line_index_json = NULL, pdf_line_index_version = NULL"
+            ),
+            {"ocr_revision": ocr_revision},
+        )
+        if has_retained_range:
+            connection.execute(
+                text("INSERT INTO document_chunks VALUES ('document-one', 0, 5)")
+            )
+        connection.commit()
+        monkeypatch.setattr(
+            migration,
+            "op",
+            Operations(MigrationContext.configure(connection)),
+        )
+
+        transaction = connection.begin()
+        with pytest.raises(
+            migration.AlignmentMigrationPreflightError,
+            match="invalid_document_count=1",
+        ):
+            migration.upgrade()
+        transaction.rollback()
+
         columns = {
             column["name"]
             for column in inspect(connection).get_columns("document_alignment_pages")

@@ -99,7 +99,3 @@ def test_observability_reports_residual_geometry_abstention_count() -> None:
     )
 
     assert summary.to_payload()["residual_geometry_abstention_count"] == 3
-    assert (
-        summary.reconciliation_diagnostic_fields()["residual_geometry_abstention_count"]
-        == 3
-    )

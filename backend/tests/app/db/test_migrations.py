@@ -2107,16 +2107,13 @@ def test_llm_registry_migrations_create_only_two_part_provider_routes(
         model_columns = {
             column["name"] for column in inspector.get_columns("llm_provider_models")
         }
-        assert {
-            "available",
+        assert model_columns == {
             "discovery_source",
             "provider_slug",
             "remote_model_id",
             "display_name",
             "capability_hints",
-            "context_limit",
-            "output_limit",
-        } <= model_columns
+        }
         assert "id" not in model_columns
         assert "credential_id" not in model_columns
 

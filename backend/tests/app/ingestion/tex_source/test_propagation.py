@@ -11,13 +11,18 @@ from sqlalchemy import select
 import app.ingestion.tex_source as tex_source_module
 from app.arxiv.models import ArxivDocumentSource
 from app.core.config import PipelineDiagnosticDetail, Settings
+from app.documents.alignment.rebuild import AlignmentIndexRebuilder
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentTexSourceCheckpoint
 from app.ingestion.statement_observability import StatementPipelineTelemetryAdapter
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import load_document_tex_result
 from tests.app.observability.recording import diagnostic_events
-from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from app.statement_index.models import (
+    DocumentStatement,
+    DocumentStatementEdge,
+    DocumentStatementLabel,
+)
 from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.parts import FlattenedStatement
@@ -50,6 +55,27 @@ async def _generation(session_factory, document_id):
         return document.pipeline_generation_id
 
 
+async def _rebuild_alignment(session_factory, document_id) -> None:
+    async with session_factory() as session:
+        await AlignmentIndexRebuilder().rebuild_document_alignment(
+            document_id=document_id,
+            session=session,
+        )
+        await session.commit()
+
+
+def _stub_statement_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def store_resolved_statements(self, **kwargs):
+        del self
+        return len(kwargs["result"].resolved_statements["statements"])
+
+    monkeypatch.setattr(
+        StatementExtractionService,
+        "_store_resolved_statements",
+        store_resolved_statements,
+    )
+
+
 @pytest.mark.parametrize(
     "pipeline_diagnostic_detail",
     [
@@ -64,11 +90,13 @@ async def test_statement_service_routes_diagnostic_detail_to_pipeline(
     monkeypatch: pytest.MonkeyPatch,
     pipeline_diagnostic_detail: PipelineDiagnosticDetail,
 ) -> None:
+    _stub_statement_storage(monkeypatch)
     markdown = "Statement text."
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown=markdown,
         ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
     )
+    await _rebuild_alignment(session_factory, document_id)
     received: list[dict[str, object]] = []
 
     async def fake_pipeline(**kwargs):
@@ -300,6 +328,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         ocr_markdown=markdown,
         ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
     )
+    await _rebuild_alignment(session_factory, document_id)
     await _seed_arxiv_source(session_factory, document_id, payload=b"raw-tex-secret")
     tex_result = replace(_tex_result(), status=tex_status)
     reconciliation = _reconciliation_summary()
@@ -327,6 +356,8 @@ async def test_statement_service_keeps_tex_intermediates_transient(
                             "author_label": "1",
                             "system_number": "1",
                             "statement": markdown,
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": len(markdown),
                         }
                     ],
                     "summary": {"statements_total": 1},
@@ -403,33 +434,9 @@ async def test_statement_service_keeps_tex_intermediates_transient(
                 "completed",
             ),
         }
-        persisted_payloads = " ".join(str(event.fields) for event in events)
-        assert "raw-tex-secret" not in persisted_payloads
-        assert "compiler_trace" in persisted_payloads
-        assert all(
-            set(event.fields).isdisjoint(
-                {
-                    "aux_attempt_count",
-                    "aux_successful_engine",
-                    "aux_runner_profile",
-                    "aux_compilation_profile",
-                }
-            )
-            for event in events
-        )
-        events_by_type = {event.event_name: event for event in events}
-        assert events_by_type[
-            "document_pipeline.statement_extraction.tex_reconcile.completed"
-        ].fields == {
-            "stage": "tex_reconcile",
-            **reconciliation.reconciliation_diagnostic_fields(),
-        }
-        assert events_by_type[
-            "document_pipeline.statement_extraction.tex_reference_projection.completed"
-        ].fields == {
-            "stage": "tex_reference_projection",
-            **reconciliation.reference_projection_diagnostic_fields(),
-        }
+        emitted_events = repr(events)
+        assert "raw-tex-secret" not in emitted_events
+        assert "compiler_trace" not in emitted_events
 
     assert len(pipeline_results) == 1
     pipeline_result = pipeline_results[0]
@@ -446,21 +453,23 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    rendered = "Result 4.2."
+    lemma = "The auxiliary lemma contains enough stable words for exact location."
+    rendered = "A sufficiently long rendered theorem follows from Lemma 4.2."
     proof = "Proof. The result is immediate."
-    markdown = f"{rendered}\n\n{proof}"
+    markdown = f"{lemma}\n\n{rendered}\n\n{proof}"
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown=markdown,
         ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
     )
+    await _rebuild_alignment(session_factory, document_id)
     (tmp_path / "paper.tex").write_text(
         r"""
 \documentclass{article}
 \newtheorem{lemma}{Lemma}
 \newtheorem{theorem}{Theorem}
 \begin{document}
-\begin{lemma}\label{[lemma]}The auxiliary lemma.\end{lemma}
-\begin{theorem}\label{owner}Result~\ref{[lemma]}.\end{theorem}
+\begin{lemma}\label{[lemma]}The auxiliary lemma contains enough stable words for exact location.\end{lemma}
+\begin{theorem}\label{owner}A sufficiently long rendered theorem follows from Lemma~\ref{[lemma]}.\end{theorem}
 \end{document}
 """,
         encoding="utf-8",
@@ -495,7 +504,9 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
         ],
         markdown_text=markdown,
         tex_result=fallback,
-        llm_spans={0: (0, len(rendered))},
+        llm_spans={
+            0: (markdown.index(rendered), markdown.index(rendered) + len(rendered))
+        },
     )
     theorem_index = next(
         index
@@ -560,10 +571,13 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
         persisted_labels = list(
             await session.scalars(
                 select(DocumentStatementLabel).where(
-                    DocumentStatementLabel.document_id == document_id
+                    DocumentStatementLabel.document_statement_id.in_(
+                        [statement.id for statement in persisted_statements]
+                    )
                 )
             )
         )
+        persisted_edges = list(await session.scalars(select(DocumentStatementEdge)))
         document_diagnostics = [
             event
             for event in diagnostic_events
@@ -584,14 +598,11 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
                 "author_label",
                 "system_number",
                 "statement_text",
-                "statement_text_origin",
                 "proof_text",
-                "references",
-                "used_by",
                 "markdown_start_offset",
                 "markdown_end_offset",
-                "markdown_start_line",
-                "markdown_end_line",
+                "proof_markdown_start_offset",
+                "proof_markdown_end_offset",
             )
         }
         for statement in persisted_statements
@@ -602,15 +613,12 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
             "statement_type": "Lemma",
             "author_label": "4.2",
             "system_number": "1",
-            "statement_text": "The auxiliary lemma.",
-            "statement_text_origin": "tex",
+            "statement_text": lemma,
             "proof_text": None,
-            "references": [],
-            "used_by": [1],
-            "markdown_start_offset": None,
-            "markdown_end_offset": None,
-            "markdown_start_line": None,
-            "markdown_end_line": None,
+            "markdown_start_offset": 0,
+            "markdown_end_offset": len(lemma),
+            "proof_markdown_start_offset": None,
+            "proof_markdown_end_offset": None,
         },
         {
             "statement_index": 1,
@@ -618,18 +626,20 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
             "author_label": "4.3",
             "system_number": "2",
             "statement_text": rendered,
-            "statement_text_origin": "tex",
             "proof_text": proof,
-            "references": [0],
-            "used_by": [],
-            "markdown_start_offset": None,
-            "markdown_end_offset": None,
-            "markdown_start_line": None,
-            "markdown_end_line": None,
+            "markdown_start_offset": markdown.index(rendered),
+            "markdown_end_offset": markdown.index(rendered) + len(rendered),
+            "proof_markdown_start_offset": markdown.index(proof),
+            "proof_markdown_end_offset": markdown.index(proof) + len(proof),
         },
     ]
+    lemma_row, theorem_row = persisted_statements
+    assert [
+        (edge.source_statement_id, edge.target_statement_id, edge.ordinal)
+        for edge in persisted_edges
+    ] == [(theorem_row.id, lemma_row.id, 0)]
     assert reconciliation_event is not None
-    assert reconciliation_event.fields["statement_pair_count"] == 1
+    assert reconciliation_event.status == "completed"
     public_persistence = repr(
         (
             [
@@ -647,70 +657,8 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
                 )
                 for label in persisted_labels
             ],
-            [event.fields for event in document_diagnostics],
+            document_diagnostics,
         )
     )
     assert "[lemma]" not in public_persistence
     assert "paper.tex" not in public_persistence
-
-
-@pytest.mark.parametrize("tex_status", ["available", "partial"])
-async def test_missing_projection_summary_records_no_completed_resolution_event(
-    session_factory,
-    app_factory,
-    monkeypatch,
-    tex_status: str,
-) -> None:
-    markdown = "Statement text."
-    document_id = await app_factory.create_ocr_ready_document(
-        ocr_markdown=markdown,
-        ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
-    )
-    tex_result = replace(_tex_result(), status=tex_status)
-    summary = _reconciliation_summary(projection=False)
-
-    async def fake_load(*args, **kwargs):
-        return tex_result
-
-    async def fake_pipeline(**kwargs):
-        return build_statement_pipeline_result(
-            {
-                "chunking": {"chunk_count": 1},
-                "extraction": {"processed": 1},
-                "enrichment": {"statements_total": 0},
-                "resolved_statements": {
-                    "statements": [],
-                    "summary": {},
-                },
-            },
-            reconciliation_summary=summary,
-        )
-
-    monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fake_load)
-    monkeypatch.setattr(
-        "app.ingestion.statements.run_statement_pipeline_async", fake_pipeline
-    )
-
-    with pytest.raises(ValueError, match="no reference projection totals"):
-        await StatementExtractionService(
-            session_factory,
-            settings=Settings(_env_file=None),
-        ).run_statement_extraction(
-            document_id=document_id,
-            expected_generation_id=await _generation(session_factory, document_id),
-            config=StatementPipelineConfig(),
-        )
-
-    completed = [
-        event
-        for event in diagnostic_events
-        if event.correlation.document_id == document_id
-        and event.event_name
-        in {
-            "document_pipeline.statement_extraction.tex_reconcile.completed",
-            "document_pipeline.statement_extraction.tex_reference_projection.completed",
-            "document_pipeline.statement_extraction.tex_reconcile.failed",
-            "document_pipeline.statement_extraction.tex_reference_projection.failed",
-        }
-    ]
-    assert completed == []

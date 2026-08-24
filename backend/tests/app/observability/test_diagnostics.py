@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import fields
 import logging
 from typing import Any
 from uuid import uuid4
@@ -71,6 +72,9 @@ def test_diagnostic_contract_rejects_wide_payload_vocabulary() -> None:
         "message": "private prompt",
         "error_message": "private provider response",
         "fields": {"api_key": "secret"},
+        "payload_json": {"prompt": "private prompt"},
+        "provider": "private-provider",
+        "model": "private-model",
     }
     for name, value in forbidden.items():
         try:
@@ -78,6 +82,15 @@ def test_diagnostic_contract_rejects_wide_payload_vocabulary() -> None:
         except TypeError:
             continue
         raise AssertionError(f"DiagnosticEvent unexpectedly accepted {name}")
+
+    assert {field.name for field in fields(DiagnosticEvent)} == {
+        "event_name",
+        "correlation",
+        "level",
+        "status",
+        "duration_ms",
+        "error_type",
+    }
 
 
 async def test_telemetry_sink_failure_is_best_effort(caplog, monkeypatch) -> None:

@@ -193,3 +193,85 @@ def test_legacy_checkpoint_promotion_admits_one_unambiguous_environment_run() ->
 
     assert set(compatible) == {"single", "environment"}
     assert compatible["environment"] == "a" * 64
+
+
+def test_legacy_tex_promotion_requires_resumable_statement_work() -> None:
+    module = load_migration_module("0085_processing_checkpoints.py")
+    metadata = sa.MetaData()
+    documents = sa.Table(
+        "documents",
+        metadata,
+        sa.Column("id", sa.String(), primary_key=True),
+        sa.Column("pipeline_generation_id", sa.String(), nullable=False),
+        sa.Column("status", sa.String(), nullable=False),
+    )
+    sources = sa.Table(
+        "arxiv_document_sources",
+        metadata,
+        sa.Column("document_id", sa.String(), primary_key=True),
+        sa.Column("source_archive", sa.LargeBinary()),
+        sa.Column("source_magic_type", sa.String()),
+        sa.Column("source_sha256", sa.String()),
+    )
+    checkpoints = sa.Table(
+        "document_tex_source_checkpoints",
+        metadata,
+        sa.Column("document_id", sa.String(), primary_key=True),
+        sa.Column("pipeline_generation_id", sa.String(), primary_key=True),
+        sa.Column("input_fingerprint", sa.String(64), nullable=False),
+        sa.Column("source_archive", sa.LargeBinary(), nullable=False),
+        sa.Column("source_magic_type", sa.String(), nullable=False),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+    )
+    engine = sa.create_engine("sqlite://")
+    metadata.create_all(engine)
+    statuses = {
+        "ocr-pending": "ocr_pending",
+        "ocr-ready": "ocr_ready",
+        "statement-pending": "statements_pending",
+        "statement-failed": "statement_failed",
+        "indexed": "indexed",
+    }
+    with engine.begin() as connection:
+        connection.execute(
+            documents.insert(),
+            [
+                {
+                    "id": document_id,
+                    "pipeline_generation_id": f"generation-{document_id}",
+                    "status": status,
+                }
+                for document_id, status in statuses.items()
+            ],
+        )
+        connection.execute(
+            sources.insert(),
+            [
+                {
+                    "document_id": document_id,
+                    "source_archive": f"source-{document_id}".encode(),
+                    "source_magic_type": "tex",
+                    "source_sha256": None,
+                }
+                for document_id in statuses
+            ],
+        )
+
+        module._copy_active_tex_inputs(  # noqa: SLF001
+            connection,
+            expires_at=datetime.now(UTC),
+        )
+
+        promoted = set(
+            connection.execute(
+                sa.select(
+                    checkpoints.c.document_id,
+                    checkpoints.c.pipeline_generation_id,
+                )
+            ).all()
+        )
+
+    assert promoted == {
+        ("statement-pending", "generation-statement-pending"),
+        ("statement-failed", "generation-statement-failed"),
+    }

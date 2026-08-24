@@ -1,6 +1,7 @@
 {
   "columns": [
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -10,6 +11,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -19,6 +21,7 @@
       "type": "character varying(72)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -28,6 +31,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -37,6 +41,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -46,6 +51,7 @@
       "type": "character varying(16)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -55,6 +61,7 @@
       "type": "text"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -64,6 +71,7 @@
       "type": "jsonb"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -73,6 +81,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": "0",
       "generated": "",
       "identity": "",
@@ -82,6 +91,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -91,6 +101,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -100,6 +111,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -109,6 +121,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -118,6 +131,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -127,6 +141,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -136,6 +151,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -145,6 +161,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -154,6 +171,7 @@
       "type": "character varying(255)"
     },
     {
+      "collation": null,
       "default": "CURRENT_TIMESTAMP",
       "generated": "",
       "identity": "",
@@ -163,6 +181,7 @@
       "type": "timestamp with time zone"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -172,6 +191,7 @@
       "type": "jsonb"
     },
     {
+      "collation": null,
       "default": "0",
       "generated": "",
       "identity": "",
@@ -181,6 +201,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": "false",
       "generated": "",
       "identity": "",
@@ -190,6 +211,7 @@
       "type": "boolean"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -199,6 +221,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -208,6 +231,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -217,6 +241,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -226,6 +251,7 @@
       "type": "jsonb"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -235,6 +261,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -244,6 +271,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -253,6 +281,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -262,6 +291,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -271,6 +301,7 @@
       "type": "bytea"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -280,6 +311,7 @@
       "type": "text"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -289,6 +321,7 @@
       "type": "jsonb"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -298,6 +331,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -307,6 +341,7 @@
       "type": "jsonb"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -316,6 +351,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -325,6 +361,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -334,6 +371,7 @@
       "type": "jsonb"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -343,6 +381,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -352,6 +391,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -361,6 +401,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -370,6 +411,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -379,6 +421,7 @@
       "type": "text"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -388,6 +431,7 @@
       "type": "jsonb"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -397,6 +441,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -406,6 +451,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -415,6 +461,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -424,6 +471,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -433,6 +481,7 @@
       "type": "character varying(255)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -442,6 +491,7 @@
       "type": "text"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -451,6 +501,7 @@
       "type": "vector(1024)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -460,6 +511,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -469,6 +521,7 @@
       "type": "integer"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -478,6 +531,7 @@
       "type": "text"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -487,6 +541,7 @@
       "type": "jsonb"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -496,6 +551,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -505,6 +561,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -514,6 +571,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -523,6 +581,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -532,6 +591,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -541,6 +601,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -550,6 +611,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -559,6 +621,7 @@
       "type": "jsonb"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -568,6 +631,7 @@
       "type": "timestamp with time zone"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -577,6 +641,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -586,6 +651,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -595,6 +661,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -604,6 +671,7 @@
       "type": "character varying(255)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -613,6 +681,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -622,6 +691,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -631,6 +701,7 @@
       "type": "integer"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -640,6 +711,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -649,6 +721,7 @@
       "type": "character varying(255)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -658,6 +731,7 @@
       "type": "character varying(255)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -667,6 +741,7 @@
       "type": "text"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -676,6 +751,7 @@
       "type": "text"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -685,6 +761,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -694,6 +771,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -703,6 +781,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -712,6 +791,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -721,6 +801,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -730,6 +811,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -739,6 +821,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -748,6 +831,7 @@
       "type": "bytea"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -757,6 +841,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -766,6 +851,7 @@
       "type": "timestamp with time zone"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -775,6 +861,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -784,6 +871,7 @@
       "type": "character varying(255)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -793,6 +881,7 @@
       "type": "character varying(255)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -802,6 +891,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -811,6 +901,7 @@
       "type": "jsonb"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -820,6 +911,7 @@
       "type": "character varying(11)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -829,6 +921,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -838,6 +931,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -847,6 +941,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -856,6 +951,7 @@
       "type": "character varying(255)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -865,6 +961,7 @@
       "type": "timestamp with time zone"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -874,6 +971,7 @@
       "type": "jsonb"
     },
     {
+      "collation": "pg_catalog.default",
       "default": "'application/pdf'::character varying",
       "generated": "",
       "identity": "",
@@ -883,6 +981,7 @@
       "type": "character varying(255)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -892,6 +991,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -901,6 +1001,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -910,6 +1011,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -919,6 +1021,7 @@
       "type": "character varying(16)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -928,6 +1031,7 @@
       "type": "text"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -937,6 +1041,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -946,6 +1051,7 @@
       "type": "character varying(1024)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -955,6 +1061,7 @@
       "type": "character varying(1024)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -964,6 +1071,7 @@
       "type": "text"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -973,6 +1081,7 @@
       "type": "character varying(1024)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -982,6 +1091,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -991,6 +1101,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1000,6 +1111,7 @@
       "type": "character varying(1024)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1009,6 +1121,7 @@
       "type": "text"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1018,6 +1131,7 @@
       "type": "text"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1027,6 +1141,7 @@
       "type": "text"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1036,6 +1151,7 @@
       "type": "text"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1045,6 +1161,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1054,6 +1171,7 @@
       "type": "character varying(256)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1063,6 +1181,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1072,6 +1191,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1081,6 +1201,7 @@
       "type": "text"
     },
     {
+      "collation": null,
       "default": "nextval('external_source_projection_generations_id_seq'::regclass)",
       "generated": "",
       "identity": "",
@@ -1090,6 +1211,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1099,6 +1221,7 @@
       "type": "bigint"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1108,6 +1231,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1117,6 +1241,7 @@
       "type": "character varying(1024)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1126,6 +1251,7 @@
       "type": "bigint"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1135,6 +1261,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1144,6 +1271,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1153,6 +1281,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1162,6 +1291,7 @@
       "type": "character varying(1024)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1171,6 +1301,7 @@
       "type": "character varying(1024)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1180,6 +1311,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1189,6 +1321,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1198,6 +1331,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1207,6 +1341,7 @@
       "type": "character varying(16)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1216,6 +1351,7 @@
       "type": "text"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1225,6 +1361,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1234,6 +1371,7 @@
       "type": "character varying(1024)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1243,6 +1381,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1252,6 +1391,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1261,6 +1401,7 @@
       "type": "character varying(1024)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1270,6 +1411,7 @@
       "type": "text[]"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1279,6 +1421,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1288,6 +1431,7 @@
       "type": "text[]"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1297,6 +1441,7 @@
       "type": "text"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1306,6 +1451,7 @@
       "type": "vector(1024)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1315,6 +1461,7 @@
       "type": "text"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1324,6 +1471,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1333,6 +1481,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1342,6 +1491,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1351,6 +1501,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1360,6 +1511,7 @@
       "type": "character varying(1024)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1369,6 +1521,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1378,6 +1531,7 @@
       "type": "text"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1387,6 +1541,7 @@
       "type": "text[]"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1396,6 +1551,7 @@
       "type": "character varying(1024)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1405,6 +1561,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1414,6 +1571,7 @@
       "type": "integer"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1423,6 +1581,7 @@
       "type": "integer"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1432,6 +1591,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1441,6 +1601,7 @@
       "type": "text[]"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1450,6 +1611,7 @@
       "type": "text"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1459,6 +1621,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1468,6 +1631,7 @@
       "type": "boolean"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1477,6 +1641,7 @@
       "type": "integer"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1486,6 +1651,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1495,6 +1661,7 @@
       "type": "character varying(256)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1504,6 +1671,7 @@
       "type": "timestamp with time zone"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1513,6 +1681,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1522,6 +1691,7 @@
       "type": "timestamp with time zone"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1531,6 +1701,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1540,6 +1711,7 @@
       "type": "character varying(256)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1549,6 +1721,7 @@
       "type": "boolean"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1558,6 +1731,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1567,6 +1741,7 @@
       "type": "character varying(2048)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1576,6 +1751,7 @@
       "type": "text"
     },
     {
+      "collation": null,
       "default": "true",
       "generated": "",
       "identity": "",
@@ -1585,6 +1761,7 @@
       "type": "boolean"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1594,6 +1771,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1603,6 +1781,7 @@
       "type": "character varying(512)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1612,6 +1791,7 @@
       "type": "character varying(512)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1621,24 +1801,7 @@
       "type": "jsonb"
     },
     {
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "context_limit",
-      "nullable": true,
-      "table": "llm_provider_models",
-      "type": "integer"
-    },
-    {
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "output_limit",
-      "nullable": true,
-      "table": "llm_provider_models",
-      "type": "integer"
-    },
-    {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1648,15 +1811,7 @@
       "type": "character varying(32)"
     },
     {
-      "default": "true",
-      "generated": "",
-      "identity": "",
-      "name": "available",
-      "nullable": false,
-      "table": "llm_provider_models",
-      "type": "boolean"
-    },
-    {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1666,6 +1821,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1675,6 +1831,7 @@
       "type": "character varying(128)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1684,6 +1841,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1693,6 +1851,7 @@
       "type": "character varying(2048)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1702,6 +1861,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1711,6 +1871,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1720,6 +1881,7 @@
       "type": "character varying(64)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1729,6 +1891,7 @@
       "type": "character varying(512)"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1738,6 +1901,7 @@
       "type": "character varying(32)"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1747,6 +1911,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1756,6 +1921,7 @@
       "type": "uuid"
     },
     {
+      "collation": null,
       "default": "CURRENT_TIMESTAMP",
       "generated": "",
       "identity": "",
@@ -1765,6 +1931,7 @@
       "type": "timestamp with time zone"
     },
     {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -1774,6 +1941,7 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -1783,6 +1951,7 @@
       "type": "character varying(255)"
     },
     {
+      "collation": null,
       "default": "CURRENT_TIMESTAMP",
       "generated": "",
       "identity": "",
@@ -2641,6 +2810,7 @@
       ],
       "method": "btree",
       "name": "arxiv_document_sources_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -2662,6 +2832,7 @@
       ],
       "method": "btree",
       "name": "chat_messages_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -2683,6 +2854,7 @@
       ],
       "method": "btree",
       "name": "ix_chat_messages_thread_id",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -2704,6 +2876,7 @@
       ],
       "method": "btree",
       "name": "ix_chat_messages_turn_id",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -2725,6 +2898,7 @@
       ],
       "method": "btree",
       "name": "chat_thread_creation_requests_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -2746,6 +2920,7 @@
       ],
       "method": "btree",
       "name": "ix_chat_thread_creation_requests_thread_id",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -2775,6 +2950,7 @@
       ],
       "method": "btree",
       "name": "uq_chat_thread_creation_requests_project_key",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -2796,6 +2972,7 @@
       ],
       "method": "btree",
       "name": "chat_threads_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -2817,6 +2994,7 @@
       ],
       "method": "btree",
       "name": "ix_chat_threads_project_id",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -2846,6 +3024,7 @@
       ],
       "method": "btree",
       "name": "document_alignment_pages_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -2867,6 +3046,7 @@
       ],
       "method": "btree",
       "name": "document_artifacts_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -2888,6 +3068,7 @@
       ],
       "method": "btree",
       "name": "document_chat_anchors_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -2909,6 +3090,7 @@
       ],
       "method": "btree",
       "name": "ix_document_chat_anchors_document_id",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -2938,6 +3120,7 @@
       ],
       "method": "btree",
       "name": "ix_document_chat_anchors_document_thread_anchor",
+      "nulls_not_distinct": false,
       "predicate": "source::text = 'thread_anchor'::text",
       "primary": false,
       "ready": true,
@@ -2975,6 +3158,7 @@
       ],
       "method": "btree",
       "name": "ix_document_chat_anchors_thread_document_submitted",
+      "nulls_not_distinct": false,
       "predicate": "source::text = 'submitted_selection'::text AND message_id IS NOT NULL",
       "primary": false,
       "ready": true,
@@ -2996,6 +3180,7 @@
       ],
       "method": "btree",
       "name": "ix_document_chat_anchors_thread_id",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3033,6 +3218,7 @@
       ],
       "method": "btree",
       "name": "uq_document_chat_anchors_submitted_selection_message_index",
+      "nulls_not_distinct": false,
       "predicate": "source::text = 'submitted_selection'::text AND message_id IS NOT NULL",
       "primary": false,
       "ready": true,
@@ -3054,6 +3240,7 @@
       ],
       "method": "btree",
       "name": "uq_document_chat_anchors_thread_anchor",
+      "nulls_not_distinct": false,
       "predicate": "source::text = 'thread_anchor'::text",
       "primary": false,
       "ready": true,
@@ -3075,6 +3262,7 @@
       ],
       "method": "btree",
       "name": "document_chunks_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3096,6 +3284,7 @@
       ],
       "method": "hnsw",
       "name": "ix_document_chunks_embedding_hnsw_ip",
+      "nulls_not_distinct": false,
       "predicate": "embedding IS NOT NULL",
       "primary": false,
       "ready": true,
@@ -3120,6 +3309,7 @@
       ],
       "method": "bm25",
       "name": "ix_document_chunks_search_text_english_bm25",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3151,6 +3341,7 @@
       ],
       "method": "btree",
       "name": "uq_document_chunk_id",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3180,6 +3371,7 @@
       ],
       "method": "btree",
       "name": "document_statement_edges_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3201,6 +3393,7 @@
       ],
       "method": "btree",
       "name": "ix_document_statement_edges_target",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3230,6 +3423,7 @@
       ],
       "method": "btree",
       "name": "uq_document_statement_edges_source_ordinal",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3267,6 +3461,7 @@
       ],
       "method": "btree",
       "name": "document_statement_extraction_parts_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3288,6 +3483,7 @@
       ],
       "method": "btree",
       "name": "ix_document_statement_extraction_parts_expiry",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3333,6 +3529,7 @@
       ],
       "method": "btree",
       "name": "document_statement_labels_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3362,6 +3559,7 @@
       ],
       "method": "btree",
       "name": "ix_document_statement_labels_lookup",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3383,6 +3581,7 @@
       ],
       "method": "btree",
       "name": "document_statements_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3420,6 +3619,7 @@
       ],
       "method": "btree",
       "name": "ix_document_statements_markdown_offsets",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3449,6 +3649,7 @@
       ],
       "method": "btree",
       "name": "uq_document_statements_document_statement_index",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3478,6 +3679,7 @@
       ],
       "method": "btree",
       "name": "document_tex_source_checkpoints_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3499,6 +3701,7 @@
       ],
       "method": "btree",
       "name": "ix_document_tex_source_checkpoints_expiry",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3520,6 +3723,7 @@
       ],
       "method": "btree",
       "name": "documents_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3541,6 +3745,7 @@
       ],
       "method": "btree",
       "name": "ix_documents_status",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3562,6 +3767,7 @@
       ],
       "method": "btree",
       "name": "external_source_catalog_identities_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3607,6 +3813,7 @@
       ],
       "method": "btree",
       "name": "ix_external_source_catalog_identity_lookup",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3676,6 +3883,7 @@
       ],
       "method": "btree",
       "name": "uq_external_source_catalog_identity",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3697,6 +3905,7 @@
       ],
       "method": "btree",
       "name": "external_source_documents_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3726,6 +3935,7 @@
       ],
       "method": "btree",
       "name": "ix_external_source_documents_source_normalized_title",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3755,6 +3965,7 @@
       ],
       "method": "btree",
       "name": "uq_external_source_document_key",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3776,6 +3987,7 @@
       ],
       "method": "btree",
       "name": "external_source_nlab_aliases_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3797,6 +4009,7 @@
       ],
       "method": "btree",
       "name": "ix_external_source_nlab_aliases_alias",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3826,6 +4039,7 @@
       ],
       "method": "btree",
       "name": "uq_external_source_nlab_alias",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3847,6 +4061,7 @@
       ],
       "method": "btree",
       "name": "external_source_projection_generations_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3876,6 +4091,7 @@
       ],
       "method": "btree",
       "name": "external_source_projection_stale_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3897,6 +4113,7 @@
       ],
       "method": "btree",
       "name": "external_source_reference_edges_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -3918,6 +4135,7 @@
       ],
       "method": "btree",
       "name": "ix_external_source_reference_edges_document",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3947,6 +4165,7 @@
       ],
       "method": "btree",
       "name": "ix_external_source_reference_edges_target",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -3984,6 +4203,7 @@
       ],
       "method": "btree",
       "name": "uq_external_source_reference_edge_page",
+      "nulls_not_distinct": false,
       "predicate": "target_section_key IS NULL",
       "primary": false,
       "ready": true,
@@ -4029,6 +4249,7 @@
       ],
       "method": "btree",
       "name": "uq_external_source_reference_edge_section",
+      "nulls_not_distinct": false,
       "predicate": "target_section_key IS NOT NULL",
       "primary": false,
       "ready": true,
@@ -4050,6 +4271,7 @@
       ],
       "method": "btree",
       "name": "external_source_resolution_dependencies_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -4095,6 +4317,7 @@
       ],
       "method": "btree",
       "name": "ix_external_source_resolution_dependency_lookup",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -4148,6 +4371,7 @@
       ],
       "method": "btree",
       "name": "uq_external_source_resolution_dependency",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -4169,6 +4393,7 @@
       ],
       "method": "btree",
       "name": "external_source_search_chunks_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -4190,6 +4415,7 @@
       ],
       "method": "hnsw",
       "name": "ix_external_source_chunks_embedding_hnsw",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -4211,6 +4437,7 @@
       ],
       "method": "bm25",
       "name": "ix_external_source_chunks_search_text_english_bm25",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -4242,6 +4469,7 @@
       ],
       "method": "btree",
       "name": "uq_external_source_chunk_key",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -4263,6 +4491,7 @@
       ],
       "method": "btree",
       "name": "external_source_sections_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -4292,6 +4521,7 @@
       ],
       "method": "btree",
       "name": "ix_external_source_sections_tag_document",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -4321,6 +4551,7 @@
       ],
       "method": "btree",
       "name": "uq_external_source_section_key",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -4342,6 +4573,7 @@
       ],
       "method": "btree",
       "name": "external_source_settings_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -4363,6 +4595,7 @@
       ],
       "method": "btree",
       "name": "external_source_sync_states_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -4384,6 +4617,7 @@
       ],
       "method": "btree",
       "name": "llm_provider_connections_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -4413,6 +4647,7 @@
       ],
       "method": "btree",
       "name": "llm_provider_models_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -4434,6 +4669,7 @@
       ],
       "method": "btree",
       "name": "llm_providers_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -4455,6 +4691,7 @@
       ],
       "method": "btree",
       "name": "llm_task_selections_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -4484,6 +4721,7 @@
       ],
       "method": "btree",
       "name": "project_documents_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -4505,6 +4743,7 @@
       ],
       "method": "btree",
       "name": "projects_pkey",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
       "ready": true,
@@ -4526,6 +4765,7 @@
       ],
       "method": "btree",
       "name": "uq_project_name",
+      "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
@@ -4550,6 +4790,7 @@
         "schema": "current",
         "table": "external_source_projection_generations"
       },
+      "persistence": "p",
       "reloptions": [],
       "start": 1,
       "type": "integer"
@@ -4559,156 +4800,187 @@
     {
       "kind": "ordinary_table",
       "name": "arxiv_document_sources",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "chat_messages",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "chat_thread_creation_requests",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "chat_threads",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "document_alignment_pages",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "document_artifacts",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "document_chat_anchors",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "document_chunks",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "document_statement_edges",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "document_statement_extraction_parts",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "document_statement_labels",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "document_statements",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "document_tex_source_checkpoints",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "documents",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "external_source_catalog_identities",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "external_source_documents",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "external_source_nlab_aliases",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "external_source_projection_generations",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "external_source_projection_stale",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "external_source_reference_edges",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "external_source_resolution_dependencies",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "external_source_search_chunks",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "external_source_sections",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "external_source_settings",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "external_source_sync_states",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "llm_provider_connections",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "llm_provider_models",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "llm_providers",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "llm_task_selections",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "project_documents",
+      "persistence": "p",
       "reloptions": []
     },
     {
       "kind": "ordinary_table",
       "name": "projects",
+      "persistence": "p",
       "reloptions": []
     }
   ],

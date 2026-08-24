@@ -3,7 +3,10 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from app.ingestion.schemas import ExtractionPipelineConfig
+from app.ingestion.schemas import (
+    ExtractionPipelineConfig,
+    ResolvedExtractionPipelineConfig,
+)
 
 
 def test_extraction_request_accepts_only_browser_owned_chunk_limit() -> None:
@@ -21,3 +24,40 @@ def test_extraction_request_rejects_provider_route_and_secret_fields(
 ) -> None:
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         ExtractionPipelineConfig.model_validate({field: "forbidden"})
+
+
+def test_resolved_extraction_secret_is_execution_only_and_never_serialized() -> None:
+    sentinel = "sentinel-extraction-credential"
+    config = ResolvedExtractionPipelineConfig(
+        api_key=sentinel,
+        model="remote-model",
+        provider="openai",
+        base_url="https://provider.example/v1",
+        chunk_limit=10_000,
+    )
+
+    assert config.api_key == sentinel
+    assert sentinel not in repr(config)
+    assert sentinel not in str(config)
+    assert sentinel not in config.model_dump().values()
+    assert "api_key" not in config.model_dump()
+    assert "api_key" not in config.model_dump(mode="json")
+    assert sentinel not in config.model_dump_json()
+
+
+def test_resolved_extraction_validation_errors_hide_the_credential_input() -> None:
+    sentinel = "sentinel-invalid-config-credential"
+
+    with pytest.raises(ValidationError) as error:
+        ResolvedExtractionPipelineConfig.model_validate(
+            {
+                "api_key": sentinel,
+                "model": "remote-model",
+                "provider": "openai",
+                "base_url": "https://provider.example/v1",
+                "chunk_limit": 0,
+            }
+        )
+
+    assert sentinel not in str(error.value)
+    assert sentinel not in repr(error.value)

@@ -358,7 +358,12 @@ def load_manifest() -> dict[str, Any]:
 
 
 def compare_catalog(expected: Mapping[str, Any], actual: Mapping[str, Any]) -> None:
-    """Compare canonical JSON catalogs exactly, including row multiplicity."""
+    """Compare canonical JSON catalogs exactly, including row multiplicity.
+
+    Mismatch details deliberately contain only schema-object identities and counts.
+    Catalog definitions can contain SQL literals, so echoing complete rows would make
+    this test oracle an accidental diagnostic channel for application data.
+    """
 
     if expected == actual:
         return
@@ -369,9 +374,13 @@ def compare_catalog(expected: Mapping[str, Any], actual: Mapping[str, Any]) -> N
         missing = sorted((expected_rows - actual_rows).elements())
         unexpected = sorted((actual_rows - expected_rows).elements())
         if missing:
-            messages.append(f"{section}: missing {missing}")
+            messages.append(
+                f"{section}: missing {_summarize_catalog_rows(section, missing)}"
+            )
         if unexpected:
-            messages.append(f"{section}: unexpected {unexpected}")
+            messages.append(
+                f"{section}: unexpected {_summarize_catalog_rows(section, unexpected)}"
+            )
     if not messages:
         return
     raise CatalogMismatch("Production catalog mismatch:\n" + "\n".join(messages))
@@ -419,7 +428,7 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
         sa.text(
             """
             SELECT c.relname, c.relkind,
-                   COALESCE(c.reloptions, ARRAY[]::text[])
+                   COALESCE(c.reloptions, ARRAY[]::text[]), c.relpersistence
             FROM pg_class AS c
             JOIN pg_namespace AS n ON n.oid = c.relnamespace
             WHERE n.nspname = :schema
@@ -436,13 +445,17 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
         ),
         parameters,
     ).all()
-    all_tables = {name for name, kind, _options in relation_rows if kind in {"r", "p"}}
+    all_tables = {
+        name
+        for name, kind, _options, _persistence in relation_rows
+        if kind in {"r", "p"}
+    }
     # This test-owned oracle is intentionally independent of Alembic's production
     # ownership constant; a separate test proves the two exact sets agree.
     app_tables = all_tables - TEST_EXPECTED_SHARED_TABLES
     app_column_relations = {
         name
-        for name, kind, _options in relation_rows
+        for name, kind, _options, _persistence in relation_rows
         if kind in {"r", "p", "v", "m", "f"}
         and (kind not in {"r", "p"} or name in app_tables)
     }
@@ -452,21 +465,35 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
             "name": name,
             "kind": _RELATION_KIND_LABELS[kind],
             "reloptions": sorted(options or []),
+            "persistence": persistence,
         }
-        for name, kind, options in relation_rows
+        for name, kind, options, persistence in relation_rows
         if kind in {"r", "p"} and name in app_tables
     ]
     views = [
-        {"name": name, "reloptions": sorted(options or [])}
-        for name, kind, options in relation_rows
+        {
+            "name": name,
+            "reloptions": sorted(options or []),
+            "persistence": persistence,
+        }
+        for name, kind, options, persistence in relation_rows
         if kind == "v"
     ]
     materialized_views = [
-        {"name": name, "reloptions": sorted(options or [])}
-        for name, kind, options in relation_rows
+        {
+            "name": name,
+            "reloptions": sorted(options or []),
+            "persistence": persistence,
+        }
+        for name, kind, options, persistence in relation_rows
         if kind == "m"
     ]
-    app_sequence_names = {name for name, kind, _options in relation_rows if kind == "S"}
+    relation_persistence = {
+        name: persistence for name, _kind, _options, persistence in relation_rows
+    }
+    app_sequence_names = {
+        name for name, kind, _options, _persistence in relation_rows if kind == "S"
+    }
     sequences = [
         {
             "name": name,
@@ -478,6 +505,7 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
             "cache": cache,
             "cycle": cycle,
             "reloptions": sorted(options or []),
+            "persistence": relation_persistence[name],
             "owned_by": (
                 None
                 if owner_table is None
@@ -527,8 +555,12 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
         if name in app_sequence_names
     ]
     foreign_tables = [
-        {"name": name, "reloptions": sorted(options or [])}
-        for name, kind, options in relation_rows
+        {
+            "name": name,
+            "reloptions": sorted(options or []),
+            "persistence": persistence,
+        }
+        for name, kind, options, persistence in relation_rows
         if kind == "f"
     ]
     columns = [
@@ -540,19 +572,28 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
             "default": _normalize_sql(default),
             "generated": generated or "",
             "identity": identity or "",
+            "collation": collation,
         }
-        for table, name, _position, type_name, not_null, default, generated, identity in connection.execute(
+        for table, name, _position, type_name, not_null, default, generated, identity, collation in connection.execute(
             sa.text(
                 """
                 SELECT c.relname, a.attname, a.attnum,
                        pg_catalog.format_type(a.atttypid, a.atttypmod),
                        a.attnotnull, pg_get_expr(ad.adbin, ad.adrelid, true),
-                       a.attgenerated, a.attidentity
+                       a.attgenerated, a.attidentity,
+                       CASE WHEN a.attcollation = 0 THEN NULL
+                            ELSE collation_namespace.nspname || '.' ||
+                                 declared_collation.collname
+                       END
                 FROM pg_attribute AS a
                 JOIN pg_class AS c ON c.oid = a.attrelid
                 JOIN pg_namespace AS n ON n.oid = c.relnamespace
                 LEFT JOIN pg_attrdef AS ad
                   ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+                LEFT JOIN pg_collation AS declared_collation
+                  ON declared_collation.oid = a.attcollation
+                LEFT JOIN pg_namespace AS collation_namespace
+                  ON collation_namespace.oid = declared_collation.collnamespace
                 WHERE n.nspname = :schema
                   AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
                   AND a.attnum > 0 AND NOT a.attisdropped
@@ -590,16 +631,34 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
         ).all()
         if table in app_tables
     ]
+    supports_nulls_not_distinct = bool(
+        connection.scalar(
+            sa.text(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM pg_attribute
+                    WHERE attrelid = 'pg_catalog.pg_index'::regclass
+                      AND attname = 'indnullsnotdistinct'
+                      AND NOT attisdropped
+                )
+                """
+            )
+        )
+    )
+    nulls_not_distinct_projection = (
+        "x.indnullsnotdistinct" if supports_nulls_not_distinct else "NULL::boolean"
+    )
     indexes: list[dict[str, Any]] = []
     for row in connection.execute(
         sa.text(
-            """
+            f"""
             SELECT t.relname, i.relname, x.indisunique, x.indisprimary,
                    x.indisvalid, x.indisready, am.amname,
                    pg_get_expr(x.indpred, x.indrelid, true),
                    COALESCE(i.reloptions, ARRAY[]::text[]), x.indnkeyatts,
                    x.indnatts, x.indoption::smallint[], x.indclass::oid[],
-                   x.indcollation::oid[]
+                   x.indcollation::oid[], {nulls_not_distinct_projection}
             FROM pg_index AS x
             JOIN pg_class AS i ON i.oid = x.indexrelid
             JOIN pg_class AS t ON t.oid = x.indrelid
@@ -641,20 +700,21 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
                     ),
                 }
             )
-        indexes.append(
-            {
-                "table": table,
-                "name": row[1],
-                "unique": row[2],
-                "primary": row[3],
-                "valid": row[4],
-                "ready": row[5],
-                "method": row[6],
-                "predicate": _normalize_sql(row[7]),
-                "reloptions": sorted(row[8] or []),
-                "elements": elements,
-            }
-        )
+        index = {
+            "table": table,
+            "name": row[1],
+            "unique": row[2],
+            "primary": row[3],
+            "valid": row[4],
+            "ready": row[5],
+            "method": row[6],
+            "predicate": _normalize_sql(row[7]),
+            "reloptions": sorted(row[8] or []),
+            "elements": elements,
+        }
+        if supports_nulls_not_distinct:
+            index["nulls_not_distinct"] = row[14]
+        indexes.append(index)
     enums = [
         {"name": name, "values": values}
         for name, values in connection.execute(
@@ -748,6 +808,9 @@ def render_report(manifest: Mapping[str, Any]) -> str:
     columns_by_table: dict[str, list[Mapping[str, Any]]] = {}
     for column in manifest["columns"]:
         columns_by_table.setdefault(column["table"], []).append(column)
+    indexes_by_table: dict[str, list[Mapping[str, Any]]] = {}
+    for index in manifest["indexes"]:
+        indexes_by_table.setdefault(index["table"], []).append(index)
     json_by_table: dict[str, list[tuple[str, JsonContract]]] = {}
     for key, contract in JSON_CONTRACTS.items():
         table, column = key.split(".", 1)
@@ -789,11 +852,30 @@ def render_report(manifest: Mapping[str, Any]) -> str:
                 f"- Reader: {authority.reader}.",
                 f"- Maintenance: {authority.maintenance}.",
                 f"- Retention: {authority.retention}.",
+                f"- Persistence: `{table['persistence']}`.",
                 "- Columns: "
                 + ", ".join(
                     f"`{column['name']}` {column['type']}"
                     + (" nullable" if column["nullable"] else " not null")
+                    + (
+                        ""
+                        if column["collation"] is None
+                        else f" collate `{column['collation']}`"
+                    )
                     for column in columns_by_table[name]
+                )
+                + ".",
+                "- Indexes: "
+                + ", ".join(
+                    f"`{index['name']}` "
+                    + (
+                        "unique NULLS NOT DISTINCT"
+                        if index["unique"] and index["nulls_not_distinct"]
+                        else "unique NULLS DISTINCT"
+                        if index["unique"]
+                        else "non-unique"
+                    )
+                    for index in indexes_by_table.get(name, [])
                 )
                 + ".",
             ]
@@ -847,6 +929,36 @@ def _normalize_sql(value: str | None) -> str | None:
 
 def _stable_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _summarize_catalog_rows(section: str, rows: list[str]) -> str:
+    identity_keys = {
+        "columns": ("table", "name"),
+        "constraints": ("table", "name"),
+        "indexes": ("table", "name"),
+        "triggers": ("table", "name"),
+        "functions": ("name", "identity_arguments"),
+    }.get(section, ("name",))
+    identities = Counter(
+        _stable_json(
+            {
+                key: parsed[key]
+                for key in identity_keys
+                if key in parsed
+                and isinstance(parsed[key], (str, int, bool, type(None)))
+            }
+            or {"identity": "unidentified"}
+        )
+        for row in rows
+        for parsed in (json.loads(row),)
+    )
+    return (
+        "["
+        + ", ".join(
+            f"{identity} x{count}" for identity, count in sorted(identities.items())
+        )
+        + "]"
+    )
 
 
 def _regclass_name(connection: Connection, catalog: str, oid: int) -> str | None:

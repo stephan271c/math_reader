@@ -133,8 +133,6 @@ class DiscoveredModel:
     provider_reasoning_hints: ProviderReasoningHints = field(
         default_factory=_empty_provider_reasoning_hints
     )
-    context_limit: int | None = None
-    output_limit: int | None = None
 
 
 class ModelDiscoveryAdapter(Protocol):

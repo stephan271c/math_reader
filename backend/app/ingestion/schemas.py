@@ -50,7 +50,7 @@ class ResolvedExtractionPipelineConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    api_key: str = Field(min_length=1, repr=False)
+    api_key: str = Field(min_length=1, repr=False, exclude=True)
     model: str = Field(min_length=1)
     provider: str = Field(min_length=1)
     base_url: str = Field(min_length=1)

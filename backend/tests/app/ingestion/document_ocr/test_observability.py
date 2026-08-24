@@ -18,7 +18,6 @@ from tests.app.ingestion.document_ocr.scenarios import (
     _FailingReadyProvider,
     _FakeProvider,
     _ocr_service_with,
-    _payload_subset,
     _SuccessfulAlignmentIndexRebuilder,
 )
 from tests.app.observability.logging_helpers import capture_app_logger
@@ -59,7 +58,7 @@ async def test_document_ocr_service_records_success_stage_events(
         )
 
     events = await _events_for_document(session_factory, document_id)
-    by_type = {event.event_type: event for event in events}
+    by_type = {event.event_name: event for event in events}
     expected_types = {
         "document_pipeline.ocr.runtime_ensure.started",
         "document_pipeline.ocr.runtime_ensure.ready",
@@ -74,39 +73,20 @@ async def test_document_ocr_service_records_success_stage_events(
 
     runtime_ready = by_type["document_pipeline.ocr.runtime_ensure.ready"]
     assert runtime_ready.duration_ms is not None
-    assert runtime_ready.correlation_json["pipeline_phase"] == "ocr"
-    assert runtime_ready.payload_json["ocr_api_host"] == "127.0.0.1"
-    assert runtime_ready.payload_json["ocr_api_port"] == 8080
-    assert runtime_ready.payload_json["ocr_manage_container"] is True
-    assert runtime_ready.payload_json["verify_generation"] is False
-
-    expected_summary_payload = {
-        "markdown_char_count": len("# Parsed OCR"),
-        "page_count": 1,
-        "block_count": 1,
-        "ocr_model": "fake-model",
-    }
+    assert runtime_ready.correlation.pipeline_phase == "ocr"
     parse_succeeded = by_type["document_pipeline.ocr.parse.succeeded"]
     assert parse_succeeded.duration_ms is not None
-    assert _payload_subset(parse_succeeded.payload_json, expected_summary_payload)
 
     storage_completed = by_type["document_pipeline.ocr.storage.completed"]
     assert storage_completed.duration_ms is not None
-    assert storage_completed.payload_json["alignment_pages_built_or_replaced"] is True
-    assert "markdown_char_count" not in storage_completed.payload_json
 
     alignment_completed = by_type[
         "document_pipeline.ocr.alignment_build_or_replace.completed"
     ]
     assert alignment_completed.duration_ms is not None
-    assert alignment_completed.payload_json["alignment_pages_built_or_replaced"] is True
     for logged_event in events:
-        assert logged_event.correlation_json == {
-            "document_id": str(document_id),
-            "pipeline_phase": "ocr",
-        }
-        assert logged_event.payload_json["ocr_provider"] == "fake-ocr"
-        assert logged_event.payload_json["ocr_provider_version"] == "1.0"
+        assert logged_event.correlation.document_id == document_id
+        assert logged_event.correlation.pipeline_phase == "ocr"
 
     stage_logs = [
         record
@@ -151,7 +131,7 @@ async def test_document_ocr_service_standard_retains_terminal_stage_events(
         )
 
     events = await _events_for_document(session_factory, document_id)
-    by_type = {event.event_type: event for event in events}
+    by_type = {event.event_name: event for event in events}
     assert set(by_type) == {
         "document_pipeline.ocr.runtime_ensure.ready",
         "document_pipeline.ocr.parse.succeeded",
@@ -159,31 +139,6 @@ async def test_document_ocr_service_standard_retains_terminal_stage_events(
         "document_pipeline.ocr.storage.completed",
     }
     assert all(event.duration_ms is not None for event in events)
-    runtime_fields = by_type["document_pipeline.ocr.runtime_ensure.ready"].payload_json
-    assert "verify_generation" not in runtime_fields
-    assert "ocr_api_host" not in runtime_fields
-    parse_payload = by_type["document_pipeline.ocr.parse.succeeded"].payload_json
-    assert _payload_subset(
-        parse_payload,
-        {
-            "markdown_char_count": len("# Parsed OCR"),
-            "page_count": 1,
-            "block_count": 1,
-            "ocr_model": "fake-model",
-        },
-    )
-    assert (
-        by_type[
-            "document_pipeline.ocr.alignment_build_or_replace.completed"
-        ].payload_json["alignment_pages_built_or_replaced"]
-        is True
-    )
-    assert (
-        by_type["document_pipeline.ocr.storage.completed"].payload_json[
-            "alignment_pages_built_or_replaced"
-        ]
-        is True
-    )
     messages = [
         record.getMessage()
         for record in caplog.records
@@ -232,13 +187,11 @@ async def test_document_ocr_service_standard_retains_failed_alignment_event(
         )
 
     events = await _events_for_document(session_factory, document_id)
-    by_type = {event.event_type: event for event in events}
+    by_type = {event.event_name: event for event in events}
     assert "document_pipeline.ocr.alignment_build_or_replace.started" not in by_type
     failure = by_type["document_pipeline.ocr.alignment_build_or_replace.failed"]
     assert failure.duration_ms is not None
     assert failure.error_type == "RuntimeError"
-    assert failure.error_message is None
-    assert failure.payload_json["alignment_pages_built_or_replaced"] is False
     assert "document_pipeline.ocr.storage.failed" in by_type
 
 
@@ -361,7 +314,7 @@ async def test_document_ocr_service_records_load_failure_for_unexpected_source_p
         assert document.status == DocumentStatus.failed
 
     events = await _events_for_document(session_factory, document_id)
-    by_type = {event.event_type: event for event in events}
+    by_type = {event.event_name: event for event in events}
     assert "document_pipeline.ocr.precondition.failed" not in by_type
     assert "document_pipeline.ocr.load_source_pdf.failed" in by_type
     assert "document_pipeline.ocr.runtime_ensure.started" not in by_type
@@ -369,8 +322,6 @@ async def test_document_ocr_service_records_load_failure_for_unexpected_source_p
     failure = by_type["document_pipeline.ocr.load_source_pdf.failed"]
     assert failure.level == "error"
     assert failure.error_type == "RuntimeError"
-    assert failure.error_message is None
-    assert failure.payload_json["stage"] == "load_source_pdf"
     assert failure.status == "failed"
 
 
@@ -404,16 +355,12 @@ async def test_document_ocr_service_records_runtime_ensure_failure(
         assert document.status == DocumentStatus.failed
 
     events = await _events_for_document(session_factory, document_id)
-    by_type = {event.event_type: event for event in events}
+    by_type = {event.event_name: event for event in events}
     assert "document_pipeline.ocr.runtime_ensure.started" in by_type
     assert "document_pipeline.ocr.runtime_ensure.failed" in by_type
     assert "document_pipeline.ocr.parse.started" not in by_type
     failure = by_type["document_pipeline.ocr.runtime_ensure.failed"]
     assert failure.error_type == "RuntimeError"
-    assert failure.error_message is None
-    assert failure.payload_json["stage"] == "runtime_ensure"
-    assert failure.payload_json["ocr_provider"] == "fake-ocr"
-    assert failure.payload_json["ocr_provider_version"] == "1.0"
     readiness_failure_log = next(
         record
         for record in caplog.records
@@ -460,13 +407,11 @@ async def test_document_ocr_service_records_storage_failure(
         assert document.status == DocumentStatus.failed
 
     events = await _events_for_document(session_factory, document_id)
-    by_type = {event.event_type: event for event in events}
+    by_type = {event.event_name: event for event in events}
     assert "document_pipeline.ocr.storage.started" in by_type
     assert "document_pipeline.ocr.storage.failed" in by_type
     failure = by_type["document_pipeline.ocr.storage.failed"]
     assert failure.error_type == "RuntimeError"
-    assert failure.error_message is None
-    assert failure.payload_json["stage"] == "storage"
 
 
 @pytest.mark.parametrize(
@@ -509,9 +454,7 @@ async def test_document_ocr_service_records_expected_unsupported_alignment_warni
     )
     assert warning.level == "warning"
     assert warning.error_type == "AlignmentSourceUnsupportedError"
-    assert warning.error_message is None
     assert warning.duration_ms is not None
-    assert warning.payload_json["alignment_pages_built_or_replaced"] is False
     warning_logs = [
         record
         for record in caplog.records

@@ -629,13 +629,14 @@ class ExternalSourceSynchronizer:
     ) -> None:
         async with self.session_factory() as session:
             async with session.begin():
+                repository = ExternalSourceRepository(session)
+                await repository.lock_projection_publication()
                 await require_current_preference(
                     session, source.value, preference_version
                 )
                 await ExternalSourceSyncStateService(session).heartbeat(
                     source.value, lease_token
                 )
-                repository = ExternalSourceRepository(session)
                 await repository.delete_document(source, source_key)
                 if observed_stale_generation is not None:
                     await repository.clear_projection_stale(

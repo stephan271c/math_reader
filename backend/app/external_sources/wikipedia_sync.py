@@ -391,13 +391,14 @@ class WikipediaExternalSourceSynchronizer:
     ) -> None:
         async with self.session_factory() as session:
             async with session.begin():
+                repository = ExternalSourceRepository(session)
+                await repository.lock_projection_publication()
                 await require_current_preference(
                     session, WIKIPEDIA_SOURCE.value, preference_version
                 )
                 await ExternalSourceSyncStateService(session).heartbeat(
                     WIKIPEDIA_SOURCE.value, lease_token
                 )
-                repository = ExternalSourceRepository(session)
                 await repository.delete_document(WIKIPEDIA_SOURCE, source_key)
                 if observed_stale_generation is not None:
                     await repository.clear_projection_stale(

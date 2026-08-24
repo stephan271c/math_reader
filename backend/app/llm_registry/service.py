@@ -192,13 +192,10 @@ class LlmRegistryService:
                     remote_model_id=payload.remote_model_id,
                     provider_hints={},
                 ),
-                context_limit=None,
-                output_limit=None,
             )
             self.session.add(model)
         model.display_name = payload.display_name or payload.remote_model_id
         model.discovery_source = "manual"
-        model.available = True
         try:
             await self.session.commit()
         except IntegrityError as exc:
@@ -343,7 +340,7 @@ class LlmRegistryService:
             (selection.provider_slug, selection.remote_model_id),
         )
         available = False
-        if provider is not None and model is not None and model.available:
+        if provider is not None and model is not None:
             available = True
             try:
                 await self._resolve_provider_state(
@@ -520,10 +517,7 @@ class LlmRegistryService:
                     remote_model_id=item.remote_model_id,
                     display_name=item.display_name,
                     capability_hints=execution_facts,
-                    context_limit=item.context_limit,
-                    output_limit=item.output_limit,
                     discovery_source="remote",
-                    available=True,
                 )
             )
         try:
@@ -552,9 +546,6 @@ class LlmRegistryService:
                 raise ValueError("model discovery returned an invalid display name")
             if len(item.display_name) > 512:
                 raise ValueError("model discovery returned an invalid display name")
-            for limit in (item.context_limit, item.output_limit):
-                if limit is not None and (not isinstance(limit, int) or limit <= 0):
-                    raise ValueError("model discovery returned an invalid token limit")
             execution_facts = freeze_model_execution_facts(
                 provider_slug=provider_slug,
                 remote_model_id=remote_model_id,
@@ -643,7 +634,7 @@ class LlmRegistryService:
             LlmProviderModel,
             (model_ref.provider_slug, model_ref.remote_model_id),
         )
-        if model is None or not model.available:
+        if model is None:
             raise ConflictError(
                 "Selected LLM model is unavailable in the current catalog."
             )
@@ -776,7 +767,6 @@ class LlmRegistryService:
             remote_model_id=model.remote_model_id,
             display_name=model.display_name,
             editable=model.discovery_source == "manual",
-            available=model.available,
             reasoning_control=(
                 None
                 if reasoning_control is None

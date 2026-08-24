@@ -66,8 +66,7 @@ function connectedModelOption(
     remoteModelId: model.remote_model_id,
   } satisfies ProviderModelRefSchema;
   return {
-    available:
-      connection.enabled && connection.configured !== false && model.available,
+    available: connection.enabled && connection.configured !== false,
     key: chatModelRouteKey(route),
     modelName: model.display_name,
     providerName: provider.display_name,

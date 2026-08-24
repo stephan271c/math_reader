@@ -46,6 +46,7 @@ from doc_processing.selection.alignment import (
 )
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 from doc_processing.selection.compact_page_ownership import (
+    PageMarkdownRange,
     partition_markdown_across_ocr_pages,
 )
 from tests.alignment_fixtures import alignment_source_fixture
@@ -418,6 +419,100 @@ def _build_page_alignment_for_fragment_lines(
         fragment_spans=[fragment],
     )
     return shard.alignment_json
+
+
+def test_page_ownership_uses_later_repeated_header_with_ordered_context() -> None:
+    markdown = "Intro\nShared\nEnd zero\nShared\nEnd one"
+    second_header_start = markdown.rindex("Shared")
+    blocks: OcrBlocksPayload = [
+        [
+            _ocr_block(index=0, content="Intro"),
+            _ocr_block(index=1, content="Shared"),
+            _ocr_block(index=2, content="End zero"),
+        ],
+        [
+            _ocr_block(index=0, content="Shared"),
+            _ocr_block(index=1, content="End one"),
+        ],
+    ]
+
+    owned_ranges = partition_markdown_across_ocr_pages(markdown, blocks)
+
+    assert owned_ranges == (
+        PageMarkdownRange(start=0, end=second_header_start),
+        PageMarkdownRange(start=second_header_start, end=len(markdown)),
+    )
+    assert "End zero" in markdown[owned_ranges[0].start : owned_ranges[0].end]
+    assert markdown[owned_ranges[1].start :].startswith("Shared\nEnd one")
+
+
+def test_repeated_header_ownership_keeps_inserted_markdown_total_and_ordered() -> None:
+    markdown = "Intro\nShared\nInserted zero\nEnd zero\nShared\nInserted one\nEnd one"
+    second_header_start = markdown.rindex("Shared")
+    blocks: OcrBlocksPayload = [
+        [
+            _ocr_block(index=0, content="Intro"),
+            _ocr_block(index=1, content="Shared"),
+            _ocr_block(index=2, content="End zero"),
+        ],
+        [
+            _ocr_block(index=0, content="Shared"),
+            _ocr_block(index=1, content="End one"),
+        ],
+    ]
+
+    owned_ranges = partition_markdown_across_ocr_pages(markdown, blocks)
+
+    assert owned_ranges[0] == PageMarkdownRange(0, second_header_start)
+    assert owned_ranges[1] == PageMarkdownRange(second_header_start, len(markdown))
+    assert "Inserted zero" in markdown[owned_ranges[0].start : owned_ranges[0].end]
+    assert "Inserted one" in markdown[owned_ranges[1].start : owned_ranges[1].end]
+    assert "".join(markdown[item.start : item.end] for item in owned_ranges) == markdown
+
+
+def test_adjacent_image_only_pages_have_deterministic_contiguous_ownership() -> None:
+    markdown = "Page zero\nUnanchored middle\nPage three"
+    blocks: OcrBlocksPayload = [
+        [_ocr_block(index=0, content="Page zero")],
+        [_ocr_block(index=0, content="", label="image")],
+        [],
+        [_ocr_block(index=0, content="Page three")],
+    ]
+
+    first = partition_markdown_across_ocr_pages(markdown, blocks)
+    second = partition_markdown_across_ocr_pages(markdown, blocks)
+
+    assert first == second
+    assert first[0] == PageMarkdownRange(0, len("Page zero"))
+    assert first[-1].start == markdown.index("Page three")
+    assert first[-1].end == len(markdown)
+    assert all(left.end == right.start for left, right in zip(first, first[1:]))
+
+
+def test_repeated_anchor_looks_ahead_across_image_only_page() -> None:
+    markdown = "Shared\nInserted\nEnd\nImage caption\nShared\nEnd"
+    later_header_start = markdown.rindex("Shared")
+    blocks: OcrBlocksPayload = [
+        [
+            _ocr_block(index=0, content="Shared"),
+            _ocr_block(index=1, content="End"),
+        ],
+        [_ocr_block(index=0, content="", label="image")],
+        [
+            _ocr_block(index=0, content="Shared"),
+            _ocr_block(index=1, content="End"),
+        ],
+    ]
+
+    first = partition_markdown_across_ocr_pages(markdown, blocks)
+    second = partition_markdown_across_ocr_pages(markdown, blocks)
+
+    assert first == second
+    assert first[2] == PageMarkdownRange(later_header_start, len(markdown))
+    assert "Inserted" in markdown[first[0].start : first[0].end]
+    assert "Image caption" in markdown[first[1].start : first[1].end]
+    assert "".join(markdown[item.start : item.end] for item in first) == markdown
+    assert all(left.end == right.start for left, right in zip(first, first[1:]))
 
 
 def test_build_alignment_page_shard_rejects_mismatched_pdf_page_meta() -> None:

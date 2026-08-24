@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import cast
 from uuid import uuid4
 
 from doc_processing.layout.artifacts.pdf_line_index import (
@@ -9,7 +10,7 @@ from doc_processing.layout.artifacts.pdf_line_index import (
     normalize_geometry_match_text,
 )
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.layout.layout_region_types import DocumentFragmentSpan
+from doc_processing.layout.layout_region_types import DocumentFragmentSpan, LineRegion
 from doc_processing.selection.alignment import build_alignment_page_shard_from_fragments
 from doc_processing.selection.shards import AlignmentPageShard, SelectionAlignmentIndex
 
@@ -140,6 +141,131 @@ def test_unmatched_admitted_fragment_persists_only_bounded_inferred_geometry() -
             }
         ],
     }
+
+
+def test_exact_mapping_is_intersected_with_page_owned_markdown_range() -> None:
+    markdown = "previous page | owning page"
+    boundary = markdown.index("owning")
+    line = _line(7, 0, markdown, 10)
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(markdown),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(
+            cast(
+                LineRegion,
+                {
+                    "global_line_index": 7,
+                    "page_index": 0,
+                    "block_index": 7,
+                    "line_index": 0,
+                    "bbox_2d": line.bbox_2d.to_list(),
+                    "text_excerpt": markdown,
+                    "match_mode": "direct",
+                },
+            ),
+        ),
+        evidence_kind="coarse",
+    )
+
+    shard = build_alignment_page_shard_from_fragments(
+        document_id="doc",
+        page_index=0,
+        pipeline_generation_id=uuid4(),
+        markdown_text=markdown,
+        pdf_line_index=PdfLineIndex(
+            pages=[PdfPageMeta(page_index=0, width=100, height=100)],
+            lines=[line],
+        ),
+        fragment_spans=[fragment],
+        page_markdown_start=boundary,
+        page_markdown_end=len(markdown),
+    )
+
+    assert shard.alignment_json["mappings"] == [
+        {
+            "markdown_start": boundary,
+            "markdown_end": len(markdown),
+            "global_pdf_line_index": 7,
+        }
+    ]
+
+
+def test_exact_and_inferred_page_geometry_cannot_share_owned_markdown() -> None:
+    markdown = "exact page\ninferred page"
+    boundary = markdown.index("inferred")
+    exact_line = _line(0, 0, markdown, 10)
+    exact_fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(markdown),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(
+            cast(
+                LineRegion,
+                {
+                    "global_line_index": 0,
+                    "page_index": 0,
+                    "block_index": 0,
+                    "line_index": 0,
+                    "bbox_2d": exact_line.bbox_2d.to_list(),
+                    "text_excerpt": markdown,
+                    "match_mode": "direct",
+                },
+            ),
+        ),
+        evidence_kind="coarse",
+    )
+    inferred_fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(markdown),
+        pdf_block_region={
+            "page_index": 1,
+            "block_index": 0,
+            "global_block_index": 1,
+            "bbox_2d": [10.0, 20.0, 90.0, 30.0],
+            "polygon": [],
+            "text_excerpt": markdown,
+            "coordinate_space": "pdf_page",
+        },
+        ocr_block_region=None,
+        line_regions=(),
+        evidence_kind="coarse",
+    )
+
+    exact_shard = build_alignment_page_shard_from_fragments(
+        document_id="doc",
+        page_index=0,
+        pipeline_generation_id=uuid4(),
+        markdown_text=markdown,
+        pdf_line_index=PdfLineIndex(
+            pages=[PdfPageMeta(page_index=0, width=100, height=100)],
+            lines=[exact_line],
+        ),
+        fragment_spans=[exact_fragment],
+        page_markdown_start=0,
+        page_markdown_end=boundary,
+    )
+    inferred_shard = build_alignment_page_shard_from_fragments(
+        document_id="doc",
+        page_index=1,
+        pipeline_generation_id=uuid4(),
+        markdown_text=markdown,
+        pdf_line_index=PdfLineIndex(
+            pages=[PdfPageMeta(page_index=1, width=100, height=100)],
+            lines=[],
+        ),
+        fragment_spans=[inferred_fragment],
+        page_markdown_start=boundary,
+        page_markdown_end=len(markdown),
+    )
+
+    exact_mapping = exact_shard.alignment_json["mappings"][0]
+    inferred_mapping = inferred_shard.alignment_json["mappings"][0]
+    assert exact_mapping["global_pdf_line_index"] == 0
+    assert inferred_mapping["global_pdf_line_index"] is None
+    assert exact_mapping["markdown_end"] <= inferred_mapping["markdown_start"]
 
 
 def test_markdown_between_ocr_blocks_uses_bounded_neighbor_gap() -> None:

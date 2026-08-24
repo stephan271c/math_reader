@@ -22,12 +22,7 @@ depends_on = None
 
 
 _ACTIVE_EXTRACTION_STATUSES = {"statements_pending", "statement_failed"}
-_ACTIVE_TEX_STATUSES = {
-    "ocr_pending",
-    "ocr_ready",
-    "statements_pending",
-    "statement_failed",
-}
+_ACTIVE_TEX_STATUSES = _ACTIVE_EXTRACTION_STATUSES
 _EXTRACTION_CHECKPOINT_SCHEMA_VERSION = 3
 _EXTRACTION_PROMPT_SHA256 = (
     "4795a2bab75294049cb5e84f2b32882ddf64ad6230481ca7621620271e7f50bb"

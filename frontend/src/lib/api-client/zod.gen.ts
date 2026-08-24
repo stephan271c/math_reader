@@ -802,7 +802,6 @@ export const zReasoningControlRead = z.strictObject({
  * ModelRead
  */
 export const zModelRead = z.strictObject({
-    available: z.boolean(),
     display_name: z.string(),
     editable: z.boolean(),
     reasoning_control: zReasoningControlRead.nullable(),

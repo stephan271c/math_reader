@@ -24,11 +24,11 @@ depends_on = None
 
 _ENUM_NAME = "arxiv_source_magic_type"
 _ENUM_VALUES = ("gzip_tar", "tar", "gzip_tex", "tex", "pdf", "unknown")
-_ACTIVE_TEX_STATUSES = {
+_LEGACY_TEX_PROMOTION_STATUSES = {"statements_pending", "statement_failed"}
+_RUNTIME_TEX_CHECKPOINT_STATUSES = {
     "ocr_pending",
     "ocr_ready",
-    "statements_pending",
-    "statement_failed",
+    *_LEGACY_TEX_PROMOTION_STATUSES,
 }
 _MODERN_ID_RE = re.compile(
     r"(?P<year>\d{2})(?P<month>\d{2})\."
@@ -102,6 +102,7 @@ def upgrade() -> None:
     for row in rows:
         _validate_legacy_identity(row)
 
+    _discard_unowned_tex_checkpoints(connection)
     _copy_missing_active_tex_checkpoints(connection)
     op.create_table(
         "arxiv_document_sources_v2",
@@ -364,11 +365,7 @@ def _parse_exact_id(value: object) -> tuple[str, int]:
 
 
 def _copy_missing_active_tex_checkpoints(connection) -> None:
-    """Retain only source inputs owned by an active legacy processing job.
-
-    ``uploaded`` is deliberately excluded: it has no running/resumable job and
-    retaining its archive would turn a temporary input into idle product data.
-    """
+    """Retain only source inputs owned by admitted legacy statement work."""
 
     metadata = sa.MetaData()
     documents = sa.Table("documents", metadata, autoload_with=connection)
@@ -396,7 +393,7 @@ def _copy_missing_active_tex_checkpoints(connection) -> None:
         )
         magic_type = row["source_magic_type"]
         if (
-            row["status"] not in _ACTIVE_TEX_STATUSES
+            row["status"] not in _LEGACY_TEX_PROMOTION_STATUSES
             or not archive
             or magic_type is None
         ):
@@ -433,6 +430,29 @@ def _copy_missing_active_tex_checkpoints(connection) -> None:
                 expires_at=expires_at,
             )
         )
+
+
+def _discard_unowned_tex_checkpoints(connection) -> None:
+    """Remove checkpoints without a current admitted processing owner.
+
+    Migration 0085 does not promote OCR-status archives. A current-generation
+    OCR-status row present afterward was staged by the runtime for a pipeline
+    that also admitted statement work, so it remains a valid temporary input.
+    """
+
+    metadata = sa.MetaData()
+    documents = sa.Table("documents", metadata, autoload_with=connection)
+    checkpoints = sa.Table(
+        "document_tex_source_checkpoints", metadata, autoload_with=connection
+    )
+    current_checkpoint_owner = sa.exists(
+        sa.select(documents.c.id).where(
+            documents.c.id == checkpoints.c.document_id,
+            documents.c.pipeline_generation_id == checkpoints.c.pipeline_generation_id,
+            documents.c.status.in_(_RUNTIME_TEX_CHECKPOINT_STATUSES),
+        )
+    )
+    connection.execute(checkpoints.delete().where(~current_checkpoint_owner))
 
 
 def _native_enum() -> postgresql.ENUM:

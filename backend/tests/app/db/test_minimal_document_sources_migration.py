@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from alembic.migration import MigrationContext
@@ -167,13 +167,52 @@ def _insert_arxiv_source(
     )
 
 
-def test_minimal_source_migration_keeps_exact_ids_and_active_tex_only() -> None:
+def _insert_tex_checkpoint(
+    connection,
+    *,
+    document_id: object,
+    archive: bytes,
+    generation_id: object | None = None,
+) -> None:
+    if generation_id is None:
+        generation_id = connection.scalar(
+            sa.text(
+                "SELECT pipeline_generation_id FROM documents WHERE id = :document_id"
+            ),
+            {"document_id": document_id},
+        )
+    connection.execute(
+        sa.text(
+            "INSERT INTO document_tex_source_checkpoints ("
+            "document_id, pipeline_generation_id, input_fingerprint, "
+            "source_archive, source_magic_type, expires_at"
+            ") VALUES ("
+            ":document_id, :generation_id, :fingerprint, :archive, 'tex', :expires_at"
+            ")"
+        ),
+        {
+            "document_id": document_id,
+            "generation_id": generation_id,
+            "fingerprint": hashlib.sha256(archive).hexdigest(),
+            "archive": archive,
+            "expires_at": datetime.now(UTC) + timedelta(hours=24),
+        },
+    )
+
+
+def test_minimal_source_migration_keeps_exact_ids_and_admitted_tex_only() -> None:
     engine = sa.create_engine("sqlite://")
     with engine.begin() as connection:
         _legacy_schema(connection)
-        active_id = _insert_document(connection, status="ocr_ready")
+        active_id = _insert_document(connection, status="statements_pending")
+        failed_id = _insert_document(connection, status="statement_failed")
+        ocr_pending_id = _insert_document(connection, status="ocr_pending")
+        ocr_ready_id = _insert_document(connection, status="ocr_ready")
+        runtime_ocr_pending_id = _insert_document(connection, status="ocr_pending")
+        runtime_ocr_ready_id = _insert_document(connection, status="ocr_ready")
         inactive_id = _insert_document(connection, status="indexed")
         idle_uploaded_id = _insert_document(connection, status="uploaded")
+        stale_generation_id = _insert_document(connection, status="statements_pending")
         membership_created_at = datetime(2025, 4, 3, tzinfo=UTC)
         connection.execute(
             sa.text(
@@ -212,11 +251,79 @@ def test_minimal_source_migration_keeps_exact_ids_and_active_tex_only() -> None:
         )
         _insert_arxiv_source(
             connection,
+            document_id=failed_id,
+            exact_id="2012.40002v1",
+            base_id="2012.40002",
+            version=1,
+            archive=b"failed-statement-source",
+        )
+        _insert_arxiv_source(
+            connection,
+            document_id=ocr_pending_id,
+            exact_id="2012.40003v1",
+            base_id="2012.40003",
+            version=1,
+            archive=b"ocr-pending-source-must-be-discarded",
+        )
+        _insert_arxiv_source(
+            connection,
+            document_id=ocr_ready_id,
+            exact_id="2012.40004v1",
+            base_id="2012.40004",
+            version=1,
+            archive=b"ocr-ready-source-must-be-discarded",
+        )
+        _insert_arxiv_source(
+            connection,
+            document_id=runtime_ocr_pending_id,
+            exact_id="2012.40006v1",
+            base_id="2012.40006",
+            version=1,
+            archive=b"runtime-staged-ocr-pending-source",
+        )
+        _insert_arxiv_source(
+            connection,
+            document_id=runtime_ocr_ready_id,
+            exact_id="2012.40007v1",
+            base_id="2012.40007",
+            version=1,
+            archive=b"runtime-staged-ocr-ready-source",
+        )
+        _insert_arxiv_source(
+            connection,
             document_id=idle_uploaded_id,
             exact_id="2012.40001v1",
             base_id="2012.40001",
             version=1,
             archive=b"idle-uploaded-source-must-be-discarded",
+        )
+        _insert_arxiv_source(
+            connection,
+            document_id=stale_generation_id,
+            exact_id="2012.40005v1",
+            base_id="2012.40005",
+            version=1,
+        )
+        _insert_tex_checkpoint(
+            connection,
+            document_id=runtime_ocr_pending_id,
+            archive=b"runtime-staged-ocr-pending-source",
+        )
+        _insert_tex_checkpoint(
+            connection,
+            document_id=runtime_ocr_ready_id,
+            archive=b"runtime-staged-ocr-ready-source",
+        )
+        _insert_tex_checkpoint(
+            connection,
+            document_id=inactive_id,
+            archive=b"inactive-source-must-be-discarded",
+        )
+        _insert_tex_checkpoint(
+            connection,
+            document_id=stale_generation_id,
+            generation_id=uuid4().hex,
+            archive=b"stale-generation-source-must-be-discarded",
         )
 
         _run_migration(connection, "upgrade")
@@ -248,12 +355,21 @@ def test_minimal_source_migration_keeps_exact_ids_and_active_tex_only() -> None:
         ).all()
         assert identities == {
             (active_id, "2012.34567v2"),
+            (failed_id, "2012.40002v1"),
+            (ocr_pending_id, "2012.40003v1"),
+            (ocr_ready_id, "2012.40004v1"),
+            (runtime_ocr_pending_id, "2012.40006v1"),
+            (runtime_ocr_ready_id, "2012.40007v1"),
             (inactive_id, "math/0312999v4"),
             (idle_uploaded_id, "2012.40001v1"),
+            (stale_generation_id, "2012.40005v1"),
         }
-        # ``uploaded`` owns no active/resumable job, so its legacy source input
-        # is deliberately not promoted into temporary checkpoint storage.
-        assert checkpoints == [(active_id, b"private-tex-input")]
+        assert set(checkpoints) == {
+            (active_id, b"private-tex-input"),
+            (failed_id, b"failed-statement-source"),
+            (runtime_ocr_pending_id, b"runtime-staged-ocr-pending-source"),
+            (runtime_ocr_ready_id, b"runtime-staged-ocr-ready-source"),
+        }
 
         _run_migration(connection, "downgrade")
         downgraded_columns = {

@@ -82,10 +82,7 @@ async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
   );
   return catalogs.flatMap(({ provider, connection, catalog }) =>
     catalog.models.map((model) => ({
-      enabled:
-        connection?.enabled === true &&
-        connection.configured &&
-        model.available,
+      enabled: connection?.enabled === true && connection.configured,
       label: `${provider.display_name} / ${model.display_name}`,
       remoteModelId: model.remote_model_id,
       providerSlug: provider.slug,

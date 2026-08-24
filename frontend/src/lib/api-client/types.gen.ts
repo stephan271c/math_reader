@@ -745,10 +745,6 @@ export type MineruOcrPreference = {
  */
 export type ModelRead = {
     /**
-     * Available
-     */
-    available: boolean;
-    /**
      * Display Name
      */
     display_name: string;

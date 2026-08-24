@@ -16,10 +16,6 @@ from app.core.config import PipelineDiagnosticDetail, Settings
 from app.documents.models import Document
 from app.documents.enums import DocumentStatus
 from app.ingestion.statements import StatementExtractionService
-from app.ingestion.tex_observability import (
-    tex_aux_diagnostic_fields,
-    tex_extraction_diagnostic_fields,
-)
 from app.ingestion.tex_source import (
     OptionalTexSourceFailure,
     PersistedTexSourceInvariantError,
@@ -42,6 +38,18 @@ from tests.app.ingestion.tex_source.scenarios import (
 )
 from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
 from tests.ocr_fixtures import canonical_ocr_payload
+
+
+def _stub_statement_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def store_resolved_statements(self, **kwargs):
+        del self
+        return len(kwargs["result"].resolved_statements["statements"])
+
+    monkeypatch.setattr(
+        StatementExtractionService,
+        "_store_resolved_statements",
+        store_resolved_statements,
+    )
 
 
 async def test_ordinary_pdf_document_never_constructs_aux_runner(
@@ -339,51 +347,6 @@ async def test_disabling_aux_preserves_structural_tex_extraction(
     assert [statement.raw_tex for statement in result.statements] == ["True."]
 
 
-def test_public_aux_observability_exposes_only_useful_artifact_counts() -> None:
-    result = _tex_result()
-
-    assert tex_aux_diagnostic_fields(result) == {
-        "aux_status": "available",
-        "aux_available": True,
-        "aux_label_mapping_count": 1,
-        "aux_bibliography_mapping_count": 0,
-        "aux_warning_codes": [],
-    }
-
-
-def test_custom_environment_observability_does_not_require_a_title(
-    tmp_path: Path,
-) -> None:
-    (tmp_path / "paper.tex").write_text(
-        r"\declaretheorem{gadget}\begin{gadget}Body.\end{gadget}",
-        encoding="utf-8",
-    )
-
-    fields = tex_extraction_diagnostic_fields(extract_tex_directory(tmp_path))
-
-    assert fields["tex_custom_environment_count"] == 1
-    assert fields["tex_neutral_type_decision_count"] == 1
-    assert fields["tex_source_order"] == "static_graph"
-
-
-def test_unsupported_syntax_observability_uses_exact_total_not_examples() -> None:
-    result = replace(
-        _tex_result(),
-        unsupported_statement_declaration_count=250,
-        diagnostics=tuple(
-            TexSourceDiagnostic(
-                code="unsupported_statement_declaration_syntax",
-                message="bounded example",
-            )
-            for _ in range(100)
-        ),
-    )
-
-    fields = tex_extraction_diagnostic_fields(result)
-
-    assert fields["tex_unsupported_syntax_count"] == 250
-
-
 def test_cancellation_after_structural_preparation_skips_final_work(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -661,7 +624,6 @@ async def test_tex_extraction_failure_is_bounded_and_fatal(
         ("failed", "RuntimeError"),
         ("skipped", None),
     }
-    assert all(event.error_message is None for event in events)
 
 
 async def test_optional_tex_parser_failure_preserves_llm_only_storage(
@@ -669,6 +631,7 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
     app_factory,
     monkeypatch,
 ) -> None:
+    _stub_statement_storage(monkeypatch)
     markdown = "The valid LLM-only statement remains indexable."
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown=markdown,
@@ -753,14 +716,6 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
     }
     [degradation] = [event for event in events if event.status == "degraded"]
     assert degradation.error_type is None
-    assert degradation.error_message is None
-    assert degradation.fields == {
-        "stage": "tex_extract",
-        "tex_degraded_to_ocr_llm_only_count": 1,
-        "tex_optional_failure_reason": "invalid_source",
-        "tex_source_status": "invalid",
-        "tex_source_diagnostic_codes": ["archive_invalid"],
-    }
 
 
 async def test_optional_tex_failure_off_mode_log_omits_source_payload(
@@ -769,6 +724,7 @@ async def test_optional_tex_failure_off_mode_log_omits_source_payload(
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    _stub_statement_storage(monkeypatch)
     markdown = "LLM-only extraction remains available."
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown=markdown,

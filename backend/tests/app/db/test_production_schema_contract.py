@@ -48,27 +48,48 @@ from tests.postgres_support import isolated_postgres_migration_url
         (
             "tables",
             "unexpected_schema_residue",
-            {"name": "unexpected_schema_residue", "reloptions": []},
+            {
+                "name": "unexpected_schema_residue",
+                "kind": "ordinary_table",
+                "persistence": "p",
+                "reloptions": [],
+            },
         ),
         (
             "views",
             "unexpected_schema_view",
-            {"name": "unexpected_schema_view", "reloptions": []},
+            {
+                "name": "unexpected_schema_view",
+                "persistence": "p",
+                "reloptions": [],
+            },
         ),
         (
             "materialized_views",
             "unexpected_schema_materialized_view",
-            {"name": "unexpected_schema_materialized_view", "reloptions": []},
+            {
+                "name": "unexpected_schema_materialized_view",
+                "persistence": "p",
+                "reloptions": [],
+            },
         ),
         (
             "sequences",
             "unexpected_schema_sequence",
-            {"name": "unexpected_schema_sequence", "reloptions": []},
+            {
+                "name": "unexpected_schema_sequence",
+                "persistence": "p",
+                "reloptions": [],
+            },
         ),
         (
             "foreign_tables",
             "unexpected_schema_foreign_table",
-            {"name": "unexpected_schema_foreign_table", "reloptions": []},
+            {
+                "name": "unexpected_schema_foreign_table",
+                "persistence": "p",
+                "reloptions": [],
+            },
         ),
         (
             "constraints",
@@ -96,6 +117,7 @@ from tests.postgres_support import isolated_postgres_migration_url
                 "method": "btree",
                 "predicate": None,
                 "reloptions": [],
+                "nulls_not_distinct": False,
                 "elements": [
                     {
                         "expression": "content",
@@ -159,7 +181,12 @@ def test_shared_table_allowlist_is_exact_and_checkpoint_prefix_is_not_magic() ->
             with_unexpected_object(
                 manifest,
                 section="tables",
-                row={"name": unowned_name, "reloptions": []},
+                row={
+                    "name": unowned_name,
+                    "kind": "ordinary_table",
+                    "persistence": "p",
+                    "reloptions": [],
+                },
             ),
         )
 
@@ -227,6 +254,139 @@ def test_manifest_comparison_preserves_sql_literals_and_quoted_identifiers(
         compare_catalog(expected, actual)
 
 
+@pytest.mark.parametrize(
+    ("section", "field", "identity"),
+    (
+        (
+            "tables",
+            "persistence",
+            {"name": "external_source_projection_stale"},
+        ),
+        (
+            "columns",
+            "collation",
+            {"table": "external_source_documents", "name": "title"},
+        ),
+        (
+            "indexes",
+            "nulls_not_distinct",
+            {
+                "table": "document_chat_anchors",
+                "name": "uq_document_chat_anchors_submitted_selection_message_index",
+            },
+        ),
+    ),
+)
+def test_manifest_comparison_rejects_missing_semantic_catalog_fields(
+    section: str,
+    field: str,
+    identity: dict[str, object],
+) -> None:
+    expected = load_manifest()
+    actual = json.loads(json.dumps(expected))
+    row = next(
+        row
+        for row in actual[section]
+        if all(row[key] == value for key, value in identity.items())
+    )
+    row.pop(field)
+
+    with pytest.raises(CatalogMismatch, match=section):
+        compare_catalog(expected, actual)
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "incorrect_value", "identity"),
+    (
+        (
+            "tables",
+            "persistence",
+            "u",
+            {"name": "external_source_projection_stale"},
+        ),
+        (
+            "columns",
+            "collation",
+            "private_schema.incorrect_collation",
+            {"table": "external_source_documents", "name": "title"},
+        ),
+        (
+            "indexes",
+            "nulls_not_distinct",
+            True,
+            {
+                "table": "document_chat_anchors",
+                "name": "uq_document_chat_anchors_submitted_selection_message_index",
+            },
+        ),
+    ),
+)
+def test_manifest_comparison_rejects_incorrect_semantic_catalog_fields(
+    section: str,
+    field: str,
+    incorrect_value: object,
+    identity: dict[str, object],
+) -> None:
+    expected = load_manifest()
+    actual = json.loads(json.dumps(expected))
+    row = next(
+        row
+        for row in actual[section]
+        if all(row[key] == value for key, value in identity.items())
+    )
+    row[field] = incorrect_value
+
+    with pytest.raises(CatalogMismatch, match=section):
+        compare_catalog(expected, actual)
+
+
+def test_checked_manifest_rows_require_semantic_catalog_fields() -> None:
+    manifest = load_manifest()
+
+    for section in (
+        "tables",
+        "views",
+        "materialized_views",
+        "sequences",
+        "foreign_tables",
+    ):
+        assert all("persistence" in row for row in manifest[section])
+    assert all("collation" in row for row in manifest["columns"])
+    assert all("nulls_not_distinct" in row for row in manifest["indexes"])
+
+
+def test_manifest_mismatch_diagnostics_are_identity_and_count_only() -> None:
+    private_expected = "private document text and provider model secret"
+    private_actual = "different private prompt and credential"
+    expected = {
+        "functions": [
+            {
+                "name": "example_schema_function",
+                "identity_arguments": "text",
+                "definition": private_expected,
+            }
+        ]
+    }
+    actual = {
+        "functions": [
+            {
+                "name": "example_schema_function",
+                "identity_arguments": "text",
+                "definition": private_actual,
+            }
+        ]
+    }
+
+    with pytest.raises(CatalogMismatch) as exc_info:
+        compare_catalog(expected, actual)
+
+    diagnostic = str(exc_info.value)
+    assert "example_schema_function" in diagnostic
+    assert "x1" in diagnostic
+    assert private_expected not in diagnostic
+    assert private_actual not in diagnostic
+
+
 def test_manifest_annotations_exactly_cover_tables_json_and_timestamps() -> None:
     manifest = load_manifest()
     tables = {table["name"] for table in manifest["tables"]}
@@ -248,6 +408,14 @@ def test_manifest_annotations_exactly_cover_tables_json_and_timestamps() -> None
 
 def test_production_schema_report_is_generated_byte_for_byte() -> None:
     assert REPORT_PATH.read_text(encoding="utf-8") == render_report(load_manifest())
+
+
+def test_production_schema_report_renders_new_semantic_properties() -> None:
+    report = render_report(load_manifest())
+
+    assert "- Persistence: `p`." in report
+    assert "collate `pg_catalog.default`" in report
+    assert "unique NULLS DISTINCT" in report
 
 
 def test_physical_embedding_columns_are_fixed_at_1024_in_manifest() -> None:
@@ -1113,10 +1281,8 @@ def _assert_representative_0080_facts(
                 WHERE manual.provider_slug = 'openai-compatible'
                   AND manual.remote_model_id = 'fixture-model'
                   AND manual.discovery_source = 'manual'
-                  AND manual.available
                   AND remote.remote_model_id = 'fixture-current'
                   AND remote.discovery_source = 'remote'
-                  AND remote.available
               ) AS model_catalog,
               EXISTS (
                 SELECT 1 FROM llm_task_selections
@@ -1290,6 +1456,9 @@ def test_symbolic_llm_manifest_has_no_unshipped_registry_residue() -> None:
             "model_revision",
             "catalog_generation",
             "next_refresh_at",
+            "context_limit",
+            "output_limit",
+            "available",
         }
     }
     assert not any(
@@ -1418,6 +1587,64 @@ def test_live_catalog_capture_rejects_sequence_contract_mutation(
         match="external_source_projection_generations_id_seq",
     ):
         compare_catalog(load_manifest(), actual)
+
+
+@pytest.mark.parametrize(
+    ("statements", "section", "marker"),
+    (
+        (
+            ("ALTER TABLE external_source_projection_stale SET UNLOGGED",),
+            "tables",
+            "external_source_projection_stale",
+        ),
+        (
+            (
+                "ALTER TABLE external_source_documents "
+                'ALTER COLUMN title TYPE text COLLATE "C"',
+            ),
+            "columns",
+            "title",
+        ),
+        (
+            (
+                "DROP INDEX uq_document_chat_anchors_submitted_selection_message_index",
+                "CREATE UNIQUE INDEX "
+                "uq_document_chat_anchors_submitted_selection_message_index "
+                "ON document_chat_anchors "
+                "(thread_id, message_id, selection_index) "
+                "NULLS NOT DISTINCT "
+                "WHERE source::text = 'submitted_selection'::text "
+                "AND message_id IS NOT NULL",
+            ),
+            "indexes",
+            "uq_document_chat_anchors_submitted_selection_message_index",
+        ),
+    ),
+)
+def test_live_catalog_capture_rejects_semantic_catalog_mutation(
+    production_migration_database,
+    statements: tuple[str, ...],
+    section: str,
+    marker: str,
+) -> None:
+    config, engine = production_migration_database
+    command.upgrade(config, "head")
+    with engine.connect() as connection:
+        expected = capture_postgres_catalog(connection)
+    with engine.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+
+    with engine.connect() as connection:
+        actual = capture_postgres_catalog(connection)
+    with pytest.raises(CatalogMismatch) as exc_info:
+        compare_catalog(expected, actual)
+
+    diagnostic = str(exc_info.value)
+    assert f"{section}: missing" in diagnostic
+    assert f"{section}: unexpected" in diagnostic
+    assert marker in diagnostic
+    assert all(line.startswith(f"{section}:") for line in diagnostic.splitlines()[1:])
 
 
 def test_0090_rejects_duplicate_memberships_before_schema_mutation(

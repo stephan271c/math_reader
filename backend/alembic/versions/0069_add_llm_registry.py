@@ -63,10 +63,7 @@ def upgrade() -> None:
         sa.Column("remote_model_id", sa.String(512), primary_key=True),
         sa.Column("display_name", sa.String(512), nullable=False),
         sa.Column("capability_hints", json_type, nullable=False),
-        sa.Column("context_limit", sa.Integer()),
-        sa.Column("output_limit", sa.Integer()),
         sa.Column("discovery_source", sa.String(32), nullable=False),
-        sa.Column("available", sa.Boolean(), server_default=sa.true(), nullable=False),
     )
     providers = sa.table(
         "llm_providers",

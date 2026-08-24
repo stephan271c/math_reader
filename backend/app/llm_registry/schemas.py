@@ -125,7 +125,6 @@ class ModelRead(BaseModel):
     remote_model_id: str
     display_name: str
     editable: bool
-    available: bool
     reasoning_control: ReasoningControlRead | None
 
 

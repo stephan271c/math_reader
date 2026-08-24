@@ -187,11 +187,12 @@ async def publish_prepared_external_source_document(
 
     async with session_factory() as session:
         async with session.begin():
+            repository = ExternalSourceRepository(session)
+            await repository.lock_projection_publication()
             await require_current_preference(session, source, preference_version)
             await ExternalSourceSyncStateService(session).require_lease(
                 source, lease_token
             )
-            repository = ExternalSourceRepository(session)
             await repository.replace_document(
                 prepared.document,
                 prepared.chunks,
@@ -220,11 +221,13 @@ async def publish_external_source_projection_metadata(
 
     async with session_factory() as session:
         async with session.begin():
+            repository = ExternalSourceRepository(session)
+            await repository.lock_projection_publication()
             await require_current_preference(session, source, preference_version)
             await ExternalSourceSyncStateService(session).require_lease(
                 source, lease_token
             )
-            await ExternalSourceRepository(session).refresh_projection_metadata(
+            await repository.refresh_projection_metadata(
                 document,
                 observed_stale_generation=observed_stale_generation,
             )

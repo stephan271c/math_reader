@@ -89,16 +89,33 @@ async def test_failed_request_diagnostic_excludes_exception_message(
     assert "provider secret leaked" not in diagnostic.getMessage()
 
 
-async def test_slow_request_survives_missing_diagnostic_recorder(app, client) -> None:
+@pytest.mark.parametrize("recorder", (None, object()))
+async def test_invalid_diagnostic_recorder_fails_before_domain_execution(
+    app, recorder
+) -> None:
     app.state.settings.slow_request_threshold_ms = 0
-    delattr(app.state, "diagnostic_recorder")
+    if recorder is None:
+        delattr(app.state, "diagnostic_recorder")
+    else:
+        app.state.diagnostic_recorder = recorder
+    domain_executed = False
 
-    @app.get("/observability-missing-service")
-    async def observability_missing_service() -> Response:
+    @app.get("/observability-invalid-service")
+    async def observability_invalid_service() -> Response:
+        nonlocal domain_executed
+        domain_executed = True
         return Response(status_code=204)
 
-    response = await client.get("/observability-missing-service")
-    assert response.status_code == 204
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=True),
+        base_url="http://testserver",
+    ) as client:
+        with pytest.raises(
+            RuntimeError, match="FastAPI app state is missing diagnostic_recorder"
+        ):
+            await client.get("/observability-invalid-service")
+
+    assert domain_executed is False
 
 
 async def test_returned_5xx_emits_error_diagnostic(app, client, caplog) -> None:
@@ -145,35 +162,7 @@ async def test_failed_slow_request_uses_error_severity(app, caplog) -> None:
     assert "private failure" not in logs[0].getMessage()
 
 
-async def test_slow_request_survives_invalid_diagnostic_recorder(app, client) -> None:
-    app.state.settings.slow_request_threshold_ms = 0
-    app.state.diagnostic_recorder = object()
-
-    @app.get("/observability-invalid-service")
-    async def observability_invalid_service() -> Response:
-        return Response(status_code=204)
-
-    response = await client.get("/observability-invalid-service")
-    assert response.status_code == 204
-
-
-async def test_failed_request_preserves_original_error_without_recorder(app) -> None:
-    app.state.settings.slow_request_threshold_ms = 60_000
-    delattr(app.state, "diagnostic_recorder")
-
-    @app.get("/observability-failed-missing-service")
-    async def observability_failed_missing_service() -> None:
-        raise RuntimeError("route failure")
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app, raise_app_exceptions=True),
-        base_url="http://testserver",
-    ) as client:
-        with pytest.raises(RuntimeError, match="route failure"):
-            await client.get("/observability-failed-missing-service")
-
-
-async def test_slow_request_survives_event_construction_failure(
+async def test_sink_failure_does_not_replace_successful_response(
     app, client, monkeypatch
 ) -> None:
     app.state.settings.slow_request_threshold_ms = 0
@@ -182,14 +171,33 @@ async def test_slow_request_survives_event_construction_failure(
     async def observability_invalid_event() -> Response:
         return Response(status_code=204)
 
-    def fail_event_construction(**_kwargs):
-        raise ValueError("private event failure")
+    def fail_log(*_args, **_kwargs) -> None:
+        raise RuntimeError("sink failure")
 
-    monkeypatch.setattr(
-        "app.observability.middleware.DiagnosticEvent", fail_event_construction
-    )
+    monkeypatch.setattr("app.observability.diagnostics._log_event", fail_log)
     response = await client.get("/observability-invalid-event")
     assert response.status_code == 204
+
+
+async def test_sink_failure_does_not_replace_original_domain_exception(
+    app, monkeypatch
+) -> None:
+    app.state.settings.slow_request_threshold_ms = 60_000
+
+    @app.get("/observability-domain-failure")
+    async def observability_domain_failure() -> None:
+        raise ValueError("original domain failure")
+
+    def fail_log(*_args, **_kwargs) -> None:
+        raise RuntimeError("sink failure")
+
+    monkeypatch.setattr("app.observability.diagnostics._log_event", fail_log)
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=True),
+        base_url="http://testserver",
+    ) as client:
+        with pytest.raises(ValueError, match="original domain failure"):
+            await client.get("/observability-domain-failure")
 
 
 @pytest.mark.parametrize(
@@ -218,15 +226,3 @@ async def test_unsafe_client_request_id_is_replaced_before_logging(
     assert request_id.startswith("req_")
     assert request_id != secret
     assert secret not in caplog.text
-
-
-async def test_normal_request_does_not_require_diagnostic_recorder(app, client) -> None:
-    app.state.settings.slow_request_threshold_ms = 60_000
-    delattr(app.state, "diagnostic_recorder")
-
-    @app.get("/observability-fast-missing-service")
-    async def observability_fast_missing_service() -> Response:
-        return Response(status_code=204)
-
-    response = await client.get("/observability-fast-missing-service")
-    assert response.status_code == 204

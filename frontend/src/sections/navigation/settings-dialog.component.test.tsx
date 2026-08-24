@@ -273,7 +273,6 @@ test("task routes expose only statement extraction and its reasoning control", a
       remote_model_id: "glm-5.3",
       display_name: "GLM-5.3",
       editable: false,
-      available: true,
       reasoning_control: {
         kind: "effort",
         options: ["low", "high", "max"],
@@ -284,7 +283,6 @@ test("task routes expose only statement extraction and its reasoning control", a
       remote_model_id: "glm-5-turbo",
       display_name: "GLM-5-Turbo",
       editable: false,
-      available: true,
       reasoning_control: {
         kind: "toggle",
         options: ["none", "default"],
@@ -442,7 +440,6 @@ test("manual connections use manual models without manual remote refresh", async
     display_name: "Local model",
     reasoning_control: null,
     editable: true,
-    available: true,
   };
   const discoveredModel = {
     ...manualModel,

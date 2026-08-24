@@ -39,7 +39,7 @@ class _RegistryRoutes:
 async def _seed_registry_routes(
     session_factory: async_sessionmaker[AsyncSession],
     *,
-    primary_available: bool = True,
+    include_primary_model: bool = True,
 ) -> _RegistryRoutes:
     async with session_factory() as session:
         primary_provider_slug = f"admission-primary-{uuid4()}"
@@ -81,8 +81,20 @@ async def _seed_registry_routes(
                 ),
             ]
         )
-        session.add_all(
-            [
+        models = [
+            LlmProviderModel(
+                provider_slug=other_provider_slug,
+                remote_model_id="chat-other-model",
+                display_name="Chat Other Model",
+                capability_hints={
+                    "schema_version": 1,
+                    "reasoning_control": None,
+                },
+                discovery_source="remote",
+            )
+        ]
+        if include_primary_model:
+            models.append(
                 LlmProviderModel(
                     provider_slug=primary_provider_slug,
                     remote_model_id="chat-primary-model",
@@ -92,21 +104,9 @@ async def _seed_registry_routes(
                         "reasoning_control": None,
                     },
                     discovery_source="remote",
-                    available=primary_available,
-                ),
-                LlmProviderModel(
-                    provider_slug=other_provider_slug,
-                    remote_model_id="chat-other-model",
-                    display_name="Chat Other Model",
-                    capability_hints={
-                        "schema_version": 1,
-                        "reasoning_control": None,
-                    },
-                    discovery_source="remote",
-                    available=True,
-                ),
-            ]
-        )
+                )
+            )
+        session.add_all(models)
         await session.commit()
 
     return _RegistryRoutes(
@@ -173,7 +173,7 @@ async def test_valid_idle_model_route_is_resolved_with_canonical_action_admissio
 @pytest.mark.parametrize(
     ("route_case", "expected_error"),
     [
-        ("disabled", ConflictError),
+        ("deleted", ConflictError),
         ("missing", ConflictError),
     ],
 )
@@ -186,7 +186,7 @@ async def test_invalid_model_route_is_rejected_before_canonical_mutation(
 ) -> None:
     routes = await _seed_registry_routes(
         session_factory,
-        primary_available=route_case != "disabled",
+        include_primary_model=route_case != "deleted",
     )
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)

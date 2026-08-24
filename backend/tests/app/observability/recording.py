@@ -13,23 +13,6 @@ diagnostic_events: list[DiagnosticEvent] = []
 llm_usage_records: list[LlmUsageRecord] = []
 
 
-class CapturedDiagnostic:
-    def __init__(self, event: DiagnosticEvent) -> None:
-        self._event = event
-
-    def __getattr__(self, name: str) -> Any:
-        if name == "event_type":
-            return self._event.event_name
-        if name == "payload_json":
-            return {}
-        if name == "correlation_json":
-            return {
-                key: str(value)
-                for key, value in self._event.correlation.to_mapping().items()
-            }
-        return getattr(self._event, name)
-
-
 class CapturedUsage:
     def __init__(self, record: LlmUsageRecord) -> None:
         self._record = record

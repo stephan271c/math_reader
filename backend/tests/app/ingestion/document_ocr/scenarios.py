@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import re
 from pathlib import Path
-from typing import Any
 from uuid import UUID
 
 
@@ -27,7 +26,7 @@ from app.ingestion.ocr_providers.contracts import (
 )
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from tests.ocr_fixtures import canonical_ocr_payload
-from tests.app.observability.recording import CapturedDiagnostic, diagnostic_events
+from tests.app.observability.recording import diagnostic_events
 
 _SOURCE_PDF_SELECT_RE = re.compile(r"\bdocument_artifacts(?:_\d+)?\.source_pdf\b")
 
@@ -182,7 +181,7 @@ class _FakeGlmRuntimeManager:
 async def _events_for_document(session_factory, document_id: UUID):
     del session_factory
     return [
-        CapturedDiagnostic(event)
+        event
         for event in diagnostic_events
         if event.correlation.document_id == document_id
     ]
@@ -190,7 +189,7 @@ async def _events_for_document(session_factory, document_id: UUID):
 
 async def _event_by_type(session_factory, document_id: UUID, event_type: str):
     events = await _events_for_document(session_factory, document_id)
-    return next(event for event in events if event.event_type == event_type)
+    return next(event for event in events if event.event_name == event_type)
 
 
 async def _assert_document_status(
@@ -224,13 +223,6 @@ def _ocr_service_with(
     )
 
 
-def _payload_subset(
-    payload_json: dict[str, Any],
-    expected_payload: dict[str, Any],
-) -> bool:
-    return {key: payload_json[key] for key in expected_payload} == expected_payload
-
-
 __all__ = (
     "_BlocklessProvider",
     "_FailingParseProvider",
@@ -247,5 +239,4 @@ __all__ = (
     "_events_for_document",
     "_ocr_service_with",
     "_parser_returning_json_result",
-    "_payload_subset",
 )

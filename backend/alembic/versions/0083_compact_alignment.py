@@ -19,7 +19,9 @@ from doc_processing.layout.artifacts.ocr_blocks import (
 from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
 from doc_processing.selection.compact_page_ownership import (
     CompactAlignmentRebuildError,
+    PageMarkdownRange,
     build_total_compact_alignment_pages,
+    partition_markdown_across_ocr_pages,
 )
 
 revision = "0083_compact_alignment"
@@ -162,6 +164,24 @@ def _covers_nonblank_text(
     return True
 
 
+def _mappings_follow_page_ownership(
+    pages: dict[int, dict[str, Any]],
+    owned_ranges: tuple[PageMarkdownRange, ...],
+) -> bool:
+    """Return whether every legacy mapping stays inside its canonical page range."""
+
+    if set(pages) != set(range(len(owned_ranges))):
+        return False
+    for page_index, owned in enumerate(owned_ranges):
+        for mapping in pages[page_index]["mappings"]:
+            if (
+                mapping["markdown_start"] < owned.start
+                or mapping["markdown_end"] > owned.end
+            ):
+                return False
+    return True
+
+
 def _require_all_documents_convertible(invalid_documents: set[Any]) -> None:
     if not invalid_documents:
         return
@@ -174,6 +194,20 @@ def _require_all_documents_convertible(invalid_documents: set[Any]) -> None:
         f"invalid_document_count={len(invalid_documents)}, "
         f"example_document_ids={examples!r}."
     )
+
+
+def _artifact_only_alignment_candidate(artifact: Any) -> bool:
+    revision = artifact["ocr_revision"]
+    has_current_revision = (
+        isinstance(revision, int) and not isinstance(revision, bool) and revision > 0
+    )
+    has_complete_bundle = (
+        artifact["ocr_markdown"] is not None
+        and artifact["ocr_blocks_json"] is not None
+        and artifact["pdf_line_index_json"] is not None
+        and artifact["pdf_line_index_version"] == _PDF_LINE_INDEX_VERSION
+    )
+    return has_current_revision or has_complete_bundle
 
 
 def upgrade() -> None:
@@ -244,14 +278,7 @@ def upgrade() -> None:
     candidate_document_ids.update(
         row["document_id"]
         for row in artifact_rows
-        if any(
-            row[field] is not None
-            for field in (
-                "ocr_markdown",
-                "ocr_blocks_json",
-                "pdf_line_index_json",
-            )
-        )
+        if _artifact_only_alignment_candidate(row)
     )
 
     invalid_documents: set[Any] = set()
@@ -284,6 +311,7 @@ def upgrade() -> None:
                 ocr_blocks=ocr_blocks,
                 pdf_line_index=line_index,
             )
+            owned_ranges = partition_markdown_across_ocr_pages(markdown, ocr_blocks)
             rebuilt_mappings = [
                 mapping for page in rebuilt.values() for mapping in page["mappings"]
             ]
@@ -334,6 +362,11 @@ def upgrade() -> None:
                 converted.clear()
             if set(converted) != set(rebuilt):
                 legacy_is_exact = False
+            if legacy_is_exact:
+                legacy_is_exact = _mappings_follow_page_ownership(
+                    converted,
+                    owned_ranges,
+                )
             if legacy_is_exact:
                 converted_mappings = [
                     mapping

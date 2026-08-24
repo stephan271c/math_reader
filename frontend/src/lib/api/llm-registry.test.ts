@@ -40,7 +40,6 @@ test("registry requests use provider slugs and symbolic model identity", async (
       }
       if (request.method === "PATCH") {
         return jsonResponse({
-          available: true,
           reasoning_control: null,
           editable: true,
           display_name: "Renamed model",
@@ -49,7 +48,6 @@ test("registry requests use provider slugs and symbolic model identity", async (
       }
       if (request.method === "POST" && request.url.endsWith("/models")) {
         return jsonResponse({
-          available: true,
           reasoning_control: null,
           editable: true,
           display_name: "Model A",
