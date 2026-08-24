@@ -9,7 +9,6 @@ from app.core.config import PipelineDiagnosticDetail, Settings, get_settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService
-from app.ingestion.ocr_providers.contracts import OcrParseResult, OcrProviderIdentity
 from doc_processing.selection.alignment import AlignmentSourceUnsupportedError
 from tests.app.ingestion.document_ocr.scenarios import (
     _assert_document_status,
@@ -106,18 +105,13 @@ async def test_document_ocr_service_standard_retains_terminal_stage_events(
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    class _StandardProvider(_FakeProvider):
-        def runtime_diagnostic_fields(self, *, verify_generation: bool):
-            del verify_generation
-            raise AssertionError("standard OCR built verbose runtime fields")
-
     monkeypatch.setattr(
         "app.ingestion.ocr.AlignmentIndexRebuilder",
         _SuccessfulAlignmentIndexRebuilder,
     )
     service = DocumentOcrService(
         session_factory,
-        provider=_StandardProvider(),
+        provider=_FakeProvider(),
         settings=Settings(
             _env_file=None,
             pipeline_diagnostic_detail=PipelineDiagnosticDetail.STANDARD,
@@ -204,11 +198,6 @@ async def test_document_ocr_service_off_skips_optional_observability_work(
     document_id = await app_factory.create_ocr_pending_document()
     alignment_calls = 0
 
-    class _OffProvider(_FakeProvider):
-        def runtime_diagnostic_fields(self, *, verify_generation: bool):
-            del verify_generation
-            raise AssertionError("off OCR built a runtime payload")
-
     class _OffAlignmentIndexRebuilder(_SuccessfulAlignmentIndexRebuilder):
         async def rebuild_alignment_from_source(self, **kwargs):
             nonlocal alignment_calls
@@ -223,22 +212,12 @@ async def test_document_ocr_service_off_skips_optional_observability_work(
         "app.ingestion.ocr.AlignmentIndexRebuilder",
         _OffAlignmentIndexRebuilder,
     )
-    monkeypatch.setattr(
-        OcrProviderIdentity,
-        "diagnostic_fields",
-        forbidden_optional_work,
-    )
-    monkeypatch.setattr(
-        OcrParseResult,
-        "diagnostic_summary_fields",
-        forbidden_optional_work,
-    )
     monkeypatch.setattr("app.ingestion.ocr.perf_counter", forbidden_optional_work)
     monkeypatch.setattr(
         "app.observability.stage_recorder.perf_counter",
         forbidden_optional_work,
     )
-    provider = _OffProvider()
+    provider = _FakeProvider()
     service = DocumentOcrService(
         session_factory,
         provider=provider,
@@ -480,18 +459,9 @@ async def test_document_ocr_service_off_retains_unsupported_alignment_warning(
         del self, kwargs
         raise AlignmentSourceUnsupportedError("source geometry is unsupported")
 
-    def reject_provider_fields(*args, **kwargs):
-        del args, kwargs
-        raise AssertionError("off warning constructed provider fields")
-
     monkeypatch.setattr(
         "app.ingestion.ocr.AlignmentIndexRebuilder.rebuild_alignment_from_source",
         reject_unsupported_source,
-    )
-    monkeypatch.setattr(
-        OcrProviderIdentity,
-        "diagnostic_fields",
-        reject_provider_fields,
     )
     service = DocumentOcrService(
         session_factory,

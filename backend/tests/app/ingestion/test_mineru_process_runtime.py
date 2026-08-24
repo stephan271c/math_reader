@@ -34,13 +34,6 @@ async def test_unavailable_provider_defers_stable_failure_to_readiness_boundary(
     )
     provider = UnavailableMineruProvider(readiness)
 
-    assert provider.identity.diagnostic_fields() == {"ocr_provider": "mineru"}
-    assert provider.runtime_diagnostic_fields(verify_generation=True) == {
-        "ocr_method": "auto",
-        "ocr_backend": "hybrid-engine",
-        "ocr_effort": "medium",
-        "verify_generation": True,
-    }
     with pytest.raises(
         OcrProviderUnavailableError,
         match="MinerU executable was not found on PATH",
@@ -112,15 +105,6 @@ async def test_runner_returns_data_before_temporary_outputs_are_cleaned(
         result = await provider.parse_pdf(b"pdf")
 
     assert result.content.markdown == "line one"
-    assert provider.identity.version == context.runtime.version
-    assert provider.runtime_diagnostic_fields(verify_generation=True) == {
-        **context.invocation.diagnostic_fields(),
-        "verify_generation": True,
-    }
-    assert result.provider_metadata.diagnostic_fields() == {
-        **context.invocation.diagnostic_fields(),
-        "ocr_content_list_version": "v2",
-    }
     assert commands[0][0] == context.runtime.executable
     assert commands[0][commands[0].index("-m") + 1] == context.invocation.method
     assert commands[0][commands[0].index("-b") + 1] == context.invocation.backend

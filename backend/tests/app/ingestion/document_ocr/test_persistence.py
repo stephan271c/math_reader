@@ -24,12 +24,9 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.ocr import DocumentOcrService, OcrSourcePdf
 from app.ingestion.ocr_providers.contracts import (
     OcrParseResult,
-    OcrProviderIdentity,
-    OcrProviderMetadata,
 )
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
 from app.ingestion.ocr_providers.mineru import normalize_mineru_output
-from app.ingestion.ocr_providers.mineru_runtime import MineruInvocationSettings
 from app.observability.pipeline import PipelineTaskOutcome
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
@@ -56,23 +53,6 @@ async def _generation(session_factory, document_id: UUID) -> UUID:
         document = await session.get(Document, document_id)
     assert document is not None
     return document.pipeline_generation_id
-
-
-def test_ocr_parse_result_exposes_diagnostic_summary_fields() -> None:
-    parse_result = OcrParseResult(
-        content=CanonicalOcrContent(
-            markdown="# Parsed OCR",
-            blocks=canonical_ocr_payload("Parsed OCR", index=1),
-        ),
-        provider_metadata=OcrProviderMetadata(model="fake-model"),
-    )
-
-    assert parse_result.diagnostic_summary_fields() == {
-        "markdown_char_count": len("# Parsed OCR"),
-        "page_count": 1,
-        "block_count": 1,
-        "ocr_model": "fake-model",
-    }
 
 
 @pytest.mark.toolchain
@@ -102,18 +82,12 @@ sys.meta_path.insert(0, BlockGlmImports())
 
 from app.core.config import PipelineDiagnosticDetail, Settings
 from app.ingestion.ocr import DocumentOcrService
-from app.ingestion.ocr_providers.contracts import (
-    OcrParseResult,
-    OcrProviderIdentity,
-    OcrProviderMetadata,
-)
+from app.ingestion.ocr_providers.contracts import OcrParseResult
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
 assert BLOCKED_IMPORTS.isdisjoint(sys.modules)
 
 class FakeProvider:
-    identity = OcrProviderIdentity(name="fake-ocr", version="1.0")
-
     def __init__(self):
         self.ready_calls = 0
         self.parse_calls = 0
@@ -141,11 +115,7 @@ class FakeProvider:
                     ]
                 ],
             ),
-            provider_metadata=OcrProviderMetadata(model="fake-model"),
         )
-
-    def runtime_diagnostic_fields(self, *, verify_generation):
-        return {"verify_generation": verify_generation}
 
 class FakeRecorder:
     detail = PipelineDiagnosticDetail.VERBOSE
@@ -315,6 +285,7 @@ async def test_successful_ocr_alignment_replaces_stale_pages_with_exact_rebuilt_
                     page_index=0,
                     alignment_version=0,
                     pipeline_generation_id=uuid4(),
+                    ocr_revision=0,
                     alignment_json={"owner": "stale-page-zero"},
                 ),
                 DocumentAlignmentPage(
@@ -322,6 +293,7 @@ async def test_successful_ocr_alignment_replaces_stale_pages_with_exact_rebuilt_
                     page_index=9,
                     alignment_version=0,
                     pipeline_generation_id=uuid4(),
+                    ocr_revision=0,
                     alignment_json={"owner": "stale-page-nine"},
                 ),
             ]
@@ -351,13 +323,11 @@ async def test_successful_ocr_alignment_replaces_stale_pages_with_exact_rebuilt_
     [rebuilt] = pages
     assert rebuilt.pipeline_generation_id == generation_id
     assert rebuilt.alignment_version > 0
-    assert rebuilt.pdf_line_count == 1
-    assert rebuilt.mapped_line_count == 1
-    assert rebuilt.markdown_start_offset == 0
-    assert rebuilt.markdown_end_offset == len(source_fixture.markdown_text)
-    assert rebuilt.markdown_start_line == rebuilt.markdown_end_line == 1
-    assert rebuilt.alignment_json["document_id"] == str(document_id)
-    assert rebuilt.alignment_json["page_index"] == 0
+    assert rebuilt.ocr_revision == 1
+    assert set(rebuilt.alignment_json) == {"mappings"}
+    [mapping] = rebuilt.alignment_json["mappings"]
+    assert mapping["markdown_start"] == 0
+    assert mapping["markdown_end"] == len(source_fixture.markdown_text)
     assert "owner" not in rebuilt.alignment_json
     await _assert_document_status(
         session_factory, document_id, DocumentStatus.ocr_ready
@@ -501,12 +471,9 @@ async def test_mineru_provider_service_preserves_canonical_persistence(
                 },
             ]
         ],
-        invocation=MineruInvocationSettings(),
     )
 
     class _MineruFixtureProvider(_FakeProvider):
-        identity = OcrProviderIdentity(name="mineru", version="3.4.0")
-
         async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
             assert source_pdf == b"%PDF-1.4 fake"
             self.parse_calls += 1
@@ -662,7 +629,6 @@ async def test_mineru_admitted_values_survive_exact_sql_round_trip(
                 },
             ]
         ],
-        invocation=MineruInvocationSettings(),
     )
     async with session_factory() as session:
         document = await session.get(Document, document_id)

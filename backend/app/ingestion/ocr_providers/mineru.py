@@ -9,17 +9,11 @@ from typing import Literal, Protocol, TypeAlias, cast
 
 from app.db.sanitization import strip_nul_chars_from_string
 from app.ingestion.ocr_providers.contracts import (
-    OcrDiagnosticValue,
     OcrParseResult,
-    OcrProviderIdentity,
-    OcrProviderMetadata,
     OcrProviderUnavailableError,
 )
 from app.ingestion.ocr_providers.mineru_runtime import (
     MINERU_CONTENT_LIST_VERSION,
-    MINERU_PROVIDER_NAME,
-    MineruExecutionContext,
-    MineruInvocationSettings,
     MineruRawOutput,
     MineruRuntimeError,
     UnavailableMineruRuntime,
@@ -68,9 +62,6 @@ _ALIGNMENT_PREVIEW_CHARS = 120
 
 
 class _MineruRunner(Protocol):
-    @property
-    def execution_context(self) -> MineruExecutionContext: ...
-
     async def run_pdf(
         self,
         source_pdf: bytes,
@@ -569,7 +560,6 @@ def normalize_mineru_output(
     *,
     markdown: str,
     content_list: object,
-    invocation: MineruInvocationSettings,
 ) -> OcrParseResult:
     """Admit one runner-selected MinerU v2 output into canonical OCR data."""
 
@@ -595,12 +585,6 @@ def normalize_mineru_output(
                 markdown=normalized_markdown,
                 blocks=blocks,
             ),
-            provider_metadata=OcrProviderMetadata(
-                method=invocation.method,
-                backend=invocation.backend,
-                effort=invocation.effort,
-                content_list_version=MINERU_CONTENT_LIST_VERSION,
-            ),
         )
     except ValueError as exc:
         raise MineruRuntimeError(
@@ -621,36 +605,15 @@ class MineruProvider:
     ) -> None:
         self._runner = runner
 
-    @property
-    def identity(self) -> OcrProviderIdentity:
-        context = self._runner.execution_context
-        return OcrProviderIdentity(
-            name=MINERU_PROVIDER_NAME,
-            version=context.runtime.version,
-        )
-
     async def ensure_ready(self, *, verify_generation: bool = True) -> None:
         del verify_generation
 
     async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
-        context = self._runner.execution_context
         output = await self._runner.run_pdf(source_pdf)
         return normalize_mineru_output(
             markdown=output.markdown,
             content_list=output.content_list,
-            invocation=context.invocation,
         )
-
-    def runtime_diagnostic_fields(
-        self,
-        *,
-        verify_generation: bool,
-    ) -> dict[str, OcrDiagnosticValue]:
-        context = self._runner.execution_context
-        return {
-            **context.invocation.diagnostic_fields(),
-            "verify_generation": verify_generation,
-        }
 
 
 class UnavailableMineruProvider:
@@ -658,12 +621,6 @@ class UnavailableMineruProvider:
 
     def __init__(self, readiness: UnavailableMineruRuntime) -> None:
         self.readiness = readiness
-        self._identity = OcrProviderIdentity(name=MINERU_PROVIDER_NAME)
-        self._invocation = MineruInvocationSettings()
-
-    @property
-    def identity(self) -> OcrProviderIdentity:
-        return self._identity
 
     async def ensure_ready(self, *, verify_generation: bool = True) -> None:
         del verify_generation
@@ -676,13 +633,3 @@ class UnavailableMineruProvider:
         raise OcrProviderUnavailableError(
             f"MinerU OCR execution is unavailable: {self.readiness.reason}"
         )
-
-    def runtime_diagnostic_fields(
-        self,
-        *,
-        verify_generation: bool,
-    ) -> dict[str, OcrDiagnosticValue]:
-        return {
-            **self._invocation.diagnostic_fields(),
-            "verify_generation": verify_generation,
-        }

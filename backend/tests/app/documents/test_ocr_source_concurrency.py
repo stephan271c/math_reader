@@ -158,7 +158,7 @@ async def test_cancelled_waiter_does_not_cancel_shared_layout_build(
             ),
             timeout=_CONCURRENCY_TIMEOUT_SECONDS,
         )
-        assert cached.load_metrics.cache_hit is True
+        assert cached is shared
         assert cached.layout_context is shared.layout_context
     finally:
         release.set()
@@ -199,8 +199,7 @@ async def test_failed_layout_build_can_be_retried_and_then_cached(
         session_factory,
         document_id=document_id,
     )
-    assert recovered.load_metrics.cache_hit is False
-    assert cached.load_metrics.cache_hit is True
+    assert cached is recovered
     assert cached.layout_context is recovered.layout_context
 
 
@@ -258,7 +257,7 @@ async def test_cache_clear_during_build_prevents_late_snapshot_promotion(
             description="the pre-clear and post-clear OCR builds",
         )
 
-        assert after_clear.load_metrics.cache_hit is False
+        assert after_clear is not before_clear
         assert after_clear.layout_context is not before_clear.layout_context
         cached_after_clear = await asyncio.wait_for(
             load_pdf_backed_ocr_layout_source(
@@ -267,7 +266,7 @@ async def test_cache_clear_during_build_prevents_late_snapshot_promotion(
             ),
             timeout=_CONCURRENCY_TIMEOUT_SECONDS,
         )
-        assert cached_after_clear.load_metrics.cache_hit is True
+        assert cached_after_clear is after_clear
         assert cached_after_clear.layout_context is after_clear.layout_context
     finally:
         release.set()

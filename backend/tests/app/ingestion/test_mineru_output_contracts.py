@@ -7,7 +7,6 @@ import pytest
 from app.ingestion.ocr_providers.mineru import normalize_mineru_output
 from tests.app.ingestion.mineru_provider_scenarios import (
     FIXTURE_ROOT,
-    _invocation,
     assert_canonical_blocks_follow_markdown_order,
 )
 
@@ -63,7 +62,6 @@ def test_compact_synthetic_mineru_v2_fixture_is_admitted(
     result = normalize_mineru_output(
         markdown=markdown,
         content_list=payload,
-        invocation=_invocation(),
     )
 
     assert len(result.content.copy_blocks()) == expected_pages
@@ -86,7 +84,6 @@ def test_synthetic_hybrid_fixture_preserves_exact_markdown_blocks_and_geometry()
     result = normalize_mineru_output(
         markdown=markdown,
         content_list=payload,
-        invocation=_invocation(),
     )
     image_line = "![](images/synthetic-hybrid-table.jpg)\n"
     equation = (
@@ -181,7 +178,6 @@ def test_synthetic_ocr_fixture_omits_visual_markers_and_keeps_captions() -> None
     result = normalize_mineru_output(
         markdown=markdown,
         content_list=payload,
-        invocation=_invocation(),
     )
     chart_line = "![](images/synthetic-ocr-chart.jpg)\n"
     image_line = "![](images/synthetic-ocr-heatmap.jpg)\n"
@@ -239,7 +235,6 @@ def test_synthetic_ocr_table_fixture_retains_only_html_body_geometry() -> None:
     result = normalize_mineru_output(
         markdown=markdown,
         content_list=payload,
-        invocation=_invocation(),
     )
 
     assert [
@@ -261,7 +256,6 @@ def test_synthetic_page_policy_preserves_pages_and_conservative_geometry() -> No
     result = normalize_mineru_output(
         markdown=markdown,
         content_list=payload,
-        invocation=_invocation(),
     )
 
     assert len(result.content.copy_blocks()) == 7
@@ -300,7 +294,6 @@ def test_documented_hyperlink_pair_preserves_exact_markdown_spelling() -> None:
     result = normalize_mineru_output(
         markdown=markdown,
         content_list=payload,
-        invocation=_invocation(),
     )
 
     assert (

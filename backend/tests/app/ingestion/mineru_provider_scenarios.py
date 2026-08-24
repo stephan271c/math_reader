@@ -36,10 +36,6 @@ def assert_canonical_blocks_follow_markdown_order(
                 cursor = found + len(token)
 
 
-def _invocation() -> MineruInvocationSettings:
-    return MineruInvocationSettings()
-
-
 def _spans(field: str, *spans: dict[str, object]) -> dict[str, object]:
     return {field: list(spans)}
 
@@ -215,7 +211,6 @@ __all__ = (
     "_OwnedTemporaryDirectory",
     "_RawOutputRunner",
     "_block",
-    "_invocation",
     "_paired_semantics_fixture",
     "_spans",
     "_text",

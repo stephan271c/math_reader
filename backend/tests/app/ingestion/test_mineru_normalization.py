@@ -8,7 +8,6 @@ from app.ingestion.ocr_providers.mineru import normalize_mineru_output
 from app.ingestion.ocr_providers.mineru_runtime import MineruRuntimeError
 from tests.app.ingestion.mineru_provider_scenarios import (
     _block,
-    _invocation,
     _paired_semantics_fixture,
     _spans,
     _text,
@@ -22,7 +21,6 @@ def test_v2_maps_paired_markdown_semantics_and_preserves_canonical_shape() -> No
     result = normalize_mineru_output(
         markdown=markdown,
         content_list=payload,
-        invocation=_invocation(),
     )
 
     assert result.content.markdown == markdown.replace(
@@ -99,7 +97,6 @@ def test_normalization_removes_only_temporary_image_lines_and_nuls() -> None:
     result = normalize_mineru_output(
         markdown=markdown,
         content_list=payload,
-        invocation=_invocation(),
     )
 
     assert "\x00" not in result.content.markdown
@@ -130,7 +127,6 @@ def test_text_span_marker_after_inline_equation_is_not_escaped(marker: str) -> N
                 )
             ]
         ],
-        invocation=_invocation(),
     )
 
     assert result.content.copy_blocks()[0][0]["content"] == markdown
@@ -155,7 +151,6 @@ def test_text_span_marker_at_paragraph_line_start_remains_escaped(
                 )
             ]
         ],
-        invocation=_invocation(),
     )
 
     assert result.content.copy_blocks()[0][0]["content"] == markdown
@@ -215,7 +210,6 @@ def test_nuls_are_removed_only_from_admitted_textual_members() -> None:
     result = normalize_mineru_output(
         markdown=markdown,
         content_list=payload,
-        invocation=_invocation(),
     )
 
     assert "\x00" not in result.content.markdown
@@ -245,7 +239,6 @@ def test_normalization_does_not_traverse_ignored_subtrees() -> None:
                 },
             ]
         ],
-        invocation=_invocation(),
     )
 
     assert result.content.copy_blocks()[0][0]["content"] == "body"
@@ -270,7 +263,6 @@ def test_known_decorations_are_discarded_by_explicit_policy(
                 ),
             ]
         ],
-        invocation=_invocation(),
     )
 
     assert [block["native_label"] for block in result.content.copy_blocks()[0]] == [
@@ -286,7 +278,6 @@ def test_unknown_v2_block_type_fails_with_source_context() -> None:
         normalize_mineru_output(
             markdown="body",
             content_list=[[_block("future_block", {})]],
-            invocation=_invocation(),
         )
 
 
@@ -308,7 +299,6 @@ def test_unknown_v2_span_type_fails_with_span_context() -> None:
                     )
                 ]
             ],
-            invocation=_invocation(),
         )
 
 
@@ -334,7 +324,6 @@ def test_unknown_nested_span_type_fails_even_when_hyperlink_parent_is_blank() ->
                     )
                 ]
             ],
-            invocation=_invocation(),
         )
 
 
@@ -352,7 +341,6 @@ def test_unalignable_text_fails_with_safe_bounded_source_context() -> None:
                     )
                 ]
             ],
-            invocation=_invocation(),
         )
 
     message = str(exc_info.value)
@@ -403,7 +391,6 @@ def test_empty_simple_blocks_are_omitted_and_blank_pages_remain() -> None:
     result = normalize_mineru_output(
         markdown="kept",
         content_list=payload,
-        invocation=_invocation(),
     )
 
     assert len(result.content.copy_blocks()) == 3
@@ -438,7 +425,6 @@ def test_fully_empty_compound_blocks_do_not_require_geometry(
                 ),
             ]
         ],
-        invocation=_invocation(),
     )
 
     assert [block["native_label"] for block in result.content.copy_blocks()[0]] == [
@@ -508,7 +494,6 @@ def test_empty_compound_bodies_ignore_caption_and_footnote_shapes_without_geomet
                 ),
             ]
         ],
-        invocation=_invocation(),
     )
 
     assert result.content.markdown == markdown
@@ -537,7 +522,6 @@ def test_blockless_visual_output_fails_canonical_mineru_admission() -> None:
                     )
                 ]
             ],
-            invocation=_invocation(),
         )
 
 
@@ -614,7 +598,6 @@ def test_compounds_emit_only_the_geometry_bearing_body(
     result = normalize_mineru_output(
         markdown=markdown,
         content_list=[[_block(native_label, content)]],
-        invocation=_invocation(),
     )
 
     assert result.content.markdown == markdown
@@ -651,7 +634,6 @@ def test_retained_table_does_not_traverse_ordered_caption_or_footnote_spans() ->
                 )
             ]
         ],
-        invocation=_invocation(),
     )
 
     assert result.content.markdown == markdown
@@ -681,7 +663,6 @@ def test_omitted_compounds_are_reindexed_around_retained_bodies() -> None:
                 _block("paragraph", _spans("paragraph_content", _text("after"))),
             ]
         ],
-        invocation=_invocation(),
     )
 
     assert [
@@ -709,7 +690,6 @@ def test_missing_compound_body_fails_with_bounded_member_context() -> None:
                     )
                 ]
             ],
-            invocation=_invocation(),
         )
 
     message = str(exc_info.value)
@@ -735,7 +715,6 @@ def test_extra_provider_fields_and_unused_nested_values_are_ignored() -> None:
                 }
             ]
         ],
-        invocation=_invocation(),
     )
 
     assert result.content.copy_blocks()[0][0]["content"] == "body"
@@ -774,5 +753,4 @@ def test_v2_rejects_malformed_used_values(payload: object, message: str) -> None
         normalize_mineru_output(
             markdown="body",
             content_list=payload,
-            invocation=_invocation(),
         )

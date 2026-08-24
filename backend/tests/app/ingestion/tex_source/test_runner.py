@@ -7,13 +7,15 @@ import logging
 from pathlib import Path
 import tarfile
 from threading import Event
+from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 import app.ingestion.tex_source as tex_source_module
 import doc_processing.tex_source.extraction as tex_extraction_module
 from app.core.config import PipelineDiagnosticDetail, Settings
-from app.documents.models import Document
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.enums import DocumentStatus
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import (
@@ -21,8 +23,10 @@ from app.ingestion.tex_source import (
     PersistedTexSourceInvariantError,
     load_document_tex_result,
 )
+from app.statement_index.models import DocumentStatement
 from tests.app.observability.recording import diagnostic_events
 from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.selection.shards import ALIGNMENT_VERSION
 from doc_processing.tex_source import (
     TexCompilationArtifacts,
     TexExtractionResult,
@@ -631,7 +635,6 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
     app_factory,
     monkeypatch,
 ) -> None:
-    _stub_statement_storage(monkeypatch)
     markdown = "The valid LLM-only statement remains indexable."
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown=markdown,
@@ -661,6 +664,8 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
                             "author_label": None,
                             "system_number": "1",
                             "statement": markdown,
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": len(markdown),
                         }
                     ],
                     "summary": {},
@@ -677,9 +682,32 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
     )
     async with session_factory() as session:
         document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
         assert document is not None
+        assert artifact is not None
         expected_generation_id = document.pipeline_generation_id
         document.status = DocumentStatus.statements_pending
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=0,
+                alignment_version=ALIGNMENT_VERSION,
+                pipeline_generation_id=expected_generation_id,
+                ocr_revision=artifact.ocr_revision,
+                alignment_build_id=uuid4(),
+                alignment_json={
+                    "mappings": [
+                        {
+                            "markdown_start": 0,
+                            "markdown_end": len(markdown),
+                            "global_pdf_line_index": None,
+                            "page_index": 0,
+                            "inferred_bbox": [1.0, 2.0, 90.0, 20.0],
+                        }
+                    ]
+                },
+            )
+        )
         await session.commit()
 
     statement_count = await StatementExtractionService(
@@ -694,6 +722,21 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
     )
 
     assert statement_count == 1
+    async with session_factory() as session:
+        stored = list(
+            await session.scalars(
+                select(DocumentStatement).where(
+                    DocumentStatement.document_id == document_id
+                )
+            )
+        )
+    assert len(stored) == 1
+    [statement] = stored
+    assert statement.statement_text == markdown
+    assert statement.statement_type == "Theorem"
+    assert statement.system_number == "1"
+    assert statement.markdown_start_offset == 0
+    assert statement.markdown_end_offset == len(markdown)
     events = [
         event
         for event in diagnostic_events

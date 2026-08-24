@@ -21,8 +21,6 @@ from app.ingestion.ocr import (
 )
 from app.ingestion.ocr_providers.contracts import (
     OcrParseResult,
-    OcrProviderIdentity,
-    OcrProviderMetadata,
 )
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -99,8 +97,6 @@ def _parser_returning_json_result(json_result: object) -> type[_SuccessfulGlmPar
 
 
 class _FakeProvider:
-    identity = OcrProviderIdentity(name="fake-ocr", version="1.0")
-
     def __init__(self) -> None:
         self.ready_calls = 0
         self.parse_calls = 0
@@ -117,20 +113,7 @@ class _FakeProvider:
                 markdown="# Parsed OCR",
                 blocks=canonical_ocr_payload("Parsed OCR", index=1),
             ),
-            provider_metadata=OcrProviderMetadata(model="fake-model"),
         )
-
-    def runtime_diagnostic_fields(
-        self,
-        *,
-        verify_generation: bool,
-    ) -> dict[str, object]:
-        return {
-            "ocr_api_host": "127.0.0.1",
-            "ocr_api_port": 8080,
-            "ocr_manage_container": True,
-            "verify_generation": verify_generation,
-        }
 
 
 class _PausedParseProvider(_FakeProvider):

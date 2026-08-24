@@ -107,7 +107,6 @@ class StatementExtractionService:
             operation=lambda: load_pdf_backed_ocr_layout_source(
                 self.session_factory,
                 document_id=document_id,
-                collect_diagnostics=verbose,
             ),
         )
         optional_tex_failure = False

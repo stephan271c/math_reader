@@ -226,12 +226,6 @@ async def test_executable_fake_runs_through_public_composition_to_canonical_resu
             }
         ]
     ]
-    assert result.provider_metadata.diagnostic_fields() == {
-        "ocr_method": "auto",
-        "ocr_backend": "hybrid-engine",
-        "ocr_effort": "medium",
-        "ocr_content_list_version": "v2",
-    }
 
 
 @pytest.mark.asyncio
@@ -294,7 +288,6 @@ async def test_opt_in_live_mineru_provider_emits_reviewed_v2_boundary_shape() ->
     )
 
     assert readiness.version is not None
-    assert result.provider_metadata.content_list_version == "v2"
     assert result.content.markdown.strip()
     pages = result.content.copy_blocks()
     assert isinstance(pages, list)

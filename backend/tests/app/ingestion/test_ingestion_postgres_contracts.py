@@ -13,7 +13,6 @@ from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.ocr_providers.contracts import (
     OcrParseResult,
-    OcrProviderIdentity,
 )
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.chunking.contracts import (
@@ -69,8 +68,6 @@ class _TwoPartyBarrier:
 
 
 class _CanonicalProvider:
-    identity = OcrProviderIdentity(name="postgres-fake", version="1")
-
     async def ensure_ready(self, *, verify_generation: bool = True) -> None:
         assert verify_generation is False
 
@@ -81,13 +78,6 @@ class _CanonicalProvider:
                 blocks=canonical_ocr_payload("Replacement OCR", index=2),
             )
         )
-
-    def runtime_diagnostic_fields(
-        self,
-        *,
-        verify_generation: bool,
-    ) -> dict[str, object]:
-        return {"verify_generation": verify_generation}
 
 
 class _PausedCanonicalProvider(_CanonicalProvider):

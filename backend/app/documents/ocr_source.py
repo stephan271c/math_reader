@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from dataclasses import dataclass, replace
-from time import perf_counter
+from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
@@ -78,34 +77,6 @@ class OcrLayoutSourceCacheKey:
 
 
 @dataclass(frozen=True, slots=True)
-class OcrLayoutSourceLoadMetrics:
-    cache_hit: bool = False
-    verbose_details: bool = False
-    database_hydration_ms: int = 0
-    alignment_hydration_ms: int = 0
-    layout_context_construction_ms: int = 0
-    cache_build_duration_ms: int = 0
-    cache_entry_count: int = 0
-    cache_eviction_count: int = 0
-
-    def to_fields(self) -> dict[str, bool | int]:
-        fields: dict[str, bool | int] = {
-            "ocr_layout_cache_hit": self.cache_hit,
-        }
-        if not self.verbose_details:
-            return fields
-        return {
-            **fields,
-            "ocr_layout_database_hydration_ms": self.database_hydration_ms,
-            "ocr_layout_alignment_hydration_ms": self.alignment_hydration_ms,
-            "ocr_layout_context_construction_ms": (self.layout_context_construction_ms),
-            "ocr_layout_cache_build_duration_ms": self.cache_build_duration_ms,
-            "ocr_layout_cache_entry_count": self.cache_entry_count,
-            "ocr_layout_cache_eviction_count": self.cache_eviction_count,
-        }
-
-
-@dataclass(frozen=True, slots=True)
 class _SourceIdentity:
     document_id: UUID
     pipeline_generation_id: UUID
@@ -117,7 +88,6 @@ class _SourceIdentity:
 class _IdentityProbe:
     source: _SourceIdentity | None
     alignment_rows: tuple[AlignmentPageIdentityRow, ...]
-    database_hydration_ms: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,7 +104,6 @@ _OCR_LAYOUT_SOURCE_CACHE: OrderedDict[
 _OCR_LAYOUT_SOURCE_INFLIGHT: dict[
     _FlightKey, asyncio.Task[PdfBackedOcrLayoutSource]
 ] = {}
-_OCR_LAYOUT_SOURCE_CACHE_EVICTIONS = 0
 _OCR_LAYOUT_SOURCE_CACHE_GENERATION = 0
 
 
@@ -186,7 +155,6 @@ class PdfBackedOcrLayoutSource:
     layout_context: PdfBackedDocumentLayoutContext
     alignment_mode: AlignmentMode
     alignment_fallback_reason: AlignmentFallbackReason | None
-    load_metrics: OcrLayoutSourceLoadMetrics = OcrLayoutSourceLoadMetrics()
 
 
 async def load_document_ocr_source(
@@ -291,29 +259,16 @@ async def load_pdf_backed_ocr_layout_source(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     document_id: UUID,
-    collect_diagnostics: bool = False,
 ) -> PdfBackedOcrLayoutSource:
     """Resolve a bounded process-local immutable layout snapshot."""
 
     probe = await _probe_layout_source_identity(
         session_factory,
         document_id=document_id,
-        collect_diagnostics=collect_diagnostics,
     )
     cached = _find_cached_layout_source(probe)
     if cached is not None:
-        metrics = OcrLayoutSourceLoadMetrics(
-            cache_hit=True,
-            verbose_details=collect_diagnostics,
-            database_hydration_ms=probe.database_hydration_ms,
-            cache_entry_count=(
-                len(_OCR_LAYOUT_SOURCE_CACHE) if collect_diagnostics else 0
-            ),
-            cache_eviction_count=(
-                _OCR_LAYOUT_SOURCE_CACHE_EVICTIONS if collect_diagnostics else 0
-            ),
-        )
-        return replace(cached, load_metrics=metrics)
+        return cached
 
     generation = _OCR_LAYOUT_SOURCE_CACHE_GENERATION
     flight_key = _FlightKey(
@@ -331,32 +286,19 @@ async def load_pdf_backed_ocr_layout_source(
                 probe=probe,
                 flight_key=flight_key,
                 generation=generation,
-                collect_diagnostics=collect_diagnostics,
             )
         )
         task.add_done_callback(_consume_background_task_exception)
         _OCR_LAYOUT_SOURCE_INFLIGHT[flight_key] = task
 
-    source = await asyncio.shield(task)
-    if collect_diagnostics:
-        metrics = replace(
-            source.load_metrics,
-            verbose_details=True,
-            cache_entry_count=len(_OCR_LAYOUT_SOURCE_CACHE),
-            cache_eviction_count=_OCR_LAYOUT_SOURCE_CACHE_EVICTIONS,
-        )
-    else:
-        metrics = OcrLayoutSourceLoadMetrics()
-    return replace(source, load_metrics=metrics)
+    return await asyncio.shield(task)
 
 
 async def _probe_layout_source_identity(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     document_id: UUID,
-    collect_diagnostics: bool,
 ) -> _IdentityProbe:
-    started_at = perf_counter() if collect_diagnostics else None
     async with session_factory() as session:
         row = await DocumentsRepository(session).get_ocr_layout_source_identity(
             document_id
@@ -387,7 +329,6 @@ async def _probe_layout_source_identity(
         return _IdentityProbe(
             source=None,
             alignment_rows=alignment_rows,
-            database_hydration_ms=_optional_duration_ms(started_at),
         )
     line_metadata = (
         row.has_pdf_line_index,
@@ -419,7 +360,6 @@ async def _probe_layout_source_identity(
     return _IdentityProbe(
         source=source,
         alignment_rows=alignment_rows,
-        database_hydration_ms=_optional_duration_ms(started_at),
     )
 
 
@@ -430,41 +370,23 @@ async def _build_and_remember_layout_source(
     probe: _IdentityProbe,
     flight_key: _FlightKey,
     generation: int,
-    collect_diagnostics: bool,
 ) -> PdfBackedOcrLayoutSource:
-    build_started_at = perf_counter() if collect_diagnostics else None
     try:
         async with session_factory() as session:
-            database_started_at = perf_counter() if collect_diagnostics else None
             ocr_source = await load_document_ocr_source(
                 session,
                 document_id=document_id,
             )
-            database_hydration_ms = probe.database_hydration_ms + _optional_duration_ms(
-                database_started_at
-            )
-            alignment_started_at = perf_counter() if collect_diagnostics else None
             alignment_index, fallback_reason = await _load_alignment_for_ocr_source(
                 session,
                 ocr_source=ocr_source,
             )
-            alignment_hydration_ms = _optional_duration_ms(alignment_started_at)
 
-        layout_started_at = perf_counter() if collect_diagnostics else None
         source = build_pdf_backed_ocr_layout_source(
             ocr_source,
             alignment_index=alignment_index,
             alignment_fallback_reason=fallback_reason,
         )
-        layout_context_construction_ms = _optional_duration_ms(layout_started_at)
-        metrics = OcrLayoutSourceLoadMetrics(
-            verbose_details=collect_diagnostics,
-            database_hydration_ms=database_hydration_ms,
-            alignment_hydration_ms=alignment_hydration_ms,
-            layout_context_construction_ms=layout_context_construction_ms,
-            cache_build_duration_ms=_optional_duration_ms(build_started_at),
-        )
-        source = replace(source, load_metrics=metrics)
         cache_key = _cache_key_for_built_source(
             source,
             probe.source,
@@ -479,23 +401,11 @@ async def _build_and_remember_layout_source(
             _OCR_LAYOUT_SOURCE_INFLIGHT.pop(flight_key, None)
 
 
-def alignment_diagnostic_fields(
-    source: PdfBackedOcrLayoutSource,
-) -> dict[str, str | bool | int | None]:
-    return {
-        "alignment_mode": source.alignment_mode,
-        "alignment_fallback_reason": source.alignment_fallback_reason,
-        **source.load_metrics.to_fields(),
-    }
-
-
 def clear_ocr_layout_source_cache() -> None:
     """Clear completed snapshots for tests and process lifecycle management."""
 
-    global _OCR_LAYOUT_SOURCE_CACHE_EVICTIONS
     global _OCR_LAYOUT_SOURCE_CACHE_GENERATION
     _OCR_LAYOUT_SOURCE_CACHE.clear()
-    _OCR_LAYOUT_SOURCE_CACHE_EVICTIONS = 0
     _OCR_LAYOUT_SOURCE_CACHE_GENERATION += 1
 
 
@@ -609,12 +519,10 @@ def _remember_layout_source(
     key: OcrLayoutSourceCacheKey,
     source: PdfBackedOcrLayoutSource,
 ) -> None:
-    global _OCR_LAYOUT_SOURCE_CACHE_EVICTIONS
     _OCR_LAYOUT_SOURCE_CACHE[key] = source
     _OCR_LAYOUT_SOURCE_CACHE.move_to_end(key)
     while len(_OCR_LAYOUT_SOURCE_CACHE) > _OCR_LAYOUT_SOURCE_CACHE_MAX_ENTRIES:
         _OCR_LAYOUT_SOURCE_CACHE.popitem(last=False)
-        _OCR_LAYOUT_SOURCE_CACHE_EVICTIONS += 1
 
 
 def _consume_background_task_exception(
@@ -622,13 +530,3 @@ def _consume_background_task_exception(
 ) -> None:
     if not task.cancelled():
         task.exception()
-
-
-def _duration_ms(started_at: float) -> int:
-    return max(0, round((perf_counter() - started_at) * 1000))
-
-
-def _optional_duration_ms(started_at: float | None) -> int:
-    if started_at is None:
-        return 0
-    return _duration_ms(started_at)

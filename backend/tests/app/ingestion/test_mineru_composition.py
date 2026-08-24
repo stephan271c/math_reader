@@ -82,7 +82,6 @@ async def test_ready_mineru_composition_does_not_import_glm(
         get_process_boot_ocr_preference.cache_clear()
 
     assert isinstance(provider, MineruProvider)
-    assert provider.identity.version == readiness.version
 
 
 async def test_repeated_mineru_composition_reuses_worker_snapshot_without_reprobe(

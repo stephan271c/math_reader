@@ -110,11 +110,6 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
     assert not parsed_path.exists()
     assert result.content.markdown == "# Parsed OCR"
     assert result.content.copy_blocks() == canonical_ocr_payload("Parsed OCR", index=7)
-    assert provider.identity.diagnostic_fields() == {
-        "ocr_provider": "glmocr",
-        "ocr_provider_version": "0.1.5",
-    }
-    assert result.provider_metadata.model == "glm-ocr"
     assert len(external_parse_calls) == 1
 
 
@@ -189,7 +184,6 @@ def test_boot_ocr_composition_selects_glm() -> None:
     )
 
     assert isinstance(provider, GlmOcrProvider)
-    assert provider.identity.name == "glmocr"
 
 
 def test_worker_snapshot_remains_active_across_configured_file_edit(
@@ -261,7 +255,6 @@ def test_ocr_composition_never_imports_or_falls_back_to_glm_for_mineru(
             mineru_process_state=process_state,
         )
         assert isinstance(provider, UnavailableMineruProvider)
-        assert provider.identity.version is None
         with pytest.raises(OcrProviderUnavailableError, match="MinerU OCR execution"):
             asyncio.run(provider.ensure_ready())
     finally:

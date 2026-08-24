@@ -188,13 +188,13 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
     )
     session_factory = object()
     _patch_task_session_factory_context(monkeypatch, session_factory)
-    selected_providers: list[str] = []
+    selected_provider_types: list[type[object]] = []
     continued_references: list[dict[str, str] | None] = []
 
     class _FakeService:
         def __init__(self, session_factory_arg, *, settings, provider) -> None:
             assert session_factory_arg is session_factory
-            selected_providers.append(provider.identity.name)
+            selected_provider_types.append(type(provider))
 
         async def process_document(
             self, document_id: UUID, *, expected_generation_id, correlation
@@ -275,7 +275,7 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
         get_process_boot_ocr_preference.cache_clear()
 
     assert "provider" not in queued_reference
-    assert selected_providers == ["glmocr", "mineru"]
+    assert selected_provider_types == [GlmOcrProvider, MineruProvider]
     assert continued_references == [queued_reference, queued_reference]
 
 

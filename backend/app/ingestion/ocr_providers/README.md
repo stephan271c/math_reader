@@ -2,7 +2,7 @@
 
 This package adapts external OCR runtimes to the canonical input expected by
 document ingestion. It owns provider selection, readiness/execution boundaries,
-raw-output admission, and provider diagnostics for GLM-OCR and MinerU.
+and raw-output admission for GLM-OCR and MinerU.
 
 It does not persist OCR artifacts, update document state, or build alignment
 pages; `app.ingestion.ocr.DocumentOcrService` owns that orchestration. User
@@ -12,8 +12,8 @@ while canonical OCR block/content types live under `doc_processing.layout`.
 
 ## Structure
 
-- `contracts.py`: the provider-neutral `OcrProvider` protocol plus identity,
-  metadata, canonical result, and unavailable-provider types.
+- `contracts.py`: the provider-neutral `OcrProvider` protocol plus canonical
+  result and unavailable-provider types.
 - `composition.py`: task-time construction through `build_boot_ocr_provider`,
   using the immutable process boot preference and captured MinerU readiness.
 - `glm.py`: GLM-OCR SDK adapter, temporary PDF handling, response sanitization,
@@ -52,8 +52,7 @@ provider that fails consistently at readiness.
 to an isolated temporary file and runs its synchronous SDK in a worker thread.
 MinerU launches one process group, reads only the expected Markdown and
 `source_content_list_v2.json` artifacts, and cleans the temporary job directory.
-Both adapters return canonical content plus bounded provider metadata for
-observability.
+Both adapters return canonical content for persistence and downstream alignment.
 
 ## Usage
 

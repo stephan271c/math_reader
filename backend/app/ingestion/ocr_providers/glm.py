@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from importlib.metadata import version as package_version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import TracebackType
@@ -12,17 +11,13 @@ from typing import Protocol, cast
 from app.core.config import Settings
 from app.db.sanitization import strip_nul_chars_from_string
 from app.ingestion.ocr_providers.contracts import (
-    OcrDiagnosticValue,
     OcrParseResult,
-    OcrProviderIdentity,
-    OcrProviderMetadata,
 )
 from app.ingestion.ocr_providers.glm_runtime import GlmOcrRuntimeManager
 from doc_processing.layout.artifacts.ocr_blocks import parse_external_ocr_blocks_payload
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
 
-GLM_OCR_PROVIDER_NAME = "glmocr"
 GLM_OCR_MODEL = "glm-ocr"
 _GLM_PROVIDER_ONLY_BLOCK_KEYS = frozenset({"image_path"})
 
@@ -90,14 +85,6 @@ class GlmOcrProvider:
     ) -> None:
         self.settings = settings
         self.runtime_manager = runtime_manager
-        self._identity = OcrProviderIdentity(
-            name=GLM_OCR_PROVIDER_NAME,
-            version=package_version("glmocr"),
-        )
-
-    @property
-    def identity(self) -> OcrProviderIdentity:
-        return self._identity
 
     async def ensure_ready(self, *, verify_generation: bool = True) -> None:
         await self.runtime_manager.ensure_runtime_async(
@@ -106,18 +93,6 @@ class GlmOcrProvider:
 
     async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
         return await asyncio.to_thread(self._parse_pdf_sync, source_pdf)
-
-    def runtime_diagnostic_fields(
-        self,
-        *,
-        verify_generation: bool,
-    ) -> dict[str, OcrDiagnosticValue]:
-        return {
-            "ocr_api_host": self.settings.ocr_api_host,
-            "ocr_api_port": self.settings.ocr_api_port,
-            "ocr_manage_container": self.settings.ocr_manage_container,
-            "verify_generation": verify_generation,
-        }
 
     def _parse_pdf_sync(self, source_pdf: bytes) -> OcrParseResult:
         with TemporaryDirectory(prefix="math-reader-ocr-") as temp_dir:
@@ -153,5 +128,4 @@ class GlmOcrProvider:
                 markdown=markdown,
                 blocks=blocks,
             ),
-            provider_metadata=OcrProviderMetadata(model=GLM_OCR_MODEL),
         )
