@@ -3,11 +3,8 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, inspect, select
-
 from app.documents.models import DocumentAlignmentPage
 from app.statement_index.contracts import StatementIndexAlignmentAdmissionError
-from app.statement_index.contracts import StatementIndexStorageInvariantError
 from app.statement_index.models import (
     DocumentStatement,
     DocumentStatementEdge,
@@ -15,6 +12,7 @@ from app.statement_index.models import (
 )
 from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.repository import StatementIndexRepository
+from sqlalchemy import delete, inspect, select
 from tests.app.statement_index.statement_index_test_support import (
     OCR_MARKDOWN,
     app_resolved,
@@ -30,7 +28,7 @@ async def test_compact_statement_rows_labels_and_edges_are_one_authority(
     await seed_document(session_factory, document_id=document_id)
 
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
+        await StatementIndexRepository(session).publish_for_document(
             document_id=document_id,
             app_resolved_statements=app_resolved(resolved_payload()),
             ocr_markdown=OCR_MARKDOWN,
@@ -79,55 +77,6 @@ async def test_compact_statement_rows_labels_and_edges_are_one_authority(
     )
     assert "proof_text IS NULL" in str(proof_check.sqltext)
     assert "proof_text IS NOT NULL" in str(proof_check.sqltext)
-
-
-async def test_compact_statement_queries_reject_cross_document_edge(
-    session_factory,
-) -> None:
-    first_document_id = uuid4()
-    second_document_id = uuid4()
-    await seed_document(session_factory, document_id=first_document_id)
-    await seed_document(session_factory, document_id=second_document_id)
-
-    async with session_factory() as session:
-        repository = StatementIndexRepository(session)
-        for document_id in (first_document_id, second_document_id):
-            await repository.replace_for_document(
-                document_id=document_id,
-                app_resolved_statements=app_resolved(resolved_payload()),
-                ocr_markdown=OCR_MARKDOWN,
-            )
-        statements = (
-            await session.scalars(
-                select(DocumentStatement)
-                .where(
-                    DocumentStatement.document_id.in_(
-                        (first_document_id, second_document_id)
-                    ),
-                    DocumentStatement.statement_index == 0,
-                )
-                .order_by(DocumentStatement.document_id)
-            )
-        ).all()
-        by_document = {statement.document_id: statement for statement in statements}
-        session.add(
-            DocumentStatementEdge(
-                source_statement_id=by_document[first_document_id].id,
-                target_statement_id=by_document[second_document_id].id,
-                ordinal=1,
-            )
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        with pytest.raises(
-            StatementIndexStorageInvariantError,
-            match="crosses document ownership",
-        ):
-            await StatementIndexQueries(session).get_statement(
-                document_id=first_document_id,
-                statement_index=0,
-            )
 
 
 async def test_statement_publication_preserves_old_rows_without_current_alignment(
@@ -186,3 +135,26 @@ async def test_statement_publication_preserves_old_rows_without_current_alignmen
         "Lemma 1. A.",
         "Theorem 2. By Lemma 1, B.",
     ]
+
+
+async def test_empty_statement_publication_still_requires_current_alignment(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await seed_document(session_factory, document_id=document_id)
+
+    async with session_factory() as session:
+        await session.execute(
+            delete(DocumentAlignmentPage).where(
+                DocumentAlignmentPage.document_id == document_id
+            )
+        )
+        with pytest.raises(
+            StatementIndexAlignmentAdmissionError,
+            match="complete current persisted alignment",
+        ):
+            await StatementIndexRepository(session).publish_for_document(
+                document_id=document_id,
+                app_resolved_statements=app_resolved({"statements": []}),
+                ocr_markdown=OCR_MARKDOWN,
+            )

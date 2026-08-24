@@ -14,28 +14,24 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import EmbeddingBackend, PipelineDiagnosticDetail, Settings
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.ocr_source import (
-    PdfBackedOcrLayoutSource,
-    alignment_diagnostic_fields,
-    load_pdf_backed_ocr_layout_source,
+    DocumentOcrSource,
+    load_document_ocr_source,
 )
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.diagnostics import DiagnosticRecorder
-from app.rag.embeddings import EmbeddingRuntime
-from app.rag.drafts import (
-    RagChunkDraft,
-    RagEmbeddedIndexingResult,
-    RagIndexingResult,
-)
 from app.observability.stage_recorder import (
     ObservedStageExceptionStatus,
     PipelineStageRecorder,
     run_observed_stage,
 )
-from app.rag.repository import (
-    RAGCheckpointRepository,
-    RAGIndexingSourceStaleError,
-    RAGRepository,
+from app.rag.chunking.contracts import RAGChunkingConfig
+from app.rag.chunking.rag_chunking import run_rag_chunking
+from app.rag.drafts import (
+    RagChunkDraft,
+    RagEmbeddedIndexingResult,
+    RagIndexingResult,
 )
+from app.rag.embeddings import EmbeddingRuntime
 from app.rag.ownership import (
     RAGAuthorityInvariantError,
     RAGCheckpointFence,
@@ -43,10 +39,13 @@ from app.rag.ownership import (
     RAGWorkRepository,
     rag_embedding_plan_key,
 )
+from app.rag.repository import (
+    RAGCheckpointRepository,
+    RAGIndexingSourceStaleError,
+    RAGRepository,
+)
 from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.schemas import RAGStatementSourceRecord
-from app.rag.chunking.contracts import RAGChunkingConfig
-from app.rag.chunking.rag_chunking import run_rag_chunking
 
 
 class RAGIndexingService:
@@ -80,12 +79,12 @@ class RAGIndexingService:
             pipeline_phase="rag",
             event_name_prefix="document_pipeline.rag",
         )
-        ocr_layout_source, statement_records = await self._load_indexing_input_observed(
+        ocr_source, statement_records = await self._load_indexing_input_observed(
             document_id=fence.document_id,
             recorder=recorder,
         )
         result = await self._build_rag_result_observed(
-            ocr_layout_source=ocr_layout_source,
+            ocr_source=ocr_source,
             statement_records=statement_records,
             config=config,
             recorder=recorder,
@@ -109,13 +108,11 @@ class RAGIndexingService:
         embedded_result = await self._embed_chunks_observed(
             result=result,
             recorder=recorder,
-            fence=fence,
             checkpoint_fence=checkpoint_fence,
         )
         await self._publish_index_observed(
             result=embedded_result,
             recorder=recorder,
-            fence=fence,
             checkpoint_fence=checkpoint_fence,
         )
         return result
@@ -125,26 +122,22 @@ class RAGIndexingService:
         *,
         document_id: UUID,
         recorder: PipelineStageRecorder,
-    ) -> tuple[PdfBackedOcrLayoutSource, list[RAGStatementSourceRecord]]:
-        """Load OCR layout and statement index records as one observed stage."""
+    ) -> tuple[DocumentOcrSource, list[RAGStatementSourceRecord]]:
+        """Load canonical OCR and statement index records as one observed stage."""
 
         async def load_indexing_input() -> tuple[
-            PdfBackedOcrLayoutSource, list[RAGStatementSourceRecord]
+            DocumentOcrSource, list[RAGStatementSourceRecord]
         ]:
-            ocr_layout_source = await load_pdf_backed_ocr_layout_source(
-                self.session_factory,
-                document_id=document_id,
-                collect_diagnostics=(
-                    self.settings.pipeline_diagnostic_detail
-                    is PipelineDiagnosticDetail.VERBOSE
-                ),
-            )
             async with self.session_factory() as session:
+                ocr_source = await load_document_ocr_source(
+                    session,
+                    document_id=document_id,
+                )
                 statement_records = await StatementIndexQueries(
                     session
                 ).list_rag_sources_by_document(document_id=document_id)
 
-            return ocr_layout_source, statement_records
+            return ocr_source, statement_records
 
         return await run_observed_stage(
             recorder=recorder,
@@ -152,7 +145,6 @@ class RAGIndexingService:
             started_message="RAG input load started.",
             completed_message="RAG input load completed.",
             operation=load_indexing_input,
-            completed_fields=lambda value: alignment_diagnostic_fields(value[0]),
             failed_message="RAG input load failed.",
             exception_statuses=(
                 ObservedStageExceptionStatus(
@@ -167,7 +159,7 @@ class RAGIndexingService:
     async def _build_rag_result_observed(
         self,
         *,
-        ocr_layout_source: PdfBackedOcrLayoutSource,
+        ocr_source: DocumentOcrSource,
         statement_records: list[RAGStatementSourceRecord],
         config: RAGChunkingConfig,
         recorder: PipelineStageRecorder,
@@ -175,13 +167,11 @@ class RAGIndexingService:
         """Run deterministic chunking before embeddings are attached."""
 
         stage = "chunking"
-        ocr_source = ocr_layout_source.ocr_source
 
         def build_rag_result() -> RagIndexingResult:
             chunking_result = run_rag_chunking(
                 markdown_text=ocr_source.content.markdown,
                 statement_records=statement_records,
-                layout_context=ocr_layout_source.layout_context,
                 config=config,
             )
             return RagIndexingResult(
@@ -211,7 +201,6 @@ class RAGIndexingService:
         *,
         result: RagIndexingResult,
         recorder: PipelineStageRecorder,
-        fence: RAGExecutionFence,
         checkpoint_fence: RAGCheckpointFence,
     ) -> RagEmbeddedIndexingResult:
         """Embed every draft chunk with the configured embedding model."""
@@ -258,7 +247,6 @@ class RAGIndexingService:
                 embedding_backend=embedding_backend,
                 embedding_batch_size=embedding_batch_size,
                 collect_diagnostics=collect_diagnostics,
-                fence=fence,
                 recorder=recorder,
                 checkpoint_fence=checkpoint_fence,
             ),
@@ -276,7 +264,6 @@ class RAGIndexingService:
         *,
         result: RagEmbeddedIndexingResult,
         recorder: PipelineStageRecorder,
-        fence: RAGExecutionFence,
         checkpoint_fence: RAGCheckpointFence,
     ) -> None:
         """Write vectors and mark the document indexed in one observed commit."""
@@ -299,7 +286,6 @@ class RAGIndexingService:
             completed_message="RAG vector write completed.",
             operation=lambda: self._publish_index(
                 result=result,
-                fence=fence,
                 checkpoint_fence=checkpoint_fence,
             ),
             started_fields=fields,
@@ -336,7 +322,6 @@ class RAGIndexingService:
         embedding_backend: EmbeddingBackend,
         embedding_batch_size: int,
         collect_diagnostics: bool,
-        fence: RAGExecutionFence,
         checkpoint_fence: RAGCheckpointFence,
         recorder: PipelineStageRecorder | None = None,
     ) -> RagEmbeddedIndexingResult:
@@ -421,7 +406,6 @@ class RAGIndexingService:
         self,
         *,
         result: RagEmbeddedIndexingResult,
-        fence: RAGExecutionFence,
         checkpoint_fence: RAGCheckpointFence,
     ) -> None:
         """Publish the completed checkpoint rows and indexed status atomically."""
@@ -431,7 +415,7 @@ class RAGIndexingService:
                 result=result,
                 fence=checkpoint_fence,
             )
-            await RAGWorkRepository(session).complete(fence=fence)
+            await RAGWorkRepository(session).complete(fence=checkpoint_fence.execution)
             await session.commit()
 
 

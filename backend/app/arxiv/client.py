@@ -347,13 +347,17 @@ class ArxivClient:
         return result.payload
 
     async def _fetch_source(
-        self, exact_identifier: ArxivIdentifier
+        self,
+        exact_identifier: ArxivIdentifier,
+        *,
+        max_attempts: int = _MAX_ATTEMPTS,
     ) -> ArxivSourceFetch:
         try:
             result = await self._request(
                 exact_identifier,
                 ArtifactKind.source,
                 max_bytes=self.settings.arxiv_source_max_bytes,
+                max_attempts=max_attempts,
             )
         except ArxivDownloadLimitError:
             return ArxivSourceFetch.unavailable("source_download_too_large")
@@ -395,20 +399,32 @@ class ArxivClient:
             magic_type=inspection.magic_type,
         )
 
+    async def fetch_source_once(
+        self, exact_identifier: ArxivIdentifier
+    ) -> ArxivSourceFetch:
+        """Acquire one exact source archive without transport retries."""
+
+        if exact_identifier.requested_version is None:
+            raise ValueError("arXiv source re-fetch requires an exact version.")
+        return await self._fetch_source(exact_identifier, max_attempts=1)
+
     async def _request(
         self,
         identifier: ArxivIdentifier,
         kind: ArtifactKind,
         *,
         max_bytes: int,
+        max_attempts: int = _MAX_ATTEMPTS,
     ) -> HttpResult:
+        if max_attempts < 1 or max_attempts > _MAX_ATTEMPTS:
+            raise ValueError("arXiv request attempt count is out of bounds.")
         original_url = artifact_url(identifier, kind)
         validate_artifact_url(original_url, identifier=identifier, kind=kind)
         is_metadata_traffic = kind in {
             ArtifactKind.metadata,
             ArtifactKind.abstract,
         }
-        for attempt in range(_MAX_ATTEMPTS):
+        for attempt in range(max_attempts):
             current_url = original_url
             current_identifier = identifier
             redirects_followed = 0
@@ -494,13 +510,13 @@ class ArxivClient:
                         raise AssertionError("arXiv request produced no result")
                     if result.status_code not in _RETRYABLE_STATUSES:
                         return result
-                    if attempt == _MAX_ATTEMPTS - 1:
+                    if attempt == max_attempts - 1:
                         return result
                     break
             except (ArxivDownloadLimitError, ArxivRedirectError):
                 raise
             except _RETRYABLE_EXCEPTIONS as exc:
-                if attempt == _MAX_ATTEMPTS - 1:
+                if attempt == max_attempts - 1:
                     raise ArxivTransportError("request_failed") from exc
             except httpx.HTTPError as exc:
                 raise ArxivTransportError("request_failed") from exc

@@ -16,8 +16,6 @@ from app.chat.agent.checkpoint_forking import PdfChatCheckpointForker
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpoint_preflight import (
     RetainedCheckpointPreflightError,
-    audit_retained_checkpoint_heads,
-    require_retained_checkpoint_heads,
 )
 from app.chat.agent.checkpointer import generate_checkpointer
 from app.chat.agent.pdf_chat import PdfChatAgent, create_pdf_chat_agent
@@ -42,29 +40,13 @@ async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent | None:
             checkpointer = await exit_stack.enter_async_context(generate_checkpointer())
         except Exception as exc:
             checkpoint_preflight_failure = RetainedCheckpointPreflightError(
-                "Retained checkpoint preflight could not open the configured "
-                "checkpoint saver."
+                "PDF chat runtime could not open the configured checkpoint saver."
             )
             checkpoint_preflight_failure.__cause__ = exc
             checkpointer = None
         settings = app.state.settings
         if checkpointer is not None:
             checkpoint_history = PdfChatCheckpointHistory(checkpointer=checkpointer)
-            try:
-                async with app.state.session_factory() as session:
-                    checkpoint_preflight = await audit_retained_checkpoint_heads(
-                        session=session,
-                        checkpoint_history=checkpoint_history,
-                    )
-                require_retained_checkpoint_heads(checkpoint_preflight)
-            except RetainedCheckpointPreflightError as exc:
-                checkpoint_preflight_failure = exc
-            except Exception as exc:
-                checkpoint_preflight_failure = RetainedCheckpointPreflightError(
-                    "Retained checkpoint preflight could not query the application "
-                    "database and configured checkpoint saver."
-                )
-                checkpoint_preflight_failure.__cause__ = exc
         if checkpoint_preflight_failure is None:
             assert checkpointer is not None
             arxiv_research_service = ArxivResearchService(
@@ -142,9 +124,9 @@ def _raise_checkpoint_capability_failure(app: FastAPI) -> None:
     failure = getattr(app.state, "pdf_chat_checkpoint_preflight_failure", None)
     if isinstance(failure, RetainedCheckpointPreflightError):
         raise ChatCheckpointUnavailableError(
-            "Checkpoint-dependent chat mutations are unavailable because retained "
-            "checkpoint startup validation failed. Stored chat history remains "
-            "readable."
+            "Checkpoint-dependent chat mutations are unavailable because the "
+            "configured checkpoint saver could not be opened. Stored chat history "
+            "remains readable."
         ) from failure
 
 

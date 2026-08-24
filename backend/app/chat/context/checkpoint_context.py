@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.projects.snapshots import ProjectDocumentSnapshot
@@ -69,6 +70,40 @@ class CheckpointContextFacts:
         )
 
 
+class CheckpointContextState(StrEnum):
+    """Compatibility state at the canonical checkpoint-history boundary."""
+
+    NEW_THREAD = "new_thread"
+    PRESENT = "present"
+    PRE_SIDECAR = "pre_sidecar"
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointContextResult:
+    """Distinguish an empty thread from current and pre-sidecar checkpoints."""
+
+    state: CheckpointContextState
+    facts: CheckpointContextFacts | None = None
+
+    def __post_init__(self) -> None:
+        if (self.state is CheckpointContextState.PRESENT) != isinstance(
+            self.facts, CheckpointContextFacts
+        ):
+            raise ValueError("checkpoint context state does not match its facts")
+
+    @classmethod
+    def new_thread(cls) -> "CheckpointContextResult":
+        return cls(state=CheckpointContextState.NEW_THREAD)
+
+    @classmethod
+    def present(cls, facts: CheckpointContextFacts) -> "CheckpointContextResult":
+        return cls(state=CheckpointContextState.PRESENT, facts=facts)
+
+    @classmethod
+    def pre_sidecar(cls) -> "CheckpointContextResult":
+        return cls(state=CheckpointContextState.PRE_SIDECAR)
+
+
 def _snapshots(value: object, *, context: str) -> tuple[ProjectDocumentSnapshot, ...]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
         raise ValueError(f"{context} must be an array")
@@ -83,4 +118,9 @@ def _snapshots(value: object, *, context: str) -> tuple[ProjectDocumentSnapshot,
     return tuple(snapshots)
 
 
-__all__ = ["CHECKPOINT_CONTEXT_FACTS_KEY", "CheckpointContextFacts"]
+__all__ = [
+    "CHECKPOINT_CONTEXT_FACTS_KEY",
+    "CheckpointContextFacts",
+    "CheckpointContextResult",
+    "CheckpointContextState",
+]

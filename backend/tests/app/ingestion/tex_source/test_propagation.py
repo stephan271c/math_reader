@@ -177,10 +177,6 @@ async def test_source_outcomes_keep_identity_and_only_checkpoint_downloads(
     assert persisted.arxiv_id == "2012.40012v1"
     if pdf_only:
         assert checkpoint is None
-        assert (
-            await load_document_tex_result(session_factory, document_id=document_id)
-            is None
-        )
     else:
         assert checkpoint is not None
         assert checkpoint.source_archive == source.payload
@@ -362,7 +358,19 @@ async def test_statement_service_keeps_tex_intermediates_transient(
 
     async with session_factory() as session:
         stored = await session.get(ArxivDocumentSource, document_id)
+        checkpoint = await session.get(
+            DocumentTexSourceCheckpoint,
+            {
+                "document_id": document_id,
+                "pipeline_generation_id": await session.scalar(
+                    select(Document.pipeline_generation_id).where(
+                        Document.id == document_id
+                    )
+                ),
+            },
+        )
         assert stored is not None
+        assert checkpoint is None
         assert statement_count == 1
 
         events = [

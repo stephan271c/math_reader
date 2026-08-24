@@ -18,11 +18,11 @@ remain independent of FastAPI, SQLAlchemy, and application settings.
   pins an exact version, downloads the required PDF and optional TeX source,
   applies retries and byte limits, and maps failures to public app errors.
 - `service.py`: validates acquired PDF bytes through the normal upload contract,
-  creates the document/project graph, and stages matching exact identity.
+  creates the document/project graph, stages matching exact identity, and hands an
+  already acquired source to automatic processing admission.
 - `models.py`: the one-to-one `ArxivDocumentSource` row containing only the
   document ID and exact arXiv ID; identifier parts and URLs are derived.
-- `repository.py`: exact identity creation plus temporary, generation-fenced
-  TeX checkpoint creation for an acquired source payload.
+- `repository.py`: exact identity creation and lookup only.
 - `observability.py`: best-effort, document/project-correlated stage events that
   omit submitted identifiers and remote exception messages.
 - `exceptions.py`: stable API errors for missing, unavailable, or oversized artifacts.
@@ -35,7 +35,8 @@ submitted identifier + project import options
     -> metadata resolves one compatible exact version
     -> required PDF and optional source fetched concurrently
     -> PDF validated as a normal source document
-    -> document graph + exact identity + temporary TeX input staged atomically
+    -> document graph + exact identity staged atomically
+    -> automatic processing admission stages the already acquired TeX input
     -> route commits, then optionally dispatches OCR
 ```
 
@@ -51,10 +52,12 @@ the project route dispatches OCR when configured; queue failure preserves the
 import and records the document’s enqueue failure state.
 
 Downloaded source archives are stored only in a generation-fenced processing
-checkpoint. `app.ingestion.tex_source` consumes the current unexpired checkpoint;
-successful statement publication and expiry maintenance delete it. The permanent
-arXiv row remains useful for history and re-fetch because its exact ID derives all
-canonical artifact URLs.
+checkpoint when automatic processing is admitted. An idle import retains only its
+exact identity. `app.ingestion.tex_source` consumes the current unexpired checkpoint;
+when an admitted statement generation has none, it derives the exact source URL and
+makes one bounded best-effort acquisition. Successful statement publication, fresh
+generation replacement, and expiry maintenance delete temporary source. The permanent
+arXiv row remains sufficient for history and later best-effort re-fetch.
 
 ## Usage
 

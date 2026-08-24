@@ -23,7 +23,9 @@ from app.documents.ocr_source import (
     alignment_diagnostic_fields,
     load_pdf_backed_ocr_layout_source,
 )
-from app.ingestion.extraction_cache import DocumentStatementExtractionCheckpointStore
+from app.ingestion.extraction_checkpoint import (
+    DocumentStatementExtractionCheckpointStore,
+)
 from app.ingestion.statement_observability import (
     StatementLlmUsageRecorder,
     StatementPipelineTelemetryAdapter,
@@ -122,6 +124,11 @@ class StatementExtractionService:
                 self.session_factory,
                 document_id=document_id,
                 expected_generation_id=expected_generation_id,
+                expected_task_id=expected_task_id,
+                settings=self.settings,
+                checkpoint_retention=timedelta(
+                    hours=self.settings.processing_checkpoint_retention_hours
+                ),
                 aux_compilation_enabled=self.settings.tex_aux_compilation_enabled,
                 aux_timeout_seconds=self.settings.tex_aux_timeout_seconds,
             )
@@ -173,7 +180,7 @@ class StatementExtractionService:
         async def report_progress(completed: int, total: int) -> None:
             # The state row is the user-visible progress authority. Milestones
             # commit independently of final storage, while ordinary database
-            # failures remain best effort so a durable cache part is not paid
+            # failures remain best effort so a durable checkpoint part is not paid
             # for twice. A deleted document is still a typed task failure.
             progress = statement_extraction_progress(
                 completed=completed,
@@ -219,7 +226,7 @@ class StatementExtractionService:
             markdown_text=source_ocr.ocr_source.content.markdown,
             layout_context=source_ocr.layout_context,
             config=config,
-            extraction_cache=DocumentStatementExtractionCheckpointStore(
+            extraction_checkpoint=DocumentStatementExtractionCheckpointStore(
                 self.session_factory,
                 document_id=document_id,
                 expected_generation_id=(expected_generation_id),

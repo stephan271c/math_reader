@@ -1,30 +1,15 @@
 from __future__ import annotations
 
-
 from uuid import UUID
 
-
-from sqlalchemy import null, update
-
-
 from app.documents.enums import DocumentStatus, RAGIndexingState
-
-
 from app.documents.models import Document, DocumentArtifact
 from app.rag.ownership import RAGWorkRepository
-
-
-from app.statement_index.repository import StatementIndexRepository
-
-
 from app.statement_index.sanitization import AppResolvedStatements
-
-
+from sqlalchemy import null, update
 from tests.app.factories import AppTestFactory
-
-
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 from tests.ocr_fixtures import canonical_ocr_payload
-
 
 _EXTRACTION_MODEL = "openrouter/owl-alpha"
 
@@ -119,7 +104,8 @@ async def _rag_failed_document_for_retry(
         ocr_blocks_json=canonical_ocr_payload("Theorem 1. Retry indexing.", index=1),
     )
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                 {

@@ -4,8 +4,6 @@ import math
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
-
 from app.documents.regions import (
     AppLineRegion,
     AppPdfRegion,
@@ -22,10 +20,17 @@ from app.statement_index.names import (
 )
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from sqlalchemy import select
 from tests.app.statement_index.statement_index_test_support import (
     OCR_MARKDOWN,
+)
+from tests.app.statement_index.statement_index_test_support import (
     app_resolved as _app_resolved,
+)
+from tests.app.statement_index.statement_index_test_support import (
     seed_document as _seed_document,
+)
+from tests.app.statement_index.statement_index_test_support import (
     seed_statement_index as _seed_statement_index,
 )
 
@@ -466,7 +471,7 @@ async def test_statement_regions_are_admitted_but_not_republished(
     }
 
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
+        await StatementIndexRepository(session).publish_for_document(
             document_id=document_id,
             app_resolved_statements=resolved,
             ocr_markdown=OCR_MARKDOWN,
@@ -828,7 +833,7 @@ async def test_statement_index_persists_canonical_sanitized_values(
     app_resolved_statements = _app_resolved(payload)
 
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
+        await StatementIndexRepository(session).publish_for_document(
             document_id=document_id,
             app_resolved_statements=app_resolved_statements,
             ocr_markdown=OCR_MARKDOWN,

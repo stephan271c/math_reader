@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import re
 import tempfile
@@ -15,7 +15,20 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.arxiv.admission import ArxivRequestGate
+from app.arxiv.client import ArxivClient, build_httpx_client
+from app.arxiv.models import ArxivDocumentSource
+from app.core.config import Settings, get_settings
+from app.db.upsert import dialect_upsert_insert
+from app.document_pipeline.state import DocumentPipelineStateService
+from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentTexSourceCheckpoint
+from core.digests import canonical_json_sha256
+from doc_processing.arxiv import (
+    ArxivIdentifier,
+    ArxivSourceFetch,
+    ArxivSourceStatus,
+)
 from doc_processing.tex_source import (
     TexExtractionResult,
     extract_tex_source,
@@ -41,6 +54,14 @@ _DEGRADABLE_INVALID_SOURCE_CODES = frozenset(
     {
         "archive_invalid",  # Transitional pre-classification producer.
         "archive_malformed",
+    }
+)
+_TEX_CHECKPOINT_ADMITTED_STATUSES = frozenset(
+    {
+        DocumentStatus.ocr_pending,
+        DocumentStatus.ocr_ready,
+        DocumentStatus.statements_pending,
+        DocumentStatus.statement_failed,
     }
 )
 
@@ -141,11 +162,112 @@ def _extract_source_archive(
         raise OptionalTexSourceFailure("source_processing_io") from exc
 
 
+async def fetch_arxiv_source_once(
+    identifier: ArxivIdentifier,
+    *,
+    settings: Settings,
+) -> ArxivSourceFetch:
+    """Run one bounded, directly owned source request for an exact identity."""
+
+    http_client = build_httpx_client(settings)
+    try:
+        return await ArxivClient(
+            http_client,
+            settings,
+            metadata_request_gate=ArxivRequestGate(),
+        ).fetch_source_once(identifier)
+    finally:
+        await http_client.aclose()
+
+
+async def _require_checkpoint_authority(
+    session: AsyncSession,
+    *,
+    document_id: UUID,
+    expected_generation_id: UUID,
+    expected_task_id: str | None,
+    lock: bool = False,
+) -> Document:
+    state = DocumentPipelineStateService(session)
+    if expected_task_id is None:
+        return await state.require_current_generation(
+            document_id=document_id,
+            expected_generation_id=expected_generation_id,
+            lock=lock,
+        )
+    return await state.require_statement_extraction_owner(
+        document_id=document_id,
+        expected_generation_id=expected_generation_id,
+        expected_task_id=expected_task_id,
+        lock=lock,
+    )
+
+
+async def stage_document_tex_source_checkpoint(
+    session: AsyncSession,
+    *,
+    document_id: UUID,
+    expected_generation_id: UUID,
+    source: ArxivSourceFetch,
+    expected_task_id: str | None = None,
+    retention: timedelta = timedelta(hours=24),
+) -> bool:
+    """Publish downloaded source only for one current admitted generation."""
+
+    if retention <= timedelta(0):
+        raise ValueError("TeX checkpoint retention must be positive.")
+    if source.status is not ArxivSourceStatus.downloaded:
+        return False
+    if source.payload is None or source.magic_type is None or source.sha256 is None:
+        raise ValueError("Downloaded TeX source outcome is incomplete.")
+
+    document = await _require_checkpoint_authority(
+        session,
+        document_id=document_id,
+        expected_generation_id=expected_generation_id,
+        expected_task_id=expected_task_id,
+        lock=True,
+    )
+    if document.status not in _TEX_CHECKPOINT_ADMITTED_STATUSES:
+        raise ValueError("TeX checkpoint requires an admitted processing generation.")
+    values = {
+        "input_fingerprint": canonical_json_sha256(
+            {
+                "source_sha256": source.sha256,
+                "source_magic_type": source.magic_type.value,
+            },
+            ensure_ascii=False,
+        ),
+        "source_archive": source.payload,
+        "source_magic_type": source.magic_type.value,
+        "expires_at": datetime.now(UTC) + retention,
+    }
+    statement = dialect_upsert_insert(session, DocumentTexSourceCheckpoint).values(
+        document_id=document_id,
+        pipeline_generation_id=expected_generation_id,
+        **values,
+    )
+    await session.execute(
+        statement.on_conflict_do_update(
+            index_elements=[
+                DocumentTexSourceCheckpoint.__table__.c.document_id,
+                DocumentTexSourceCheckpoint.__table__.c.pipeline_generation_id,
+            ],
+            set_={key: getattr(statement.excluded, key) for key in values},
+        )
+    )
+    await session.flush()
+    return True
+
+
 async def load_document_tex_result(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     document_id: UUID,
     expected_generation_id: UUID | None = None,
+    expected_task_id: str | None = None,
+    settings: Settings | None = None,
+    checkpoint_retention: timedelta | None = None,
     aux_compilation_enabled: bool = True,
     aux_timeout_seconds: float = 45.0,
 ) -> TexExtractionResult | None:
@@ -161,6 +283,12 @@ async def load_document_tex_result(
             )
         if generation_id is None:
             return None
+        await _require_checkpoint_authority(
+            session,
+            document_id=document_id,
+            expected_generation_id=generation_id,
+            expected_task_id=expected_task_id,
+        )
         source_archive = await session.scalar(
             select(DocumentTexSourceCheckpoint.source_archive).where(
                 DocumentTexSourceCheckpoint.document_id == document_id,
@@ -169,7 +297,40 @@ async def load_document_tex_result(
             )
         )
         if source_archive is None:
+            identity = await session.get(ArxivDocumentSource, document_id)
+            identifier = None if identity is None else identity.identifier
+
+    if source_archive is None:
+        if identifier is None:
             return None
+        fetch_settings = settings or get_settings()
+        source = await fetch_arxiv_source_once(identifier, settings=fetch_settings)
+        if source.status is not ArxivSourceStatus.downloaded:
+            diagnostic_codes = (
+                (source.diagnostic,)
+                if _SAFE_DIAGNOSTIC_CODE_RE.fullmatch(source.diagnostic) is not None
+                else ()
+            )
+            raise OptionalTexSourceFailure(
+                "unavailable_source",
+                source_status="unavailable",
+                diagnostic_codes=diagnostic_codes,
+            )
+        retention = checkpoint_retention or timedelta(
+            hours=fetch_settings.processing_checkpoint_retention_hours
+        )
+        async with session_factory() as session:
+            await stage_document_tex_source_checkpoint(
+                session,
+                document_id=document_id,
+                expected_generation_id=generation_id,
+                expected_task_id=expected_task_id,
+                source=source,
+                retention=retention,
+            )
+            await session.commit()
+        assert source.payload is not None
+        source_archive = source.payload
 
     # Archive inspection and optional AUX compilation are bounded blocking work.
     # A shielded worker plus an explicit event lets task cancellation reach the
@@ -205,5 +366,7 @@ __all__ = [
     "OptionalTexSourceFailure",
     "OptionalTexSourceFailureReason",
     "PersistedTexSourceInvariantError",
+    "fetch_arxiv_source_once",
     "load_document_tex_result",
+    "stage_document_tex_source_checkpoint",
 ]

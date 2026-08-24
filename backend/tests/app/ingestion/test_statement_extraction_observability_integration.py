@@ -352,14 +352,14 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert chunk_call_ids == {usage_event.llm_call_id}
     assert terminal_event.payload_json["chunk_id"] == "chunk_001"
     assert terminal_event.payload_json["llm_call_id"] == usage_event.llm_call_id
-    assert terminal_event.payload_json["cache_persisted"] is True
+    assert terminal_event.payload_json["checkpoint_persisted"] is True
     assert "run_key_sha256" not in terminal_event.payload_json
     assert not any(
         event.event_type.startswith(
             (
                 "document_pipeline.statement_extraction.llm_chunk_request.",
                 "document_pipeline.statement_extraction.llm_chunk_normalization.",
-                "document_pipeline.statement_extraction.extraction_cache_write.",
+                "document_pipeline.statement_extraction.extraction_checkpoint_write.",
                 "document_pipeline.statement_extraction.progress.",
             )
         )
@@ -494,7 +494,7 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
     completed_attempt = attempts_by_number[2]
     assert failed_attempt.status == "failed"
     assert failed_attempt.payload_json["output_classification"] == "malformed_json"
-    assert failed_attempt.payload_json["cache_persisted"] is False
+    assert failed_attempt.payload_json["checkpoint_persisted"] is False
     assert completed_attempt.status == "completed"
     assert completed_attempt.payload_json["output_classification"] == "accepted"
     assert completed_attempt.payload_json["parse_provenance"] == "whole_response"
@@ -502,7 +502,7 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
     assert completed_attempt.payload_json["raw_candidate_count"] == 1
     assert completed_attempt.payload_json["admitted_candidate_count"] == 1
     assert completed_attempt.payload_json["repaired_optional_candidate_count"] == 0
-    assert completed_attempt.payload_json["cache_persisted"] is True
+    assert completed_attempt.payload_json["checkpoint_persisted"] is True
     assert {event.payload_json["llm_call_id"] for event in output_attempts} == {
         event.llm_call_id for event in usage_events
     }
@@ -622,7 +622,7 @@ async def test_standard_exhausted_output_retry_persists_two_safe_failures(
         event.payload_json["raw_response_chars"] == 22 for event in output_attempts
     )
     assert all(
-        event.payload_json["cache_persisted"] is False for event in output_attempts
+        event.payload_json["checkpoint_persisted"] is False for event in output_attempts
     )
     assert all(
         "chunk_char_count" not in event.payload_json for event in output_attempts
@@ -718,7 +718,9 @@ async def test_statement_extraction_standard_keeps_safe_attempt_without_chunks(
     by_type = {event.event_type: event for event in events}
     assert "document_pipeline.statement_extraction.source_ocr.loaded" in by_type
     assert "document_pipeline.statement_extraction.chunks_planned.completed" in by_type
-    assert "document_pipeline.statement_extraction.cache_summary.completed" in by_type
+    assert (
+        "document_pipeline.statement_extraction.checkpoint_summary.completed" in by_type
+    )
     assert (
         "document_pipeline.statement_extraction.resolved_statements.stored" in by_type
     )
@@ -731,16 +733,16 @@ async def test_statement_extraction_standard_keeps_safe_attempt_without_chunks(
     assert attempt.payload_json["output_classification"] == "accepted"
     assert attempt.payload_json["raw_candidate_count"] == 0
     assert attempt.payload_json["admitted_candidate_count"] == 0
-    assert attempt.payload_json["cache_persisted"] is True
+    assert attempt.payload_json["checkpoint_persisted"] is True
     assert "chunk_char_count" not in attempt.payload_json
     assert "source_offsets" not in attempt.payload_json
     assert _chunk_events(events) == []
     assert not any(event.status == "started" for event in events)
     cache_payload = by_type[
-        "document_pipeline.statement_extraction.cache_summary.completed"
+        "document_pipeline.statement_extraction.checkpoint_summary.completed"
     ].payload_json
-    assert cache_payload["cached_chunk_count"] == 0
-    assert "cached_chunk_ids" not in cache_payload
+    assert cache_payload["checkpointed_chunk_count"] == 0
+    assert "checkpointed_chunk_ids" not in cache_payload
 
 
 async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(

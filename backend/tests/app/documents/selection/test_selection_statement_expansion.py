@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-from uuid import UUID
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy.exc import IntegrityError
-
 from app.documents.enums import DocumentStatus
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import Document, DocumentArtifact
@@ -17,10 +14,9 @@ from app.documents.selection.statement_expansion import (
     expand_selection_to_statements,
     normalize_statement_part_span,
 )
-from app.statement_index.models import DocumentStatement
-from app.statement_index.repository import StatementIndexRepository
-from app.statement_index.sanitization import AppResolvedStatements
 from app.selection.geometry import StrictSelectionRect
+from app.statement_index.models import DocumentStatement
+from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.markdown.parsing import (
     MarkdownSentenceSpan,
     split_markdown_sentences,
@@ -34,6 +30,8 @@ from doc_processing.selection.shards import (
     AlignmentLineReadModel,
     SelectionAlignmentIndex,
 )
+from sqlalchemy.exc import IntegrityError
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 from tests.selection_result_builders import selection_resolution_result
 
 
@@ -396,7 +394,8 @@ async def _seed_statement_document(
                 ocr_blocks_json=[],
             )
         )
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                 resolved_payload

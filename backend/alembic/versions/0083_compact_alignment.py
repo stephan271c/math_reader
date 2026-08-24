@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from alembic import op
 import sqlalchemy as sa
 
+from doc_processing.layout.artifacts.ocr_blocks import (
+    parse_external_ocr_blocks_payload,
+)
+from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
 from doc_processing.selection.compact_page_ownership import (
     CompactAlignmentRebuildError,
     build_total_compact_alignment_pages,
@@ -33,6 +37,7 @@ _OBSOLETE_COLUMNS = (
     "confidence",
 )
 _DIAGNOSTIC_DOCUMENT_LIMIT = 10
+_PDF_LINE_INDEX_VERSION = 2
 
 
 class AlignmentMigrationPreflightError(RuntimeError):
@@ -41,6 +46,19 @@ class AlignmentMigrationPreflightError(RuntimeError):
 
 def _decoded(value: Any) -> Any:
     return json.loads(value) if isinstance(value, str) else value
+
+
+def _strict_nonnegative_int(value: object, *, field: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"{field} is malformed")
+    return value
+
+
+def _canonical_generation(value: object) -> UUID:
+    try:
+        return UUID(str(value))
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("document pipeline generation is malformed") from exc
 
 
 def _compact_page(
@@ -160,18 +178,29 @@ def _require_all_documents_convertible(invalid_documents: set[Any]) -> None:
 
 def upgrade() -> None:
     bind = op.get_bind()
-    rows = bind.execute(
-        sa.text(
-            "SELECT p.document_id, p.page_index, p.alignment_json, "
-            "a.pdf_line_index_json, a.ocr_revision, a.ocr_markdown, "
-            "a.ocr_blocks_json "
-            "FROM document_alignment_pages AS p "
-            "JOIN document_artifacts AS a ON a.document_id = p.document_id "
-            "ORDER BY p.document_id, p.page_index"
-        )
-    ).mappings()
-    rows = list(rows)
+    page_rows = list(
+        bind.execute(
+            sa.text(
+                "SELECT document_id, page_index, alignment_version, "
+                "pipeline_generation_id, alignment_json "
+                "FROM document_alignment_pages ORDER BY document_id, page_index"
+            )
+        ).mappings()
+    )
+    artifact_rows = list(
+        bind.execute(
+            sa.text(
+                "SELECT d.id AS document_id, d.pipeline_generation_id, "
+                "a.pdf_line_index_json, a.pdf_line_index_version, a.ocr_revision, "
+                "a.ocr_markdown, a.ocr_blocks_json "
+                "FROM documents AS d LEFT JOIN document_artifacts AS a "
+                "ON a.document_id = d.id ORDER BY d.id"
+            )
+        ).mappings()
+    )
+
     retained_ranges: dict[Any, list[tuple[int, int]]] = {}
+    retained_document_ids: set[Any] = set()
     for table_name, range_columns in (
         (
             "document_statements",
@@ -186,56 +215,86 @@ def upgrade() -> None:
         for retained in bind.execute(
             sa.text(f"SELECT document_id, {selected} FROM {table_name}")
         ).mappings():
+            document_id = retained["document_id"]
+            has_range = False
             for start_column, end_column in range_columns:
                 start = retained[start_column]
                 end = retained[end_column]
                 if start is None and end is None:
                     continue
-                if not isinstance(start, int) or not isinstance(end, int):
-                    retained_ranges.setdefault(retained["document_id"], []).append(
-                        (-1, -1)
-                    )
+                has_range = True
+                if (
+                    not isinstance(start, int)
+                    or isinstance(start, bool)
+                    or not isinstance(end, int)
+                    or isinstance(end, bool)
+                ):
+                    retained_ranges.setdefault(document_id, []).append((-1, -1))
                 else:
-                    retained_ranges.setdefault(retained["document_id"], []).append(
-                        (start, end)
-                    )
+                    retained_ranges.setdefault(document_id, []).append((start, end))
+            if has_range:
+                retained_document_ids.add(document_id)
+
+    artifacts_by_document = {row["document_id"]: row for row in artifact_rows}
+    pages_by_document: dict[Any, list[Any]] = {}
+    for row in page_rows:
+        pages_by_document.setdefault(row["document_id"], []).append(row)
+
+    candidate_document_ids = set(pages_by_document) | retained_document_ids
+    candidate_document_ids.update(
+        row["document_id"]
+        for row in artifact_rows
+        if any(
+            row[field] is not None
+            for field in (
+                "ocr_markdown",
+                "ocr_blocks_json",
+                "pdf_line_index_json",
+            )
+        )
+    )
 
     invalid_documents: set[Any] = set()
-    converted: list[tuple[Any, int, dict[str, Any], int]] = []
-    document_markdown: dict[Any, str] = {}
-    expected_pages: dict[Any, set[int]] = {}
-    rebuild_artifacts: dict[Any, tuple[str, object, object, int]] = {}
-    for row in rows:
-        document_id = row["document_id"]
+    staged_pages: dict[Any, tuple[UUID, int, dict[int, dict[str, Any]]]] = {}
+    for document_id in candidate_document_ids:
         try:
-            line_index = _decoded(row["pdf_line_index_json"])
-            if not isinstance(line_index, dict) or not isinstance(
-                line_index.get("lines"), list
-            ):
-                raise ValueError("canonical PDF-line artifact is unavailable")
-            markdown = row["ocr_markdown"]
+            artifact = artifacts_by_document[document_id]
+            generation = _canonical_generation(artifact["pipeline_generation_id"])
+            ocr_revision = _strict_nonnegative_int(
+                artifact["ocr_revision"], field="canonical OCR revision"
+            )
+            if artifact["pdf_line_index_version"] != _PDF_LINE_INDEX_VERSION:
+                raise ValueError("canonical PDF-line index version is unavailable")
+            markdown = artifact["ocr_markdown"]
             if not isinstance(markdown, str):
                 raise ValueError("canonical OCR Markdown is unavailable")
-            ocr_blocks = _decoded(row["ocr_blocks_json"])
-            rebuild_artifacts[document_id] = (
-                markdown,
-                ocr_blocks,
-                line_index,
-                row["ocr_revision"],
+            ocr_blocks = parse_external_ocr_blocks_payload(
+                _decoded(artifact["ocr_blocks_json"])
             )
-            document_markdown[document_id] = markdown
-            pages = line_index.get("pages")
-            if not isinstance(pages, list):
-                raise ValueError("canonical PDF pages are unavailable")
-            expected_pages[document_id] = {
-                page["page_index"]
-                for page in pages
-                if isinstance(page, dict)
-                and isinstance(page.get("page_index"), int)
-                and not isinstance(page.get("page_index"), bool)
-            }
-            if len(expected_pages[document_id]) != len(pages):
-                raise ValueError("canonical PDF page identities are malformed")
+            line_index_payload = _decoded(artifact["pdf_line_index_json"])
+            if not isinstance(line_index_payload, dict):
+                raise ValueError("canonical PDF-line artifact is malformed")
+            line_index = PdfLineIndex.from_payload(line_index_payload).to_payload()
+
+            # Always build the replacement candidate first. Besides providing the
+            # local repair path, this validates OCR pages, PDF pages/lines, page
+            # counts, and bounded geometry even when legacy rows convert exactly.
+            rebuilt = build_total_compact_alignment_pages(
+                markdown=markdown,
+                ocr_blocks=ocr_blocks,
+                pdf_line_index=line_index,
+            )
+            rebuilt_mappings = [
+                mapping for page in rebuilt.values() for mapping in page["mappings"]
+            ]
+            required_ranges = [(0, len(markdown))] if markdown else []
+            required_ranges.extend(retained_ranges.get(document_id, ()))
+            if not _covers_nonblank_text(markdown, rebuilt_mappings, required_ranges):
+                raise CompactAlignmentRebuildError(
+                    "rebuilt alignment does not cover retained Markdown"
+                )
+
+            assert isinstance(line_index, dict)
             canonical_lines: dict[int, dict[str, Any]] = {}
             for line in line_index["lines"]:
                 if not isinstance(line, dict):
@@ -248,72 +307,50 @@ def upgrade() -> None:
                 ):
                     raise ValueError("canonical PDF line identity is malformed")
                 canonical_lines[global_index] = line
-            compact = _compact_page(
-                _decoded(row["alignment_json"]),
-                page_index=row["page_index"],
-                canonical_lines=canonical_lines,
-                markdown_length=len(markdown),
-            )
-            converted.append(
-                (document_id, row["page_index"], compact, row["ocr_revision"])
+
+            converted: dict[int, dict[str, Any]] = {}
+            legacy_is_exact = bool(pages_by_document.get(document_id))
+            try:
+                for row in pages_by_document.get(document_id, ()):
+                    page_index = _strict_nonnegative_int(
+                        row["page_index"], field="legacy alignment page identity"
+                    )
+                    if (
+                        row["alignment_version"] != 9
+                        or _canonical_generation(row["pipeline_generation_id"])
+                        != generation
+                        or page_index in converted
+                    ):
+                        legacy_is_exact = False
+                        break
+                    converted[page_index] = _compact_page(
+                        _decoded(row["alignment_json"]),
+                        page_index=page_index,
+                        canonical_lines=canonical_lines,
+                        markdown_length=len(markdown),
+                    )
+            except (KeyError, TypeError, ValueError):
+                legacy_is_exact = False
+                converted.clear()
+            if set(converted) != set(rebuilt):
+                legacy_is_exact = False
+            if legacy_is_exact:
+                converted_mappings = [
+                    mapping
+                    for page in converted.values()
+                    for mapping in page["mappings"]
+                ]
+                legacy_is_exact = _covers_nonblank_text(
+                    markdown, converted_mappings, required_ranges
+                )
+
+            staged_pages[document_id] = (
+                generation,
+                ocr_revision,
+                converted if legacy_is_exact else rebuilt,
             )
         except (KeyError, TypeError, ValueError):
             invalid_documents.add(document_id)
-
-    rows_by_document: dict[Any, list[tuple[int, dict[str, Any]]]] = {}
-    for document_id, page_index, compact, _ocr_revision in converted:
-        rows_by_document.setdefault(document_id, []).append((page_index, compact))
-    for document_id, pages in rows_by_document.items():
-        if {page_index for page_index, _compact in pages} != expected_pages.get(
-            document_id, set()
-        ):
-            invalid_documents.add(document_id)
-            continue
-        mappings = [
-            mapping for _page_index, compact in pages for mapping in compact["mappings"]
-        ]
-        markdown = document_markdown[document_id]
-        ranges = [(0, len(markdown))] if markdown else []
-        ranges.extend(retained_ranges.get(document_id, ()))
-        if not _covers_nonblank_text(markdown, mappings, ranges):
-            invalid_documents.add(document_id)
-
-    # A legacy payload may be incomplete even though its canonical OCR/PDF
-    # artifacts are sound. Rebuild those documents coarsely and totally inside
-    # this transaction instead of requiring a separate old-code deployment.
-    for document_id in tuple(invalid_documents):
-        try:
-            markdown, ocr_blocks, line_index, ocr_revision = rebuild_artifacts[
-                document_id
-            ]
-            rebuilt = build_total_compact_alignment_pages(
-                markdown=markdown,
-                ocr_blocks=ocr_blocks,
-                pdf_line_index=line_index,
-            )
-            stored_pages = {
-                row["page_index"] for row in rows if row["document_id"] == document_id
-            }
-            if set(rebuilt) != stored_pages:
-                raise CompactAlignmentRebuildError(
-                    "stored alignment page set is incomplete"
-                )
-            mappings = [
-                mapping for page in rebuilt.values() for mapping in page["mappings"]
-            ]
-            ranges = [(0, len(markdown))] if markdown else []
-            ranges.extend(retained_ranges.get(document_id, ()))
-            if not _covers_nonblank_text(markdown, mappings, ranges):
-                raise CompactAlignmentRebuildError(
-                    "rebuilt alignment does not cover retained Markdown"
-                )
-            converted = [item for item in converted if item[0] != document_id] + [
-                (document_id, page_index, payload, ocr_revision)
-                for page_index, payload in sorted(rebuilt.items())
-            ]
-            invalid_documents.remove(document_id)
-        except (KeyError, TypeError, ValueError):
-            continue
 
     # Abort before any schema or row mutation, so the old application can keep
     # serving its complete legacy artifact when canonical inputs are malformed.
@@ -323,38 +360,41 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("ocr_revision", sa.Integer(), nullable=True))
         batch_op.add_column(sa.Column("alignment_build_id", sa.Uuid(), nullable=True))
 
-    build_ids = {row["document_id"]: uuid4() for row in rows}
-    for row in rows:
+    insert_page = sa.text(
+        "INSERT INTO document_alignment_pages ("
+        "document_id, page_index, alignment_version, pipeline_generation_id, "
+        "alignment_json, pdf_line_count, mapped_line_count, "
+        "markdown_start_offset, markdown_end_offset, markdown_start_line, "
+        "markdown_end_line, confidence, ocr_revision, alignment_build_id"
+        ") VALUES ("
+        ":document_id, :page_index, 10, :pipeline_generation_id, :payload, 0, 0, "
+        "NULL, NULL, NULL, NULL, NULL, :ocr_revision, :alignment_build_id"
+        ")"
+    ).bindparams(
+        sa.bindparam("pipeline_generation_id", type_=sa.Uuid()),
+        sa.bindparam("payload", type_=sa.JSON()),
+        sa.bindparam("alignment_build_id", type_=sa.Uuid()),
+    )
+    for document_id, (generation, ocr_revision, pages) in staged_pages.items():
+        build_id = uuid4()
         bind.execute(
             sa.text(
-                "UPDATE document_alignment_pages SET ocr_revision = :ocr_revision, "
-                "alignment_build_id = :alignment_build_id "
-                "WHERE document_id = :document_id AND page_index = :page_index"
-            ).bindparams(sa.bindparam("alignment_build_id", type_=sa.Uuid())),
-            {
-                "ocr_revision": row["ocr_revision"],
-                "alignment_build_id": build_ids[row["document_id"]],
-                "document_id": row["document_id"],
-                "page_index": row["page_index"],
-            },
+                "DELETE FROM document_alignment_pages WHERE document_id = :document_id"
+            ),
+            {"document_id": document_id},
         )
-    for document_id, page_index, compact, ocr_revision in converted:
-        if document_id in invalid_documents:
-            continue
-        bind.execute(
-            sa.text(
-                "UPDATE document_alignment_pages "
-                "SET alignment_version = 10, alignment_json = :payload, "
-                "ocr_revision = :ocr_revision "
-                "WHERE document_id = :document_id AND page_index = :page_index"
-            ).bindparams(sa.bindparam("payload", type_=sa.JSON())),
-            {
-                "payload": compact,
-                "ocr_revision": ocr_revision,
-                "document_id": document_id,
-                "page_index": page_index,
-            },
-        )
+        for page_index, payload in sorted(pages.items()):
+            bind.execute(
+                insert_page,
+                {
+                    "document_id": document_id,
+                    "page_index": page_index,
+                    "pipeline_generation_id": generation,
+                    "payload": payload,
+                    "ocr_revision": ocr_revision,
+                    "alignment_build_id": build_id,
+                },
+            )
 
     with op.batch_alter_table("document_alignment_pages") as batch_op:
         batch_op.alter_column(

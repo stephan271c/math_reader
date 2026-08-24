@@ -865,6 +865,28 @@ async def test_source_transient_response_stops_after_three_attempts(
     assert acquired.source.diagnostic == "source_http_503"
 
 
+async def test_exact_source_refetch_uses_one_direct_attempt() -> None:
+    source_requests = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal source_requests
+        source_requests += 1
+        assert str(request.url) == "https://arxiv.org/e-print/2012.34567v2"
+        return httpx.Response(503, request=request)
+
+    client, http_client = _client(handler)
+    try:
+        source = await client.fetch_source_once(
+            normalize_arxiv_identifier("2012.34567v2")
+        )
+    finally:
+        await http_client.aclose()
+
+    assert source_requests == 1
+    assert source.status is ArxivSourceStatus.transient_failure
+    assert source.diagnostic == "source_http_503"
+
+
 async def test_repeated_imports_do_not_reuse_artifact_bytes() -> None:
     requests_by_kind = {"metadata": 0, "pdf": 0, "source": 0}
 

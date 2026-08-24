@@ -45,6 +45,9 @@ from doc_processing.selection.alignment import (
     iter_alignment_page_shards,
 )
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
+from doc_processing.selection.compact_page_ownership import (
+    partition_markdown_across_ocr_pages,
+)
 from tests.alignment_fixtures import alignment_source_fixture
 
 _SYNTHETIC_GENERATION_ID = UUID("00000000-0000-4000-8000-000000000001")
@@ -600,6 +603,67 @@ class TestIterAlignmentPageShards:
             for mapping in shard.alignment_json["mappings"]
         ] == [0, 1, 2]
 
+    def test_inferred_markdown_respects_page_ownership_boundaries(self) -> None:
+        page_zero = "Page zero anchor."
+        page_one = "Page one anchor."
+        inserted = "Inserted before the next page anchor."
+        trailing = "Inserted after the final page anchor."
+        md = f"{page_zero}\n{inserted}\n{page_one}\n{trailing}"
+        pdf_bytes = _build_multi_page_pdf_bytes([[page_zero], [page_one]])
+        blocks: OcrBlocksPayload = [
+            [
+                _ocr_block(
+                    index=0,
+                    content=page_zero,
+                    bbox_2d=_bbox_as_ocr_1000_units(pdf_bytes, 0),
+                )
+            ],
+            [
+                _ocr_block(
+                    index=0,
+                    content=page_one,
+                    bbox_2d=_bbox_as_ocr_1000_units(pdf_bytes, 1),
+                )
+            ],
+        ]
+        owned_ranges = partition_markdown_across_ocr_pages(md, blocks)
+
+        shards = list(
+            iter_alignment_page_shards(
+                document_id="test-doc",
+                source=AlignmentSourceSnapshot(
+                    pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
+                    content=CanonicalOcrContent(markdown=md, blocks=blocks),
+                ),
+                pdf_line_index=build_pdf_line_index(pdf_bytes),
+            )
+        )
+
+        inferred_by_text = {
+            md[mapping["markdown_start"] : mapping["markdown_end"]]: (
+                shard.page_index,
+                mapping,
+            )
+            for shard in shards
+            for mapping in shard.alignment_json["mappings"]
+            if mapping["global_pdf_line_index"] is None
+        }
+        inserted_page, inserted_mapping = inferred_by_text[inserted]
+        trailing_page, trailing_mapping = inferred_by_text[trailing]
+
+        assert inserted_page == 0
+        assert trailing_page == 1
+        assert owned_ranges[0].start <= inserted_mapping["markdown_start"]
+        assert inserted_mapping["markdown_end"] <= owned_ranges[0].end
+        assert owned_ranges[1].start <= trailing_mapping["markdown_start"]
+        assert trailing_mapping["markdown_end"] <= owned_ranges[1].end
+        all_ranges = sorted(
+            (mapping["markdown_start"], mapping["markdown_end"])
+            for shard in shards
+            for mapping in shard.alignment_json["mappings"]
+        )
+        assert all(start < end for start, end in all_ranges)
+
     def test_skipped_earlier_ocr_blocks_do_not_shift_page_local_selection_mapping(
         self,
     ) -> None:
@@ -712,10 +776,19 @@ class TestIterAlignmentPageShards:
             )
         )
 
-        [mapping] = shards[1].alignment_json["mappings"]
+        mapping = next(
+            item
+            for item in shards[1].alignment_json["mappings"]
+            if item["global_pdf_line_index"] is not None
+        )
         assert shards[1].lines[0].text == recoverable
         assert md[mapping["markdown_start"] : mapping["markdown_end"]] == recoverable
         assert mapping["markdown_start"] == md.index(recoverable)
+        assert any(
+            item["global_pdf_line_index"] is None
+            and md[item["markdown_start"] : item["markdown_end"]] == drift
+            for item in shards[1].alignment_json["mappings"]
+        )
 
     def test_mapped_lines_contain_markdown_fragments_with_offsets(self) -> None:
         pdf_bytes = _build_pdf_bytes(["For every n the sequence converges."])

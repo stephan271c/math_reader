@@ -9,7 +9,11 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.checkpoint_context import CheckpointContextFacts
+from app.chat.context.checkpoint_context import (
+    CheckpointContextFacts,
+    CheckpointContextResult,
+    CheckpointContextState,
+)
 from app.chat.context.project_documents import project_document_context_diff
 from app.chat.context.selection_types import ChatSelection
 from app.chat.context.turn_context_snapshot import (
@@ -75,11 +79,15 @@ async def resolve_new_turn_context(
     selections: Sequence[ChatSelection],
     document_loader: ProjectDocumentLoader,
     workspace_state: ThreadWorkspaceState,
-    prior_checkpoint_context: CheckpointContextFacts | None,
+    prior_checkpoint_context: CheckpointContextResult,
     is_initial_turn: bool,
 ) -> ResolvedTurnContext:
     """Build context for a new human turn from current thread/project state."""
 
+    if is_initial_turn != (
+        prior_checkpoint_context.state is CheckpointContextState.NEW_THREAD
+    ):
+        raise ValueError("initial turn does not match checkpoint context state")
     resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=session,
         workspace_state=workspace_state,
@@ -91,31 +99,37 @@ async def resolve_new_turn_context(
         human_content=payload.message,
     )
     current_document_snapshots = tuple(await document_loader.list())
+    checkpoint_facts = prior_checkpoint_context.facts
+    requires_compatibility_resync = (
+        prior_checkpoint_context.state is CheckpointContextState.PRE_SIDECAR
+    )
     baseline = PdfChatContextBaseline(
         project_document_snapshots=(
             current_document_snapshots
-            if prior_checkpoint_context is None
-            else prior_checkpoint_context.initial_document_snapshots
+            if checkpoint_facts is None
+            else checkpoint_facts.initial_document_snapshots
         ),
         initial_current_pdf=(
             resolved_current_pdf.context
-            if prior_checkpoint_context is None
-            else prior_checkpoint_context.initial_current_pdf
+            if checkpoint_facts is None
+            else checkpoint_facts.initial_current_pdf
         ),
     )
     known_document_snapshots = (
-        current_document_snapshots
-        if prior_checkpoint_context is None
-        else prior_checkpoint_context.latest_document_snapshots
+        ()
+        if requires_compatibility_resync
+        else (
+            current_document_snapshots
+            if checkpoint_facts is None
+            else checkpoint_facts.latest_document_snapshots
+        )
     )
     document_context_diff = project_document_context_diff(
         known_snapshots=known_document_snapshots,
         documents=current_document_snapshots,
     )
     latest_reading_position = (
-        None
-        if prior_checkpoint_context is None
-        else prior_checkpoint_context.latest_reading_position
+        None if checkpoint_facts is None else checkpoint_facts.latest_reading_position
     )
     include_reading_position = should_include_checkpoint_reading_position(
         is_initial_turn=is_initial_turn,

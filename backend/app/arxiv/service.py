@@ -17,6 +17,7 @@ from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.documents.models import Document
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
+from app.ingestion.tex_source import stage_document_tex_source_checkpoint
 from doc_processing.arxiv import ArxivIdentifier, is_compatible_exact_resolution
 
 
@@ -38,10 +39,10 @@ class ArxivImportService:
         self.ingest = ingest
         self.pdf_upload_max_bytes = pdf_upload_max_bytes
         self.ocr_auto_process_on_upload = ocr_auto_process_on_upload
-        self.sources = ArxivDocumentSourceRepository(
-            session,
-            checkpoint_retention=timedelta(hours=processing_checkpoint_retention_hours),
+        self.checkpoint_retention = timedelta(
+            hours=processing_checkpoint_retention_hours
         )
+        self.sources = ArxivDocumentSourceRepository(session)
 
     async def create_record(
         self,
@@ -95,6 +96,13 @@ class ArxivImportService:
             document_id=document.id,
             requested_identifier=requested_identifier,
             metadata=acquired.metadata,
-            source=acquired.source,
         )
+        if self.ocr_auto_process_on_upload:
+            await stage_document_tex_source_checkpoint(
+                self.session,
+                document_id=document.id,
+                expected_generation_id=document.pipeline_generation_id,
+                source=acquired.source,
+                retention=self.checkpoint_retention,
+            )
         return document

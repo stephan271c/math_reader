@@ -9,7 +9,6 @@ unmapped lines.
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
 import logging
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -73,7 +72,6 @@ from doc_processing.selection.shards import (
     AlignmentFragmentJson,
     AlignmentLineJson,
     AlignmentMappingJson,
-    AlignmentPageSummary,
     AlignmentPageShard,
     AlignmentPageShardJson,
 )
@@ -111,58 +109,6 @@ class _LineMarkdownSlice:
     core_start: int
     core_end: int
     envelope_kind: ContextEnvelopeKind
-
-
-@dataclass(frozen=True, slots=True)
-class _MarkdownLineNumberIndex:
-    """One-pass newline index for repeated one-based line-number lookups."""
-
-    text_length: int
-    newline_offsets: tuple[int, ...]
-    newline_run_starts: tuple[int, ...]
-    newline_run_ends: tuple[int, ...]
-
-    @classmethod
-    def build(cls, markdown_text: str) -> _MarkdownLineNumberIndex:
-        newline_offsets: list[int] = []
-        newline_run_starts: list[int] = []
-        newline_run_ends: list[int] = []
-        in_newline_run = False
-        for offset, character in enumerate(markdown_text):
-            if character != "\n":
-                in_newline_run = False
-                continue
-            newline_offsets.append(offset)
-            if not in_newline_run:
-                newline_run_starts.append(offset)
-                newline_run_ends.append(offset + 1)
-                in_newline_run = True
-            else:
-                newline_run_ends[-1] = offset + 1
-        return cls(
-            text_length=len(markdown_text),
-            newline_offsets=tuple(newline_offsets),
-            newline_run_starts=tuple(newline_run_starts),
-            newline_run_ends=tuple(newline_run_ends),
-        )
-
-
-def _markdown_line_number_for_char_offset(
-    line_number_index: _MarkdownLineNumberIndex,
-    offset: int,
-    *,
-    is_end_offset: bool = False,
-) -> int:
-    if line_number_index.text_length == 0:
-        return 1
-
-    clamped = max(0, min(offset, line_number_index.text_length))
-    if is_end_offset and clamped > 0:
-        clamped -= 1
-        run_index = bisect_right(line_number_index.newline_run_starts, clamped) - 1
-        if run_index >= 0 and clamped < line_number_index.newline_run_ends[run_index]:
-            clamped = max(0, line_number_index.newline_run_starts[run_index] - 1)
-    return bisect_left(line_number_index.newline_offsets, clamped) + 1
 
 
 # ---------------------------------------------------------------------------
@@ -862,6 +808,17 @@ def _compact_mappings_from_lines(
 ) -> list[AlignmentMappingJson]:
     """Project build evidence to the sole durable compact mapping contract."""
 
+    inference_start = (
+        page_markdown_start
+        if page_markdown_start is not None
+        else min((fragment.start for fragment in fragment_spans), default=0)
+    )
+    inference_end = (
+        page_markdown_end
+        if page_markdown_end is not None
+        else max((fragment.end for fragment in fragment_spans), default=0)
+    )
+
     mappings: list[AlignmentMappingJson] = []
     seen: set[tuple[int, int, int | None, tuple[float, ...] | None]] = set()
     for line in lines:
@@ -911,6 +868,12 @@ def _compact_mappings_from_lines(
             fragment=fragment,
             covered=covered,
         ):
+            start = max(start, inference_start)
+            end = min(end, inference_end)
+            trimmed = trim_text_span(markdown_text, start, end)
+            if trimmed is None:
+                continue
+            start, end = trimmed[0].start, trimmed[0].end
             bbox = _inferred_bbox_for_fragment(
                 fragment=fragment,
                 markdown_start=start,
@@ -940,20 +903,14 @@ def _compact_mappings_from_lines(
     # belongs to this page, so infer bounded geometry across the complete span
     # owned by the page rather than leaving consumer-visible holes.
     if fragment_spans:
-        admitted_start = (
-            page_markdown_start
-            if page_markdown_start is not None
-            else min(fragment.start for fragment in fragment_spans)
-        )
-        admitted_end = (
-            page_markdown_end
-            if page_markdown_end is not None
-            else max(fragment.end for fragment in fragment_spans)
-        )
-        cursor = admitted_start
+        cursor = inference_start
         for covered_start, covered_end in sorted(
             (mapping["markdown_start"], mapping["markdown_end"]) for mapping in mappings
         ):
+            covered_start = max(covered_start, inference_start)
+            covered_end = min(covered_end, inference_end)
+            if covered_start >= covered_end:
+                continue
             if covered_start > cursor:
                 trimmed = trim_text_span(markdown_text, cursor, covered_start)
                 if trimmed is not None:
@@ -981,8 +938,10 @@ def _compact_mappings_from_lines(
                         inferred_count += 1
                         mapped_geometry.append((start, end, bbox))
             cursor = max(cursor, covered_end)
-        if cursor < admitted_end:
-            trimmed = trim_text_span(markdown_text, cursor, admitted_end)
+            if cursor >= inference_end:
+                break
+        if cursor < inference_end:
+            trimmed = trim_text_span(markdown_text, cursor, inference_end)
             if trimmed is not None:
                 start, end = trimmed[0].start, trimmed[0].end
                 bbox = _inferred_bbox_for_fragment(
@@ -1020,73 +979,6 @@ def _compact_mappings_from_lines(
         )
     )
     return mappings
-
-
-def _page_summary_from_lines(
-    *,
-    page_index: int,
-    line_number_index: _MarkdownLineNumberIndex,
-    lines: list[AlignmentLineJson],
-) -> AlignmentPageSummary:
-    starts: list[int] = []
-    ends: list[int] = []
-    mapped_line_count = 0
-
-    for line in lines:
-        fragments = line.get("markdown_fragments")
-        if not isinstance(fragments, list):
-            continue
-        line_had_mapping = False
-        for fragment in fragments:
-            if not isinstance(fragment, dict):
-                continue
-            offsets = fragment.get("markdown_offsets")
-            if not isinstance(offsets, dict):
-                continue
-            start = offsets.get("start")
-            end = offsets.get("end")
-            if _is_non_bool_int(start) and _is_non_bool_int(end) and start < end:
-                starts.append(start)
-                ends.append(end)
-                line_had_mapping = True
-        if line_had_mapping:
-            mapped_line_count += 1
-
-    if not starts or not ends:
-        return AlignmentPageSummary(
-            page_index=page_index,
-            mapped_line_count=mapped_line_count,
-            markdown_start_offset=None,
-            markdown_end_offset=None,
-            markdown_start_line=None,
-            markdown_end_line=None,
-            confidence=None,
-        )
-
-    confidence = (
-        "high"
-        if mapped_line_count >= 5 or mapped_line_count / max(len(lines), 1) >= 0.5
-        else "medium"
-    )
-    start_offset = min(starts)
-    end_offset = max(ends)
-    return AlignmentPageSummary(
-        page_index=page_index,
-        mapped_line_count=mapped_line_count,
-        markdown_start_offset=start_offset,
-        markdown_end_offset=end_offset,
-        markdown_start_line=_markdown_line_number_for_char_offset(
-            line_number_index,
-            start_offset,
-            is_end_offset=False,
-        ),
-        markdown_end_line=_markdown_line_number_for_char_offset(
-            line_number_index,
-            end_offset,
-            is_end_offset=True,
-        ),
-        confidence=confidence,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -1153,17 +1045,16 @@ def _build_alignment_shard_for_page(
     *,
     document_id: str,
     markdown_text: str,
-    line_number_index: _MarkdownLineNumberIndex,
     ocr_blocks: OcrBlocksView,
     page_index: int,
     global_block_start: int,
     pipeline_generation_id: UUID,
     ocr_revision: int,
     pdf_line_index: PdfLineIndex,
-    markdown_cursor: int,
+    markdown_search_cursor: int,
     markdown_fallback_start: int | None,
-    is_final_page: bool,
-    unmatched_page_markdown_end: int,
+    owned_markdown_start: int,
+    owned_markdown_end: int,
 ) -> tuple[AlignmentPageShard, int]:
     """Build one page's block-window alignments, then serialize its shard."""
     bbox_index = build_selection_page_geometry_bbox_index(
@@ -1193,11 +1084,15 @@ def _build_alignment_shard_for_page(
         bbox_index=bbox_index,
         pdf_line_index=pdf_line_index,
         page_index=page_index,
-        start_cursor=markdown_cursor,
+        start_cursor=markdown_search_cursor,
         fallback_start=markdown_fallback_start,
         line_region_matcher=page_line_region_matcher,
     )
-    if not fragment_spans and markdown_cursor < unmatched_page_markdown_end:
+    if (
+        not fragment_spans
+        and owned_markdown_start < owned_markdown_end
+        and markdown_text[owned_markdown_start:owned_markdown_end].strip()
+    ):
         page_meta = _required_pdf_page_meta(
             pdf_line_index,
             expected_page_index=page_index,
@@ -1209,36 +1104,39 @@ def _build_alignment_shard_for_page(
             page_height=page_meta.height,
             pdf_line_bboxes=[line.bbox_2d.to_list() for line in pdf_line_index.lines],
         )
-        if bbox is not None:
-            first_block = ocr_blocks[page_index][0] if ocr_blocks[page_index] else None
-            block_index = first_block["index"] if first_block is not None else 0
-            fallback_region: PdfBlockRegion = {
-                "page_index": page_index,
-                "block_index": block_index,
-                "global_block_index": global_block_start,
-                "bbox_2d": bbox,
-                "polygon": [
-                    [bbox[0], bbox[1]],
-                    [bbox[2], bbox[1]],
-                    [bbox[2], bbox[3]],
-                    [bbox[0], bbox[3]],
-                ],
-                "text_excerpt": markdown_text[
-                    markdown_cursor:unmatched_page_markdown_end
-                ][:220],
-                "coordinate_space": "pdf_page",
-            }
-            fragment_spans = [
-                DocumentFragmentSpan(
-                    start=markdown_cursor,
-                    end=unmatched_page_markdown_end,
-                    pdf_block_region=fallback_region,
-                    ocr_block_region=None,
-                    line_regions=(),
-                    evidence_kind="coarse",
-                )
-            ]
-            next_markdown_cursor = unmatched_page_markdown_end
+        if bbox is None:
+            raise AlignmentBuildInvariantError(
+                "Page-owned nonblank Markdown has no bounded OCR/PDF geometry "
+                f"for document_id={document_id!r}, page_index={page_index}."
+            )
+        first_block = ocr_blocks[page_index][0] if ocr_blocks[page_index] else None
+        block_index = first_block["index"] if first_block is not None else 0
+        fallback_region: PdfBlockRegion = {
+            "page_index": page_index,
+            "block_index": block_index,
+            "global_block_index": global_block_start,
+            "bbox_2d": bbox,
+            "polygon": [
+                [bbox[0], bbox[1]],
+                [bbox[2], bbox[1]],
+                [bbox[2], bbox[3]],
+                [bbox[0], bbox[3]],
+            ],
+            "text_excerpt": markdown_text[owned_markdown_start:owned_markdown_end][
+                :220
+            ],
+            "coordinate_space": "pdf_page",
+        }
+        fragment_spans = [
+            DocumentFragmentSpan(
+                start=owned_markdown_start,
+                end=owned_markdown_end,
+                pdf_block_region=fallback_region,
+                ocr_block_region=None,
+                line_regions=(),
+                evidence_kind="coarse",
+            )
+        ]
     return (
         build_alignment_page_shard_from_fragments(
             document_id=document_id,
@@ -1246,13 +1144,10 @@ def _build_alignment_shard_for_page(
             pipeline_generation_id=pipeline_generation_id,
             ocr_revision=ocr_revision,
             markdown_text=markdown_text,
-            line_number_index=line_number_index,
             pdf_line_index=pdf_line_index,
             fragment_spans=fragment_spans,
-            page_markdown_start=markdown_cursor,
-            page_markdown_end=(
-                len(markdown_text) if is_final_page else next_markdown_cursor
-            ),
+            page_markdown_start=owned_markdown_start,
+            page_markdown_end=owned_markdown_end,
         ),
         next_markdown_cursor,
     )
@@ -1275,7 +1170,6 @@ def iter_alignment_page_shards(
     5. attach fragment offsets to line records and emit shard JSON.
     """
     markdown_text = source.content.markdown
-    line_number_index = _MarkdownLineNumberIndex.build(markdown_text)
     ocr_blocks = source.content.borrow_blocks()
     retained_block_starts = retained_ocr_block_starts_by_page(ocr_blocks)
     pdf_page_count = len(pdf_line_index.pages)
@@ -1303,11 +1197,11 @@ def iter_alignment_page_shards(
             pdf_line_index=pdf_line_index,
         )
     ):
-        page_markdown_start = markdown_cursor
+        page_search_start = markdown_cursor
+        owned_range = owned_ranges[page_index]
         shard, markdown_cursor = _build_alignment_shard_for_page(
             document_id=document_id,
             markdown_text=markdown_text,
-            line_number_index=line_number_index,
             ocr_blocks=ocr_blocks,
             page_index=page_index,
             global_block_start=_global_block_start_for_page(
@@ -1317,12 +1211,12 @@ def iter_alignment_page_shards(
             pipeline_generation_id=source.pipeline_generation_id,
             ocr_revision=ocr_revision,
             pdf_line_index=page_line_index,
-            markdown_cursor=markdown_cursor,
+            markdown_search_cursor=markdown_cursor,
             markdown_fallback_start=previous_page_markdown_start,
-            is_final_page=page_index == pdf_page_count - 1,
-            unmatched_page_markdown_end=owned_ranges[page_index].end,
+            owned_markdown_start=owned_range.start,
+            owned_markdown_end=owned_range.end,
         )
-        previous_page_markdown_start = page_markdown_start
+        previous_page_markdown_start = page_search_start
         yield shard
 
 
@@ -1335,7 +1229,6 @@ def build_alignment_page_shard_from_fragments(
     markdown_text: str,
     pdf_line_index: PdfLineIndex,
     fragment_spans: list[DocumentFragmentSpan],
-    line_number_index: _MarkdownLineNumberIndex | None = None,
     page_markdown_start: int | None = None,
     page_markdown_end: int | None = None,
 ) -> AlignmentPageShard:

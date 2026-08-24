@@ -605,19 +605,14 @@ class DocumentPipelineStateService:
     async def begin_fresh_pipeline_generation(
         self,
         document_id: UUID,
-        *,
-        checkpoint_retention: timedelta = timedelta(hours=24),
     ) -> UUID:
         """Atomically clear pipeline-derived state and establish a fresh lineage.
 
         The immutable source PDF, mutable annotated display copy, project links,
         exact arXiv identity, and historical chat anchors are outside the processing
-        lineage and are intentionally preserved. A live TeX input checkpoint is
-        transferred to the new generation without becoming product metadata.
+        lineage and are intentionally preserved. Temporary source inputs are
+        discarded; an admitted later statement job may re-fetch exact arXiv source.
         """
-
-        if checkpoint_retention <= timedelta(0):
-            raise ValueError("checkpoint_retention must be positive.")
         document = await self.session.scalar(
             select(Document)
             .where(Document.id == document_id)
@@ -628,14 +623,6 @@ class DocumentPipelineStateService:
             raise DocumentPipelineDocumentMissing(
                 f"Document {document_id} was not found."
             )
-
-        source_checkpoint = await self.session.get(
-            DocumentTexSourceCheckpoint,
-            {
-                "document_id": document_id,
-                "pipeline_generation_id": document.pipeline_generation_id,
-            },
-        )
 
         artifact = await self.session.get(DocumentArtifact, document_id)
         if artifact is not None:
@@ -675,29 +662,6 @@ class DocumentPipelineStateService:
         document.processing_progress_json = None
         _clear_statement_extraction_lease(document)
         _clear_rag_generation(document)
-        source_checkpoint_expires_at = (
-            None if source_checkpoint is None else source_checkpoint.expires_at
-        )
-        if (
-            source_checkpoint is not None
-            and source_checkpoint_expires_at is not None
-            and (
-                source_checkpoint_expires_at
-                if source_checkpoint_expires_at.tzinfo is not None
-                else source_checkpoint_expires_at.replace(tzinfo=UTC)
-            )
-            > datetime.now(UTC)
-        ):
-            self.session.add(
-                DocumentTexSourceCheckpoint(
-                    document_id=document_id,
-                    pipeline_generation_id=new_generation_id,
-                    input_fingerprint=source_checkpoint.input_fingerprint,
-                    source_archive=source_checkpoint.source_archive,
-                    source_magic_type=source_checkpoint.source_magic_type,
-                    expires_at=datetime.now(UTC) + checkpoint_retention,
-                )
-            )
         await self.session.flush()
         return new_generation_id
 
@@ -807,12 +771,9 @@ def _clear_statement_extraction_lease(document: Document) -> None:
 async def begin_fresh_pipeline_generation(
     session: AsyncSession,
     document_id: UUID,
-    *,
-    checkpoint_retention: timedelta = timedelta(hours=24),
 ) -> UUID:
     """Internal transaction-scoped entry point for a destructive fresh lineage."""
 
     return await DocumentPipelineStateService(session).begin_fresh_pipeline_generation(
         document_id,
-        checkpoint_retention=checkpoint_retention,
     )

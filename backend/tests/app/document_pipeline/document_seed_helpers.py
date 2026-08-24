@@ -2,16 +2,16 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from app.documents.enums import DocumentStatus
 from app.documents.alignment.rebuild import AlignmentIndexRebuilder
+from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from tests.app.factories import default_ocr_source_pdf
 from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     build_pdf_line_index,
 )
+from tests.app.factories import default_ocr_source_pdf
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 
 
 async def seed_ocr_ready_document(
@@ -44,7 +44,8 @@ async def seed_ocr_ready_document(
         session.add(artifact)
         await session.flush()
         if resolved_statements is not None:
-            await StatementIndexRepository(session).replace_for_document(
+            await seed_statement_index_rows(
+                session,
                 document_id=document_id,
                 app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                     resolved_statements

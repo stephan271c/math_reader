@@ -1,4 +1,4 @@
-"""Audit SQL-retained assistant heads against the configured checkpoint store."""
+"""Bounded diagnostic for retained SQL heads and the checkpoint store."""
 
 from __future__ import annotations
 
@@ -13,6 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.chat.checkpoints import CanonicalCheckpointError, canonical_ref_from_assistant
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
+
+
+MAX_RETAINED_CHECKPOINT_AUDIT_ENTRIES = 500
 
 
 class RetainedCheckpointStatus(StrEnum):
@@ -40,6 +43,7 @@ class RetainedCheckpointAuditReport:
     """Deployment-visible result without changing SQL history readability."""
 
     entries: tuple[RetainedCheckpointAuditEntry, ...]
+    truncated: bool = False
 
     @property
     def unsupported(self) -> tuple[RetainedCheckpointAuditEntry, ...]:
@@ -49,14 +53,19 @@ class RetainedCheckpointAuditReport:
 
 
 class RetainedCheckpointPreflightError(RuntimeError):
-    """Raised before serving when retained SQL heads cannot be replayed."""
+    """Compatibility error retained for explicit diagnostic callers."""
 
 
 def require_retained_checkpoint_heads(
     report: RetainedCheckpointAuditReport,
 ) -> None:
-    """Fail the production gate when any retained head is mutation-unsafe."""
+    """Raise for an explicit developer audit with mutation-unsafe heads."""
 
+    if report.truncated:
+        raise RetainedCheckpointPreflightError(
+            "Retained checkpoint diagnostic reached its bounded entry limit; "
+            "the report is incomplete."
+        )
     unsupported = report.unsupported
     if not unsupported:
         return
@@ -66,8 +75,8 @@ def require_retained_checkpoint_heads(
     )
     raise RetainedCheckpointPreflightError(
         f"Retained checkpoint preflight rejected {len(unsupported)} assistant "
-        f"head(s): {sample}. SQL history remains readable, but checkpoint-dependent "
-        "mutations cannot be admitted."
+        f"head(s): {sample}. SQL history remains readable; operations selecting "
+        "those exact histories will be unavailable."
     )
 
 
@@ -85,15 +94,14 @@ async def audit_retained_checkpoint_heads(
     session: AsyncSession,
     checkpoint_history: _CheckpointHeadResolver,
 ) -> RetainedCheckpointAuditReport:
-    """Classify every retained assistant against an external/configured saver.
+    """Classify a bounded retained-assistant prefix against a configured saver.
 
-    Production startup invokes this against the configured saver for both
-    same-database and separate-database layouts. Missing history remains
-    projectable from SQL, while the mandatory gate rejects checkpoint-dependent
-    traffic before the agent is exposed.
+    This is an explicit diagnostic, not a process-wide admission gate. Missing
+    history remains projectable from SQL and is rejected only when an operation
+    selects that exact canonical head.
     """
 
-    assistants = tuple(
+    audited_assistants = tuple(
         (
             await session.scalars(
                 select(ChatMessage)
@@ -103,9 +111,12 @@ async def audit_retained_checkpoint_heads(
                     ChatMessage.canonical_index.asc(),
                     ChatMessage.id.asc(),
                 )
+                .limit(MAX_RETAINED_CHECKPOINT_AUDIT_ENTRIES + 1)
             )
         ).all()
     )
+    truncated = len(audited_assistants) > MAX_RETAINED_CHECKPOINT_AUDIT_ENTRIES
+    assistants = audited_assistants[:MAX_RETAINED_CHECKPOINT_AUDIT_ENTRIES]
     entries: list[RetainedCheckpointAuditEntry] = []
     for assistant in assistants:
         try:
@@ -140,7 +151,10 @@ async def audit_retained_checkpoint_heads(
                 status=status,
             )
         )
-    return RetainedCheckpointAuditReport(entries=tuple(entries))
+    return RetainedCheckpointAuditReport(
+        entries=tuple(entries),
+        truncated=truncated,
+    )
 
 
 __all__ = [

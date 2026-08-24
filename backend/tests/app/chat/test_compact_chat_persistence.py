@@ -2,6 +2,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from uuid import uuid4
 
+from alembic import command
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.base import CheckpointTuple
@@ -45,8 +46,10 @@ from app.chat.models import ChatMessage
 from app.chat.models import ChatThreadCreationRequest
 from app.documents.models import DocumentChatAnchor
 from app.chat.public_metadata import project_public_chat_message_metadata
+from app.db.base import Base
 from tests.app.chat_message_test_support import stage_synthetic_chat_message
 from tests.app.factories import AppTestFactory
+from tests.app.db.migration_test_support import migration_database
 
 
 _MIGRATION_PATH = (
@@ -415,7 +418,7 @@ def test_migration_audits_submitted_anchor_projection() -> None:
             migration._audit_submitted_anchors(bind)
 
 
-def test_migration_preflights_retained_heads_in_same_database() -> None:
+def test_migration_reports_missing_retained_heads_without_blocking_upgrade() -> None:
     metadata = sa.MetaData()
     messages = sa.Table(
         "chat_messages",
@@ -454,10 +457,98 @@ def test_migration_preflights_retained_heads_in_same_database() -> None:
         )
         assert migration._audit_same_database_checkpoint_heads(bind) is True
         bind.execute(checkpoints.delete())
-        with pytest.raises(RuntimeError, match="missing retained heads"):
-            migration._audit_same_database_checkpoint_heads(bind)
+        with pytest.warns(RuntimeWarning, match=str(assistant_id)):
+            assert migration._audit_same_database_checkpoint_heads(bind) is True
+        assert bind.scalar(sa.select(sa.func.count()).select_from(checkpoints)) == 0
+        assert bind.scalar(
+            sa.select(messages.c.metadata_json).where(messages.c.id == assistant_id)
+        ) == {"checkpoint_id": "checkpoint-present"}
         checkpoints.drop(bind)
         assert migration._audit_same_database_checkpoint_heads(bind) is False
+
+
+def test_same_database_upgrade_keeps_missing_checkpoint_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with migration_database(
+        tmp_path,
+        monkeypatch,
+        "compact-chat-missing-checkpoint.sqlite3",
+    ) as (_, config, engine):
+        Base.metadata.create_all(engine)
+        command.stamp(config, "0082_compact_chat")
+        command.downgrade(config, "0081_drop_sql_observability")
+        project_id = uuid4()
+        thread_id = uuid4()
+        assistant_id = uuid4()
+        turn_id = uuid4()
+        projects = sa.table(
+            "projects",
+            sa.column("id", sa.Uuid()),
+            sa.column("name", sa.String()),
+        )
+        threads = sa.table(
+            "chat_threads",
+            sa.column("id", sa.Uuid()),
+            sa.column("project_id", sa.Uuid()),
+            sa.column("title", sa.String()),
+        )
+        messages = sa.table(
+            "chat_messages",
+            sa.column("id", sa.Uuid()),
+            sa.column("thread_id", sa.Uuid()),
+            sa.column("role", sa.String()),
+            sa.column("content", sa.Text()),
+            sa.column("canonical_index", sa.Integer()),
+            sa.column("metadata_json", sa.JSON()),
+            sa.column("turn_id", sa.Uuid()),
+        )
+        checkpoints = sa.Table(
+            "checkpoints",
+            sa.MetaData(),
+            sa.Column("thread_id", sa.Text(), nullable=False),
+            sa.Column("checkpoint_ns", sa.Text(), nullable=False),
+            sa.Column("checkpoint_id", sa.Text(), nullable=False),
+        )
+        checkpoints.create(engine)
+        with engine.begin() as bind:
+            bind.execute(projects.insert().values(id=project_id, name="Retained"))
+            bind.execute(
+                threads.insert().values(
+                    id=thread_id,
+                    project_id=project_id,
+                    title="Retained",
+                )
+            )
+            bind.execute(
+                messages.insert().values(
+                    id=assistant_id,
+                    thread_id=thread_id,
+                    role="ai",
+                    content="Retained answer",
+                    canonical_index=0,
+                    metadata_json={"checkpoint_id": "missing-head"},
+                    turn_id=turn_id,
+                )
+            )
+
+        with pytest.warns(RuntimeWarning, match=str(assistant_id)):
+            command.upgrade(config, "0082_compact_chat")
+
+        with engine.begin() as bind:
+            assert bind.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
+                "0082_compact_chat"
+            )
+            assert bind.scalar(
+                sa.select(messages.c.metadata_json).where(messages.c.id == assistant_id)
+            ) == {
+                "ui_parts": [
+                    {"type": "text", "text": "Retained answer", "state": "done"}
+                ],
+                "checkpoint_id": "missing-head",
+            }
+            assert bind.scalar(sa.select(sa.func.count()).select_from(checkpoints)) == 0
 
 
 @pytest.mark.asyncio

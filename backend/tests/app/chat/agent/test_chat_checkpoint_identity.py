@@ -17,8 +17,15 @@ from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
     CHAT_THREAD_ID_METADATA_KEY,
     CHAT_TURN_ID_METADATA_KEY,
+    PDF_CHAT_CHECKPOINT_NS,
     PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
 )
+from app.chat.context.checkpoint_context import (
+    CHECKPOINT_CONTEXT_FACTS_KEY,
+    CheckpointContextFacts,
+    CheckpointContextState,
+)
+from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.enums import ChatMessageRole
 
 
@@ -119,6 +126,82 @@ async def test_canonical_head_rejects_missing_referenced_checkpoint() -> None:
                 checkpoint_id="missing-reference",
             ),
         )
+
+
+async def test_checkpoint_context_distinguishes_pre_sidecar_from_present_facts() -> (
+    None
+):
+    thread_id = uuid4()
+    turn_id = uuid4()
+    assistant_id = uuid4()
+    checkpoint_id = "retained-context-head"
+    checkpoint = CheckpointTuple(
+        config={
+            "configurable": {
+                "thread_id": f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}",
+                "checkpoint_ns": "",
+                "checkpoint_id": checkpoint_id,
+            }
+        },
+        checkpoint={
+            "channel_values": {
+                "messages": [
+                    HumanMessage(content="Retained turn", id=str(uuid4())),
+                    AIMessage(content="Retained answer", id=str(assistant_id)),
+                ]
+            }
+        },  # type: ignore[arg-type]
+        metadata={
+            CHAT_THREAD_ID_METADATA_KEY: str(thread_id),
+            CHAT_TURN_ID_METADATA_KEY: str(turn_id),
+            CHAT_ASSISTANT_RUN_ID_METADATA_KEY: str(assistant_id),
+            PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: PDF_CHAT_CHECKPOINT_NS,
+        },
+    )
+
+    class _Checkpointer:
+        async def aget_tuple(self, config: object) -> CheckpointTuple:
+            del config
+            return checkpoint
+
+    checkpointer = _Checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)  # type: ignore[arg-type]
+    ref = CanonicalCheckpointRef(
+        checkpoint_id=checkpoint_id,
+        turn_id=turn_id,
+        producer_assistant_run_id=assistant_id,
+    )
+
+    pre_sidecar = await history.context_facts_for_checkpoint(
+        thread_id=thread_id,
+        ref=ref,
+    )
+
+    assert pre_sidecar.state is CheckpointContextState.PRE_SIDECAR
+    assert pre_sidecar.facts is None
+
+    facts = CheckpointContextFacts(
+        initial_current_pdf=CurrentPdfContext(),
+        initial_document_snapshots=(),
+        latest_document_snapshots=(),
+        latest_reading_position=None,
+    )
+
+    def add_context_sidecar(checkpoint: CheckpointTuple) -> CheckpointTuple:
+        state = deepcopy(checkpoint.checkpoint)
+        messages = state["channel_values"]["messages"]
+        human = next(
+            message for message in messages if isinstance(message, HumanMessage)
+        )
+        human.response_metadata[CHECKPOINT_CONTEXT_FACTS_KEY] = facts.to_metadata()
+        return checkpoint._replace(checkpoint=state)
+
+    present = await PdfChatCheckpointHistory(
+        checkpointer=_CheckpointReadProxy(checkpointer, add_context_sidecar)
+    ).context_facts_for_checkpoint(thread_id=thread_id, ref=ref)
+
+    assert present.state is CheckpointContextState.PRESENT
+    assert present.facts == facts
 
 
 async def test_canonical_head_rejects_absent_reference_metadata() -> None:

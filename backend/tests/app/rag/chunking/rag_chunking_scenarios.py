@@ -2,7 +2,6 @@ import math
 from uuid import UUID
 
 import pymupdf
-
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.location_evidence import StatementLocationEvidence
 from app.statement_index.schemas import (
@@ -11,13 +10,11 @@ from app.statement_index.schemas import (
     StatementIndexRecord,
 )
 from doc_processing.layout.artifacts.ocr_blocks import OcrTextBlock
-from doc_processing.layout.document_layout import build_document_layout_context
-from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.artifacts.pdf_line_index import (
     PdfLineIndex,
     build_pdf_line_index,
 )
-from doc_processing.selection.shards import SelectionAlignmentIndex
+from doc_processing.layout.geometry_types import PdfRect
 
 
 def build_pdf(pages: list[list[str]]) -> tuple[bytes, PdfLineIndex]:
@@ -32,24 +29,6 @@ def build_pdf(pages: list[list[str]]) -> tuple[bytes, PdfLineIndex]:
     document.close()
 
     return pdf_bytes, build_pdf_line_index(pdf_bytes)
-
-
-def build_layout_context(
-    markdown: str,
-    *,
-    ocr_blocks: list | None = None,
-    source_pdf: bytes | None = None,
-    alignment_index: SelectionAlignmentIndex | None = None,
-):
-    if source_pdf is None:
-        source_pdf, _line_index = build_pdf([[], []])
-    return build_document_layout_context(
-        document_id="doc-1",
-        markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
-        pdf_line_index=build_pdf_line_index(source_pdf),
-        alignment_index=alignment_index,
-    )
 
 
 def ocr_1000_bbox_from_pdf_bbox(
@@ -178,7 +157,6 @@ def make_rag_statement_source_record(
 
 
 __all__ = (
-    "build_layout_context",
     "build_pdf",
     "make_ocr_block",
     "make_rag_statement_source_record",

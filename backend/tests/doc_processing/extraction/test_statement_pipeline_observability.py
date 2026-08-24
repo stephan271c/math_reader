@@ -17,7 +17,7 @@ from doc_processing.extraction.contracts import (
     StatementPipelineConfig,
 )
 from doc_processing.extraction.extraction_runner import (
-    ExtractionCacheContext,
+    ExtractionCheckpointContext,
     _run_llm_extraction,
 )
 from doc_processing.extraction.observability import (
@@ -178,7 +178,7 @@ async def _run_one_chunk_output_attempt_scenario(
             delay_after_request=0,
         ),
         system_prompt="Extract statements.",
-        cached_payloads={},
+        checkpointed_payloads={},
         observer=observer,
         include_diagnostic_details=include_diagnostic_details,
     )
@@ -327,7 +327,7 @@ async def test_llm_extraction_without_observer_skips_per_chunk_observability(
             delay_after_request=0,
         ),
         system_prompt="Test extraction prompt.",
-        cached_payloads={},
+        checkpointed_payloads={},
         observer=None,
     )
 
@@ -343,7 +343,7 @@ async def test_llm_extraction_emits_safe_standard_attempt_without_chunk_details(
     stored_chunks: list[str] = []
     progress_calls: list[tuple[int, int]] = []
 
-    class _FakeCache:
+    class _FakeCheckpoint:
         async def load_parts(self, *, run_key, chunks):
             return {
                 "chunk_001": _normalized_payload(
@@ -384,7 +384,7 @@ async def test_llm_extraction_emits_safe_standard_attempt_without_chunk_details(
         source_file="chunk_001.md",
         response=[_statement_payload(statement="cached")],
     )
-    cache = _FakeCache()
+    checkpoint = _FakeCheckpoint()
     parts = await _run_llm_extraction(
         chunks,
         ExtractionConfig(
@@ -395,8 +395,10 @@ async def test_llm_extraction_emits_safe_standard_attempt_without_chunk_details(
             delay_after_request=0,
         ),
         system_prompt="Test extraction prompt.",
-        cached_payloads={"chunk_001": cached_payload},
-        cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
+        checkpointed_payloads={"chunk_001": cached_payload},
+        checkpoint_context=ExtractionCheckpointContext(
+            checkpoint=checkpoint, run_key="test-run-key"
+        ),
         progress_callback=lambda completed, total: progress_calls.append(
             (completed, total)
         ),
@@ -404,13 +406,13 @@ async def test_llm_extraction_emits_safe_standard_attempt_without_chunk_details(
         include_diagnostic_details=False,
     )
 
-    cache_event = next(
-        event for event in observer.events if event["stage"] == "cache_summary"
+    checkpoint_event = next(
+        event for event in observer.events if event["stage"] == "checkpoint_summary"
     )
-    assert cache_event["fields"] == {
+    assert checkpoint_event["fields"] == {
         "chunk_count": 2,
-        "cached_chunk_count": 1,
-        "uncached_chunk_count": 1,
+        "checkpointed_chunk_count": 1,
+        "uncheckpointed_chunk_count": 1,
     }
     output_attempts = [
         event for event in observer.events if event["stage"] == "output_attempt"
@@ -435,7 +437,7 @@ async def test_llm_extraction_emits_safe_standard_attempt_without_chunk_details(
         "raw_candidate_count",
         "admitted_candidate_count",
         "repaired_optional_candidate_count",
-        "cache_persisted",
+        "checkpoint_persisted",
     }
     assert attempt["fields"] == {
         "chunk_id": "chunk_002",
@@ -454,7 +456,7 @@ async def test_llm_extraction_emits_safe_standard_attempt_without_chunk_details(
         "raw_candidate_count": 0,
         "admitted_candidate_count": 0,
         "repaired_optional_candidate_count": 0,
-        "cache_persisted": True,
+        "checkpoint_persisted": True,
     }
     assert _terminal_chunk_events(observer.events) == []
     assert "observability_metadata" not in request_kwargs[0]
@@ -473,7 +475,7 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
         async def record(self, record: StatementPipelineTelemetryRecord):
             events.append(asdict(record))
 
-    class _FakeCache:
+    class _FakeCheckpoint:
         async def load_parts(self, *, run_key, chunks):
             return {
                 "chunk_001": _normalized_payload(
@@ -513,7 +515,7 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
         source_file="chunk_001.md",
         response=[_statement_payload(statement="cached")],
     )
-    cache = _FakeCache()
+    checkpoint = _FakeCheckpoint()
     await _run_llm_extraction(
         chunks,
         ExtractionConfig(
@@ -526,16 +528,20 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
             delay_after_request=0,
         ),
         system_prompt="Test extraction prompt.",
-        cached_payloads={"chunk_001": cached_payload},
-        cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
+        checkpointed_payloads={"chunk_001": cached_payload},
+        checkpoint_context=ExtractionCheckpointContext(
+            checkpoint=checkpoint, run_key="test-run-key"
+        ),
         observer=_Observer(),
     )
 
-    cache_event = next(event for event in events if event["stage"] == "cache_summary")
-    assert cache_event["status"] == "completed"
-    assert cache_event["fields"]["chunk_count"] == 2
-    assert cache_event["fields"]["cached_chunk_count"] == 1
-    assert cache_event["fields"]["cached_chunk_ids"] == ["chunk_001"]
+    checkpoint_event = next(
+        event for event in events if event["stage"] == "checkpoint_summary"
+    )
+    assert checkpoint_event["status"] == "completed"
+    assert checkpoint_event["fields"]["chunk_count"] == 2
+    assert checkpoint_event["fields"]["checkpointed_chunk_count"] == 1
+    assert checkpoint_event["fields"]["checkpointed_chunk_ids"] == ["chunk_001"]
 
     chunk_events = [event for event in events if event["stage"] == "chunk_completed"]
     assert len(chunk_events) == 1
@@ -545,7 +551,7 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
     assert completed_event["fields"]["chunk_index"] == 2
     assert completed_event["fields"]["chunk_total"] == 2
     assert completed_event["fields"]["provider"] == "openrouter"
-    assert completed_event["fields"]["cache_persisted"] is True
+    assert completed_event["fields"]["checkpoint_persisted"] is True
     assert "run_key_sha256" not in completed_event["fields"]
     assert {
         event["stage"]
@@ -554,7 +560,7 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
         in {
             "llm_chunk_request",
             "llm_chunk_normalization",
-            "extraction_cache_write",
+            "extraction_checkpoint_write",
         }
     } == set()
     assert "observability_metadata" not in request_kwargs[0]
@@ -749,7 +755,7 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
             delay_after_request=0,
         ),
         system_prompt="Test extraction prompt.",
-        cached_payloads={},
+        checkpointed_payloads={},
         observer=observer,
     )
 
@@ -761,7 +767,7 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
     for field in ("chunk_char_count", "source_offsets"):
         assert attempt["fields"][field] == completed_payload[field]
     assert request_kwargs[0]["llm_call_id"] == completed_payload["llm_call_id"]
-    assert completed_payload["cache_persisted"] is False
+    assert completed_payload["checkpoint_persisted"] is False
     assert "observability_metadata" not in request_kwargs[0]
     assert completed_payload["chunk_id"] == "chunk_001"
     assert completed_payload["chunk_index"] == 1
@@ -783,7 +789,7 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
             if record.stage == StatementTelemetryStage.CHUNK_COMPLETED:
                 raise RuntimeError("diagnostic-observer-secret")
 
-    class _FakeCache:
+    class _FakeCheckpoint:
         async def load_parts(self, *, run_key, chunks):
             return {}
 
@@ -809,7 +815,7 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
         fake_send_llm_request,
     )
 
-    cache = _FakeCache()
+    checkpoint = _FakeCheckpoint()
     caplog.set_level(
         logging.WARNING, logger="doc_processing.extraction.extraction_runner"
     )
@@ -823,8 +829,10 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
             delay_after_request=0,
         ),
         system_prompt="Test extraction prompt.",
-        cached_payloads={},
-        cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
+        checkpointed_payloads={},
+        checkpoint_context=ExtractionCheckpointContext(
+            checkpoint=checkpoint, run_key="test-run-key"
+        ),
         observer=_FailingChunkObserver(),
     )
 
@@ -846,7 +854,7 @@ async def test_output_attempt_telemetry_failure_does_not_change_retry_or_cache(
             if record.stage is StatementTelemetryStage.OUTPUT_ATTEMPT:
                 raise RuntimeError("diagnostic database unavailable")
 
-    class _FakeCache:
+    class _FakeCheckpoint:
         async def store_part(self, *, run_key, chunk, payload):
             del run_key, payload
             stored_chunks.append(chunk.chunk_id)
@@ -881,9 +889,9 @@ async def test_output_attempt_telemetry_failure_does_not_change_retry_or_cache(
             delay_after_request=0,
         ),
         system_prompt="Extract statements.",
-        cached_payloads={},
-        cache_context=ExtractionCacheContext(
-            cache=_FakeCache(),
+        checkpointed_payloads={},
+        checkpoint_context=ExtractionCheckpointContext(
+            checkpoint=_FakeCheckpoint(),
             run_key="test-run-key",
         ),
         progress_callback=lambda completed, total: progress_calls.append(
@@ -962,7 +970,7 @@ async def test_llm_extraction_serializes_concurrent_per_chunk_progress(
                 delay_after_request=0,
             ),
             system_prompt="Test extraction prompt.",
-            cached_payloads={},
+            checkpointed_payloads={},
             progress_callback=progress_callback,
             observer=observer,
         )
@@ -1022,7 +1030,7 @@ async def test_llm_extraction_reports_each_large_job_completion(
             delay_after_request=0,
         ),
         system_prompt="Test extraction prompt.",
-        cached_payloads={},
+        checkpointed_payloads={},
         progress_callback=lambda completed, total: progress_calls.append(
             (completed, total)
         ),
@@ -1067,7 +1075,7 @@ async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(
                 delay_after_request=0,
             ),
             system_prompt="Test extraction prompt.",
-            cached_payloads={},
+            checkpointed_payloads={},
             progress_callback=progress_callback,
             observer=observer,
         )
@@ -1160,7 +1168,7 @@ async def test_llm_extraction_terminal_progress_failure_blocks_waiting_callbacks
                 delay_after_request=0,
             ),
             system_prompt="Test extraction prompt.",
-            cached_payloads={},
+            checkpointed_payloads={},
             progress_callback=progress_callback,
             observer=observer,
         )
@@ -1176,7 +1184,7 @@ async def test_llm_extraction_terminal_progress_failure_blocks_waiting_callbacks
     assert progress_failures[0]["fields"] == {"completed": 1, "total": 2}
 
 
-async def test_llm_extraction_cached_progress_failure_aborts_extraction(
+async def test_llm_extraction_checkpointd_progress_failure_aborts_extraction(
     monkeypatch,
 ) -> None:
     observer = _RecordingObserver()
@@ -1201,7 +1209,7 @@ async def test_llm_extraction_cached_progress_failure_aborts_extraction(
                 delay_after_request=0,
             ),
             system_prompt="Test extraction prompt.",
-            cached_payloads={
+            checkpointed_payloads={
                 "chunk_001": _normalized_payload(
                     source_file="chunk_001.md",
                     response=[_statement_payload(statement="cached")],
@@ -1429,7 +1437,7 @@ async def test_normalization_failure_emits_only_aggregate_failure(
         not in {
             "llm_chunk_request",
             "llm_chunk_normalization",
-            "extraction_cache_write",
+            "extraction_checkpoint_write",
         }
         for event in observer.events
     )
@@ -1440,7 +1448,7 @@ async def test_cache_failure_records_accepted_attempt_before_aggregate_failure(
 ) -> None:
     observer = _RecordingObserver()
 
-    class _FakeCache:
+    class _FakeCheckpoint:
         async def load_parts(self, *, run_key, chunks):
             return {}
 
@@ -1448,11 +1456,11 @@ async def test_cache_failure_records_accepted_attempt_before_aggregate_failure(
             return None
 
         async def store_part(self, *, run_key, chunk, payload):
-            raise RuntimeError("cache store failed")
+            raise RuntimeError("checkpoint store failed")
 
     transport_calls = install_statement_litellm_transport(monkeypatch)
 
-    with pytest.raises(RuntimeError, match="cache store failed"):
+    with pytest.raises(RuntimeError, match="checkpoint store failed"):
         markdown = "Theorem 1. Test."
         ocr_blocks = [[_ocr_block(1, markdown)]]
         await run_statement_pipeline_async(
@@ -1466,7 +1474,7 @@ async def test_cache_failure_records_accepted_attempt_before_aggregate_failure(
             config=StatementPipelineConfig(
                 extraction=deterministic_extraction_config()
             ),
-            extraction_cache=_FakeCache(),
+            extraction_checkpoint=_FakeCheckpoint(),
             observer=observer,
             include_diagnostic_details=False,
         )
@@ -1480,7 +1488,7 @@ async def test_cache_failure_records_accepted_attempt_before_aggregate_failure(
     assert len(attempts) == 1
     assert attempts[0]["status"] == "completed"
     assert attempts[0]["fields"]["output_classification"] == "accepted"
-    assert attempts[0]["fields"]["cache_persisted"] is False
+    assert attempts[0]["fields"]["checkpoint_persisted"] is False
     assert "extraction_pipeline.failed" in event_types
 
 

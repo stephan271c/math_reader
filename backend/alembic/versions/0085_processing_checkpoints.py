@@ -28,7 +28,7 @@ _ACTIVE_TEX_STATUSES = {
     "statements_pending",
     "statement_failed",
 }
-_EXTRACTION_CACHE_SCHEMA_VERSION = 3
+_EXTRACTION_CHECKPOINT_SCHEMA_VERSION = 3
 _EXTRACTION_PROMPT_SHA256 = (
     "4795a2bab75294049cb5e84f2b32882ddf64ad6230481ca7621620271e7f50bb"
 )
@@ -376,7 +376,7 @@ def _legacy_run_key_for_config(config: dict[str, object]) -> str | None:
         return None
     return _canonical_sha256(
         {
-            "schema_version": _EXTRACTION_CACHE_SCHEMA_VERSION,
+            "schema_version": _EXTRACTION_CHECKPOINT_SCHEMA_VERSION,
             "ocr_markdown_sha256": hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
             "chunk_limit": chunk_limit,
             "prompt_sha256": _EXTRACTION_PROMPT_SHA256,

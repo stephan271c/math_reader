@@ -214,6 +214,63 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         assert internal_field not in public_payload
 
 
+async def test_missing_thread_checkpoint_does_not_block_unrelated_chat_mutations(
+    client,
+    app,
+) -> None:
+    _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
+    unsupported = await _new_thread(client, "Unsupported retained history")
+    healthy = await _new_thread(client, "Healthy retained history")
+
+    for thread, prompt in (
+        (unsupported, "Unsupported first turn"),
+        (healthy, "Healthy first turn"),
+    ):
+        response = await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/stream",
+            json=_submit_body(prompt),
+        )
+        assert response.status_code == 200, response.text
+
+    unsupported_before = await _messages(client, unsupported["id"])
+    await app.state.pdf_chat_checkpoint_history.delete_thread(UUID(unsupported["id"]))
+
+    empty = await _new_thread(client, "New empty history")
+    empty_response = await client.post(
+        f"/api/v1/chat/threads/{empty['id']}/stream",
+        json=_submit_body("New thread remains available"),
+    )
+    healthy_response = await client.post(
+        f"/api/v1/chat/threads/{healthy['id']}/stream",
+        json=_submit_body("Healthy continuation remains available"),
+    )
+
+    assert empty_response.status_code == 200, empty_response.text
+    assert healthy_response.status_code == 200, healthy_response.text
+    assert len(await _messages(client, healthy["id"])) == 4
+
+    unsupported_human, unsupported_assistant = unsupported_before
+    rejected_responses = (
+        await client.post(
+            f"/api/v1/chat/threads/{unsupported['id']}/stream",
+            json=_submit_body("Unavailable continuation"),
+        ),
+        await client.post(
+            f"/api/v1/chat/threads/{unsupported['id']}/stream",
+            json=_edit_body(unsupported_human["id"], "Unavailable edit"),
+        ),
+        await client.post(
+            f"/api/v1/chat/threads/{unsupported['id']}/stream",
+            json=_regenerate_body(unsupported_assistant["id"]),
+        ),
+    )
+
+    for response in rejected_responses:
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "chat_checkpoint_unavailable"
+    assert await _messages(client, unsupported["id"]) == unsupported_before
+
+
 async def test_retained_reasoning_lifecycle_matches_canonical_history(
     client,
     app,

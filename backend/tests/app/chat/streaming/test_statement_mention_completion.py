@@ -4,8 +4,6 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
 from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.enums import ChatMessageRole
@@ -19,12 +17,13 @@ from app.chat.streaming.protocol import (
     TextEndChunk,
 )
 from app.chat.streaming.response import stream_chat_run
-from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.sanitization import AppResolvedStatements
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.chat_streaming_helpers import _message_stream_part
 from tests.app.factories import AppTestFactory
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 
 
 class _OneTextAgentStream:
@@ -90,7 +89,8 @@ async def _prepared_run(
         human = await ChatRepository(session).get_message(thread_id, human_message_id)
         assert human is not None and human.turn_id is not None
         turn_id = human.turn_id
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                 {

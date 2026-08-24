@@ -15,7 +15,7 @@ from app.chat.checkpoints import (
     CanonicalCheckpointError,
     CanonicalCheckpointRef,
 )
-from app.chat.context.checkpoint_context import CheckpointContextFacts
+from app.chat.context.checkpoint_context import CheckpointContextResult
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
 from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
@@ -96,7 +96,7 @@ class ChatCheckpointHistory(Protocol):
         *,
         thread_id: UUID,
         ref: CanonicalCheckpointRef,
-    ) -> CheckpointContextFacts | None: ...
+    ) -> CheckpointContextResult: ...
 
     async def replay_turn_input(
         self,
@@ -295,7 +295,7 @@ class ChatRunService:
             )
             is_initial_turn = latest_visible is None
             prior_checkpoint_context = (
-                None
+                CheckpointContextResult.new_thread()
                 if canonical_base.checkpoint_ref is None
                 else await self.checkpoint_history.context_facts_for_checkpoint(
                     thread_id=thread_id,

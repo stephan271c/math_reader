@@ -2,20 +2,18 @@ from __future__ import annotations
 
 from uuid import UUID
 
-import pytest
-from sqlalchemy import event, select
-
 import app.statement_index.context as statement_context_module
 import app.statement_index.name_search as statement_name_search_module
+import pytest
 from app.chat.agent.tool.document_target import resolve_statement_search_document_id
 from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.tool.statement_search import statement_search_impl
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.core.config import get_settings
+from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
-from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
@@ -23,12 +21,11 @@ from app.rag.retrieval import RetrievalService
 from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 from app.statement_index.models import DocumentStatement, DocumentStatementEdge
 from app.statement_index.queries import StatementIndexQueries
-from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-
-
+from sqlalchemy import event, select
 from tests.app.chat_agent_helpers import _pdf_chat_context
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 
 
 async def _retrieve_seeded_tool_chunks(
@@ -650,8 +647,8 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
     external_document = {"id": str(external_document_id)}
 
     async with session_factory() as session:
-        repository = StatementIndexRepository(session)
-        await repository.replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=UUID(current_document["id"]),
             app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                 {
@@ -755,7 +752,8 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                 "12345678"
             ),
         )
-        await repository.replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=UUID(other_document["id"]),
             app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                 {
@@ -774,7 +772,8 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
             ),
             ocr_markdown="Theorem 4.5. Other project document result.",
         )
-        await repository.replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=UUID(external_document["id"]),
             app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                 {

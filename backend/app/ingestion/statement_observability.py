@@ -94,14 +94,14 @@ def _statement_telemetry_message(*, stage: str, status: str) -> str:
         ("chunks_planned", "completed"): "Statement extraction chunks planned.",
         ("chunks_planned", "failed"): "Statement extraction chunk planning failed.",
         ("chunk_completed", "completed"): (
-            "Statement extraction chunk completed and cached."
+            "Statement extraction chunk completed and checkpointed."
         ),
         ("output_attempt", "completed"): (
             "Statement extraction output attempt accepted."
         ),
         ("output_attempt", "failed"): ("Statement extraction output attempt rejected."),
-        ("cache_summary", "completed"): (
-            "Statement extraction cache hit summary recorded."
+        ("checkpoint_summary", "completed"): (
+            "Statement extraction checkpoint hit summary recorded."
         ),
         ("extraction_pipeline", "failed"): "Statement extraction pipeline failed.",
         ("progress", "failed"): "Statement extraction progress callback failed.",

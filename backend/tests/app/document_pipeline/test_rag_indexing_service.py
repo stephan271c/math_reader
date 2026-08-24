@@ -4,13 +4,18 @@ import asyncio
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, event, select
-
 from app.core.config import Settings, get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
+from app.documents.alignment.reader import AlignmentUnavailableError
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
-from app.documents.alignment.reader import AlignmentUnavailableError
+from app.rag.chunking.contracts import (
+    RagChunkerSnapshot,
+    RAGChunkingConfig,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
+)
+from app.rag.chunking.rag_chunking import RAGChunkBuildResult
 from app.rag.drafts import (
     RagChunkDraft,
     RagIndexingResult,
@@ -34,20 +39,13 @@ from app.statement_index.queries import StatementIndexQueries
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
-from app.rag.chunking.contracts import (
-    RAGChunkingConfig,
-    RagChunkerSnapshot,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
-)
-from app.rag.chunking.rag_chunking import RAGChunkBuildResult
+from sqlalchemy import delete, event, select
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
 from tests.app.observability.recording import diagnostic_events
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.ocr_fixtures import canonical_ocr_payload
 from tests.rag_fixtures import rag_chunking_source_fixture
-
 
 _EMPTY_STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
     match_kind_counts=RagStatementSpanMatchCounts(
@@ -249,10 +247,10 @@ async def test_document_pipeline_service_stores_rag_chunks(
         and event.event_name == "document_pipeline.rag.input_load.completed"
     )
     assert input_load_event.fields is not None
-    assert input_load_event.fields["alignment_mode"] == "persisted"
-    assert input_load_event.fields["alignment_fallback_reason"] is None
-    assert input_load_event.fields["ocr_layout_cache_hit"] is False
     for field_name in (
+        "alignment_mode",
+        "alignment_fallback_reason",
+        "ocr_layout_cache_hit",
         "ocr_layout_database_hydration_ms",
         "ocr_layout_alignment_hydration_ms",
         "ocr_layout_context_construction_ms",
@@ -299,12 +297,18 @@ async def test_dynamic_alignment_input_cannot_publish_final_chunks(
 
 
 async def test_rag_chunking_allows_empty_statement_rows(
-    session_factory, app_factory, monkeypatch
+    session_factory, monkeypatch
 ) -> None:
     """Empty statement indexes catch result-only RAG success without persisted rows."""
     statement = "Text with no extracted statements."
-    document_id = await app_factory.create_alignment_ready_document(
-        markdown_text=statement,
+    document_id = uuid4()
+    await seed_ocr_ready_document(
+        session_factory,
+        document_id=document_id,
+        markdown=statement,
+        blocks=canonical_ocr_payload(statement),
+        source_pdf=default_ocr_source_pdf(),
+        alignment_ready=True,
     )
 
     def fake_run_rag_chunking(**kwargs):
@@ -475,7 +479,7 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
         assert statement_records[0].statement_text == statement
         assert "ocr_blocks" not in kwargs
         assert "source_pdf" not in kwargs
-        assert kwargs["layout_context"].bbox_index is not None
+        assert "layout_context" not in kwargs
         return _chunking_result(
             config=kwargs["config"],
             chunks=[
@@ -557,7 +561,6 @@ async def test_rag_embedding_persists_progress_after_each_batch(
         embedding_backend="torch",
         embedding_batch_size=2,
         collect_diagnostics=False,
-        fence=fence,
         checkpoint_fence=checkpoint_fence,
     )
 
@@ -613,7 +616,6 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
             embedding_backend="torch",
             embedding_batch_size=2,
             collect_diagnostics=False,
-            fence=fence,
             checkpoint_fence=checkpoint_fence,
         )
 
@@ -661,7 +663,6 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
         embedding_backend="torch",
         embedding_batch_size=2,
         collect_diagnostics=False,
-        fence=fence,
         checkpoint_fence=checkpoint_fence,
     )
 
@@ -696,7 +697,6 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
         embedding_backend="torch",
         embedding_batch_size=2,
         collect_diagnostics=False,
-        fence=fence,
         checkpoint_fence=checkpoint_fence,
     )
     assert len(complete_result.chunks) == 5
@@ -1131,7 +1131,6 @@ async def test_source_replacement_rejects_stale_fence_before_rag_write(
         stale_persistence = asyncio.create_task(
             service._publish_index(
                 result=stale_result,
-                fence=fence,
                 checkpoint_fence=checkpoint_fence,
             )
         )

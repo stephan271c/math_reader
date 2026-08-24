@@ -9,7 +9,7 @@ import logging
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.daily_run import DailyRunGate
-from app.ingestion.extraction_cache import delete_expired_processing_checkpoints
+from app.ingestion.extraction_checkpoint import delete_expired_processing_checkpoints
 
 
 logger = logging.getLogger(__name__)

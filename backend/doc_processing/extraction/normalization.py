@@ -1,7 +1,7 @@
-"""Normalize provider candidates and validate cached extraction payloads.
+"""Normalize provider candidates and validate checkpointed extraction payloads.
 
 Provider candidate data is admitted best effort before statement identities are
-assigned. Cached payloads and fixtures remain strict pipeline-owned contracts.
+assigned. Checkpointed payloads and fixtures remain strict pipeline-owned contracts.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ class ExtractionOutputFailureReason(StrEnum):
 
 
 class ExtractionOutputContractError(ValueError):
-    """A paid completion cannot become a cacheable statement chunk payload."""
+    """A paid completion cannot become a checkpointable statement chunk payload."""
 
     def __init__(
         self,
@@ -86,7 +86,7 @@ class ExtractionOutputContractError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class NormalizedExtractionAttempt:
-    """One output attempt admitted as a complete cacheable chunk payload."""
+    """One output attempt admitted as a complete checkpointable chunk payload."""
 
     payload: NormalizedExtractionPayload
     parse_provenance: ProviderJsonProvenance
@@ -417,7 +417,7 @@ def classify_extraction_completion(
     *,
     allow_singleton: bool = False,
 ) -> NormalizedExtractionAttempt:
-    """Classify one complete provider message as cacheable or retryable output."""
+    """Classify one complete provider message as checkpointable or retryable output."""
 
     finish_reason = _completion_finish_reason(completion)
     try:
@@ -599,7 +599,7 @@ def normalize_extraction_completion(
     *,
     allow_singleton: bool = False,
 ) -> NormalizedExtractionPayload:
-    """Convert one complete provider completion into a cacheable chunk payload."""
+    """Convert one complete provider completion into a checkpointable chunk payload."""
 
     return classify_extraction_completion(
         source_file,
@@ -614,7 +614,9 @@ def as_normalized_extraction_payload(
     """Admit a raw fixture or file artifact as a normalized extraction payload."""
 
     if "raw_completion" in payload or "choices" in payload:
-        raise ValueError("Raw provider completions are not cached extraction payloads")
+        raise ValueError(
+            "Raw provider completions are not checkpointed extraction payloads"
+        )
 
     actual_keys = set(payload)
     if actual_keys != NORMALIZED_EXTRACTION_PAYLOAD_KEYS:

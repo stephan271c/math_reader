@@ -95,9 +95,9 @@ async def test_statement_pipeline_adapter_translates_records_directly(
             fields={"chunk_id": "chunk_001"},
         ),
         StatementPipelineTelemetryRecord(
-            stage=StatementTelemetryStage.CACHE_SUMMARY,
+            stage=StatementTelemetryStage.CHECKPOINT_SUMMARY,
             status=StatementTelemetryStatus.COMPLETED,
-            fields={"cached_chunk_count": 1},
+            fields={"checkpointed_chunk_count": 1},
         ),
     ]
 
@@ -107,7 +107,7 @@ async def test_statement_pipeline_adapter_translates_records_directly(
     assert [record["stage"] for record in recorded] == [
         StatementTelemetryStage.OUTPUT_ATTEMPT.value,
         StatementTelemetryStage.CHUNK_COMPLETED.value,
-        StatementTelemetryStage.CACHE_SUMMARY.value,
+        StatementTelemetryStage.CHECKPOINT_SUMMARY.value,
     ]
     assert recorded[0]["fields"] == {
         "chunk_id": "chunk_001",

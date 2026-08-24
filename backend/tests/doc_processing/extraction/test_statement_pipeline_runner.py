@@ -16,7 +16,7 @@ from doc_processing.extraction.contracts import (
     StatementPipelineConfig,
 )
 from doc_processing.extraction.extraction_runner import (
-    ExtractionCacheContext,
+    ExtractionCheckpointContext,
     _run_llm_extraction,
     build_extraction_run_key,
     run_live_extraction_async,
@@ -74,7 +74,7 @@ class _NoopExtractionClient:
         return None
 
 
-class _RecordingExtractionCache:
+class _RecordingExtractionCheckpoint:
     def __init__(self) -> None:
         self.stored: dict[str, dict] = {}
         self.writes: list[str] = []
@@ -395,8 +395,8 @@ async def test_typed_post_extraction_classifies_admitted_statement_location_once
     assert result.to_payload()["extraction"] == extraction.summary
 
 
-def test_extraction_cache_context_requires_complete_cache_pair() -> None:
-    class _Cache:
+def test_extraction_checkpoint_context_requires_complete_checkpoint_pair() -> None:
+    class _Checkpoint:
         async def load_parts(self, *, run_key, chunks):
             return {}
 
@@ -404,13 +404,13 @@ def test_extraction_cache_context_requires_complete_cache_pair() -> None:
             return None
 
     with pytest.raises(TypeError):
-        ExtractionCacheContext(cache=_Cache())  # type: ignore[call-arg]
+        ExtractionCheckpointContext(checkpoint=_Checkpoint())  # type: ignore[call-arg]
     with pytest.raises(TypeError):
-        ExtractionCacheContext(run_key="test-run-key")  # type: ignore[call-arg]
-    with pytest.raises(ValueError, match="requires a cache"):
-        ExtractionCacheContext(cache=None, run_key="test-run-key")  # type: ignore[arg-type]
+        ExtractionCheckpointContext(run_key="test-run-key")  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="requires a checkpoint"):
+        ExtractionCheckpointContext(checkpoint=None, run_key="test-run-key")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="requires a run key"):
-        ExtractionCacheContext(cache=_Cache(), run_key="")
+        ExtractionCheckpointContext(checkpoint=_Checkpoint(), run_key="")
 
 
 async def test_live_extraction_without_cache_does_not_build_run_key(
@@ -418,15 +418,15 @@ async def test_live_extraction_without_cache_does_not_build_run_key(
 ) -> None:
     async def fake_llm_extraction(*args, **kwargs):  # type: ignore[no-untyped-def]
         del args
-        assert kwargs["cached_payloads"] == {}
-        assert kwargs["cache_context"] is None
+        assert kwargs["checkpointed_payloads"] == {}
+        assert kwargs["checkpoint_context"] is None
         return []
 
     monkeypatch.setattr(
         extraction_runner_module,
         "build_extraction_run_key",
         lambda **_kwargs: (_ for _ in ()).throw(
-            AssertionError("run keys are cache-only values")
+            AssertionError("run keys are checkpoint-only values")
         ),
     )
     monkeypatch.setattr(
@@ -598,7 +598,7 @@ async def test_invalid_provider_candidates_retry_before_caching(
         )
     corrected_statement = _statement_payload(statement="Theorem 1. Corrected.")
 
-    class _FakeCache:
+    class _FakeCheckpoint:
         async def load_parts(self, *, run_key, chunks):
             return {}
 
@@ -632,7 +632,7 @@ async def test_invalid_provider_candidates_retry_before_caching(
         fake_send_llm_request,
     )
 
-    cache = _FakeCache()
+    checkpoint = _FakeCheckpoint()
     parts = await _run_llm_extraction(
         [MarkdownChunk("chunk_001", "Theorem 1. Invalid.", 0, 19, {})],
         ExtractionConfig(
@@ -643,8 +643,10 @@ async def test_invalid_provider_candidates_retry_before_caching(
             delay_after_request=0,
         ),
         system_prompt="Extract statements.",
-        cached_payloads={},
-        cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
+        checkpointed_payloads={},
+        checkpoint_context=ExtractionCheckpointContext(
+            checkpoint=checkpoint, run_key="test-run-key"
+        ),
     )
 
     assert len(provider_calls) == 2
@@ -675,7 +677,7 @@ async def test_valid_output_caches_without_retry(
     expected_response: list[object],
 ) -> None:
     calls = 0
-    cache = _RecordingExtractionCache()
+    checkpoint = _RecordingExtractionCheckpoint()
     progress: list[tuple[int, int]] = []
 
     async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
@@ -695,13 +697,15 @@ async def test_valid_output_caches_without_retry(
             api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
         ),
         system_prompt="Extract statements.",
-        cached_payloads={},
-        cache_context=ExtractionCacheContext(cache=cache, run_key="run-key"),
+        checkpointed_payloads={},
+        checkpoint_context=ExtractionCheckpointContext(
+            checkpoint=checkpoint, run_key="run-key"
+        ),
         progress_callback=lambda completed, total: progress.append((completed, total)),
     )
 
     assert calls == 1
-    assert cache.writes == ["chunk_001"]
+    assert checkpoint.writes == ["chunk_001"]
     assert progress == [(1, 1)]
     assert parts[0].payload["response"] == expected_response
 
@@ -716,7 +720,7 @@ async def test_first_singleton_retry_caches_corrected_complete_array(
     ]
     responses = iter((_provider_completion(singleton), _provider_completion(complete)))
     call_ids: list[str] = []
-    cache = _RecordingExtractionCache()
+    checkpoint = _RecordingExtractionCheckpoint()
     progress: list[tuple[int, int]] = []
 
     async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
@@ -735,13 +739,15 @@ async def test_first_singleton_retry_caches_corrected_complete_array(
             api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
         ),
         system_prompt="Extract statements.",
-        cached_payloads={},
-        cache_context=ExtractionCacheContext(cache=cache, run_key="run-key"),
+        checkpointed_payloads={},
+        checkpoint_context=ExtractionCheckpointContext(
+            checkpoint=checkpoint, run_key="run-key"
+        ),
         progress_callback=lambda completed, total: progress.append((completed, total)),
     )
 
     assert len(set(call_ids)) == 2
-    assert cache.writes == ["chunk_001"]
+    assert checkpoint.writes == ["chunk_001"]
     assert progress == [(1, 1)]
     assert part.payload["response"] == complete
 
@@ -767,7 +773,7 @@ async def test_second_complete_singleton_is_canonicalized(
         }
     )
     responses = iter((first_completion, _provider_completion(singleton)))
-    cache = _RecordingExtractionCache()
+    checkpoint = _RecordingExtractionCheckpoint()
 
     async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
         del args, kwargs
@@ -784,12 +790,14 @@ async def test_second_complete_singleton_is_canonicalized(
             api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
         ),
         system_prompt="Extract statements.",
-        cached_payloads={},
-        cache_context=ExtractionCacheContext(cache=cache, run_key="run-key"),
+        checkpointed_payloads={},
+        checkpoint_context=ExtractionCheckpointContext(
+            checkpoint=checkpoint, run_key="run-key"
+        ),
     )
 
     assert part.payload["response"] == [singleton]
-    assert cache.writes == ["chunk_001"]
+    assert checkpoint.writes == ["chunk_001"]
 
 
 async def test_truncated_array_inner_object_retries_instead_of_caching_singleton(
@@ -809,7 +817,7 @@ async def test_truncated_array_inner_object_retries_instead_of_caching_singleton
             _provider_completion(corrected),
         )
     )
-    cache = _RecordingExtractionCache()
+    checkpoint = _RecordingExtractionCheckpoint()
 
     async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
         del args, kwargs
@@ -826,18 +834,20 @@ async def test_truncated_array_inner_object_retries_instead_of_caching_singleton
             api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
         ),
         system_prompt="Extract statements.",
-        cached_payloads={},
-        cache_context=ExtractionCacheContext(cache=cache, run_key="run-key"),
+        checkpointed_payloads={},
+        checkpoint_context=ExtractionCheckpointContext(
+            checkpoint=checkpoint, run_key="run-key"
+        ),
     )
 
     assert part.payload["response"] == corrected
-    assert cache.writes == ["chunk_001"]
+    assert checkpoint.writes == ["chunk_001"]
 
 
 async def test_exhausted_output_retry_leaves_chunk_uncached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cache = _RecordingExtractionCache()
+    checkpoint = _RecordingExtractionCheckpoint()
     calls = 0
 
     async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
@@ -861,18 +871,20 @@ async def test_exhausted_output_retry_leaves_chunk_uncached(
                 api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
             ),
             system_prompt="Extract statements.",
-            cached_payloads={},
-            cache_context=ExtractionCacheContext(cache=cache, run_key="run-key"),
+            checkpointed_payloads={},
+            checkpoint_context=ExtractionCheckpointContext(
+                checkpoint=checkpoint, run_key="run-key"
+            ),
         )
 
     assert calls == 2
-    assert cache.writes == []
+    assert checkpoint.writes == []
 
 
 async def test_each_chunk_owns_retry_budget_and_later_chunks_still_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cache = _RecordingExtractionCache()
+    checkpoint = _RecordingExtractionCheckpoint()
     calls = {"bad": 0, "retry-success": 0, "valid": 0}
     progress: list[tuple[int, int]] = []
 
@@ -905,16 +917,18 @@ async def test_each_chunk_owns_retry_budget_and_later_chunks_still_cache(
                 api_key="key", concurrency=3, delay_seconds=0, delay_after_request=0
             ),
             system_prompt="Extract statements.",
-            cached_payloads={},
-            cache_context=ExtractionCacheContext(cache=cache, run_key="run-key"),
+            checkpointed_payloads={},
+            checkpoint_context=ExtractionCheckpointContext(
+                checkpoint=checkpoint, run_key="run-key"
+            ),
             progress_callback=lambda completed, total: progress.append(
                 (completed, total)
             ),
         )
 
     assert calls == {"bad": 2, "retry-success": 2, "valid": 1}
-    assert set(cache.writes) == {"chunk_002", "chunk_003"}
-    assert set(cache.stored) == {"chunk_002", "chunk_003"}
+    assert set(checkpoint.writes) == {"chunk_002", "chunk_003"}
+    assert set(checkpoint.stored) == {"chunk_002", "chunk_003"}
     assert progress == [(1, 3), (2, 3)]
 
 
@@ -956,7 +970,7 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
     provider_calls: list[str] = []
     second_chunk_attempts = 0
 
-    class _FakeCache:
+    class _FakeCheckpoint:
         async def load_parts(self, *, run_key, chunks):
             return dict(stored)
 
@@ -995,7 +1009,7 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
     ]
 
     try:
-        cache = _FakeCache()
+        checkpoint = _FakeCheckpoint()
         await _run_llm_extraction(
             chunks,
             ExtractionConfig(
@@ -1006,10 +1020,12 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
                 delay_after_request=0,
             ),
             system_prompt="Extract statements.",
-            cached_payloads=await cache.load_parts(
+            checkpointed_payloads=await checkpoint.load_parts(
                 run_key="test-run-key", chunks=chunks
             ),
-            cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
+            checkpoint_context=ExtractionCheckpointContext(
+                checkpoint=checkpoint, run_key="test-run-key"
+            ),
         )
     except RuntimeError as exc:
         assert str(exc) == "provider failed"
@@ -1019,8 +1035,10 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
     assert list(stored) == ["chunk_001"]
     assert stored["chunk_001"]["source_file"] == "chunk_001.md"
 
-    cache = _FakeCache()
-    cached_payloads = await cache.load_parts(run_key="test-run-key", chunks=chunks)
+    checkpoint = _FakeCheckpoint()
+    checkpointed_payloads = await checkpoint.load_parts(
+        run_key="test-run-key", chunks=chunks
+    )
     parts = await _run_llm_extraction(
         chunks,
         ExtractionConfig(
@@ -1031,8 +1049,10 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
             delay_after_request=0,
         ),
         system_prompt="Extract statements.",
-        cached_payloads=cached_payloads,
-        cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
+        checkpointed_payloads=checkpointed_payloads,
+        checkpoint_context=ExtractionCheckpointContext(
+            checkpoint=checkpoint, run_key="test-run-key"
+        ),
     )
 
     assert provider_calls == ["First chunk.", "Second chunk.", "Second chunk."]
@@ -1043,7 +1063,7 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
 async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
     calls: list[str] = []
 
-    class _FakeCache:
+    class _FakeCheckpoint:
         async def load_parts(self, *, run_key, chunks):
             return {
                 "chunk_001": _normalized_payload(
@@ -1081,8 +1101,10 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
         MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
     ]
 
-    cache = _FakeCache()
-    cached_payloads = await cache.load_parts(run_key="test-run-key", chunks=chunks)
+    checkpoint = _FakeCheckpoint()
+    checkpointed_payloads = await checkpoint.load_parts(
+        run_key="test-run-key", chunks=chunks
+    )
     parts = await _run_llm_extraction(
         chunks,
         ExtractionConfig(
@@ -1093,8 +1115,10 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
             delay_after_request=0,
         ),
         system_prompt="Extract statements.",
-        cached_payloads=cached_payloads,
-        cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
+        checkpointed_payloads=checkpointed_payloads,
+        checkpoint_context=ExtractionCheckpointContext(
+            checkpoint=checkpoint, run_key="test-run-key"
+        ),
     )
 
     assert calls == ["Second chunk."]
@@ -1112,12 +1136,14 @@ async def test_llm_extraction_full_cache_hit_never_constructs_provider(
         response=[_statement_payload(statement="cached")],
     )
 
-    class _FullCache:
+    class _FullCheckpoint:
         async def load_parts(self, *, run_key, chunks):
             return {"chunk_001": payload}
 
     def fail_provider_construction(**_kwargs):
-        raise AssertionError("a complete cache replay must not construct a provider")
+        raise AssertionError(
+            "a complete checkpoint replay must not construct a provider"
+        )
 
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.get_client",
@@ -1128,7 +1154,7 @@ async def test_llm_extraction_full_cache_hit_never_constructs_provider(
         ExtractionConfig(),
         markdown_text="Cached chunk.",
         chunk_limit=30_000,
-        extraction_cache=_FullCache(),
+        extraction_checkpoint=_FullCheckpoint(),
     )
 
     [part] = result.parts
@@ -1182,10 +1208,14 @@ def test_extraction_run_key_changes_when_cache_schema_version_changes(
         "system_prompt": "prompt",
         "config": config,
     }
-    monkeypatch.setattr(extraction_runner_module, "EXTRACTION_CACHE_SCHEMA_VERSION", 1)
+    monkeypatch.setattr(
+        extraction_runner_module, "EXTRACTION_CHECKPOINT_SCHEMA_VERSION", 1
+    )
     version_one_key = build_extraction_run_key(**inputs)
-    monkeypatch.setattr(extraction_runner_module, "EXTRACTION_CACHE_SCHEMA_VERSION", 3)
+    monkeypatch.setattr(
+        extraction_runner_module, "EXTRACTION_CHECKPOINT_SCHEMA_VERSION", 3
+    )
     current_key = build_extraction_run_key(**inputs)
 
-    assert extraction_runner_module.EXTRACTION_CACHE_SCHEMA_VERSION == 3
+    assert extraction_runner_module.EXTRACTION_CHECKPOINT_SCHEMA_VERSION == 3
     assert current_key != version_one_key

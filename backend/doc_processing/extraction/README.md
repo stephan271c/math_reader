@@ -64,7 +64,7 @@ The synchronous `run_statement_pipeline()` wrapper uses `asyncio.run()` and is
 only appropriate when the caller has no active event loop. Production application
 code normally enters through `app.ingestion.statements.StatementExtractionService`,
 which loads current OCR/layout and optional TeX data, implements
-`StatementExtractionCache`, adapts diagnostics and progress, and stores
+`StatementExtractionCheckpoint`, adapts diagnostics and progress, and stores
 `result.resolved_statements` after source-freshness checks.
 
 ## Key invariants

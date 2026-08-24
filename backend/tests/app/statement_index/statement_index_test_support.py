@@ -5,8 +5,8 @@ from uuid import uuid4
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 
 OCR_MARKDOWN = "Lemma 1. A.\nProof of Lemma 1.\n\nTheorem 2. By Lemma 1, B."
 
@@ -135,7 +135,8 @@ async def seed_statement_index(
 ) -> None:
     await seed_document(session_factory, document_id=document_id)
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=app_resolved({"statements": statements}),
             ocr_markdown=OCR_MARKDOWN,

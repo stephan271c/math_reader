@@ -21,65 +21,17 @@ from doc_processing.layout.artifacts.pdf_line_index import (
 )
 from doc_processing.selection.alignment import (
     AlignmentBuildInvariantError,
-    _MarkdownLineNumberIndex,
-    _markdown_line_number_for_char_offset,
     build_alignment_page_shard_from_fragments,
 )
 from doc_processing.selection.shards import (
     AlignmentFragmentReadModel,
     AlignmentLineReadModel,
-    AlignmentPageSummary,
     AlignmentShardInvariantError,
     SelectionAlignmentIndex,
 )
 from uuid import UUID
 
 _SYNTHETIC_GENERATION_ID = UUID("00000000-0000-4000-8000-000000000001")
-
-
-def _reference_markdown_line_number(
-    markdown_text: str,
-    offset: int,
-    *,
-    is_end_offset: bool,
-) -> int:
-    if not markdown_text:
-        return 1
-    clamped = max(0, min(offset, len(markdown_text)))
-    if is_end_offset and clamped > 0:
-        clamped -= 1
-        while clamped > 0 and markdown_text[clamped] == "\n":
-            clamped -= 1
-    return markdown_text.count("\n", 0, clamped) + 1
-
-
-@pytest.mark.parametrize(
-    "markdown_text",
-    [
-        "",
-        "a",
-        "a\nb",
-        "\nfirst\nsecond\n",
-        "first\nsecond\n\n\n",
-        "".join(f"page {page}\n\n" for page in range(200)),
-    ],
-)
-def test_markdown_line_number_index_matches_prefix_scan_semantics(
-    markdown_text: str,
-) -> None:
-    index = _MarkdownLineNumberIndex.build(markdown_text)
-
-    for offset in range(-1, len(markdown_text) + 2):
-        for is_end_offset in (False, True):
-            assert _markdown_line_number_for_char_offset(
-                index,
-                offset,
-                is_end_offset=is_end_offset,
-            ) == _reference_markdown_line_number(
-                markdown_text,
-                offset,
-                is_end_offset=is_end_offset,
-            )
 
 
 def _line_region(
@@ -160,20 +112,6 @@ def _line_read_model(**overrides: Any) -> AlignmentLineReadModel:
     }
     fields.update(overrides)
     return AlignmentLineReadModel(**fields)
-
-
-def _page_summary(**overrides: Any) -> AlignmentPageSummary:
-    fields: dict[str, Any] = {
-        "page_index": 0,
-        "mapped_line_count": 1,
-        "markdown_start_offset": 0,
-        "markdown_end_offset": 11,
-        "markdown_start_line": 1,
-        "markdown_end_line": 1,
-        "confidence": "high",
-    }
-    fields.update(overrides)
-    return AlignmentPageSummary(**fields)
 
 
 @pytest.mark.parametrize(
@@ -295,89 +233,6 @@ def test_selection_alignment_index_rejects_invalid_span_queries(
     index = SelectionAlignmentIndex(lines=(_line_read_model(),))
 
     assert index.lines_for_markdown_span(start, end) == ()
-
-
-def test_alignment_page_summary_accepts_mapped_and_unmapped_states() -> None:
-    mapped = _page_summary()
-    unmapped = _page_summary(
-        mapped_line_count=0,
-        markdown_start_offset=None,
-        markdown_end_offset=None,
-        markdown_start_line=None,
-        markdown_end_line=None,
-        confidence=None,
-    )
-
-    assert mapped.is_mapped is True
-    assert mapped.page_index == 0
-    assert mapped.mapped_line_count == 1
-    assert mapped.markdown_start_offset == 0
-    assert mapped.markdown_end_offset == 11
-    assert mapped.markdown_start_line == 1
-    assert mapped.markdown_end_line == 1
-    assert mapped.confidence == "high"
-    assert unmapped.is_mapped is False
-
-
-@pytest.mark.parametrize(
-    ("overrides", "match"),
-    [
-        ({"markdown_end_offset": None}, r"complete markdown offsets"),
-        ({"markdown_start_offset": True}, r"markdown_start_offset must be an int"),
-        (
-            {"markdown_start_offset": 11, "markdown_end_offset": 11},
-            r"markdown_start_offset < markdown_end_offset",
-        ),
-        (
-            {"markdown_start_line": 2, "markdown_end_line": 1},
-            r"markdown_start_line <= markdown_end_line",
-        ),
-        (
-            {"markdown_start_line": 0, "markdown_end_line": 1},
-            r"positive markdown line bounds",
-        ),
-        ({"confidence": "low"}, r"confidence must be high or medium"),
-        (
-            {
-                "mapped_line_count": 0,
-                "markdown_start_offset": 0,
-                "markdown_end_offset": None,
-                "markdown_start_line": None,
-                "markdown_end_line": None,
-                "confidence": None,
-            },
-            r"empty markdown bounds and confidence",
-        ),
-        (
-            {
-                "mapped_line_count": 0,
-                "markdown_start_offset": None,
-                "markdown_end_offset": None,
-                "markdown_start_line": None,
-                "markdown_end_line": None,
-                "confidence": "medium",
-            },
-            r"empty markdown bounds and confidence",
-        ),
-        (
-            {
-                "mapped_line_count": 0,
-                "markdown_start_offset": 0,
-                "markdown_end_offset": 11,
-                "markdown_start_line": 0,
-                "markdown_end_line": 0,
-                "confidence": "high",
-            },
-            r"empty markdown bounds and confidence",
-        ),
-    ],
-)
-def test_alignment_page_summary_owns_invariants(
-    overrides: dict[str, Any],
-    match: str,
-) -> None:
-    with pytest.raises(AlignmentShardInvariantError, match=match):
-        _page_summary(**overrides)
 
 
 def test_pdf_backed_serializer_rejects_non_mapping_line_region() -> None:

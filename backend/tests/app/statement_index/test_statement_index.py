@@ -3,17 +3,15 @@ from __future__ import annotations
 from types import SimpleNamespace
 from uuid import uuid4
 
-import pytest
-from sqlalchemy import func, select
-
 import app.statement_index.name_search as statement_name_search_module
+import pytest
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.rag.retrieval_results import RetrievalResult
 from app.documents.regions import (
     AppPdfRegion,
 )
+from app.rag.retrieval_results import RetrievalResult
 from app.statement_index.context import statement_metadata_for_retrieval_results
 from app.statement_index.contracts import (
     StatementIndexContractError,
@@ -24,20 +22,30 @@ from app.statement_index.models import (
     DocumentStatementEdge,
     DocumentStatementLabel,
 )
+from app.statement_index.name_search import StatementNameSearch
+from app.statement_index.queries import (
+    StatementIndexQueries,
+)
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.schemas import (
     CanonicalStatementSpan,
     StatementIndexRecord,
 )
-from app.statement_index.name_search import StatementNameSearch
-from app.statement_index.queries import (
-    StatementIndexQueries,
-)
+from sqlalchemy import func, select
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 from tests.app.statement_index.statement_index_test_support import (
     OCR_MARKDOWN,
+)
+from tests.app.statement_index.statement_index_test_support import (
     app_resolved as _app_resolved,
+)
+from tests.app.statement_index.statement_index_test_support import (
     resolved_payload as _resolved_payload,
+)
+from tests.app.statement_index.statement_index_test_support import (
     seed_document as _seed_document,
+)
+from tests.app.statement_index.statement_index_test_support import (
     seed_statement_index as _seed_statement_index,
 )
 
@@ -109,7 +117,7 @@ async def test_statement_index_replacement_preserves_rows_when_validation_fails(
 
     async with session_factory() as session:
         repository = StatementIndexRepository(session)
-        await repository.replace_for_document(
+        await repository.publish_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(_resolved_payload()),
             ocr_markdown=OCR_MARKDOWN,
@@ -119,7 +127,7 @@ async def test_statement_index_replacement_preserves_rows_when_validation_fails(
         with pytest.raises(
             StatementIndexContractError, match="unknown statement index"
         ):
-            await repository.replace_for_document(
+            await repository.publish_for_document(
                 document_id=document_id,
                 app_resolved_statements=_app_resolved(
                     {
@@ -160,7 +168,8 @@ async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
     await _seed_document(session_factory, document_id=document_id)
 
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=_app_resolved(
                 {
@@ -358,8 +367,8 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     await _seed_document(session_factory, document_id=document_id)
 
     async with session_factory() as session:
-        repository = StatementIndexRepository(session)
-        await repository.replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=_app_resolved(_resolved_payload()),
             ocr_markdown=OCR_MARKDOWN,
@@ -547,8 +556,8 @@ async def test_statement_index_round_trips_valid_pointer_payload(
     }
 
     async with session_factory() as session:
-        repository = StatementIndexRepository(session)
-        await repository.replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=_app_resolved(payload),
             ocr_markdown=OCR_MARKDOWN,
@@ -567,8 +576,8 @@ async def test_statement_index_round_trips_valid_pointer_payload(
         first_export = await service.list_by_document(document_id=document_id)
 
     async with session_factory() as session:
-        repository = StatementIndexRepository(session)
-        await repository.replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=_app_resolved(payload),
             ocr_markdown=OCR_MARKDOWN,
@@ -676,14 +685,15 @@ async def test_statement_index_replacement_is_idempotent_and_dedupes_label_resul
     await _seed_document(session_factory, document_id=document_id)
 
     async with session_factory() as session:
-        repository = StatementIndexRepository(session)
         payload = _resolved_payload()
-        await repository.replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=_app_resolved(payload),
             ocr_markdown=OCR_MARKDOWN,
         )
-        await repository.replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=_app_resolved(payload),
             ocr_markdown=OCR_MARKDOWN,
@@ -713,7 +723,8 @@ async def test_mentioned_statement_resolver_finds_metadata_in_longer_message(
     await _seed_document(session_factory, document_id=document_id)
 
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=_app_resolved(
                 {
@@ -982,8 +993,8 @@ async def _seed_statement_search_index(session_factory):
                 ),
             ]
         )
-        repository = StatementIndexRepository(session)
-        await repository.replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=first_document_id,
             app_resolved_statements=_app_resolved(
                 {
@@ -1094,7 +1105,8 @@ async def _seed_statement_search_index(session_factory):
             ),
             ocr_markdown=first_ocr_markdown,
         )
-        await repository.replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=second_document_id,
             app_resolved_statements=_app_resolved(
                 {
@@ -1112,7 +1124,8 @@ async def _seed_statement_search_index(session_factory):
             ),
             ocr_markdown="Theorem 2. Duplicate statement.",
         )
-        await repository.replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=other_document_id,
             app_resolved_statements=_app_resolved(
                 {
@@ -1383,7 +1396,8 @@ async def test_statement_index_rows_are_deleted_with_document(session_factory) -
     await _seed_document(session_factory, document_id=document_id)
 
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=_app_resolved(_resolved_payload()),
             ocr_markdown=OCR_MARKDOWN,

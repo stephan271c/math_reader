@@ -27,6 +27,7 @@ from app.chat.checkpoints import (
 from app.chat.context.checkpoint_context import (
     CHECKPOINT_CONTEXT_FACTS_KEY,
     CheckpointContextFacts,
+    CheckpointContextResult,
 )
 from app.chat.models import ChatMessage
 from app.llm_registry.provenance import (
@@ -89,8 +90,8 @@ class PdfChatCheckpointHistory:
         *,
         thread_id: UUID,
         ref: CanonicalCheckpointRef,
-    ) -> CheckpointContextFacts | None:
-        """Read the latest app context facts embedded in checkpoint messages."""
+    ) -> CheckpointContextResult:
+        """Read facts or identify a retained checkpoint from before the sidecar."""
 
         checkpoint = await self._load_canonical_head(thread_id=thread_id, ref=ref)
         channel_values = checkpoint.value.checkpoint.get("channel_values")
@@ -106,12 +107,14 @@ class PdfChatCheckpointHistory:
             if raw is None:
                 continue
             try:
-                return CheckpointContextFacts.from_metadata(raw)
+                return CheckpointContextResult.present(
+                    CheckpointContextFacts.from_metadata(raw)
+                )
             except (TypeError, ValueError, RuntimeError) as exc:
                 raise CanonicalCheckpointError(
                     "Checkpoint context facts are invalid."
                 ) from exc
-        return None
+        return CheckpointContextResult.pre_sidecar()
 
     async def model_execution_refs_for_checkpoint(
         self,

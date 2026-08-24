@@ -323,78 +323,6 @@ class SelectionAlignmentIndex:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class AlignmentPageSummary:
-    """Build-time summary retained for diagnostics, never persisted in JSON."""
-
-    page_index: int
-    mapped_line_count: int
-    markdown_start_offset: int | None
-    markdown_end_offset: int | None
-    markdown_start_line: int | None
-    markdown_end_line: int | None
-    confidence: str | None
-
-    def __post_init__(self) -> None:
-        _strict_non_negative_int(self.page_index, field="alignment page_index")
-        mapped_count = _strict_non_negative_int(
-            self.mapped_line_count, field="alignment mapped_line_count"
-        )
-        values = (
-            self.markdown_start_offset,
-            self.markdown_end_offset,
-            self.markdown_start_line,
-            self.markdown_end_line,
-        )
-        if mapped_count == 0:
-            if (
-                any(value is not None for value in values)
-                or self.confidence is not None
-            ):
-                raise AlignmentShardInvariantError(
-                    "unmapped summary requires empty markdown bounds and confidence"
-                )
-            return
-        if not all(value is not None for value in values):
-            raise AlignmentShardInvariantError(
-                "mapped summary requires complete markdown offsets and line bounds"
-            )
-        for name, value in zip(
-            (
-                "markdown_start_offset",
-                "markdown_end_offset",
-                "markdown_start_line",
-                "markdown_end_line",
-            ),
-            values,
-            strict=True,
-        ):
-            if not isinstance(value, int) or isinstance(value, bool):
-                raise AlignmentShardInvariantError(f"{name} must be an int")
-        assert self.markdown_start_offset is not None
-        assert self.markdown_end_offset is not None
-        assert self.markdown_start_line is not None
-        assert self.markdown_end_line is not None
-        if self.markdown_start_offset >= self.markdown_end_offset:
-            raise AlignmentShardInvariantError(
-                "summary requires markdown_start_offset < markdown_end_offset"
-            )
-        if self.markdown_start_line < 1 or self.markdown_end_line < 1:
-            raise AlignmentShardInvariantError(
-                "summary requires positive markdown line bounds"
-            )
-        if self.markdown_start_line > self.markdown_end_line:
-            raise AlignmentShardInvariantError(
-                "summary requires markdown_start_line <= markdown_end_line"
-            )
-        if self.confidence not in {"high", "medium"}:
-            raise AlignmentShardInvariantError("confidence must be high or medium")
-
-    @property
-    def is_mapped(self) -> bool:
-        return self.markdown_start_offset is not None
-
-
 def _mapping_from_json(
     value: object,
     *,
@@ -738,7 +666,6 @@ __all__ = [
     "AlignmentMappingReadModel",
     "AlignmentPageShard",
     "AlignmentPageShardJson",
-    "AlignmentPageSummary",
     "AlignmentShardInvariantError",
     "ResolvedSpanGeometry",
     "SelectionAlignmentIndex",

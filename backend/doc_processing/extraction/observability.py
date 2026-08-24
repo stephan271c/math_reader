@@ -24,7 +24,7 @@ class StatementTelemetryStage(StrEnum):
     CHUNKS_PLANNED = "chunks_planned"
     OUTPUT_ATTEMPT = "output_attempt"
     CHUNK_COMPLETED = "chunk_completed"
-    CACHE_SUMMARY = "cache_summary"
+    CHECKPOINT_SUMMARY = "checkpoint_summary"
     EXTRACTION_PIPELINE = "extraction_pipeline"
     STRUCTURAL_RECONCILIATION = "structural_reconciliation"
     GEOMETRY_ENRICHMENT = "geometry_enrichment"

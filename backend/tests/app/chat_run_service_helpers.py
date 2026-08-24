@@ -12,7 +12,9 @@ from app.chat.agent.checkpoint_history import (
 )
 from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.checkpoints import CanonicalCheckpointError, CanonicalCheckpointRef
-from app.chat.context.checkpoint_context import CheckpointContextFacts
+from app.chat.context.checkpoint_context import (
+    CheckpointContextResult,
+)
 from app.chat.models import ChatMessage
 from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_POLICY_PROVENANCE_VERSION,
@@ -38,6 +40,7 @@ class _FakeCheckpointHistory:
         *,
         before_human_checkpoint_id: str | None = "cp-before-human",
         replay_human_content: str = "checkpoint human input",
+        checkpoint_context: CheckpointContextResult | None = None,
     ) -> None:
         self.before_human_checkpoint_id = before_human_checkpoint_id
         self.before_human_checkpoint_ref = (
@@ -53,6 +56,11 @@ class _FakeCheckpointHistory:
         self.replay_allow_clean_root_calls: list[bool] = []
         self.replay_human_content = replay_human_content
         self.resolved_head_ref: CanonicalCheckpointRef | None = None
+        self.checkpoint_context = (
+            checkpoint_context
+            if checkpoint_context is not None
+            else CheckpointContextResult.pre_sidecar()
+        )
 
     async def latest_turn_replay_base(
         self,
@@ -86,9 +94,9 @@ class _FakeCheckpointHistory:
         *,
         thread_id: UUID,
         ref: CanonicalCheckpointRef,
-    ) -> CheckpointContextFacts | None:
+    ) -> CheckpointContextResult:
         del thread_id, ref
-        return None
+        return self.checkpoint_context
 
     async def replay_turn_input(
         self,

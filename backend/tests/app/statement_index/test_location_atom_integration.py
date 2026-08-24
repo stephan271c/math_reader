@@ -3,7 +3,8 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
-
+from app.rag.chunking.contracts import RAGChunkingConfig
+from app.rag.chunking.rag_chunking import run_rag_chunking
 from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.repository import StatementIndexRepository
@@ -20,16 +21,14 @@ from doc_processing.extraction.statement_location import (
     StatementLocationRequest,
     locate_statement_rows_joint,
 )
-from app.rag.chunking.contracts import RAGChunkingConfig
-from app.rag.chunking.rag_chunking import run_rag_chunking
 from doc_processing.statement_location_contracts import MAX_PRODUCTION_TEXT_LOCATIONS
 from doc_processing.statement_span_validation import classify_statement_span_offsets
 from doc_processing.text_spans import TextSpan
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 from tests.app.statement_index.statement_index_test_support import (
     app_resolved,
     seed_document,
 )
-from tests.app.rag.chunking.rag_chunking_scenarios import build_layout_context
 
 
 def _part(markdown: str, *, name: str, chunk_id: str) -> StatementSearchSourceScope:
@@ -92,7 +91,8 @@ async def test_accepted_cross_part_ranges_survive_compact_hydration_and_rag(
     document_id = uuid4()
     await seed_document(session_factory, document_id=document_id)
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=admitted,
             ocr_markdown=markdown,
@@ -111,12 +111,14 @@ async def test_accepted_cross_part_ranges_survive_compact_hydration_and_rag(
     result = run_rag_chunking(
         markdown_text=markdown,
         statement_records=hydrated,
-        layout_context=build_layout_context(markdown),
         config=RAGChunkingConfig(max_chars=40, min_chunk_chars=0),
     )
 
     owner_chunk = next(chunk for chunk in result.chunks if markdown in chunk["text"])
-    assert owner_chunk["statement_indices"] == [0, 1]
+    assert [
+        membership["statement_index"]
+        for membership in owner_chunk["statement_part_memberships"]
+    ] == [0, 1]
     assert result.location_diagnostics.canonical_location_count == 2
 
 
@@ -188,7 +190,7 @@ async def test_best_effort_atom_overflow_cannot_publish_without_accepted_range(
         with pytest.raises(
             StatementIndexContractError, match="accepted Markdown range"
         ):
-            await StatementIndexRepository(session).replace_for_document(
+            await StatementIndexRepository(session).publish_for_document(
                 document_id=document_id,
                 app_resolved_statements=admitted,
                 ocr_markdown=markdown,

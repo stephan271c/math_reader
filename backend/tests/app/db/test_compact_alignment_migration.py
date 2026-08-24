@@ -15,6 +15,8 @@ def _create_pre_compact_schema(
     *,
     malformed: bool,
     block_kind: str = "text",
+    alignment_pages: set[int] | None = None,
+    invalid_legacy_payload: bool = False,
 ) -> None:
     text_block = {
         "index": 0,
@@ -48,8 +50,15 @@ def _create_pre_compact_schema(
 
     connection.execute(
         text(
+            "CREATE TABLE documents ("
+            "id TEXT PRIMARY KEY, pipeline_generation_id TEXT NOT NULL)"
+        )
+    )
+    connection.execute(
+        text(
             "CREATE TABLE document_artifacts ("
             "document_id TEXT PRIMARY KEY, pdf_line_index_json JSON NOT NULL, "
+            "pdf_line_index_version INTEGER NOT NULL, "
             "ocr_revision INTEGER NOT NULL, ocr_markdown TEXT NOT NULL, "
             "ocr_blocks_json JSON NOT NULL)"
         )
@@ -90,9 +99,16 @@ def _create_pre_compact_schema(
         "text": "first",
     }
     connection.execute(
+        text("INSERT INTO documents VALUES (:document_id, :generation)"),
+        {
+            "document_id": "document-one",
+            "generation": "00000000-0000-4000-8000-000000000001",
+        },
+    )
+    connection.execute(
         text(
             "INSERT INTO document_artifacts VALUES "
-            "(:document_id, :pdf, 3, :markdown, :blocks)"
+            "(:document_id, :pdf, 2, 3, :markdown, :blocks)"
         ),
         {
             "document_id": "document-one",
@@ -106,7 +122,12 @@ def _create_pre_compact_schema(
             "blocks": ("not-json" if malformed else json.dumps(blocks)),
         },
     )
-    if block_kind == "image_only":
+    expected_alignment_pages = (
+        ({0, 1} if block_kind == "image_only" else {0})
+        if alignment_pages is None
+        else alignment_pages
+    )
+    if block_kind == "image_only" and 1 in expected_alignment_pages:
         connection.execute(
             text(
                 "INSERT INTO document_alignment_pages VALUES "
@@ -119,28 +140,25 @@ def _create_pre_compact_schema(
                 "alignment": json.dumps({"lines": []}),
             },
         )
-    connection.execute(
-        text(
-            "INSERT INTO document_alignment_pages VALUES "
-            "(:document_id, 0, 9, :generation, :alignment, 1, 1, 0, 5, 1, 1, 'high')"
-        ),
-        {
-            "document_id": "document-one",
-            "generation": "00000000-0000-4000-8000-000000000001",
-            "alignment": json.dumps(
-                {
-                    "lines": [
-                        {
-                            **canonical_line,
-                            "markdown_fragments": [
-                                {"markdown_offsets": {"start": 0, "end": 5}}
-                            ],
-                        }
-                    ]
-                }
+    if 0 in expected_alignment_pages:
+        legacy_line = {
+            **canonical_line,
+            "markdown_fragments": [{"markdown_offsets": {"start": 0, "end": 5}}],
+        }
+        if invalid_legacy_payload:
+            legacy_line["text"] = "stale copied line"
+        connection.execute(
+            text(
+                "INSERT INTO document_alignment_pages VALUES "
+                "(:document_id, 0, 9, :generation, :alignment, 1, 1, 0, 5, "
+                "1, 1, 'high')"
             ),
-        },
-    )
+            {
+                "document_id": "document-one",
+                "generation": "00000000-0000-4000-8000-000000000001",
+                "alignment": json.dumps({"lines": [legacy_line]}),
+            },
+        )
 
 
 def test_compact_alignment_migration_validates_canonical_pdf_line() -> None:
@@ -238,6 +256,154 @@ def test_compact_alignment_upgrade_preflight_aborts_with_bounded_diagnostics() -
 
 
 @pytest.mark.parametrize(
+    ("alignment_pages", "block_kind", "invalid_legacy_payload", "expected_pages"),
+    [
+        (set(), "text", False, [0]),
+        ({0}, "image_only", False, [0, 1]),
+        ({0}, "text", True, [0]),
+    ],
+    ids=("zero-rows", "missing-page", "invalid-legacy-payload"),
+)
+def test_compact_alignment_upgrade_publishes_one_complete_replacement_set(
+    monkeypatch: pytest.MonkeyPatch,
+    alignment_pages: set[int],
+    block_kind: str,
+    invalid_legacy_payload: bool,
+    expected_pages: list[int],
+) -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        _create_pre_compact_schema(
+            connection,
+            malformed=False,
+            block_kind=block_kind,
+            alignment_pages=alignment_pages,
+            invalid_legacy_payload=invalid_legacy_payload,
+        )
+        connection.commit()
+        monkeypatch.setattr(
+            migration,
+            "op",
+            Operations(MigrationContext.configure(connection)),
+        )
+
+        migration.upgrade()
+
+        rows = (
+            connection.execute(
+                text(
+                    "SELECT page_index, alignment_version, alignment_json, "
+                    "pipeline_generation_id, ocr_revision, alignment_build_id "
+                    "FROM document_alignment_pages ORDER BY page_index"
+                )
+            )
+            .mappings()
+            .all()
+        )
+        assert [row["page_index"] for row in rows] == expected_pages
+        assert {row["alignment_build_id"] for row in rows} == {
+            rows[0]["alignment_build_id"]
+        }
+        assert all(row["alignment_version"] == 10 for row in rows)
+        assert all(row["ocr_revision"] == 3 for row in rows)
+        for row in rows:
+            payload = json.loads(row["alignment_json"])
+            assert set(payload) == {"version", "mappings"}
+            assert payload["version"] == 6
+            assert all(
+                "text" not in mapping
+                and "lines" not in mapping
+                and "confidence" not in mapping
+                for mapping in payload["mappings"]
+            )
+
+
+def test_compact_alignment_upgrade_retains_exact_complete_conversion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        _create_pre_compact_schema(connection, malformed=False)
+        blocks = json.loads(
+            connection.execute(
+                text("SELECT ocr_blocks_json FROM document_artifacts")
+            ).scalar_one()
+        )
+        blocks[0][0]["content"] = "first"
+        connection.execute(
+            text(
+                "UPDATE document_artifacts SET ocr_markdown = 'first', "
+                "ocr_blocks_json = :blocks"
+            ),
+            {"blocks": json.dumps(blocks)},
+        )
+        connection.commit()
+        monkeypatch.setattr(
+            migration,
+            "op",
+            Operations(MigrationContext.configure(connection)),
+        )
+
+        migration.upgrade()
+
+        payload = json.loads(
+            connection.execute(
+                text("SELECT alignment_json FROM document_alignment_pages")
+            ).scalar_one()
+        )
+        assert payload == {
+            "version": 6,
+            "mappings": [
+                {
+                    "markdown_start": 0,
+                    "markdown_end": 5,
+                    "global_pdf_line_index": 0,
+                }
+            ],
+        }
+
+
+def test_compact_alignment_upgrade_keeps_retained_ranges_drawable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        _create_pre_compact_schema(
+            connection,
+            malformed=False,
+            alignment_pages=set(),
+        )
+        connection.execute(
+            text("INSERT INTO document_statements VALUES ('document-one', 0, 5, 6, 12)")
+        )
+        connection.execute(
+            text("INSERT INTO document_chunks VALUES ('document-one', 0, 12)")
+        )
+        connection.commit()
+        monkeypatch.setattr(
+            migration,
+            "op",
+            Operations(MigrationContext.configure(connection)),
+        )
+
+        migration.upgrade()
+
+        payload = json.loads(
+            connection.execute(
+                text("SELECT alignment_json FROM document_alignment_pages")
+            ).scalar_one()
+        )
+        assert migration._covers_nonblank_text(
+            "first second",
+            payload["mappings"],
+            [(0, 5), (6, 12), (0, 12)],
+        )
+
+
+@pytest.mark.parametrize(
     ("block_kind", "expected_bbox"),
     [
         ("mixed", [10.0, 10.0, 90.0, 60.0]),
@@ -332,6 +498,72 @@ def test_compact_alignment_upgrade_rolls_back_malformed_artifact(
             "op",
             Operations(MigrationContext.configure(connection)),
         )
+        transaction = connection.begin()
+        with pytest.raises(
+            migration.AlignmentMigrationPreflightError,
+            match="invalid_document_count=1",
+        ):
+            migration.upgrade()
+        transaction.rollback()
+
+        row = (
+            connection.execute(
+                text(
+                    "SELECT alignment_version, alignment_json "
+                    "FROM document_alignment_pages"
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert row["alignment_version"] == 9
+        assert json.loads(row["alignment_json"])["lines"]
+        columns = {
+            column["name"]
+            for column in inspect(connection).get_columns("document_alignment_pages")
+        }
+        assert "pdf_line_count" in columns
+        assert "ocr_revision" not in columns
+        assert "alignment_build_id" not in columns
+
+
+@pytest.mark.parametrize(
+    ("artifact_column", "payload_path"),
+    [
+        ("ocr_blocks_json", (0, 0, "label")),
+        ("pdf_line_index_json", ("lines", 0, "text")),
+    ],
+    ids=("incomplete-ocr-block", "incomplete-pdf-line"),
+)
+def test_compact_alignment_upgrade_rejects_incomplete_canonical_schema(
+    monkeypatch: pytest.MonkeyPatch,
+    artifact_column: str,
+    payload_path: tuple[object, ...],
+) -> None:
+    migration = load_migration_module("0083_compact_alignment.py")
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        _create_pre_compact_schema(connection, malformed=False)
+        payload = json.loads(
+            connection.execute(
+                text(f"SELECT {artifact_column} FROM document_artifacts")
+            ).scalar_one()
+        )
+        parent = payload
+        for path_component in payload_path[:-1]:
+            parent = parent[path_component]
+        del parent[payload_path[-1]]
+        connection.execute(
+            text(f"UPDATE document_artifacts SET {artifact_column} = :payload"),
+            {"payload": json.dumps(payload)},
+        )
+        connection.commit()
+        monkeypatch.setattr(
+            migration,
+            "op",
+            Operations(MigrationContext.configure(connection)),
+        )
+
         transaction = connection.begin()
         with pytest.raises(
             migration.AlignmentMigrationPreflightError,

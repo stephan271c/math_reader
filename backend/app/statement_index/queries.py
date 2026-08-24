@@ -6,6 +6,10 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
+from doc_processing.latex_utils.references.normalization import (
+    normalize_label_canonical,
+    normalize_type,
+)
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -22,16 +26,12 @@ from app.statement_index.models import (
 )
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.schemas import (
-    DocumentStatementIndexRecord,
     CanonicalStatementSpan,
+    DocumentStatementIndexRecord,
     RAGStatementSourceRecord,
     StatementDisplayNameRecord,
     StatementIndexRecord,
     StatementRetrievalGraphRecord,
-)
-from doc_processing.latex_utils.references.normalization import (
-    normalize_label_canonical,
-    normalize_type,
 )
 
 
@@ -54,35 +54,16 @@ def _labels_for_statement(statement: DocumentStatement) -> list[dict[str, str]]:
 
 
 def _reference_indices(statement: DocumentStatement) -> list[int]:
-    indices: list[int] = []
-    for edge in sorted(statement.outgoing_edges, key=lambda item: item.ordinal):
-        target = edge.target_statement
-        if target.document_id != statement.document_id:
-            raise StatementIndexStorageInvariantError(
-                "Statement edge crosses document ownership: "
-                f"source_statement_id={statement.id!s}, "
-                f"source_document_id={statement.document_id!s}, "
-                f"target_statement_id={target.id!s}, "
-                f"target_document_id={target.document_id!s}."
-            )
-        indices.append(target.statement_index)
-    return indices
+    return [
+        edge.target_statement.statement_index
+        for edge in sorted(statement.outgoing_edges, key=lambda item: item.ordinal)
+    ]
 
 
 def _used_by_indices(statement: DocumentStatement) -> list[int]:
-    indices: list[int] = []
-    for edge in statement.incoming_edges:
-        source = edge.source_statement
-        if source.document_id != statement.document_id:
-            raise StatementIndexStorageInvariantError(
-                "Statement edge crosses document ownership: "
-                f"source_statement_id={source.id!s}, "
-                f"source_document_id={source.document_id!s}, "
-                f"target_statement_id={statement.id!s}, "
-                f"target_document_id={statement.document_id!s}."
-            )
-        indices.append(source.statement_index)
-    return sorted(indices)
+    return sorted(
+        edge.source_statement.statement_index for edge in statement.incoming_edges
+    )
 
 
 def _accepted_markdown_span(

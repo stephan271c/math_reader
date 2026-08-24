@@ -1,21 +1,20 @@
 from __future__ import annotations
 
-from langchain_core.messages import SystemMessage
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatRunService
-from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from tests.app.factories import AppTestFactory
+from langchain_core.messages import SystemMessage
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.app.chat_request_helpers import (
     chat_run_settings,
     chat_submit_command,
     checkpoint_history_dependency,
     workspace_command_fields,
 )
+from tests.app.factories import AppTestFactory
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 
 
 async def test_prepare_new_run_injects_mentioned_statement_context(
@@ -26,7 +25,8 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                 {
@@ -86,8 +86,8 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
     assert context_message.content.index("- Lemma 4.5") < context_message.content.index(
         "- Theorem 4.1"
     )
-    assert "markdown_lines: 120-128" in context_message.content
-    assert "proof_markdown_lines: 129-160" in context_message.content
+    assert "markdown_lines:" not in context_message.content
+    assert "proof_markdown_lines:" not in context_message.content
     assert "references: Theorem 4.1" in context_message.content
     assert "Proof body should not be injected" not in context_message.content
 
@@ -128,7 +128,8 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
         title="Post-baseline document",
     )
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=second_document_id,
             app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                 {
@@ -175,4 +176,4 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
     )
     assert f'document_id="{second_document_id}"' in mentioned_context
     assert "- Lemma 4.5" in mentioned_context
-    assert "markdown_lines: 20-21" in mentioned_context
+    assert "markdown_lines:" not in mentioned_context

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from app.rag.chunking.rag_chunking import build_rag_chunks
 from app.statement_index.schemas import RAGStatementSourceRecord
-from tests.app.rag.chunking.rag_chunking_scenarios import build_layout_context
 
 
 def test_every_published_statement_and_proof_span_is_atomic() -> None:
@@ -25,7 +24,6 @@ def test_every_published_statement_and_proof_span_is_atomic() -> None:
     chunks = build_rag_chunks(
         markdown,
         [record],
-        layout_context=build_layout_context(markdown),
         max_chars=24,
         min_chunk_chars=0,
     )

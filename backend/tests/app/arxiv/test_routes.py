@@ -229,6 +229,79 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     assert submitted_url not in str(arxiv_diagnostics)
 
 
+async def test_arxiv_import_without_auto_processing_keeps_only_exact_identity(
+    session_factory,
+    app_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project_id = await app_factory.create_project()
+    document_id = uuid4()
+    fake = _FakeArxivClient(_acquired(pdf_bytes))
+
+    async with session_factory() as session:
+        document = await ArxivImportService(
+            session,
+            fake,
+            _ingest(session, session_factory),
+            pdf_upload_max_bytes=get_settings().pdf_upload_max_bytes,
+            ocr_auto_process_on_upload=False,
+        ).create_record(
+            project_id=project_id,
+            document_id=document_id,
+            requested_identifier=ArxivIdentifier("2012.34567", None),
+        )
+        await session.commit()
+
+    assert document.status == DocumentStatus.uploaded
+    assert fake.requests == [ArxivIdentifier("2012.34567", None)]
+    async with session_factory() as session:
+        assert await session.get(ArxivDocumentSource, document_id) is not None
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(DocumentTexSourceCheckpoint)
+                .where(DocumentTexSourceCheckpoint.document_id == document_id)
+            )
+            == 0
+        )
+
+
+async def test_arxiv_import_with_auto_processing_stages_acquired_source_once(
+    session_factory,
+    app_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project_id = await app_factory.create_project()
+    document_id = uuid4()
+    fake = _FakeArxivClient(_acquired(pdf_bytes))
+
+    async with session_factory() as session:
+        document = await ArxivImportService(
+            session,
+            fake,
+            _ingest(session, session_factory),
+            pdf_upload_max_bytes=get_settings().pdf_upload_max_bytes,
+            ocr_auto_process_on_upload=True,
+        ).create_record(
+            project_id=project_id,
+            document_id=document_id,
+            requested_identifier=ArxivIdentifier("2012.34567", None),
+        )
+        await session.commit()
+
+    assert fake.requests == [ArxivIdentifier("2012.34567", None)]
+    async with session_factory() as session:
+        checkpoint = await session.get(
+            DocumentTexSourceCheckpoint,
+            {
+                "document_id": document_id,
+                "pipeline_generation_id": document.pipeline_generation_id,
+            },
+        )
+        assert checkpoint is not None
+        assert checkpoint.source_archive == b"\\documentclass{article}"
+
+
 async def test_arxiv_import_rejects_removed_title_override(
     app,
     client,
@@ -345,7 +418,6 @@ async def test_repository_rejects_resolved_identity_mismatch(
                 document_id=uuid4(),
                 requested_identifier=requested,
                 metadata=ResolvedArxivMetadata(resolved, None, None),
-                source=ArxivSourceFetch.unavailable("fixture"),
             )
 
 
@@ -368,7 +440,6 @@ async def test_arxiv_provenance_insert_is_minimal_product_identity(
             document_id=document_id,
             requested_identifier=ArxivIdentifier("2012.34567", None),
             metadata=acquired.metadata,
-            source=acquired.source,
         )
 
     assert set(record.__table__.columns.keys()) == {"document_id", "arxiv_id"}

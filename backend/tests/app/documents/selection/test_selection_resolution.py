@@ -13,12 +13,10 @@ Scenario map:
 
 from __future__ import annotations
 
-from uuid import UUID
-from uuid import uuid4
-
-import pytest
+from uuid import UUID, uuid4
 
 import app.documents.selection.resolution as selection_resolution_module
+import pytest
 from app.documents.alignment.reader import (
     AlignmentIndexReader,
     AlignmentInvariantError,
@@ -31,7 +29,6 @@ from app.documents.models import Document, DocumentArtifact
 from app.documents.schemas import SelectionResolvePageRequest
 from app.documents.selection.resolution import SelectionResolutionService
 from app.selection.geometry import StrictSelectionRect
-from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.selection.shards import (
     AlignmentFragmentReadModel,
@@ -39,6 +36,7 @@ from doc_processing.selection.shards import (
     SelectionAlignmentIndex,
 )
 from tests.app.documents.alignment.factories import valid_pdf_line_index
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 
 
 def _selection_source(
@@ -116,7 +114,8 @@ async def _seed_statement_document(
                 ocr_blocks_json=[],
             )
         )
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                 resolved_payload

@@ -10,21 +10,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Callable, TypeVar
 
-from app.statement_index.schemas import RAGStatementSourceRecord, StatementIndexRecord
-from .contracts import (
-    RAGChunkingConfig,
-    RagChunkerSnapshot,
-    RagLocationDiagnosticsSnapshot,
-    RagSkippedStatementSpanExample,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
-)
-from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
 from doc_processing.markdown.planning import (
     DEFAULT_BOUNDARY_PRIORITY,
     ProtectedSpan,
     build_chunk_plan,
 )
+from doc_processing.retrieval.search_normalization import normalize_search_text
+from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
+from doc_processing.text_spans import SupportsSpanBounds
+
 from app.rag.chunking.parsed_statement_metadata import (
     ParsedStatementMetadata,
     ProtectedLocationAtom,
@@ -32,9 +26,16 @@ from app.rag.chunking.parsed_statement_metadata import (
     statement_record_proof_source_offsets,
     statement_record_source_offsets,
 )
-from doc_processing.retrieval.search_normalization import normalize_search_text
-from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
-from doc_processing.text_spans import SupportsSpanBounds
+from app.statement_index.schemas import RAGStatementSourceRecord, StatementIndexRecord
+
+from .contracts import (
+    RagChunkerSnapshot,
+    RAGChunkingConfig,
+    RagLocationDiagnosticsSnapshot,
+    RagSkippedStatementSpanExample,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
+)
 
 CHUNKER_VERSION = "6"
 _BOUNDARY_PRIORITY = DEFAULT_BOUNDARY_PRIORITY
@@ -185,12 +186,10 @@ def run_rag_chunking(
     *,
     markdown_text: str,
     statement_records: Sequence[StatementIndexRecord | RAGStatementSourceRecord],
-    layout_context: PdfBackedDocumentLayoutContext,
     config: RAGChunkingConfig,
 ) -> RAGChunkBuildResult:
     """Build one focused processing result from validated chunker inputs."""
 
-    del layout_context
     text = markdown_text
     chunker = RagChunkerSnapshot(version=CHUNKER_VERSION, config=config)
     if not text.strip():
@@ -284,7 +283,6 @@ def build_rag_chunks(
     text: str,
     statement_records: Sequence[StatementIndexRecord | RAGStatementSourceRecord],
     *,
-    layout_context: PdfBackedDocumentLayoutContext,
     max_chars: int,
     min_chunk_chars: int = 0,
 ) -> list[dict[str, Any]]:
@@ -298,7 +296,6 @@ def build_rag_chunks(
     result = run_rag_chunking(
         markdown_text=text,
         statement_records=statement_records,
-        layout_context=layout_context,
         config=config,
     )
     return list(result.chunks)

@@ -4,19 +4,24 @@ from typing import cast
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import null, select, update
-
 from app.core.config import PipelineDiagnosticDetail, Settings
-from app.document_pipeline.tasks import _process_document_rag
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
-from app.documents.enums import DocumentStatus, RAGIndexingState
+from app.document_pipeline.tasks import _process_document_rag
 from app.documents.alignment.rebuild import AlignmentIndexRebuilder
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.artifacts import DocumentPdfLineIndexUnavailableError
 from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
-from app.observability.pipeline import PipelineTaskOutcome
 from app.observability.diagnostics import DiagnosticRecorder
+from app.observability.pipeline import PipelineTaskOutcome
 from app.observability.stage_recorder import PipelineStageRecorder
+from app.rag.chunking.contracts import (
+    RagChunkerSnapshot,
+    RAGChunkingConfig,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
+)
+from app.rag.chunking.rag_chunking import RAGChunkBuildResult
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.ownership import (
@@ -25,25 +30,18 @@ from app.rag.ownership import (
     RAGWorkRepository,
 )
 from app.rag.repository import RAGIndexingSourceStaleError
-from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
 from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     build_pdf_line_index,
 )
-from app.rag.chunking.contracts import (
-    RAGChunkingConfig,
-    RagChunkerSnapshot,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
-)
-from app.rag.chunking.rag_chunking import RAGChunkBuildResult
+from sqlalchemy import null, select, update
 from tests.app.factories import default_ocr_source_pdf
-from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
-from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 from tests.app.observability.recording import diagnostic_events
-
+from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
+from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 
 _DEFAULT_BLOCKS = object()
 
@@ -129,7 +127,6 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
     assert set(captured_chunker_kwargs) == {
         "markdown_text",
         "statement_records",
-        "layout_context",
         "config",
     }
     assert captured_chunker_kwargs["markdown_text"] == (
@@ -138,9 +135,6 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
     assert captured_chunker_kwargs["config"] is config
     assert result.chunker.config is config
     assert result.ocr_revision == 1
-    layout_context = captured_chunker_kwargs["layout_context"]
-    assert getattr(layout_context, "bbox_index", None) is not None
-
     events = await _events_for_document(session_factory, document_id)
     event_by_type = {event.event_name: event for event in events}
 
@@ -289,8 +283,8 @@ async def test_standard_rag_observability_keeps_terminal_counts_without_detail(
     for stage in ("input_load", "chunking", "embedding", "vector_write"):
         assert f"document_pipeline.rag.{stage}.completed" in event_by_type
     input_payload = event_by_type["document_pipeline.rag.input_load.completed"].fields
-    assert input_payload["ocr_layout_cache_hit"] is False
-    assert "ocr_layout_database_hydration_ms" not in input_payload
+    assert "ocr_layout_cache_hit" not in input_payload
+    assert "alignment_mode" not in input_payload
     assert (
         event_by_type["document_pipeline.rag.embedding.completed"].fields[
             "embedding_count"
@@ -831,7 +825,8 @@ async def _seed_document(
         await session.flush()
         if index_statements:
             statement = markdown or "Theorem 1."
-            await StatementIndexRepository(session).replace_for_document(
+            await seed_statement_index_rows(
+                session,
                 document_id=document_id,
                 app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                     {

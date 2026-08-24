@@ -21,7 +21,7 @@ from app.observability.contracts import JsonValue, LlmUsageObserver
 from .chunks import build_markdown_chunks
 from .contracts import ExtractionStageResult, StatementPipelineConfig
 from .extraction_runner import (
-    StatementExtractionCache,
+    StatementExtractionCheckpoint,
     run_live_extraction_async,
 )
 from .observability import (
@@ -136,7 +136,7 @@ async def run_statement_pipeline_async(
     markdown_text: str,
     layout_context: PdfBackedDocumentLayoutContext,
     config: StatementPipelineConfig,
-    extraction_cache: StatementExtractionCache | None = None,
+    extraction_checkpoint: StatementExtractionCheckpoint | None = None,
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
@@ -200,7 +200,7 @@ async def run_statement_pipeline_async(
             config.extraction,
             markdown_text=markdown_text,
             chunk_limit=config.extraction_chunk_limit,
-            extraction_cache=extraction_cache,
+            extraction_checkpoint=extraction_checkpoint,
             progress_callback=progress_callback,
             observer=observer,
             usage_observer=usage_observer,
@@ -342,7 +342,7 @@ def run_statement_pipeline(
     markdown_text: str,
     layout_context: PdfBackedDocumentLayoutContext,
     config: StatementPipelineConfig,
-    extraction_cache: StatementExtractionCache | None = None,
+    extraction_checkpoint: StatementExtractionCheckpoint | None = None,
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
@@ -358,7 +358,7 @@ def run_statement_pipeline(
             markdown_text=markdown_text,
             layout_context=layout_context,
             config=config,
-            extraction_cache=extraction_cache,
+            extraction_checkpoint=extraction_checkpoint,
             progress_callback=progress_callback,
             observer=observer,
             usage_observer=usage_observer,

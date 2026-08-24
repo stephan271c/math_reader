@@ -3,13 +3,16 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import event, select
-
 from app.core.config import get_settings
-from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.alignment.reader import AlignmentInvariantError
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
+from app.rag.chunking.contracts import (
+    RagChunkerSnapshot,
+    RAGChunkingConfig,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
+)
 from app.rag.drafts import (
     RagChunkDraft,
     RagEmbeddedIndexingResult,
@@ -24,13 +27,8 @@ from app.rag.repository import (
     _document_chunk_from_draft,
 )
 from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
-from app.rag.chunking.contracts import (
-    RAGChunkingConfig,
-    RagChunkerSnapshot,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
-)
-
+from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
+from sqlalchemy import event, select
 
 _EMBEDDING_DIMENSIONS = get_settings().pgvector_dimensions
 _GENERATION_ID = UUID("00000000-0000-4000-8000-000000000001")
@@ -174,7 +172,6 @@ def _seed_completed_checkpoints(session, result: RagEmbeddedIndexingResult) -> N
                 document_id=result.document_id,
                 chunk=chunk,
                 embedding=list(chunk.embedding),
-                fence=_fence(result.document_id),
             )
         )
 

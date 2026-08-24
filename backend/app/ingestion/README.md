@@ -27,10 +27,10 @@ extraction algorithms belong to `doc_processing`; RAG execution and leases belon
   `ocr_providers/README.md`.
 - `statements.py`: `StatementExtractionService`, which loads OCR/layout input, runs
   extraction, optionally reconciles TeX evidence, and publishes app-valid statements.
-- `extraction_cache.py`: temporary normalized per-chunk LLM results fenced by
+- `extraction_checkpoint.py`: temporary normalized per-chunk LLM results fenced by
   document generation and an exact input fingerprint.
 - `tex_source.py`, `tex_observability.py`, and `statement_observability.py`: optional
-  arXiv TeX/AUX enrichment, bounded caches, diagnostics, and LLM usage adapters.
+  arXiv TeX/AUX enrichment, bounded checkpoints, diagnostics, and LLM usage adapters.
 
 ## How it works
 
@@ -40,7 +40,7 @@ HTTP admission
   -> commit worker-visible state
   -> publish compact model/environment reference with the Celery task
   -> OCR provider -> canonical OCR + PDF line index + alignment cache
-  -> statement runner -> cached chunks + optional TeX reconciliation
+  -> statement runner -> checkpointed chunks + optional TeX reconciliation
   -> source-fenced statement publication
   -> document_pipeline continues to RAG
 ```
@@ -90,9 +90,9 @@ their own sessions.
   still being current, the loaded OCR revision still matching, and the required OCR
   and PDF artifacts still being present. Stale work is skipped rather than
   overwriting a newer revision.
-- Extraction cache hits require a matching run key (which includes the OCR Markdown
-  hash), chunk id, and source offsets. Cached normalized parts are not final
-  statement-index records.
+- Extraction checkpoint hits require a matching run key (which includes the OCR
+  Markdown hash), chunk id, and source offsets. Checkpointed normalized parts are
+  not final statement-index records.
 - Optional TeX source/tool failures may fall back to OCR-only extraction; malformed
   app-owned persisted state and unexpected failures remain hard errors.
 - Diagnostics and task metadata must remain bounded and must not expose document

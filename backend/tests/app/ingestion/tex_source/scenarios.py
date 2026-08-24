@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from app.arxiv.repository import ArxivDocumentSourceRepository
+from app.documents.models import Document
+from app.ingestion.tex_source import stage_document_tex_source_checkpoint
 from doc_processing.arxiv import (
     ArxivIdentifier,
     ArxivSourceFetch,
@@ -55,6 +57,7 @@ async def _seed_arxiv_source(
     *,
     payload: bytes = b"source",
     source: ArxivSourceFetch | None = None,
+    stage_checkpoint: bool = True,
 ) -> None:
     requested = ArxivIdentifier("2012.40012", None)
     metadata = ResolvedArxivMetadata(
@@ -67,12 +70,20 @@ async def _seed_arxiv_source(
         magic_type=ArxivSourceMagicType.tex,
     )
     async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
         await ArxivDocumentSourceRepository(session).create(
             document_id=document_id,
             requested_identifier=requested,
             metadata=metadata,
-            source=canonical_source,
         )
+        if stage_checkpoint:
+            await stage_document_tex_source_checkpoint(
+                session,
+                document_id=document_id,
+                expected_generation_id=document.pipeline_generation_id,
+                source=canonical_source,
+            )
         await session.commit()
 
 

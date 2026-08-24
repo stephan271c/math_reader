@@ -1,6 +1,6 @@
-"""Run chunk-level statement extraction and normalize cacheable parts.
+"""Run chunk-level statement extraction and normalize checkpointable parts.
 
-The cache boundary stores normalized provider payloads per source chunk. It does
+The checkpoint boundary stores normalized provider payloads per source chunk. It does
 not store enriched statements, canonical offsets, or resolved references because
 those depend on whole-document ordering and layout context.
 """
@@ -50,7 +50,7 @@ from .progress import (
 
 logger = logging.getLogger(__name__)
 
-EXTRACTION_CACHE_SCHEMA_VERSION = 3
+EXTRACTION_CHECKPOINT_SCHEMA_VERSION = 3
 OUTPUT_ATTEMPT_MAX = 2
 
 _OUTPUT_CORRECTIONS = {
@@ -84,10 +84,10 @@ _OUTPUT_CORRECTIONS = {
 }
 
 
-class StatementExtractionCache(Protocol):
-    """Stage cache for normalized chunk-level LLM extraction payloads.
+class StatementExtractionCheckpoint(Protocol):
+    """Temporary checkpoint for normalized chunk-level LLM extraction payloads.
 
-    Implementations cache ``NormalizedExtractionPayload`` parts, not final
+    Implementations checkpoint ``NormalizedExtractionPayload`` parts, not final
     app-valid statement-index data. Final app validation belongs downstream
     after chunk collection, enrichment, and reference resolution.
     """
@@ -109,17 +109,17 @@ class StatementExtractionCache(Protocol):
 
 
 @dataclass(slots=True, frozen=True)
-class ExtractionCacheContext:
-    """Complete cache-write capability for one extraction run."""
+class ExtractionCheckpointContext:
+    """Complete checkpoint-write capability for one extraction run."""
 
-    cache: StatementExtractionCache
+    checkpoint: StatementExtractionCheckpoint
     run_key: str
 
     def __post_init__(self) -> None:
-        if self.cache is None:
-            raise ValueError("Extraction cache context requires a cache.")
+        if self.checkpoint is None:
+            raise ValueError("Extraction checkpoint context requires a checkpoint.")
         if not self.run_key:
-            raise ValueError("Extraction cache context requires a run key.")
+            raise ValueError("Extraction checkpoint context requires a run key.")
 
 
 def _canonical_json_sha256(payload: dict[str, Any]) -> str:
@@ -133,11 +133,11 @@ def build_extraction_run_key(
     system_prompt: str,
     config: ExtractionConfig,
 ) -> str:
-    """Hash extraction inputs that would change cached chunk payload semantics."""
+    """Hash extraction inputs that would change checkpointed chunk payload semantics."""
 
     return _canonical_json_sha256(
         {
-            "schema_version": EXTRACTION_CACHE_SCHEMA_VERSION,
+            "schema_version": EXTRACTION_CHECKPOINT_SCHEMA_VERSION,
             "ocr_markdown_sha256": sha256_hex(markdown_text),
             "chunk_limit": chunk_limit,
             "prompt_sha256": sha256_hex(system_prompt),
@@ -238,7 +238,7 @@ def _output_attempt_diagnostic_fields(
     raw_candidate_count: int | None,
     admitted_candidate_count: int | None,
     repaired_optional_candidate_count: int | None,
-    cache_persisted: bool,
+    checkpoint_persisted: bool,
     include_verbose_details: bool,
 ) -> dict[str, JsonValue]:
     chunk_fields = (
@@ -261,7 +261,7 @@ def _output_attempt_diagnostic_fields(
         "raw_candidate_count": raw_candidate_count,
         "admitted_candidate_count": admitted_candidate_count,
         "repaired_optional_candidate_count": repaired_optional_candidate_count,
-        "cache_persisted": cache_persisted,
+        "checkpoint_persisted": checkpoint_persisted,
     }
     return fields
 
@@ -295,7 +295,7 @@ async def _extract_markdown_chunk(
     idx: int,
     total: int,
     provider: str,
-    cache_context: ExtractionCacheContext | None = None,
+    checkpoint_context: ExtractionCheckpointContext | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
     include_diagnostic_details: bool = True,
@@ -366,7 +366,7 @@ async def _extract_markdown_chunk(
                             repaired_optional_candidate_count=(
                                 exc.repaired_optional_candidate_count
                             ),
-                            cache_persisted=False,
+                            checkpoint_persisted=False,
                             include_verbose_details=include_diagnostic_details,
                         ),
                     )
@@ -383,17 +383,17 @@ async def _extract_markdown_chunk(
 
         payload = normalized_attempt.payload
         payload["source_file"] = f"{chunk.chunk_id}.md"
-        cache_persisted = False
+        checkpoint_persisted = False
         try:
-            if cache_context is not None:
+            if checkpoint_context is not None:
                 # This commit is the per-chunk recovery boundary. It precedes
                 # enrichment, reference resolution, final storage, and diagnostics.
-                await cache_context.cache.store_part(
-                    run_key=cache_context.run_key,
+                await checkpoint_context.checkpoint.store_part(
+                    run_key=checkpoint_context.run_key,
                     chunk=chunk,
                     payload=payload,
                 )
-                cache_persisted = True
+                checkpoint_persisted = True
         finally:
             if diagnostics_enabled:
                 assert llm_call_id is not None
@@ -422,7 +422,7 @@ async def _extract_markdown_chunk(
                         repaired_optional_candidate_count=(
                             normalized_attempt.repaired_optional_candidate_count
                         ),
-                        cache_persisted=cache_persisted,
+                        checkpoint_persisted=checkpoint_persisted,
                         include_verbose_details=include_diagnostic_details,
                     ),
                 )
@@ -455,7 +455,7 @@ async def _extract_markdown_chunk(
         ),
         "output_attempt": output_attempt,
         "output_attempt_max": OUTPUT_ATTEMPT_MAX,
-        "cache_persisted": cache_persisted,
+        "checkpoint_persisted": checkpoint_persisted,
     }
     try:
         await notify_statement_event(
@@ -466,7 +466,7 @@ async def _extract_markdown_chunk(
             fields=completed_fields,
         )
     except Exception:
-        # Diagnostics are best effort after the paid call and durable cache
+        # Diagnostics are best effort after the paid call and durable checkpoint
         # write; a telemetry failure must not force that chunk to run again.
         logger.warning(
             "Failed to record completed statement extraction chunk telemetry."
@@ -490,32 +490,32 @@ async def _run_llm_extraction(
     config: ExtractionConfig,
     *,
     system_prompt: str,
-    cached_payloads: Mapping[str, NormalizedExtractionPayload],
-    cache_context: ExtractionCacheContext | None = None,
+    checkpointed_payloads: Mapping[str, NormalizedExtractionPayload],
+    checkpoint_context: ExtractionCheckpointContext | None = None,
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
     include_diagnostic_details: bool = True,
 ) -> list[ExtractionPart]:
-    cached_count = len(cached_payloads)
+    checkpointed_count = len(checkpointed_payloads)
     if observer is not None:
-        cache_fields: dict[str, JsonValue] = {
+        checkpoint_fields: dict[str, JsonValue] = {
             "chunk_count": len(chunks),
-            "cached_chunk_count": cached_count,
-            "uncached_chunk_count": max(0, len(chunks) - cached_count),
+            "checkpointed_chunk_count": checkpointed_count,
+            "uncheckpointed_chunk_count": max(0, len(chunks) - checkpointed_count),
         }
         if include_diagnostic_details:
-            cached_chunk_ids: list[JsonValue] = []
-            cached_chunk_ids.extend(sorted(cached_payloads))
-            cache_fields["cached_chunk_ids"] = cached_chunk_ids
+            checkpointed_chunk_ids: list[JsonValue] = []
+            checkpointed_chunk_ids.extend(sorted(checkpointed_payloads))
+            checkpoint_fields["checkpointed_chunk_ids"] = checkpointed_chunk_ids
         await notify_statement_event(
             observer,
-            stage=StatementTelemetryStage.CACHE_SUMMARY,
+            stage=StatementTelemetryStage.CHECKPOINT_SUMMARY,
             status=StatementTelemetryStatus.COMPLETED,
-            fields=cache_fields,
+            fields=checkpoint_fields,
         )
 
-    completed = cached_count
+    completed = checkpointed_count
     last_reported = 0
     progress_failed = False
     progress_lock = asyncio.Lock()
@@ -547,28 +547,28 @@ async def _run_llm_extraction(
                 raise
 
     if (
-        cached_count
+        checkpointed_count
         and progress_callback is not None
         and is_progress_milestone(
             last_reported=last_reported,
-            completed=cached_count,
+            completed=checkpointed_count,
             total=len(chunks),
         )
     ):
         await report_required_progress(
             progress_callback=progress_callback,
             observer=observer,
-            completed=cached_count,
+            completed=checkpointed_count,
             total=len(chunks),
         )
-        last_reported = cached_count
+        last_reported = checkpointed_count
 
     chunks_to_extract = [
-        chunk for chunk in chunks if chunk.chunk_id not in cached_payloads
+        chunk for chunk in chunks if chunk.chunk_id not in checkpointed_payloads
     ]
     if not chunks_to_extract:
         return [
-            _extraction_part_from_payload(chunk, cached_payloads[chunk.chunk_id])
+            _extraction_part_from_payload(chunk, checkpointed_payloads[chunk.chunk_id])
             for chunk in chunks
         ]
 
@@ -592,7 +592,7 @@ async def _run_llm_extraction(
                 idx=planned_chunk_indices[chunk.chunk_id],
                 total=len(chunks),
                 provider=config.custom_llm_provider,
-                cache_context=cache_context,
+                checkpoint_context=checkpoint_context,
                 observer=observer,
                 usage_observer=usage_observer,
                 include_diagnostic_details=include_diagnostic_details,
@@ -622,7 +622,7 @@ async def _run_llm_extraction(
 
     payloads: list[NormalizedExtractionPayload] = []
     for chunk in chunks:
-        payload = cached_payloads.get(chunk.chunk_id)
+        payload = checkpointed_payloads.get(chunk.chunk_id)
         if payload is None:
             payload = new_payloads_by_chunk_id.get(chunk.chunk_id)
         if payload is None:
@@ -642,33 +642,33 @@ async def run_live_extraction_async(
     *,
     markdown_text: str,
     chunk_limit: int,
-    extraction_cache: StatementExtractionCache | None = None,
+    extraction_checkpoint: StatementExtractionCheckpoint | None = None,
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
     include_diagnostic_details: bool = True,
 ) -> ExtractionStageResult:
-    """Run live provider extraction, allowing credential-free full cache replay."""
+    """Run live provider extraction, allowing credential-free full checkpoint replay."""
 
     provider = config.provider.strip().lower()
     if provider not in {"llm", "litellm", "openrouter"}:
         raise ValueError(f"Unsupported extraction provider: {config.provider}")
 
     system_prompt = load_prompt_file(Path(config.prompt_file))
-    cached_payloads: Mapping[str, NormalizedExtractionPayload] = {}
-    cache_context: ExtractionCacheContext | None = None
-    if extraction_cache is not None:
+    checkpointed_payloads: Mapping[str, NormalizedExtractionPayload] = {}
+    checkpoint_context: ExtractionCheckpointContext | None = None
+    if extraction_checkpoint is not None:
         run_key = build_extraction_run_key(
             markdown_text=markdown_text,
             chunk_limit=chunk_limit,
             system_prompt=system_prompt,
             config=config,
         )
-        cache_context = ExtractionCacheContext(
-            cache=extraction_cache,
+        checkpoint_context = ExtractionCheckpointContext(
+            checkpoint=extraction_checkpoint,
             run_key=run_key,
         )
-        cached_payloads = await extraction_cache.load_parts(
+        checkpointed_payloads = await extraction_checkpoint.load_parts(
             run_key=run_key,
             chunks=chunks,
         )
@@ -677,8 +677,8 @@ async def run_live_extraction_async(
         chunks,
         config,
         system_prompt=system_prompt,
-        cached_payloads=cached_payloads,
-        cache_context=cache_context,
+        checkpointed_payloads=checkpointed_payloads,
+        checkpoint_context=checkpoint_context,
         progress_callback=progress_callback,
         observer=observer,
         usage_observer=usage_observer,
@@ -698,8 +698,8 @@ async def run_live_extraction_async(
 
 
 __all__ = [
-    "ExtractionCacheContext",
-    "StatementExtractionCache",
+    "ExtractionCheckpointContext",
+    "StatementExtractionCheckpoint",
     "build_extraction_run_key",
     "run_live_extraction_async",
 ]

@@ -4,20 +4,17 @@ from typing import Any, cast
 from uuid import uuid4
 
 import pytest
-from langchain_core.messages import AIMessage
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.assistant_payloads import (
-    AssistantProjectDocumentSummary,
     AssistantProjectDocumentsResult,
+    AssistantProjectDocumentSummary,
     AssistantToolInputSummary,
 )
+from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.assistant_metadata import (
     AssistantCitationContext,
     AssistantReasoningPart,
-    AssistantToolOutputPart,
     AssistantTextPart,
+    AssistantToolOutputPart,
 )
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.enums import ChatMessageRole
@@ -34,11 +31,13 @@ from app.chat.streaming.persistence import (
 )
 from app.chat.streaming.protocol import ToolInputAvailableChunk
 from app.chat.streaming.tool_parts import ToolOutputResult
-from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from langchain_core.messages import AIMessage
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 
 
 async def test_persist_assistant_message_revalidates_checkpoint_reference() -> None:
@@ -232,7 +231,8 @@ async def test_persistence_appends_part_relative_annotations_before_commit(
         human = await ChatRepository(session).get_message(thread_id, human_id)
         assert human is not None and human.turn_id is not None
         turn_id = human.turn_id
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                 {

@@ -74,21 +74,6 @@ class StatementIndexRepository:
         )
         await self.session.flush()
 
-    async def replace_for_document(
-        self,
-        *,
-        document_id: UUID,
-        app_resolved_statements: AppResolvedStatements,
-        ocr_markdown: str,
-    ) -> None:
-        """Replace one document's statement index without owning commit/rollback."""
-
-        drafts = self._build_drafts(
-            app_resolved_statements=app_resolved_statements,
-            ocr_markdown=ocr_markdown,
-        )
-        await self._replace_drafts(document_id=document_id, drafts=drafts)
-
     async def publish_for_document(
         self,
         *,
@@ -161,8 +146,6 @@ class StatementIndexRepository:
     ) -> None:
         """Reject uncitable rows before deleting the currently published index."""
 
-        if not drafts:
-            return
         try:
             source = await DocumentsRepository(self.session).get_alignment_read_source(
                 document_id

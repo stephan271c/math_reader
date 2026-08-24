@@ -335,11 +335,10 @@ def _rewrite_messages(bind: sa.engine.Connection) -> None:
 def _audit_same_database_checkpoint_heads(
     bind: sa.engine.Connection,
 ) -> bool:
-    """Verify retained heads when LangGraph tables share Alembic's database.
+    """Diagnose retained heads when LangGraph tables share Alembic's database.
 
-    ``False`` means a separate checkpoint database must be audited through
-    ``audit_retained_checkpoint_heads`` before deployment.  An empty SQL
-    transcript requires no external audit.
+    ``False`` means the checkpoint store is separate and cannot be diagnosed
+    inside this migration. An empty SQL transcript needs no diagnostic.
     """
 
     json_type = _json_type(bind.dialect.name)
@@ -403,9 +402,12 @@ def _audit_same_database_checkpoint_heads(
             f"assistant {assistant_id} -> {checkpoint_id}"
             for assistant_id, checkpoint_id in missing[:5]
         )
-        raise RuntimeError(
+        warnings.warn(
             f"checkpoint-head preflight found {len(missing)} missing retained heads: "
-            f"{sample}"
+            f"{sample}. The migration preserved their SQL checkpoint identities; "
+            "operations selecting those histories will remain unavailable.",
+            RuntimeWarning,
+            stacklevel=2,
         )
     return True
 
@@ -530,9 +532,9 @@ def upgrade() -> None:
     _rewrite_messages(bind)
     if not _audit_same_database_checkpoint_heads(bind):
         warnings.warn(
-            "Retained chat heads use a separate checkpoint store; run "
+            "Retained chat heads use a separate checkpoint store; optionally run "
             "app.chat.agent.checkpoint_preflight.audit_retained_checkpoint_heads "
-            "as a deployment preflight before admitting mutations.",
+            "for an identity-only compatibility report.",
             RuntimeWarning,
             stacklevel=2,
         )

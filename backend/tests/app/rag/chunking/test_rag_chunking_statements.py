@@ -5,28 +5,20 @@ import unittest
 from typing import Literal
 
 from app.documents.regions import AppLineRegion, AppPdfRegion
+from app.rag.chunking.contracts import RAGChunkingConfig
+from app.rag.chunking.parsed_statement_metadata import ParsedStatementMetadata
+from app.rag.chunking.rag_chunking import build_rag_chunks, run_rag_chunking
 from app.statement_index.location_evidence import (
     GeometrySlice,
     StatementLocationEvidence,
     TextLocation,
 )
 from app.statement_index.schemas import StatementIndexRecord
-from app.rag.chunking.contracts import RAGChunkingConfig
-from app.rag.chunking.parsed_statement_metadata import ParsedStatementMetadata
-from app.rag.chunking.rag_chunking import build_rag_chunks, run_rag_chunking
-from doc_processing.selection.shards import (
-    AlignmentFragmentReadModel,
-    AlignmentLineReadModel,
-    SelectionAlignmentIndex,
-)
 from doc_processing.text_spans import TextSpan
 from tests.app.rag.chunking.rag_chunking_scenarios import (
-    build_layout_context,
     build_pdf,
-    make_ocr_block,
     make_rag_statement_source_record,
     make_statement_record,
-    ocr_1000_bbox_from_pdf_bbox,
 )
 
 
@@ -117,7 +109,6 @@ def build_single_statement_chunks(
     return build_rag_chunks(
         markdown,
         [statement_record],
-        layout_context=build_layout_context(markdown),
         max_chars=max_chars,
         min_chunk_chars=0,
     )
@@ -134,7 +125,6 @@ class TestRagStatementChunking(unittest.TestCase):
         result = run_rag_chunking(
             markdown_text=markdown,
             statement_records=[unlocated],
-            layout_context=build_layout_context(markdown),
             config=RAGChunkingConfig(max_chars=200, min_chunk_chars=0),
         )
 
@@ -145,22 +135,6 @@ class TestRagStatementChunking(unittest.TestCase):
         statement = (
             "Theorem 2.1. Suppose alpha beta gamma delta epsilon zeta eta theta iota "
             "kappa lambda mu nu xi omicron pi rho sigma tau."
-        )
-        pdf_bytes, line_index = build_pdf(
-            [
-                [],
-                [],
-                [
-                    "Section 1",
-                    "Intro paragraph with enough text to force recursive splitting near the next header.",
-                    "Section 2",
-                    statement,
-                    "Tail paragraph with additional narrative after the theorem statement.",
-                ],
-            ]
-        )
-        statement_line = next(
-            line for line in line_index.lines if line.text == statement
         )
         markdown = "\n".join(
             [
@@ -191,29 +165,9 @@ class TestRagStatementChunking(unittest.TestCase):
             references=[6],
             used_by=[8],
         )
-        ocr_blocks = [
-            [],
-            [],
-            [
-                make_ocr_block(
-                    index=4,
-                    content=statement,
-                    bbox_2d=ocr_1000_bbox_from_pdf_bbox(
-                        line_index,
-                        statement_line.bbox_2d,
-                        page_index=statement_line.page_index,
-                    ),
-                )
-            ],
-        ]
         chunks = build_rag_chunks(
             markdown,
             [statement_record],
-            layout_context=build_layout_context(
-                markdown,
-                ocr_blocks=ocr_blocks,
-                source_pdf=pdf_bytes,
-            ),
             max_chars=120,
             min_chunk_chars=40,
         )
@@ -260,7 +214,6 @@ class TestRagStatementChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [statement_record],
-            layout_context=build_layout_context(markdown, source_pdf=pdf_bytes),
             max_chars=200,
             min_chunk_chars=0,
         )
@@ -272,35 +225,11 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertNotIn("pdf_regions", statement_chunk)
         self.assertNotIn("line_regions", statement_chunk)
 
-    def test_build_rag_chunks_does_not_copy_persisted_alignment_line_boxes(
+    def test_build_rag_chunks_does_not_require_persisted_alignment_line_boxes(
         self,
     ) -> None:
         statement = "Theorem 4.2. Persisted line geometry is authoritative."
-        pdf_bytes, line_index = build_pdf([[statement]])
-        line = line_index.lines[0]
         markdown = statement
-        alignment_index = SelectionAlignmentIndex(
-            lines=(
-                AlignmentLineReadModel(
-                    global_line_index=line.global_line_index,
-                    page_index=line.page_index,
-                    block_index=line.block_index,
-                    line_index=line.line_index,
-                    bbox_2d=tuple(line.bbox_2d.to_list()),
-                    text=line.text,
-                    text_excerpt=line.text,
-                    markdown_fragments=(
-                        AlignmentFragmentReadModel(
-                            text=None,
-                            markdown_start=0,
-                            markdown_end=len(markdown),
-                            sentence_indices=(),
-                        ),
-                    ),
-                    match_modes=("direct",),
-                ),
-            )
-        )
         statement_record = make_statement_record(
             statement_index=42,
             statement_text=statement,
@@ -311,11 +240,6 @@ class TestRagStatementChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [statement_record],
-            layout_context=build_layout_context(
-                markdown,
-                source_pdf=pdf_bytes,
-                alignment_index=alignment_index,
-            ),
             max_chars=200,
             min_chunk_chars=0,
         )
@@ -391,7 +315,6 @@ class TestRagStatementChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [statement_record],
-            layout_context=build_layout_context(markdown),
             max_chars=100,
             min_chunk_chars=0,
         )
@@ -436,7 +359,6 @@ class TestRagStatementChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [statement_record],
-            layout_context=build_layout_context(markdown),
             max_chars=40,
             min_chunk_chars=0,
         )
@@ -466,7 +388,6 @@ class TestRagStatementChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [record],
-            layout_context=build_layout_context(markdown),
             max_chars=200,
             min_chunk_chars=0,
         )
@@ -518,7 +439,6 @@ class TestRagStatementChunking(unittest.TestCase):
         result = run_rag_chunking(
             markdown_text=markdown,
             statement_records=[theorem_record, *lemma_records],
-            layout_context=build_layout_context(markdown),
             config=RAGChunkingConfig(max_chars=48, min_chunk_chars=0),
         )
         chunks = list(result.chunks)
@@ -556,7 +476,6 @@ class TestRagStatementChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [record],
-            layout_context=build_layout_context(markdown),
             max_chars=20,
             min_chunk_chars=0,
         )
@@ -742,7 +661,6 @@ class TestRagStatementChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             ocr_statement,
             [statement_record],
-            layout_context=build_layout_context(ocr_statement),
             max_chars=20,
             min_chunk_chars=0,
         )
@@ -770,7 +688,6 @@ class TestRagStatementChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             ocr_statement,
             [record],
-            layout_context=build_layout_context(ocr_statement),
             max_chars=20,
             min_chunk_chars=0,
         )
@@ -792,7 +709,6 @@ class TestRagStatementChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             ocr_statement,
             [statement_record],
-            layout_context=build_layout_context(ocr_statement),
             max_chars=100,
             min_chunk_chars=0,
         )
@@ -815,7 +731,6 @@ class TestRagStatementChunking(unittest.TestCase):
             build_rag_chunks(
                 "",
                 [statement_record],
-                layout_context=build_layout_context(""),
                 max_chars=100,
                 min_chunk_chars=0,
             ),
@@ -887,7 +802,6 @@ class TestRagStatementChunking(unittest.TestCase):
         result = run_rag_chunking(
             markdown_text=markdown,
             statement_records=statement_records,
-            layout_context=build_layout_context(markdown),
             config=config,
         )
 
@@ -974,14 +888,12 @@ class TestRagStatementChunking(unittest.TestCase):
                 markdown_end_offset=len(markdown),
             )
         )
-        layout_context = build_layout_context(markdown)
         config = RAGChunkingConfig(max_chars=500, min_chunk_chars=0)
 
         def diagnostics_for(records: list[StatementIndexRecord]) -> dict:
             return run_rag_chunking(
                 markdown_text=markdown,
                 statement_records=records,
-                layout_context=layout_context,
                 config=config,
             ).statement_span_validation.to_observability_fields()
 

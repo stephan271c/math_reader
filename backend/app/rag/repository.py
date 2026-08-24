@@ -12,11 +12,11 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     embedding_progress,
 )
-from app.documents.models import Document, DocumentArtifact
 from app.documents.alignment.resolver import (
     MarkdownGeometrySpan,
     resolve_geometry_for_markdown_spans,
 )
+from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import (
     RagChunkDraft,
     RagEmbeddedIndexingResult,
@@ -67,7 +67,6 @@ class RAGCheckpointRepository:
                         document_id=fence.document_id,
                         chunk=chunk,
                         embedding=None,
-                        fence=fence,
                     )
                 )
             await self.session.flush()
@@ -212,7 +211,6 @@ class RAGRepository:
         self,
         *,
         result: RagEmbeddedIndexingResult,
-        fence: RAGCheckpointFence,
     ) -> None:
         """Require final publication to match every durable checkpoint field."""
 
@@ -249,7 +247,7 @@ class RAGRepository:
         await RAGWorkRepository(self.session).lock_checkpoint(fence=fence)
         await self._validate_current_ocr_source(result=result)
         await self._validate_current_alignment_geometry(result=result)
-        await self._validate_document_chunks(result=result, fence=fence)
+        await self._validate_document_chunks(result=result)
 
     async def _validate_current_alignment_geometry(
         self,
@@ -346,11 +344,7 @@ def _document_chunk_from_draft(
     document_id: UUID,
     chunk: RagChunkDraft,
     embedding: list[float] | None,
-    fence: RAGCheckpointFence,
 ) -> DocumentChunk:
-    # Ownership lives on the locked Document. Requiring the checkpoint fence at
-    # this boundary prevents an unfenced caller from creating resumable rows.
-    del fence
     return DocumentChunk(
         document_id=document_id,
         chunk_id=chunk.chunk_id,

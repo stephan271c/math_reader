@@ -3,8 +3,6 @@ from __future__ import annotations
 import asyncio
 from uuid import uuid4
 
-from sqlalchemy import select
-
 from app.core.config import get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
@@ -13,14 +11,15 @@ from app.ingestion.ocr import DocumentOcrService
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
-from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from sqlalchemy import select
 from tests.app.factories import default_ocr_source_pdf
 from tests.app.ingestion.document_ocr.scenarios import (
     _FakeProvider,
     _PausedParseProvider,
     _SuccessfulAlignmentIndexRebuilder,
 )
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -58,7 +57,8 @@ async def test_document_ocr_service_clears_stale_statement_index(
                 statement_part_memberships_json=[],
             )
         )
-        await StatementIndexRepository(session).replace_for_document(
+        await seed_statement_index_rows(
+            session,
             document_id=document_id,
             app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                 payload

@@ -4,23 +4,22 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pymupdf
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.enums import DocumentStatus
+from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.repositories.documents import DocumentsRepository
 from app.projects.repository import ProjectsRepository
-from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
 from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     build_pdf_line_index,
 )
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.alignment_fixtures import alignment_source_fixture
+from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 
 
 class _Unset:
@@ -237,7 +236,8 @@ class AppTestFactory:
                 ),
             )
             if resolved_statements is not None:
-                await StatementIndexRepository(session).replace_for_document(
+                await seed_statement_index_rows(
+                    session,
                     document_id=document_id,
                     app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                         resolved_statements

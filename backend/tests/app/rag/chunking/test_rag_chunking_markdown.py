@@ -5,7 +5,6 @@ import unittest
 from app.rag.chunking.contracts import RAGChunkingConfig
 from app.rag.chunking.rag_chunking import build_rag_chunks
 from tests.app.rag.chunking.rag_chunking_scenarios import (
-    build_layout_context,
     make_statement_record,
 )
 
@@ -77,7 +76,6 @@ class TestRagMarkdownChunking(unittest.TestCase):
             build_rag_chunks(
                 "   ",
                 [],
-                layout_context=build_layout_context("   "),
                 max_chars=100,
                 min_chunk_chars=0,
             ),
@@ -87,7 +85,6 @@ class TestRagMarkdownChunking(unittest.TestCase):
             build_rag_chunks(
                 "   ",
                 [],
-                layout_context=build_layout_context("   "),
                 max_chars=100,
                 min_chunk_chars=0,
             ),
@@ -103,7 +100,6 @@ class TestRagMarkdownChunking(unittest.TestCase):
                     build_rag_chunks(
                         "Some text.",
                         [],
-                        layout_context=build_layout_context("Some text."),
                         **kwargs,
                     )
 
@@ -130,7 +126,6 @@ class TestRagMarkdownChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [],
-            layout_context=build_layout_context(markdown),
             max_chars=110,
             min_chunk_chars=30,
         )
@@ -167,7 +162,6 @@ class TestRagMarkdownChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [statement_record],
-            layout_context=build_layout_context(markdown),
             max_chars=40,
             min_chunk_chars=0,
         )
@@ -205,7 +199,6 @@ class TestRagMarkdownChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [],
-            layout_context=build_layout_context(markdown),
             max_chars=105,
             min_chunk_chars=0,
         )
@@ -219,7 +212,6 @@ class TestRagMarkdownChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [],
-            layout_context=build_layout_context(markdown),
             max_chars=100,
             min_chunk_chars=0,
         )
@@ -259,7 +251,6 @@ class TestRagMarkdownChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [statement_record],
-            layout_context=build_layout_context(markdown),
             max_chars=20,
             min_chunk_chars=0,
         )
@@ -295,7 +286,6 @@ class TestRagMarkdownChunking(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [statement_record],
-            layout_context=build_layout_context(markdown),
             max_chars=20,
             min_chunk_chars=0,
         )
@@ -330,19 +320,15 @@ class TestRagMarkdownChunking(unittest.TestCase):
                     markdown_end_offset=start + len(statement),
                 )
             )
-        layout_context = build_layout_context(markdown)
-
         forward = build_rag_chunks(
             markdown,
             records,
-            layout_context=layout_context,
             max_chars=55,
             min_chunk_chars=0,
         )
         shuffled = build_rag_chunks(
             markdown,
             [records[2], records[0], records[1]],
-            layout_context=layout_context,
             max_chars=55,
             min_chunk_chars=0,
         )

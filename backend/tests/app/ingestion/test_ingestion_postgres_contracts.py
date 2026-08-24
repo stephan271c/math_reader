@@ -4,9 +4,6 @@ import asyncio
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
 from app.core.config import get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.alignment.rebuild import AlignmentIndexRebuilder
@@ -19,6 +16,12 @@ from app.ingestion.ocr_providers.contracts import (
     OcrProviderIdentity,
 )
 from app.observability.pipeline import PipelineTaskOutcome
+from app.rag.chunking.contracts import (
+    RagChunkerSnapshot,
+    RAGChunkingConfig,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
+)
 from app.rag.drafts import RagChunkDraft, RagIndexingResult
 from app.rag.models import DocumentChunk
 from app.rag.ownership import (
@@ -35,16 +38,11 @@ from app.rag.repository import (
 )
 from app.statement_index.models import DocumentStatement
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
-from app.rag.chunking.contracts import (
-    RAGChunkingConfig,
-    RagChunkerSnapshot,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
-)
-from tests.app.factories import AppTestFactory, default_ocr_source_pdf
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.alignment_fixtures import alignment_source_fixture
+from tests.app.factories import AppTestFactory, default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_payload
-
 
 pytestmark = pytest.mark.postgres
 
@@ -733,7 +731,6 @@ async def test_postgres_stale_rag_publication_preserves_newer_graph(
                 document_id=document_id,
                 chunk=stale_chunk,
                 embedding=list(stale_chunk.embedding),
-                fence=checkpoint_fence,
             )
         )
         await session.commit()

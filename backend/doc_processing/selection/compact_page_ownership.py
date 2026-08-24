@@ -43,35 +43,64 @@ def partition_markdown_across_ocr_pages(
             )
         return ()
 
+    contents_by_page: list[list[str]] = []
     weights: list[int] = []
     anchor_ends: dict[int, int] = {}
     fixed_boundaries: dict[int, int] = {0: 0, page_count: len(markdown)}
     lower_bounds = [0] * (page_count + 1)
     upper_bounds = [len(markdown)] * (page_count + 1)
+    page_anchor_starts: dict[int, int] = {}
     search_cursor = 0
     for page_index, blocks in enumerate(ocr_pages):
         contents = [_block_content(block) for block in blocks]
+        contents_by_page.append(contents)
         weights.append(sum(len(content.strip()) for content in contents))
-        page_anchor_start: int | None = None
-        page_anchor_end: int | None = None
         for content in contents:
             if not content.strip():
                 continue
             position = markdown.find(content, search_cursor)
             if position < 0:
                 continue
-            if page_anchor_start is None:
-                page_anchor_start = position
-            page_anchor_end = position + len(content)
+            page_anchor_starts[page_index] = position
             search_cursor = position + len(content)
-        if page_anchor_start is not None and page_anchor_end is not None:
-            if page_index > 0:
-                fixed_boundaries[page_index] = page_anchor_start
-            upper_bounds[page_index] = min(upper_bounds[page_index], page_anchor_start)
-            lower_bounds[page_index + 1] = max(
-                lower_bounds[page_index + 1], page_anchor_end
+            break
+
+    # Once the first ordered anchor of each page is known, admit further anchors
+    # only before the following page's first anchor. A late block on page N must
+    # not consume an earlier, recoverable anchor from page N+1.
+    anchored_pages = sorted(page_anchor_starts)
+    for anchor_position, page_index in enumerate(anchored_pages):
+        page_anchor_start = page_anchor_starts[page_index]
+        next_page_anchor_start = (
+            page_anchor_starts[anchored_pages[anchor_position + 1]]
+            if anchor_position + 1 < len(anchored_pages)
+            else len(markdown)
+        )
+        page_anchor_end = page_anchor_start
+        page_search_cursor = page_anchor_start
+        for content in contents_by_page[page_index]:
+            if not content.strip():
+                continue
+            position = markdown.find(
+                content,
+                page_search_cursor,
+                next_page_anchor_start,
             )
-            anchor_ends[page_index] = page_anchor_end
+            if position < 0:
+                continue
+            page_anchor_end = position + len(content)
+            page_search_cursor = page_anchor_end
+        if page_anchor_end == page_anchor_start:
+            raise CompactAlignmentRebuildError(
+                "OCR page anchor cannot be recovered inside its ownership bounds"
+            )
+        if page_index > 0:
+            fixed_boundaries[page_index] = page_anchor_start
+        upper_bounds[page_index] = min(upper_bounds[page_index], page_anchor_start)
+        lower_bounds[page_index + 1] = max(
+            lower_bounds[page_index + 1], page_anchor_end
+        )
+        anchor_ends[page_index] = page_anchor_end
 
     # A following image-only page has no textual extent to pull its boundary
     # forward. End the preceding exact-text page at its last exact block so all

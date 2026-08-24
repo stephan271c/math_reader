@@ -5,10 +5,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-import pytest
-from sqlalchemy import select
-
 import doc_processing.extraction.extraction_runner as extraction_runner_module
+import pytest
 from app.core.config import Settings, get_settings
 from app.document_pipeline.state import (
     DocumentPipelineGenerationStaleError,
@@ -16,26 +14,26 @@ from app.document_pipeline.state import (
     OcrPublicationSourceStaleError,
     StatementExtractionOwnershipLostError,
 )
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import (
     Document,
     DocumentAlignmentPage,
     DocumentArtifact,
     DocumentStatementExtractionCheckpoint,
 )
-from app.ingestion.extraction_cache import (
-    DocumentStatementExtractionCache,
-    DocumentStatementExtractionCacheInvariantError,
+from app.ingestion.extraction_checkpoint import (
+    DocumentStatementExtractionCheckpointStore,
+    DocumentStatementExtractionCheckpointInvariantError,
 )
-from app.rag.models import DocumentChunk
-from app.statement_index.models import DocumentStatement
-from app.statement_index import repository as statement_index_repository
-from app.statement_index.contracts import StatementIndexContractError
-from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.ingestion.statements import StatementExtractionService
 from app.projects.models import Project, ProjectDocument
+from app.rag.models import DocumentChunk
+from app.statement_index import repository as statement_index_repository
+from app.statement_index.contracts import StatementIndexContractError
+from app.statement_index.models import DocumentStatement
+from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from app.statement_index.queries import StatementIndexQueries
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
@@ -47,6 +45,7 @@ from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
+from sqlalchemy import select
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.documents.alignment.factories import current_alignment_page
 from tests.app.factories import default_ocr_source_pdf
@@ -92,16 +91,16 @@ def _normalized_extraction_payload(
     }
 
 
-async def _statement_extraction_cache(
+async def _statement_extraction_checkpoint(
     session_factory,
     *,
     document_id,
-) -> DocumentStatementExtractionCache:
+) -> DocumentStatementExtractionCheckpointStore:
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
         generation_id = document.pipeline_generation_id
-    return DocumentStatementExtractionCache(
+    return DocumentStatementExtractionCheckpointStore(
         session_factory,
         document_id=document_id,
         expected_generation_id=generation_id,
@@ -118,14 +117,18 @@ async def _admit_statement_extraction(session_factory, document_id):
         return generation_id
 
 
-def test_statement_extraction_cache_has_no_normalization_parser_dependency() -> None:
-    cache_path = (
+def test_statement_extraction_checkpoint_has_no_normalization_parser_dependency() -> (
+    None
+):
+    checkpoint_path = (
         Path(__file__).resolve().parents[3]
         / "app"
         / "ingestion"
-        / "extraction_cache.py"
+        / "extraction_checkpoint.py"
     )
-    tree = ast.parse(cache_path.read_text(encoding="utf-8"), filename=str(cache_path))
+    tree = ast.parse(
+        checkpoint_path.read_text(encoding="utf-8"), filename=str(checkpoint_path)
+    )
 
     assert not any(
         (isinstance(node, ast.Name) and node.id == "as_normalized_extraction_payload")
@@ -138,12 +141,17 @@ def test_statement_extraction_cache_has_no_normalization_parser_dependency() -> 
 
 
 async def test_document_pipeline_service_stores_statement_outputs(
-    session_factory, app_factory, monkeypatch
+    session_factory, monkeypatch
 ) -> None:
     source_markdown = "# Doc\n\nStatement text."
-    document_id = await app_factory.create_ocr_ready_document(
-        ocr_markdown=source_markdown,
-        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    document_id = uuid4()
+    await seed_ocr_ready_document(
+        session_factory,
+        document_id=document_id,
+        markdown=source_markdown,
+        blocks=canonical_ocr_payload("Statement text.", index=1),
+        source_pdf=default_ocr_source_pdf(),
+        alignment_ready=True,
     )
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -168,7 +176,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
     original_store_statement_success = (
         DocumentPipelineStateService.store_statement_success
     )
-    original_replace_for_document = StatementIndexRepository.replace_for_document
+    original_publish_for_document = StatementIndexRepository.publish_for_document
     original_build_statement_row_drafts = (
         statement_index_repository.build_statement_row_drafts
     )
@@ -182,12 +190,12 @@ async def test_document_pipeline_service_stores_statement_outputs(
         stored_ocr_revisions.append(kwargs["expected_ocr_revision"])
         return await original_store_statement_success(self, *args, **kwargs)
 
-    async def spy_replace_for_document(self, *args, **kwargs):
+    async def spy_publish_for_document(self, *args, **kwargs):
         app_resolved_statements = kwargs["app_resolved_statements"]
         assert isinstance(app_resolved_statements, AppResolvedStatements)
         indexed_statement_markdown.append(kwargs["ocr_markdown"])
         indexed_projections.append(app_resolved_statements)
-        return await original_replace_for_document(self, *args, **kwargs)
+        return await original_publish_for_document(self, *args, **kwargs)
 
     def spy_build_statement_row_drafts(statement_input):
         row_builder_projections.append(statement_input.app_resolved_statements)
@@ -226,6 +234,8 @@ async def test_document_pipeline_service_stores_statement_outputs(
                             "author_label": "1",
                             "system_number": "1",
                             "statement": "Statement text.",
+                            "markdown_start_offset": 7,
+                            "markdown_end_offset": 22,
                             "part_file": "part_001.json",
                             "part_statement_index": 0,
                             "source_chunk": "chunk_001",
@@ -248,8 +258,8 @@ async def test_document_pipeline_service_stores_statement_outputs(
     )
     monkeypatch.setattr(
         StatementIndexRepository,
-        "replace_for_document",
-        spy_replace_for_document,
+        "publish_for_document",
+        spy_publish_for_document,
     )
     monkeypatch.setattr(
         statement_index_repository,
@@ -291,6 +301,8 @@ async def test_document_pipeline_service_stores_statement_outputs(
                 "author_label": "1",
                 "system_number": "1",
                 "statement": "Statement text.",
+                "markdown_start_offset": 7,
+                "markdown_end_offset": 22,
             }
         ]
     }
@@ -325,8 +337,8 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert statement_row is not None
         assert statement_row.statement_index == 0
         assert statement_row.statement_text == "Statement text."
-        assert statement_row.markdown_start_offset is None
-        assert statement_row.markdown_end_offset is None
+        assert statement_row.markdown_start_offset == 7
+        assert statement_row.markdown_end_offset == 22
         stored_statements = await StatementIndexQueries(session).list_by_document(
             document_id=document_id
         )
@@ -371,7 +383,7 @@ async def test_document_pipeline_service_rejects_malformed_statements_before_rep
     )
     monkeypatch.setattr(
         StatementIndexRepository,
-        "replace_for_document",
+        "publish_for_document",
         reject_replacement,
     )
 
@@ -487,7 +499,7 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
         await capture_progress()
         await progress_callback(2, 3)
         await capture_progress()
-        await kwargs["extraction_cache"].store_part(
+        await kwargs["extraction_checkpoint"].store_part(
             run_key="a" * 64,
             chunk=MarkdownChunk(
                 chunk_id="chunk_001",
@@ -563,7 +575,7 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
         assert checkpoint_count == 0
 
 
-async def test_statement_extraction_cache_persists_and_loads_matching_parts(
+async def test_statement_extraction_checkpoint_persists_and_loads_matching_parts(
     session_factory,
     app_factory,
 ) -> None:
@@ -571,7 +583,7 @@ async def test_statement_extraction_cache_persists_and_loads_matching_parts(
         ocr_markdown="# Doc\n\nStatement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
-    cache = await _statement_extraction_cache(
+    cache = await _statement_extraction_checkpoint(
         session_factory,
         document_id=document_id,
     )
@@ -609,7 +621,7 @@ async def test_statement_extraction_cache_persists_and_loads_matching_parts(
     assert cached["chunk_001"]["usage"] == {}
 
 
-async def test_statement_extraction_cache_keeps_version_one_row_unreachable(
+async def test_statement_extraction_checkpoint_keeps_version_one_row_unreachable(
     session_factory,
     app_factory,
     monkeypatch: pytest.MonkeyPatch,
@@ -618,7 +630,7 @@ async def test_statement_extraction_cache_keeps_version_one_row_unreachable(
         ocr_markdown="# Doc\n\nStatement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
-    cache = await _statement_extraction_cache(
+    cache = await _statement_extraction_checkpoint(
         session_factory,
         document_id=document_id,
     )
@@ -643,9 +655,13 @@ async def test_statement_extraction_cache_keeps_version_one_row_unreachable(
         "system_prompt": "prompt",
         "config": ExtractionConfig(),
     }
-    monkeypatch.setattr(extraction_runner_module, "EXTRACTION_CACHE_SCHEMA_VERSION", 1)
+    monkeypatch.setattr(
+        extraction_runner_module, "EXTRACTION_CHECKPOINT_SCHEMA_VERSION", 1
+    )
     version_one_key = build_extraction_run_key(**run_key_inputs)
-    monkeypatch.setattr(extraction_runner_module, "EXTRACTION_CACHE_SCHEMA_VERSION", 2)
+    monkeypatch.setattr(
+        extraction_runner_module, "EXTRACTION_CHECKPOINT_SCHEMA_VERSION", 2
+    )
     current_key = build_extraction_run_key(**run_key_inputs)
 
     payload = _normalized_extraction_payload("Statement text.")
@@ -672,7 +688,7 @@ async def test_statement_extraction_cache_keeps_version_one_row_unreachable(
     assert version_one_row is not None
 
 
-async def test_statement_extraction_cache_ignores_offset_mismatch_before_hydration(
+async def test_statement_extraction_checkpoint_ignores_offset_mismatch_before_hydration(
     session_factory,
     app_factory,
 ) -> None:
@@ -680,7 +696,7 @@ async def test_statement_extraction_cache_ignores_offset_mismatch_before_hydrati
         ocr_markdown="# Doc\n\nStatement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
-    cache = await _statement_extraction_cache(
+    cache = await _statement_extraction_checkpoint(
         session_factory,
         document_id=document_id,
     )
@@ -720,7 +736,7 @@ async def test_statement_extraction_cache_ignores_offset_mismatch_before_hydrati
     assert cached == {}
 
 
-async def test_statement_extraction_cache_rejects_non_object_matching_payload(
+async def test_statement_extraction_checkpoint_rejects_non_object_matching_payload(
     session_factory,
     app_factory,
 ) -> None:
@@ -728,7 +744,7 @@ async def test_statement_extraction_cache_rejects_non_object_matching_payload(
         ocr_markdown="# Doc\n\nStatement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
-    cache = await _statement_extraction_cache(
+    cache = await _statement_extraction_checkpoint(
         session_factory,
         document_id=document_id,
     )
@@ -757,7 +773,7 @@ async def test_statement_extraction_cache_rejects_non_object_matching_payload(
         await session.commit()
 
     with pytest.raises(
-        DocumentStatementExtractionCacheInvariantError,
+        DocumentStatementExtractionCheckpointInvariantError,
         match=(
             rf"document_id={document_id}, chunk_id=chunk_001.*"
             r"normalized result must contain only response"
@@ -766,7 +782,7 @@ async def test_statement_extraction_cache_rejects_non_object_matching_payload(
         await cache.load_parts(run_key=run_key, chunks=[chunk])
 
 
-async def test_statement_extraction_cache_fences_stale_generation_load_and_store(
+async def test_statement_extraction_checkpoint_fences_stale_generation_load_and_store(
     session_factory,
     app_factory,
 ) -> None:
@@ -774,7 +790,7 @@ async def test_statement_extraction_cache_fences_stale_generation_load_and_store
         ocr_markdown="# Doc\n\nStatement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
-    stale_cache = await _statement_extraction_cache(
+    stale_cache = await _statement_extraction_checkpoint(
         session_factory,
         document_id=document_id,
     )
@@ -830,7 +846,7 @@ async def test_statement_extraction_checkpoint_fences_replaced_worker_owner(
         generation_id = document.pipeline_generation_id
         await session.commit()
 
-    stale_checkpoint = DocumentStatementExtractionCache(
+    stale_checkpoint = DocumentStatementExtractionCheckpointStore(
         session_factory,
         document_id=document_id,
         expected_generation_id=generation_id,
@@ -873,7 +889,7 @@ async def test_statement_extraction_checkpoint_fences_expired_worker_owner(
         generation_id = document.pipeline_generation_id
         await session.commit()
 
-    expired_checkpoint = DocumentStatementExtractionCache(
+    expired_checkpoint = DocumentStatementExtractionCheckpointStore(
         session_factory,
         document_id=document_id,
         expected_generation_id=generation_id,

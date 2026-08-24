@@ -250,10 +250,3 @@ async def delete_expired_processing_checkpoints(
     from app.db.results import dml_rowcount
 
     return dml_rowcount(statement_result), dml_rowcount(tex_result)
-
-
-# Compatibility name for framework-neutral cache protocol callers.
-DocumentStatementExtractionCache = DocumentStatementExtractionCheckpointStore
-DocumentStatementExtractionCacheInvariantError = (
-    DocumentStatementExtractionCheckpointInvariantError
-)

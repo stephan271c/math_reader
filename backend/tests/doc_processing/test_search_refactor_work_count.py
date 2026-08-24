@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-from copy import deepcopy
-from dataclasses import replace
 import hashlib
 import json
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
-import pytest
-
 import doc_processing.extraction.statement_pipeline as statement_pipeline_module
+import pytest
+from app.rag.chunking.contracts import RAGChunkingConfig
+from app.rag.chunking.rag_chunking import run_rag_chunking
 from app.statement_index.builder import (
     StatementIndexInput,
     build_statement_row_drafts,
@@ -24,8 +25,6 @@ from doc_processing.extraction.statement_pipeline import (
 from doc_processing.layout.artifacts.bbox_index import prepare_statement_bbox_windows
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.layout.document_layout import build_document_layout_context
-from app.rag.chunking.contracts import RAGChunkingConfig
-from app.rag.chunking.rag_chunking import run_rag_chunking
 from doc_processing.selection.shards import (
     AlignmentFragmentReadModel,
     AlignmentLineReadModel,
@@ -37,7 +36,6 @@ from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     _ocr_block,
     build_test_extraction_stage_result,
 )
-
 
 FIXTURE_ROOT = (
     Path(__file__).resolve().parents[1] / "fixtures" / "search_refactor_work_count"
@@ -535,7 +533,6 @@ async def _run_fixture(
     rag = run_rag_chunking(
         markdown_text=markdown,
         statement_records=_rag_records(app_statements, markdown=markdown),
-        layout_context=layout_context,
         config=RAGChunkingConfig(max_chars=260, min_chunk_chars=0),
     )
     return {
