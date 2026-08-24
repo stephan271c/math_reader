@@ -254,9 +254,18 @@ async def isolated_postgres_schema(
             try:
                 import app.db.models  # noqa: F401
                 from app.db.base import Base
+                from app.external_sources.models import (
+                    ExternalSourceProjectionGeneration,
+                )
 
                 async with test_engine.begin() as connection:
                     await connection.run_sync(Base.metadata.create_all)
+                    await connection.execute(
+                        ExternalSourceProjectionGeneration.__table__.insert().values(
+                            id=1,
+                            generation=0,
+                        )
+                    )
                 yield PostgresTestDatabase(
                     engine=test_engine,
                     schema=schema,

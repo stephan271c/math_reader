@@ -33,6 +33,25 @@ from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 from app.external_sources.repository import ExternalSourceRepository
 
 
+async def test_missing_projection_generation_fails_without_recreation(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session, session.begin():
+        await session.execute(
+            delete(ExternalSourceProjectionGeneration).where(
+                ExternalSourceProjectionGeneration.id == 1
+            )
+        )
+
+        with pytest.raises(
+            RuntimeError,
+            match="Canonical external projection generation row id=1 is missing",
+        ):
+            await ExternalSourceRepository(session).lock_projection_publication()
+
+        assert await session.get(ExternalSourceProjectionGeneration, 1) is None
+
+
 async def test_replace_document_is_idempotent_and_preserves_complete_projection(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -870,6 +889,47 @@ async def test_removing_one_ambiguous_candidate_invalidates_the_lookup(
             ExternalSourceProjectionStale, ("nlab", source.source_key)
         )
         assert stale is not None
+
+
+async def test_adding_second_exact_candidate_invalidates_resolved_lookup(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    first_target = parse_nlab_document(
+        "pages/first/content.md", "First.\n", title="Duplicate"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            first_target, build_external_source_chunks(first_target)
+        )
+    async with session_factory() as session:
+        catalog = await stored_reference_catalog(session)
+
+    dependent = resolve_document_links(
+        parse_nlab_document(
+            "pages/source/content.md", "See [[Duplicate]].\n", title="Source"
+        ),
+        catalog,
+    )
+    assert dependent.link_occurrences[0].resolution_status == "resolved"
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            dependent, build_external_source_chunks(dependent)
+        )
+
+    second_target = parse_nlab_document(
+        "pages/second/content.md", "Second.\n", title="Duplicate"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            second_target, build_external_source_chunks(second_target)
+        )
+
+    async with session_factory() as session:
+        stale = await session.get(
+            ExternalSourceProjectionStale,
+            ("nlab", dependent.source_key),
+        )
+    assert stale is not None
 
 
 async def test_deleting_projection_stale_owner_retires_its_logical_work_key(

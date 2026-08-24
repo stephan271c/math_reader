@@ -95,6 +95,7 @@ async def session_factory(
     from app.core.config import get_settings
     from app.db.base import Base
     from app.db.session import get_engine, get_session_factory
+    from app.external_sources.models import ExternalSourceProjectionGeneration
     from app.llm_registry.models import LlmProvider
 
     database_path = tmp_path / "test.sqlite3"
@@ -116,6 +117,12 @@ async def session_factory(
         event.listen(engine.sync_engine, "connect", _enable_sqlite_foreign_keys)
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+        await connection.execute(
+            ExternalSourceProjectionGeneration.__table__.insert().values(
+                id=1,
+                generation=0,
+            )
+        )
         await connection.execute(
             LlmProvider.__table__.insert(),
             [

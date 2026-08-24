@@ -265,6 +265,16 @@ def test_compose_uses_isolated_runtime_builds_loopback_ports_and_matching_cors_p
     assert default_services["external-source-worker"]["image"] == (
         "math-reader-external-source-worker:local"
     )
+    assert default_services["external-source-worker"]["command"] == [
+        "celery",
+        "-A",
+        "app.celery_app",
+        "worker",
+        "--beat",
+        "--loglevel=info",
+        "--queues=math_reader.external_sources",
+        "--concurrency=1",
+    ]
     source_worker_environment = default_services["external-source-worker"][
         "environment"
     ]

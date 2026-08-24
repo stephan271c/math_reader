@@ -420,22 +420,10 @@ class ExternalSourceRepository:
             .with_for_update()
         )
         if state is None:
-            statement = dialect_upsert_insert(
-                self.session, ExternalSourceProjectionGeneration
-            ).values(id=1, generation=0)
-            await self.session.execute(
-                statement.on_conflict_do_nothing(
-                    index_elements=[ExternalSourceProjectionGeneration.id]
-                )
+            raise RuntimeError(
+                "Canonical external projection generation row id=1 is missing; "
+                "database baseline initialization is incomplete."
             )
-            await self.session.flush()
-            state = await self.session.scalar(
-                select(ExternalSourceProjectionGeneration)
-                .where(ExternalSourceProjectionGeneration.id == 1)
-                .with_for_update()
-            )
-        if state is None:  # pragma: no cover - guarded by the singleton upsert
-            raise RuntimeError("External projection generation row was not created.")
         return state
 
     async def get_document(
