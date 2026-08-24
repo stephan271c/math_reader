@@ -366,15 +366,6 @@ def test_create_chat_model_requires_resolved_route() -> None:
         create_chat_model(settings=Settings(_env_file=None))  # type: ignore[call-arg]
 
 
-def test_create_chat_model_rejects_legacy_model_keyword() -> None:
-    with pytest.raises(TypeError, match="unexpected keyword argument 'model'"):
-        create_chat_model(  # type: ignore[call-arg]
-            model="model",
-            route=_resolved_route(),
-            settings=Settings(_env_file=None),
-        )
-
-
 def test_create_chat_model_builds_openai_chat_model() -> None:
     model = create_chat_model(
         route=_resolved_route(
@@ -584,21 +575,6 @@ def test_create_chat_model_rejects_auto_provider() -> None:
         )
 
 
-@pytest.mark.parametrize("provider", ["openai_compatible"])
-def test_create_chat_model_rejects_legacy_provider_names(
-    provider: str,
-) -> None:
-    with pytest.raises(ValueError, match="Unsupported LLM provider"):
-        create_chat_model(
-            route=_resolved_route(
-                model="gpt-5-mini",
-                provider=provider,
-                base_url="https://api.openai.com/v1",
-            ),
-            settings=Settings(_env_file=None),
-        )
-
-
 def test_create_chat_model_supports_litellm_native_reasoning_settings() -> None:
     model = create_chat_model(
         route=_resolved_route(
@@ -636,7 +612,7 @@ def test_create_chat_model_preserves_explicit_none_reasoning_effort() -> None:
     }
 
 
-def test_environment_none_reasoning_overrides_legacy_thinking_flag() -> None:
+def test_explicit_none_reasoning_overrides_environment_thinking_flag() -> None:
     model = create_chat_model(
         route=_resolved_route(
             model="environment-model",

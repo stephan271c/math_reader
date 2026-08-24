@@ -17,7 +17,7 @@ from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 from tests.postgres_support import PostgresTestDatabase
 
 
-@pytest.mark.postgres
+@pytest.mark.postgres_concurrency
 @pytest.mark.parametrize(
     ("dependent_operation", "target_operation"),
     (

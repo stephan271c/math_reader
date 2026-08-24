@@ -6,7 +6,6 @@ from alembic import context
 from sqlalchemy import (
     Column,
     Enum,
-    JSON,
     MetaData,
     PrimaryKeyConstraint,
     String,
@@ -17,7 +16,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, make_url
 
 import app.db.models  # noqa: F401
 from app.core.config import get_settings
@@ -38,6 +37,9 @@ ALEMBIC_VERSION_COLUMN_LENGTH = 255
 def ensure_repository_width_version_table(connection: Connection) -> None:
     """Create or widen Alembic's table for this repository's revision IDs."""
 
+    if connection.dialect.name != "postgresql":
+        raise RuntimeError("Math Reader migrations require PostgreSQL.")
+
     metadata = MetaData()
     Table(
         "alembic_version",
@@ -51,8 +53,6 @@ def ensure_repository_width_version_table(connection: Connection) -> None:
     )
     metadata.create_all(connection)
 
-    if connection.dialect.name != "postgresql":
-        return
     version_column = next(
         column
         for column in inspect(connection).get_columns("alembic_version")
@@ -74,7 +74,7 @@ def compare_type(
     inspected_type,
     metadata_type,
 ):
-    del inspected_column, metadata_column
+    del migration_context, inspected_column, metadata_column
     if (
         isinstance(metadata_type, Enum)
         and metadata_type.native_enum is False
@@ -82,9 +82,7 @@ def compare_type(
     ):
         return False
     if isinstance(metadata_type, NulStrippingJSON):
-        if migration_context.dialect.name == "postgresql":
-            return not isinstance(inspected_type, postgresql.JSONB)
-        return not isinstance(inspected_type, JSON)
+        return not isinstance(inspected_type, postgresql.JSONB)
     return None
 
 
@@ -97,6 +95,8 @@ def include_object(object_, name, type_, reflected, compare_to):
 
 def run_migrations_offline() -> None:
     url = config.get_main_option("sqlalchemy.url")
+    if make_url(url).get_backend_name() != "postgresql":
+        raise RuntimeError("Math Reader migrations require PostgreSQL.")
     context.configure(
         url=url,
         target_metadata=target_metadata,

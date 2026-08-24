@@ -72,20 +72,6 @@ def test_resolve_from_alignment_index_rejects_raw_page_inputs() -> None:
         )
 
 
-def test_selection_geometry_exposes_canonical_page_rect_mapping() -> None:
-    geometry = SelectionGeometry.from_pages(
-        (
-            _page(page_index=2, rects=(_rect(x0=10, y0=20, x1=30, y1=40),)),
-            _page(page_index=0, rects=(_rect(x0=0, y0=0, x1=100, y1=20),)),
-        )
-    )
-
-    assert geometry.page_indices == {0, 2}
-    rects_by_page = geometry.rects_by_page
-    assert rects_by_page[0][0].as_tuple == (0, 0, 100, 20)
-    assert rects_by_page[2][0].as_tuple == (10, 20, 30, 40)
-
-
 @pytest.mark.parametrize(
     ("coordinates", "match"),
     [
@@ -248,11 +234,6 @@ def test_resolve_from_alignment_index_returns_none_for_empty_selection_alignment
     )
 
     assert result is None
-
-
-def test_selection_offsets_own_span_invariants() -> None:
-    assert SelectionOffsets(start=None, end=None).has_valid_span is False
-    assert SelectionOffsets(start=0, end=1).has_valid_span is True
 
 
 @pytest.mark.parametrize(

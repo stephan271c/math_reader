@@ -92,7 +92,6 @@ class Settings(BaseSettings):
     app_extraction_llm_provider: str | None = "openai"
     app_extraction_llm_base_url: str | None = None
     app_extraction_llm_reasoning_effort: str | None = None
-    app_extraction_legacy_handoff_disposition: Literal["drained"] | None = None
     processing_checkpoint_retention_hours: int = Field(default=24, ge=1)
     app_rag_chunk_max_chars: int = Field(default=4_000, ge=1)
     app_rag_min_chunk_chars: int = Field(default=1_000, ge=0)
@@ -159,7 +158,7 @@ class Settings(BaseSettings):
             return self.sync_database_url
         return self.database_url.replace(
             "postgresql+asyncpg://", "postgresql+psycopg://"
-        ).replace("sqlite+aiosqlite://", "sqlite://")
+        )
 
     @property
     def frontend_origins(self) -> tuple[str, str]:

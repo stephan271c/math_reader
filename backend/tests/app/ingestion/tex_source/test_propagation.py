@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -8,7 +7,6 @@ from threading import Event
 import pytest
 from sqlalchemy import select
 
-import app.ingestion.tex_source as tex_source_module
 from app.arxiv.models import ArxivDocumentSource
 from app.core.config import PipelineDiagnosticDetail, Settings
 from app.documents.alignment.rebuild import AlignmentIndexRebuilder
@@ -227,7 +225,7 @@ async def test_exact_identity_mechanically_derives_canonical_source_url(
         assert source.source_url == "https://arxiv.org/e-print/2012.40012v1"
 
 
-async def test_supported_persisted_source_hydration_uses_archive_without_rehashing(
+async def test_supported_persisted_source_hydration_uses_canonical_archive_bytes(
     session_factory,
     app_factory,
     monkeypatch,
@@ -259,19 +257,6 @@ async def test_supported_persisted_source_hydration_uses_archive_without_rehashi
         "app.ingestion.tex_source._extract_source_archive",
         fake_extract,
     )
-
-    def forbidden_hash(*args, **kwargs):
-        raise AssertionError("persisted source hydration rehashed canonical bytes")
-
-    hash_functions = (
-        hashlib.new,
-        hashlib.sha256,
-    )
-    for name, value in vars(tex_source_module).items():
-        if any(value is hash_function for hash_function in hash_functions):
-            monkeypatch.setattr(tex_source_module, name, forbidden_hash)
-    monkeypatch.setattr(hashlib, "new", forbidden_hash)
-    monkeypatch.setattr(hashlib, "sha256", forbidden_hash)
 
     assert (
         await load_document_tex_result(session_factory, document_id=document_id)

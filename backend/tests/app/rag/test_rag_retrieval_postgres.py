@@ -18,7 +18,6 @@ from app.rag.retrieval import (
     RRF_K,
     RetrievalService,
     _build_keyword_search,
-    _rrf_candidate_limit,
 )
 from doc_processing.retrieval.search_normalization import normalize_search_text
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
@@ -26,6 +25,18 @@ from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
 pytestmark = pytest.mark.postgres
 _DIMENSIONS = 1024
+_PLANNER_CANDIDATE_LIMIT = 60
+
+
+@pytest.fixture(autouse=True)
+def _isolate_postgres_ranking_from_geometry(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def leave_geometry_unresolved(results, *, session) -> None:
+        del results, session
+
+    monkeypatch.setattr(
+        "app.rag.retrieval.resolve_current_retrieval_geometry",
+        leave_geometry_unresolved,
+    )
 
 
 def _vector(first: float) -> list[float]:
@@ -97,7 +108,7 @@ async def _explain_keyword_candidates(
         normalized_query="indexable",
         project_id=project_id,
         document_id=document_id,
-        candidate_limit=_rrf_candidate_limit(1),
+        candidate_limit=_PLANNER_CANDIDATE_LIMIT,
     )
     production_statement = select(
         keyword_search.c.chunk_pk,

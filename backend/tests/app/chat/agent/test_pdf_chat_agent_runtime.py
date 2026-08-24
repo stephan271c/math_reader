@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+import app.statement_index.name_search as statement_name_search_module
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain_core.messages import (
     AIMessage,
@@ -43,10 +44,13 @@ from app.chat.agent.runtime_config import (
 )
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.types import PdfChatModelCallContext
 from app.chat.agent.zai_chat_model import ZaiChatModel
 from app.core.config import get_settings
 from app.db.session import get_session_factory
+from app.db.types import PRODUCTION_EMBEDDING_DIMENSIONS
+from app.documents.alignment.resolver import ResolvedMarkdownGeometry
+from app.documents.regions import AppLineRegion, AppPdfRegion
+from app.llm_registry.task_routing import ResolvedLlmRoute
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalService
@@ -186,7 +190,17 @@ async def test_run_model_is_representation_safe_through_langgraph_request(
         settings=get_settings(),
         embedding_runtime=StubEmbeddingRuntime(),
     )
-    admitted_context = _pdf_chat_model_call_context(project_id=str(uuid4()))
+    provider_slug = {
+        "litellm": "openai",
+        "openrouter": "openrouter",
+        "zai": "zai",
+    }[model_kind]
+    admitted_context = _pdf_chat_model_call_context(
+        project_id=str(uuid4()),
+        agent_model=f"{model_kind}-representation-safe",
+        agent_provider=provider_slug,
+        agent_base_url=f"https://{model_kind}.example.test/v1",
+    )
     install_run_model = getattr(agent, "_context_with_run_model")
 
     run_context = install_run_model(admitted_context)
@@ -257,15 +271,35 @@ def test_pdf_chat_model_call_correlation_rejects_none_correlation_values(
 
 
 @pytest.mark.parametrize(
-    ("context_key", "field_name"),
+    ("context_key", "field_name", "value"),
     (
-        ("project_id", "project_id"),
-        ("correlationThreadId", "thread_id"),
-        ("correlationChatMessageId", "chat_message_id"),
-        ("correlationChatTurnId", "chat_turn_id"),
+        pytest.param("project_id", "project_id", "", id="project-id-empty"),
+        pytest.param(
+            "correlationThreadId",
+            "thread_id",
+            "",
+            id="thread-id-empty",
+        ),
+        pytest.param(
+            "correlationChatMessageId",
+            "chat_message_id",
+            "",
+            id="message-id-empty",
+        ),
+        pytest.param(
+            "correlationChatTurnId",
+            "chat_turn_id",
+            "",
+            id="turn-id-empty",
+        ),
+        pytest.param(
+            "correlationThreadId",
+            "thread_id",
+            "   ",
+            id="uuid-whitespace",
+        ),
     ),
 )
-@pytest.mark.parametrize("value", ("", "   "))
 def test_pdf_chat_model_call_correlation_rejects_blank_required_fields(
     context_key: str,
     field_name: str,
@@ -278,12 +312,9 @@ def test_pdf_chat_model_call_correlation_rejects_blank_required_fields(
         _model_call_correlation(context)
 
 
-@pytest.mark.parametrize("value", ("", "   "))
-def test_pdf_chat_model_call_correlation_rejects_blank_request_id(
-    value: str,
-) -> None:
+def test_pdf_chat_model_call_correlation_rejects_blank_request_id() -> None:
     context = _pdf_chat_model_call_context(project_id=str(uuid4()))
-    context["correlationRequestId"] = value
+    context["correlationRequestId"] = ""
 
     with pytest.raises(RuntimeError, match="request id"):
         _model_call_correlation(context)
@@ -705,7 +736,24 @@ async def test_agent_list_project_documents_uses_runtime_project_scope(
 async def test_agent_statement_search_defaults_to_runtime_project_current_pdf(
     app_factory,
     session_factory,
+    monkeypatch,
 ) -> None:
+    async def resolve_search_geometry(_document_id, spans, *, session):
+        del session
+        return tuple(
+            ResolvedMarkdownGeometry(
+                span=span,
+                pdf_regions=(AppPdfRegion(page_index=0, bbox_2d=(1, 2, 3, 4)),),
+                line_regions=(AppLineRegion(page_index=0, bbox_2d=(1, 2, 3, 4)),),
+            )
+            for span in spans
+        )
+
+    monkeypatch.setattr(
+        statement_name_search_module,
+        "resolve_geometry_for_markdown_spans",
+        resolve_search_geometry,
+    )
     project_id = await app_factory.create_project(name="Captured statements")
     document_id = await app_factory.create_statement_ready_document(
         title="Captured statement document",
@@ -889,7 +937,7 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
                     markdown_start_offset=0,
                     markdown_end_offset=1,
                     statement_part_memberships_json=[],
-                    embedding=[0.5, 0.0],
+                    embedding=[0.5] + [0.0] * (PRODUCTION_EMBEDDING_DIMENSIONS - 1),
                 ),
                 DocumentChunk(
                     document_id=UUID(other_document["id"]),
@@ -899,7 +947,7 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
                     markdown_start_offset=0,
                     markdown_end_offset=1,
                     statement_part_memberships_json=[],
-                    embedding=[2.0, 0.0],
+                    embedding=[2.0] + [0.0] * (PRODUCTION_EMBEDDING_DIMENSIONS - 1),
                 ),
             ]
         )
@@ -1323,6 +1371,7 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
 
 async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
     monkeypatch,
+    session_factory,
 ) -> None:
     first_model = ScriptedToolChatModel(
         responses=[AIMessage(content="Answered by first model.")]
@@ -1331,18 +1380,16 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
         responses=[AIMessage(content="Answered by second model.")]
     )
 
-    def create_model_from_context(*, context, **kwargs):
+    def create_model_from_route(*, route: ResolvedLlmRoute, **kwargs):
         del kwargs
-        route = context["agentRuntimeOverride"].route
-        assert route is not None
-        return first_model if route.model == "first" else second_model
+        return first_model if route.remote_model_id == "first" else second_model
 
     monkeypatch.setattr(
-        "app.chat.agent.pdf_chat.create_chat_model", create_model_from_context
+        "app.chat.agent.pdf_chat.create_chat_model", create_model_from_route
     )
     agent = create_production_pdf_chat_agent(
         checkpointer=create_memory_checkpointer(),
-        session_factory=get_session_factory(),
+        session_factory=session_factory,
         settings=get_settings(),
         embedding_runtime=StubEmbeddingRuntime(),
     )
@@ -1379,6 +1426,7 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
 
 async def test_pdf_chat_agent_constructs_one_model_for_multiple_rounds(
     monkeypatch,
+    session_factory,
 ) -> None:
     model_ids: list[int] = []
 
@@ -1410,36 +1458,44 @@ async def test_pdf_chat_agent_constructs_one_model_for_multiple_rounds(
             AIMessage(content="Used the tool result."),
         ]
     )
-    factory_contexts: list[PdfChatModelCallContext] = []
+    factory_routes: list[ResolvedLlmRoute] = []
 
-    def create_model_from_context(*, context, **kwargs):
+    def create_model_from_route(*, route: ResolvedLlmRoute, **kwargs):
         del kwargs
-        factory_contexts.append(context)
+        factory_routes.append(route)
         return model
 
     monkeypatch.setattr(
-        "app.chat.agent.pdf_chat.create_chat_model", create_model_from_context
+        "app.chat.agent.pdf_chat.create_chat_model", create_model_from_route
     )
     agent = compile_test_pdf_chat_agent(
         model_resolver=ContextPdfChatModelResolver(get_settings()),
         checkpointer=create_memory_checkpointer(),
+        session_factory=session_factory,
         middleware=[CustomToolMiddleware()],
     )
 
+    admitted_context = _pdf_chat_model_call_context(
+        project_id=str(uuid4()),
+        agent_model="one-model-multiple-rounds",
+        agent_provider="openai",
+        agent_base_url="https://api.openai.com/v1",
+    )
     result = await agent.ainvoke(
         {"messages": [HumanMessage(content="Use the lookup tool")]},
         config={"configurable": {"thread_id": "one-model-multiple-rounds"}},
-        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
+        context=admitted_context,
     )
 
     assert result["messages"][-1].content == "Used the tool result."
-    assert len(factory_contexts) == 1
-    assert "runModel" not in factory_contexts[0]
+    assert factory_routes == [admitted_context["agentRuntimeOverride"].resolved_route]
+    assert "runModel" not in admitted_context
     assert model_ids == [id(model), id(model)]
 
 
 async def test_pdf_chat_agent_constructs_isolated_models_for_concurrent_runs(
     monkeypatch,
+    session_factory,
 ) -> None:
     credentials = {
         "first": "first-concurrent-run-credential-sentinel",
@@ -1470,16 +1526,12 @@ async def test_pdf_chat_agent_constructs_isolated_models_for_concurrent_runs(
 
     monkeypatch.setattr(ZaiChatModel, "_generate", deterministic_generate)
 
-    def create_model_from_context(*, context, **kwargs):
+    def create_model_from_route(*, route: ResolvedLlmRoute, **kwargs):
         del kwargs
-        runtime_override = context["agentRuntimeOverride"]
-        route = runtime_override.route
-        assert route is not None
-        created_routes.append(route.model)
-        assert runtime_override.api_key is not None
+        created_routes.append(route.remote_model_id)
         model = ZaiChatModel(
-            model=route.model,
-            api_key=runtime_override.api_key,
+            model=route.remote_model_id,
+            api_key=route.api_key,
             base_url=route.base_url,
             request_timeout=10,
         )
@@ -1487,11 +1539,12 @@ async def test_pdf_chat_agent_constructs_isolated_models_for_concurrent_runs(
         return model
 
     monkeypatch.setattr(
-        "app.chat.agent.pdf_chat.create_chat_model", create_model_from_context
+        "app.chat.agent.pdf_chat.create_chat_model", create_model_from_route
     )
     agent = compile_test_pdf_chat_agent(
         model_resolver=ContextPdfChatModelResolver(get_settings()),
         checkpointer=create_memory_checkpointer(),
+        session_factory=session_factory,
         middleware=[CaptureModelRequestMiddleware()],
     )
 

@@ -60,28 +60,9 @@ if (false) {
     targetMessageId: "human-id",
     text: "Edited question",
   };
-  const legacyWrapper: ChatStreamRequest = {
-    command: "submit",
-    text: "Question",
-    selections: [],
-    workspaceState,
-    // @ts-expect-error Route identity cannot be duplicated in the body.
-    id: "thread-id",
-  };
-  const legacyMessage: ChatStreamRequest = {
-    command: "submit",
-    text: "Question",
-    selections: [],
-    workspaceState,
-    // @ts-expect-error A submitted UIMessage wrapper is not part of the command.
-    message: { id: "human-id", parts: [], role: "user" },
-  };
-
   assertDiscriminatedContract(missingTarget);
   assertDiscriminatedContract(missingText);
   assertDiscriminatedContract(missingWorkspace);
-  assertDiscriminatedContract(legacyWrapper);
-  assertDiscriminatedContract(legacyMessage);
 }
 
 export {};

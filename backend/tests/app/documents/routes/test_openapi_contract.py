@@ -22,11 +22,6 @@ def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
         "format": "binary",
     }
 
-    assert "/api/v1/documents/{document_id}/pdf/original" not in openapi_schema["paths"]
-    assert (
-        "/api/v1/documents/{document_id}/pdf/annotated" not in openapi_schema["paths"]
-    )
-
 
 def test_openapi_annotation_save_advertises_etag_and_payload_limit_error(
     openapi_schema: dict,
@@ -233,13 +228,6 @@ def test_openapi_chat_anchor_overlay_is_bounded_compact_and_read_only(
     assert anchor["properties"]["pages"]["minItems"] == 1
     assert anchor["properties"]["pages"]["maxItems"] == 1
     assert page["properties"]["items"]["maxItems"] == 100
-    assert {
-        "DocumentChatAnchorCreate",
-        "DocumentChatAnchorPageCreate",
-        "DocumentChatAnchorRead",
-        "SelectionPageRead",
-    }.isdisjoint(components)
-
     path = openapi_schema["paths"]["/api/v1/documents/{document_id}/chat-anchors"]
     assert set(path) == {"get"}
     parameters = {
@@ -252,11 +240,6 @@ def test_openapi_chat_anchor_overlay_is_bounded_compact_and_read_only(
         assert (
             parameters[name]["schema"]["maximum"] == CHAT_ANCHOR_OVERLAY_PAGE_INDEX_MAX
         )
-    assert (
-        "/api/v1/documents/{document_id}/chat-anchors/{anchor_id}"
-        not in openapi_schema["paths"]
-    )
-
     highlight = components["ThreadSelectionHighlightRead"]
     highlight_page = components["ThreadSelectionHighlightPageRead"]
     assert highlight["additionalProperties"] is False

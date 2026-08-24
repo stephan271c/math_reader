@@ -29,7 +29,7 @@ test("citation data boundaries are composed from generated OpenAPI validators", 
   ]);
 });
 
-test("closed statement annotations reject removed transport and provenance fields", () => {
+test("current statement annotations parse", () => {
   const currentOccurrence = {
     text_part_index: 0,
     start_utf16: 0,
@@ -44,28 +44,6 @@ test("closed statement annotations reject removed transport and provenance field
       occurrences: [currentOccurrence],
     }).success,
     true,
-  );
-  assert.equal(
-    statementMentionAnnotationsDataSchema.safeParse({
-      occurrences: [currentOccurrence],
-      storage_schema_version: 3,
-    }).success,
-    false,
-  );
-  assert.equal(
-    statementMentionAnnotationsDataSchema.safeParse({
-      occurrences: [
-        {
-          ...currentOccurrence,
-          resolution: {
-            ambiguous: false,
-            method: "exact",
-            matched_alias: "Lemma 4.4",
-          },
-        },
-      ],
-    }).success,
-    false,
   );
 });
 

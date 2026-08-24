@@ -59,8 +59,6 @@ def test_openapi_chat_observation_and_history_revision(openapi_schema: dict) -> 
         "application/json"
     ]["schema"]
     assert history_schema == {"$ref": "#/components/schemas/ChatHistoryPageRead"}
-    history_page = openapi_schema["components"]["schemas"]["ChatHistoryPageRead"]
-    assert "last_admitted_model_route" not in history_page["properties"]
     history_parameters = {
         parameter["name"]: parameter for parameter in history_operation["parameters"]
     }
@@ -72,11 +70,6 @@ def test_openapi_chat_observation_and_history_revision(openapi_schema: dict) -> 
         "title": "Limit",
     }
     assert history_parameters["before"]["required"] is False
-
-    assert (
-        "/api/v1/chat/threads/{thread_id}/messages/sync" not in openapi_schema["paths"]
-    )
-    assert "ChatHistorySyncRead" not in openapi_schema["components"]["schemas"]
 
     observation_response = get_operation(
         openapi_schema,
@@ -159,11 +152,6 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
             "xhigh",
             "max",
         ]
-    assert {
-        "ChatStreamEditActionRequest",
-        "PdfChatSubmittedMessageRequest",
-        "PdfChatTextPartRequest",
-    }.isdisjoint(openapi_schema["components"]["schemas"])
     assert (
         openapi_schema["components"]["schemas"]["ChatStreamSubmitRequest"][
             "properties"
@@ -182,28 +170,6 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
             "content"
         ]["application/json"]["schema"]
         assert request_schema == {"$ref": f"#/components/schemas/{schema_name}"}
-
-
-def test_openapi_omits_legacy_chat_lifecycle_contracts(openapi_schema: dict) -> None:
-    legacy_paths = {
-        "/api/v1/chat/threads/{thread_id}/runs",
-        "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate",
-        "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit",
-        "/api/v1/chat/threads/{thread_id}/runs/current",
-        "/api/v1/chat/threads/{thread_id}/events",
-    }
-    assert legacy_paths.isdisjoint(openapi_schema["paths"])
-
-    legacy_schemas = {
-        "ChatRunAdmissionRead",
-        "ChatThreadRunStatusEventRead",
-        "ChatThreadRunStartedEventRead",
-        "ChatThreadRunChunkEventRead",
-        "ChatThreadRunFailedEventRead",
-        "ChatThreadRunCancelledEventRead",
-        "ChatThreadRunIdleEventRead",
-    }
-    assert legacy_schemas.isdisjoint(openapi_schema["components"]["schemas"])
 
 
 def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
@@ -442,14 +408,6 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     assert read_display["properties"]["preview"]["maxLength"] == 800
     project_documents_display = components["PublicProjectDocumentsDisplayData"]
     assert project_documents_display["properties"]["documents"]["maxItems"] == 5
-    assert {
-        "PublicRetrievalResult",
-        "PublicRetrievalStatementResult",
-        "PublicDocumentMarkdownRead",
-        "PublicStatementSearchResult",
-        "PublicStatementMentionResolution",
-    }.isdisjoint(components)
-
     mention = components["PublicStatementMentionOccurrence"]
     assert set(mention["required"]) == {
         "text_part_index",

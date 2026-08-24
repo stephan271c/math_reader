@@ -64,7 +64,7 @@ from app.chat.thread_workspace_state import (
     workspace_state_from_metadata,
     workspace_state_to_metadata,
 )
-from app.db.upsert import dialect_upsert_insert
+from app.db.upsert import postgres_upsert_insert
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from app.projects.exceptions import ProjectNotFoundError
@@ -216,7 +216,7 @@ class ChatRepository:
 
         receipt_id = uuid4()
         inserted_receipt_id = await self.session.scalar(
-            dialect_upsert_insert(self.session, ChatThreadCreationRequest)
+            postgres_upsert_insert(ChatThreadCreationRequest)
             .values(
                 id=receipt_id,
                 project_id=project_id,

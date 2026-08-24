@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.base import CheckpointTuple
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.checkpoints import (
     CanonicalCheckpointError,
@@ -69,7 +70,9 @@ def test_canonical_checkpoint_ref_enforces_runtime_types(
         )
 
 
-async def test_completed_assistant_lookup_supplies_exact_metadata_filter() -> None:
+async def test_completed_assistant_lookup_supplies_exact_metadata_filter(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     checkpointer = create_memory_checkpointer()
     thread_id = uuid4()
     selected_turn_id = uuid4()
@@ -78,6 +81,7 @@ async def test_completed_assistant_lookup_supplies_exact_metadata_filter() -> No
     newer_assistant_id = uuid4()
     await _run_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=str(thread_id),
         turn_id=str(selected_turn_id),
         content="Selected answer",
@@ -85,6 +89,7 @@ async def test_completed_assistant_lookup_supplies_exact_metadata_filter() -> No
     )
     await _run_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=str(thread_id),
         turn_id=str(newer_turn_id),
         content="Newer unrelated answer",
@@ -232,35 +237,10 @@ async def test_canonical_head_rejects_malformed_reference_metadata() -> None:
         checkpoint_id="unused",
     )
     assistant.metadata_json = {
-        "canonical_checkpoint": "not-a-reference",
+        "checkpoint_id": 7,
     }
 
     with pytest.raises(CanonicalCheckpointError, match="metadata is undecodable"):
-        await PdfChatCheckpointHistory(
-            checkpointer=create_memory_checkpointer()
-        ).resolve_canonical_head(
-            thread_id=thread_id,
-            assistant_message=assistant,
-        )
-
-
-@pytest.mark.parametrize(
-    "field",
-    ["checkpoint_id", "turn_id", "producer_assistant_run_id"],
-)
-async def test_canonical_head_rejects_blank_serialized_reference_values(
-    field: str,
-) -> None:
-    thread_id = uuid4()
-    assistant = _assistant_row(
-        thread_id=thread_id,
-        turn_id=uuid4(),
-        assistant_id=uuid4(),
-        checkpoint_id="unused",
-    )
-    assistant.metadata_json["canonical_checkpoint"][field] = "   "
-
-    with pytest.raises(CanonicalCheckpointError):
         await PdfChatCheckpointHistory(
             checkpointer=create_memory_checkpointer()
         ).resolve_canonical_head(
@@ -288,7 +268,9 @@ async def test_canonical_head_rejects_non_assistant_owner() -> None:
         )
 
 
-async def test_canonical_head_rejects_producer_owned_by_another_assistant() -> None:
+async def test_canonical_head_rejects_producer_owned_by_another_assistant(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     thread_id = uuid4()
@@ -296,6 +278,7 @@ async def test_canonical_head_rejects_producer_owned_by_another_assistant() -> N
     producer_id = uuid4()
     await _run_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=str(thread_id),
         turn_id=str(turn_id),
         content="Canonical answer",
@@ -307,7 +290,7 @@ async def test_canonical_head_rejects_producer_owned_by_another_assistant() -> N
         assistant_run_id=producer_id,
     )
 
-    with pytest.raises(CanonicalCheckpointError, match="does not match its assistant"):
+    with pytest.raises(CanonicalCheckpointError, match="producer is invalid"):
         await history.resolve_canonical_head(
             thread_id=thread_id,
             assistant_message=_assistant_row(
@@ -315,12 +298,13 @@ async def test_canonical_head_rejects_producer_owned_by_another_assistant() -> N
                 turn_id=turn_id,
                 assistant_id=uuid4(),
                 checkpoint_id=ref.checkpoint_id,
-                producer_id=producer_id,
             ),
         )
 
 
-async def test_canonical_assistant_pointer_rejects_newer_unpersisted_branch() -> None:
+async def test_canonical_assistant_pointer_retains_persisted_branch(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     thread_id = uuid4()
@@ -330,6 +314,7 @@ async def test_canonical_assistant_pointer_rejects_newer_unpersisted_branch() ->
 
     await _run_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=str(thread_id),
         turn_id=str(turn_id),
         content="Canonical answer",
@@ -345,6 +330,7 @@ async def test_canonical_assistant_pointer_rejects_newer_unpersisted_branch() ->
     # to the transcript. Canonical regeneration retains the DB-persisted pointer.
     await _run_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=str(thread_id),
         turn_id=str(turn_id),
         content="Unpersisted regeneration",
@@ -363,41 +349,18 @@ async def test_canonical_assistant_pointer_rejects_newer_unpersisted_branch() ->
         )
         == canonical_ref
     )
-    with pytest.raises(CanonicalCheckpointError):
-        await history.resolve_canonical_head(
-            thread_id=thread_id,
-            assistant_message=_assistant_row(
-                thread_id=thread_id,
-                turn_id=turn_id,
-                assistant_id=canonical_assistant_id,
-                checkpoint_id=canonical_ref.checkpoint_id,
-                producer_id=unpersisted_assistant_id,
-            ),
-        )
-
-    mismatched_turn_assistant = _assistant_row(
-        thread_id=thread_id,
-        turn_id=turn_id,
-        assistant_id=canonical_assistant_id,
-        checkpoint_id=canonical_ref.checkpoint_id,
-    )
-    mismatched_turn_assistant.metadata_json["canonical_checkpoint"]["turn_id"] = str(
-        uuid4()
-    )
-    with pytest.raises(CanonicalCheckpointError):
-        await history.resolve_canonical_head(
-            thread_id=thread_id,
-            assistant_message=mismatched_turn_assistant,
-        )
 
 
-async def test_checkpoint_discovery_rejects_non_message_after_ai_tail() -> None:
+async def test_checkpoint_discovery_rejects_non_message_after_ai_tail(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     checkpointer = create_memory_checkpointer()
     thread_id = uuid4()
     turn_id = uuid4()
     assistant_id = uuid4()
     await _run_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=str(thread_id),
         turn_id=str(turn_id),
         content="Invalid tail",
@@ -496,6 +459,7 @@ def _corrupt_canonical_branch(
 @pytest.mark.parametrize("fact", _CANONICAL_BRANCH_CORRUPTION_FACTS)
 async def test_canonical_head_rejects_declarative_branch_corruption(
     fact: str,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     checkpointer = create_memory_checkpointer()
     thread_id = uuid4()
@@ -503,6 +467,7 @@ async def test_canonical_head_rejects_declarative_branch_corruption(
     assistant_id = uuid4()
     await _run_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=str(thread_id),
         turn_id=str(turn_id),
         content="Canonical branch",

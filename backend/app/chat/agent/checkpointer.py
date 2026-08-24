@@ -19,18 +19,9 @@ def create_memory_checkpointer() -> BaseCheckpointSaver:
 
 @asynccontextmanager
 async def generate_checkpointer() -> AsyncIterator[BaseCheckpointSaver]:
-    """Yield the configured checkpoint saver for the agent lifespan.
-
-    Postgres is the persisted runtime boundary. Tests may configure SQLite for
-    the app database; those runs use memory because SQLite checkpoint replay is
-    not an app-supported persistence mode.
-    """
+    """Yield the configured PostgreSQL checkpoint saver for the agent lifespan."""
     settings = get_settings()
     database_url = settings.langgraph_checkpointer_url
-    if database_url.startswith("sqlite"):
-        yield create_memory_checkpointer()
-        return
-
     async with AsyncPostgresSaver.from_conn_string(database_url) as checkpointer:
         await checkpointer.setup()
         yield checkpointer

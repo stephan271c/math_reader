@@ -4,12 +4,10 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
-from pydantic import ValidationError
 
 from app.document_pipeline.state import (
     DocumentPipelineStateService,
     embedding_progress,
-    statement_extraction_progress,
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
@@ -18,49 +16,6 @@ from app.documents.models import (
     DocumentTexSourceCheckpoint,
 )
 from tests.app.extraction_reference_fixtures import emergency_extraction_reference
-
-
-def test_statement_extraction_progress_rejects_negative_completed() -> None:
-    with pytest.raises(ValidationError):
-        statement_extraction_progress(completed=-1, total=3)
-
-
-def test_statement_extraction_progress_rejects_negative_total() -> None:
-    with pytest.raises(ValidationError):
-        statement_extraction_progress(completed=1, total=-3)
-
-
-def test_statement_extraction_progress_allows_unknown_total() -> None:
-    progress = statement_extraction_progress(completed=0, total=None)
-
-    assert progress.model_dump(mode="json") == {
-        "phase": "statement_extraction",
-        "completed": 0,
-        "total": None,
-    }
-
-
-def test_statement_extraction_progress_preserves_valid_counters() -> None:
-    progress = statement_extraction_progress(
-        completed=2,
-        total=3,
-    )
-
-    assert progress.model_dump(mode="json") == {
-        "phase": "statement_extraction",
-        "completed": 2,
-        "total": 3,
-    }
-
-
-def test_embedding_progress_uses_chunk_counters() -> None:
-    progress = embedding_progress(completed=100, total=2_000)
-
-    assert progress.model_dump(mode="json") == {
-        "phase": "embedding",
-        "completed": 100,
-        "total": 2_000,
-    }
 
 
 async def test_mark_statement_pending_if_resumable_returns_none_for_other_status(

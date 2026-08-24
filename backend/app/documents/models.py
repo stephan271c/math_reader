@@ -17,7 +17,6 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
-    JSON,
     LargeBinary,
     Text,
     Uuid,
@@ -197,12 +196,10 @@ class DocumentArtifact(Base):
     )
     ocr_markdown: Mapped[str | None] = mapped_column(Text(), nullable=True)
     ocr_blocks_json: Mapped[OcrBlocksPayload | None] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"),
-        nullable=True,
+        JSONB(), nullable=True
     )
     pdf_line_index_json: Mapped[PdfLineIndexPayload | None] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"),
-        nullable=True,
+        JSONB(), nullable=True
     )
     pdf_line_index_version: Mapped[int | None] = mapped_column(
         Integer,
@@ -322,7 +319,6 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, Base):
             "uq_document_chat_anchors_thread_anchor",
             "thread_id",
             unique=True,
-            sqlite_where=text("source = 'thread_anchor'"),
             postgresql_where=text("source = 'thread_anchor'"),
         ),
         Index(
@@ -330,9 +326,6 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, Base):
             "thread_id",
             "document_id",
             "id",
-            sqlite_where=text(
-                "source = 'submitted_selection' AND message_id IS NOT NULL"
-            ),
             postgresql_where=text(
                 "source = 'submitted_selection' AND message_id IS NOT NULL"
             ),
@@ -341,7 +334,6 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, Base):
             "ix_document_chat_anchors_document_thread_anchor",
             "document_id",
             "id",
-            sqlite_where=text("source = 'thread_anchor'"),
             postgresql_where=text("source = 'thread_anchor'"),
         ),
         Index(
@@ -350,9 +342,6 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, Base):
             "message_id",
             "selection_index",
             unique=True,
-            sqlite_where=text(
-                "source = 'submitted_selection' AND message_id IS NOT NULL"
-            ),
             postgresql_where=text(
                 "source = 'submitted_selection' AND message_id IS NOT NULL"
             ),

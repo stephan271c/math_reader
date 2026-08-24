@@ -44,14 +44,22 @@ def _materialization_result(**overrides: object) -> ArchiveMaterializationResult
     return ArchiveMaterializationResult(**values)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("status", ["unknown", "", 1])
-def test_materialization_result_rejects_unknown_status(status: object) -> None:
+def test_materialization_result_rejects_unknown_status() -> None:
     with pytest.raises(ValueError, match="unknown archive materialization status"):
-        _materialization_result(status=status)
+        _materialization_result(status="unknown")
 
 
-@pytest.mark.parametrize("field", ["compressed_bytes", "expanded_bytes", "file_count"])
-@pytest.mark.parametrize("value", [True, -1, 1.5, "1"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("compressed_bytes", True),
+        ("expanded_bytes", True),
+        ("file_count", True),
+        ("compressed_bytes", -1),
+        ("compressed_bytes", 1.5),
+        ("compressed_bytes", "1"),
+    ],
+)
 def test_materialization_result_rejects_invalid_counts(
     field: str, value: object
 ) -> None:

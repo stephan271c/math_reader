@@ -104,6 +104,7 @@ def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
     assert result.sentence_indices == ()
     assert result.matched_page_indices == ()
     assert result.source_offsets == SelectionOffsets(start=None, end=None)
+    assert result.debug_metrics.has_source_offsets is False
     assert result.resolution_method == "raw_pdf_text"
 
 

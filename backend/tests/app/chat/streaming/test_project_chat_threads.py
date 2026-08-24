@@ -160,7 +160,6 @@ async def test_public_history_is_bounded_and_paginates_older_rows(
         title="Visible history",
     )
     thread_id = UUID(thread["id"])
-    base_time = datetime(2026, 1, 1, tzinfo=UTC)
     human_id = uuid4()
     assistant_id = uuid4()
     later_human_id = uuid4()
@@ -173,17 +172,22 @@ async def test_public_history_is_bounded_and_paginates_older_rows(
                     role=ChatMessageRole.human,
                     content="first human",
                     canonical_index=0,
-                    created_at=base_time,
-                    updated_at=base_time,
                 ),
                 ChatMessage(
                     id=assistant_id,
                     thread_id=thread_id,
                     role=ChatMessageRole.ai,
-                    content="assistant",
+                    content="",
                     canonical_index=1,
-                    created_at=base_time + timedelta(seconds=1),
-                    updated_at=base_time + timedelta(seconds=1),
+                    metadata_json={
+                        "ui_parts": [
+                            {
+                                "type": "text",
+                                "text": "assistant",
+                                "state": "done",
+                            }
+                        ]
+                    },
                 ),
                 ChatMessage(
                     id=later_human_id,
@@ -191,8 +195,6 @@ async def test_public_history_is_bounded_and_paginates_older_rows(
                     role=ChatMessageRole.human,
                     content="second human",
                     canonical_index=2,
-                    created_at=base_time + timedelta(seconds=2),
-                    updated_at=base_time + timedelta(seconds=2),
                 ),
             ]
         )

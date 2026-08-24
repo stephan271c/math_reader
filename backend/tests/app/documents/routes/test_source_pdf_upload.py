@@ -459,28 +459,3 @@ async def test_upload_rejects_invalid_source_pdf_before_persistence(
     assert _count_delta(
         before_counts, await _document_persistence_counts(session_factory)
     ) == (0, 0, 0)
-
-
-@pytest.mark.parametrize("title", ["Retired title", "   "])
-async def test_upload_rejects_removed_title_field_before_persistence(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-    title: str,
-) -> None:
-    project = (
-        await client.post("/api/v1/projects", json={"name": f"P {uuid4()}"})
-    ).json()
-    before_counts = await _document_persistence_counts(session_factory)
-
-    response = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={"title": title},
-    )
-
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "request_validation_failed"
-    assert _count_delta(
-        before_counts, await _document_persistence_counts(session_factory)
-    ) == (0, 0, 0)

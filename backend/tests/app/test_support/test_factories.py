@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -380,14 +379,14 @@ async def test_app_factory_create_thread_and_seed_messages_contract(
             await session.scalars(
                 select(ChatMessage)
                 .where(ChatMessage.id.in_(message_ids))
-                .order_by(ChatMessage.created_at)
+                .order_by(ChatMessage.canonical_index)
             )
         )
         no_turn_messages = list(
             await session.scalars(
                 select(ChatMessage)
                 .where(ChatMessage.id.in_(no_turn_message_ids))
-                .order_by(ChatMessage.created_at)
+                .order_by(ChatMessage.canonical_index)
             )
         )
 
@@ -422,12 +421,6 @@ async def test_app_factory_create_thread_and_seed_messages_contract(
         None,
         None,
     ]
-    assert [_as_utc(message.created_at) for message in persisted_messages] == [
-        datetime(2026, 1, 1, 0, 0, second, tzinfo=UTC) for second in range(4)
-    ]
-    assert [_as_utc(message.updated_at) for message in persisted_messages] == [
-        datetime(2026, 1, 1, 0, 0, second, tzinfo=UTC) for second in range(4)
-    ]
     assert [message.turn_id for message in no_turn_messages] == [None, None]
 
 
@@ -443,9 +436,3 @@ async def _project_document_link(
             ProjectDocument.document_id == document_id,
         )
     )
-
-
-def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)

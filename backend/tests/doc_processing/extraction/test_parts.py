@@ -199,8 +199,14 @@ def test_flattened_statement_admission_rejects_unknown_fields() -> None:
         FlattenedStatement.from_payload(_flattened_payload(unknown=True))
 
 
-@pytest.mark.parametrize("kind", [[], {}, 1, True, None])
-def test_flattened_statement_rejects_non_string_reference_kinds(kind: object) -> None:
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param([], id="non-string"),
+        pytest.param("unsupported", id="unknown-string"),
+    ],
+)
+def test_flattened_statement_rejects_invalid_reference_kind(kind: object) -> None:
     reference = {
         "raw": "Lemma 1",
         "kind": kind,

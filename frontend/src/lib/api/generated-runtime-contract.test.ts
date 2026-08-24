@@ -57,46 +57,7 @@ type _StatementMentionsRuntimeMatchesGenerated = [
   >,
 ];
 
-const currentHistoryPage = {
-  canonical_revision: 1,
-  has_more: false,
-  messages: [
-    {
-      id: "00000000-0000-4000-8000-000000000001",
-      parts: [{ state: "done", text: "Current answer", type: "text" }],
-      role: "ai",
-    },
-  ],
-  next_cursor: null,
-} as const;
-
-test("closed generated history rejects removed routing and authority fields", () => {
-  for (const legacyFields of [
-    { model_id: "00000000-0000-4000-8000-000000000002" },
-    {
-      frozen_route: {
-        adapter_family: "openai",
-        base_url: "https://legacy.example/v1",
-      },
-    },
-    { task_authority: "registry" },
-    { environment_mode: true },
-  ]) {
-    const legacyMessage = {
-      ...currentHistoryPage.messages[0],
-      ...legacyFields,
-    };
-    assert.equal(
-      zChatHistoryPageRead.safeParse({
-        ...currentHistoryPage,
-        messages: [legacyMessage],
-      }).success,
-      false,
-    );
-  }
-});
-
-test("current symbolic provider and model fields parse while legacy chat fields fail", () => {
+test("current symbolic provider and model fields parse", () => {
   const currentRequest = {
     command: "submit",
     modelRoute: {
@@ -114,29 +75,6 @@ test("current symbolic provider and model fields parse while legacy chat fields 
 
   const parsed = zChatStreamRequest.parse(currentRequest);
   assert.deepEqual(parsed.modelRoute, currentRequest.modelRoute);
-
-  for (const legacyFields of [
-    { modelId: "00000000-0000-4000-8000-000000000002" },
-    { frozenRoute: { adapterFamily: "openai" } },
-    { taskAuthority: "environment" },
-    { environmentMode: true },
-  ]) {
-    assert.equal(
-      zChatStreamRequest.safeParse({ ...currentRequest, ...legacyFields })
-        .success,
-      false,
-    );
-  }
-
-  assert.equal(
-    zChatStreamRequest.safeParse({
-      ...currentRequest,
-      modelRoute: {
-        modelId: "00000000-0000-4000-8000-000000000002",
-      },
-    }).success,
-    false,
-  );
 });
 
 test("intentionally open objects and maps retain their generated behavior", () => {

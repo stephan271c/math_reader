@@ -444,9 +444,6 @@ def test_dropped_fk_indexes_are_covered_by_unique_leading_keys() -> None:
         assert index["elements"][0]["expression"] == "document_id"
 
 
-pytestmark = pytest.mark.postgres
-
-
 @pytest.fixture
 def production_migration_database(monkeypatch: pytest.MonkeyPatch):
     with isolated_postgres_migration_url() as url:
@@ -458,10 +455,6 @@ def production_migration_database(monkeypatch: pytest.MonkeyPatch):
                 hide_password=False
             ),
         )
-        monkeypatch.setenv(
-            "APP_EXTRACTION_LEGACY_HANDOFF_DISPOSITION",
-            "drained",
-        )
         get_settings.cache_clear()
         engine = create_engine(url)
         try:
@@ -471,6 +464,7 @@ def production_migration_database(monkeypatch: pytest.MonkeyPatch):
             get_settings.cache_clear()
 
 
+@pytest.mark.migration
 def test_fresh_head_catalog_is_the_exact_manifest(
     production_migration_database,
 ) -> None:
@@ -480,6 +474,7 @@ def test_fresh_head_catalog_is_the_exact_manifest(
         compare_catalog(load_manifest(), capture_postgres_catalog(connection))
 
 
+@pytest.mark.migration
 def test_metadata_create_all_catalog_is_the_exact_manifest(
     production_migration_database,
 ) -> None:
@@ -601,6 +596,7 @@ def test_symbolic_llm_manifest_has_no_unshipped_registry_residue() -> None:
         ),
     ],
 )
+@pytest.mark.migration
 def test_live_catalog_capture_rejects_unexpected_application_objects(
     production_migration_database,
     statements: tuple[str, ...],
@@ -637,6 +633,7 @@ def test_live_catalog_capture_rejects_unexpected_application_objects(
         "ALTER SEQUENCE external_source_projection_generations_id_seq OWNED BY NONE",
     ),
 )
+@pytest.mark.migration
 def test_live_catalog_capture_rejects_sequence_contract_mutation(
     production_migration_database,
     statement: str,
@@ -687,6 +684,7 @@ def test_live_catalog_capture_rejects_sequence_contract_mutation(
         ),
     ),
 )
+@pytest.mark.migration
 def test_live_catalog_capture_rejects_semantic_catalog_mutation(
     production_migration_database,
     statements: tuple[str, ...],
@@ -713,6 +711,7 @@ def test_live_catalog_capture_rejects_semantic_catalog_mutation(
     assert all(line.startswith(f"{section}:") for line in diagnostic.splitlines()[1:])
 
 
+@pytest.mark.migration
 def test_alembic_has_one_head_and_autogenerate_is_clean(
     production_migration_database,
 ) -> None:

@@ -10,7 +10,6 @@ import warnings
 import pytest
 
 from app.core.config import get_settings
-from tests.app.db.migration_test_support import migration_database
 from tests.safety import (
     HERMETIC_DATABASE_URL,
     HERMETIC_SYNC_DATABASE_URL,
@@ -41,12 +40,17 @@ def test_test_settings_bypasses_env_file_and_settings_cache() -> None:
 
 
 def test_migration_database_url_cannot_leak_after_engine_disposal(
-    tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with migration_database(tmp_path, monkeypatch, "settings-leak.sqlite3"):
-        assert get_settings().database_url.endswith("settings-leak.sqlite3")
+    with monkeypatch.context() as migration_env:
+        migration_env.setenv(
+            "DATABASE_URL",
+            "postgresql+asyncpg://test:test@127.0.0.1:1/migration_test",
+        )
+        get_settings.cache_clear()
+        assert get_settings().database_url.endswith("/migration_test")
 
+    get_settings.cache_clear()
     assert get_settings().database_url == HERMETIC_DATABASE_URL
 
 

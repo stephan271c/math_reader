@@ -15,6 +15,11 @@ from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
 from app.chat.checkpoints import CanonicalCheckpointRef
+from app.chat.context.checkpoint_context import (
+    CHECKPOINT_CONTEXT_FACTS_KEY,
+    CheckpointContextFacts,
+    CheckpointContextResult,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatSelectionContextInvalidError,
@@ -382,6 +387,7 @@ async def test_later_submit_selects_canonical_rich_head_not_raw_latest(
     canonical_assistant_id = uuid4()
     canonical_ref = await seed_rich_checkpoint_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=thread_id,
         turn_id=first.turn_id,
         human_message_id=first.human_message_id,
@@ -419,6 +425,7 @@ async def test_later_submit_selects_canonical_rich_head_not_raw_latest(
 
     rogue_ref = await seed_rich_checkpoint_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=thread_id,
         turn_id=uuid4(),
         human_message_id=uuid4(),
@@ -480,8 +487,10 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
     }
     enriched_selection = {
-        **selection,
+        "document_id": selection["document_id"],
         "document_title": "Scoped document",
+        "selected_text": selection["text"],
+        "pages": selection["pages"],
     }
     async with session_factory() as session:
         prepared = await ChatRunService(
@@ -567,7 +576,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert submitted_anchor is not None
     assert submitted_anchor.document_id == document_id
     assert submitted_anchor.selection_index == 0
-    assert submitted_anchor.selected_text == "selected text"
+    assert submitted_anchor.selected_text is None
 
 
 async def test_prepare_new_run_rolls_back_staged_workspace_on_context_resolution_failure(
@@ -694,7 +703,7 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
     ]
     assert [anchor.selection_index for anchor in anchors] == list(range(32))
     assert [anchor.document_id for anchor in anchors] == document_ids
-    assert [anchor.selected_text for anchor in anchors] == expected_texts
+    assert [anchor.selected_text for anchor in anchors] == [None] * len(expected_texts)
 
 
 async def test_document_added_after_baseline_is_admitted_with_current_backend_title(
@@ -732,6 +741,12 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
         )
         await session.commit()
 
+    initial_human = initial.agent_input["messages"][-1]
+    assert isinstance(initial_human, HumanMessage)
+    checkpoint_facts = CheckpointContextFacts.from_metadata(
+        initial_human.response_metadata[CHECKPOINT_CONTEXT_FACTS_KEY]
+    )
+
     later_document_id = await app_factory.add_project_document(
         project_id,
         title="  Later\nDocument  ",
@@ -745,7 +760,11 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+            checkpoint_history_dependency(
+                checkpoint_history=_FakeCheckpointHistory(
+                    checkpoint_context=CheckpointContextResult.present(checkpoint_facts)
+                )
+            ),
             settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
@@ -781,7 +800,12 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
     }
     assert baseline_ids == {str(initial_document_id)}
     assert human is not None
-    admitted_selection = {**later_selection, "document_title": "Later Document"}
+    admitted_selection = {
+        "document_id": later_selection["document_id"],
+        "document_title": "Later Document",
+        "selected_text": later_selection["text"],
+        "pages": later_selection["pages"],
+    }
     assert human.metadata_json == {
         "selections": [admitted_selection],
     }
@@ -795,7 +819,7 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
         "Document title: Later Document" in prepared.agent_input["messages"][0].content
     )
     assert [(anchor.document_id, anchor.selected_text) for anchor in anchors] == [
-        (later_document_id, "later selected text")
+        (later_document_id, None)
     ]
 
 
@@ -1023,7 +1047,7 @@ async def test_prepare_new_run_persists_compact_selection_anchors(
     expected_selection = {
         "document_id": str(document_id),
         "document_title": "Scoped document",
-        "text": "selected text",
+        "selected_text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
     }
     second_selection = {
@@ -1032,7 +1056,7 @@ async def test_prepare_new_run_persists_compact_selection_anchors(
     }
     expected_second_selection = {
         **expected_selection,
-        "text": "second selected text",
+        "selected_text": "second selected text",
     }
     async with session_factory() as session:
         await ChatRunService(

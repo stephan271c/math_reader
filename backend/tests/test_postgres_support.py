@@ -1,16 +1,27 @@
 from __future__ import annotations
 
 import os
+from uuid import UUID
 
 import pytest
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
+import sqlalchemy as sa
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+from app.external_sources.models import ExternalSourceProjectionGeneration
+from app.projects.models import Project
+import tests.postgres_support as postgres_support
 
 from tests.postgres_support import (
+    PostgresTestServiceUnavailable,
     UnsafePostgresTestTarget,
     isolated_postgres_schema,
+    preflight_postgres_test_service,
     validated_postgres_test_url,
 )
+
+
+_DIRECT_COMMIT_PROJECT_ID = UUID("6ced7137-f6d5-4658-b50d-b5c32f962704")
 
 
 async def _postgres_schema_exists(base_url, schema: str) -> bool:
@@ -91,6 +102,105 @@ def test_postgres_target_validation_never_renders_credentials() -> None:
     assert secret not in str(exc_info.value)
 
 
+def test_postgres_preflight_rejects_unsupported_major_without_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class UnsupportedVersionConnection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def execute(self, statement):
+            assert "server_version_num" in str(statement)
+
+            class Result:
+                @staticmethod
+                def scalar_one() -> int:
+                    return 170_000
+
+            return Result()
+
+    class UnsupportedVersionEngine:
+        def connect(self):
+            return UnsupportedVersionConnection()
+
+        def dispose(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        postgres_support,
+        "create_engine",
+        lambda *args, **kwargs: UnsupportedVersionEngine(),
+    )
+    secret = "never-render-preflight-password"
+    url = validated_postgres_test_url(
+        f"postgresql+asyncpg://test-user:{secret}@localhost/math_reader_test"
+    )
+
+    with pytest.raises(
+        PostgresTestServiceUnavailable,
+        match="require repository-supported PostgreSQL 18.*major version 17",
+    ) as exc_info:
+        preflight_postgres_test_service(url)
+
+    assert secret not in str(exc_info.value)
+
+
+@pytest.mark.postgres
+async def test_direct_postgres_database_commit_is_visible_before_teardown(
+    postgres_database,
+) -> None:
+    async with AsyncSession(postgres_database.engine) as session:
+        session.add(
+            Project(id=_DIRECT_COMMIT_PROJECT_ID, name="direct fixture reset probe")
+        )
+        await session.execute(sa.delete(ExternalSourceProjectionGeneration))
+        await session.commit()
+
+    async with postgres_database.engine.connect() as connection:
+        assert (
+            await connection.scalar(
+                select(sa.func.count())
+                .select_from(Project)
+                .where(Project.id == _DIRECT_COMMIT_PROJECT_ID)
+            )
+            == 1
+        )
+        assert (
+            await connection.scalar(
+                select(sa.func.count()).select_from(ExternalSourceProjectionGeneration)
+            )
+            == 0
+        )
+
+
+@pytest.mark.postgres
+async def test_following_direct_postgres_database_starts_canonical(
+    postgres_database,
+) -> None:
+    async with postgres_database.engine.connect() as connection:
+        assert (
+            await connection.scalar(
+                select(sa.func.count())
+                .select_from(Project)
+                .where(Project.id == _DIRECT_COMMIT_PROJECT_ID)
+            )
+            == 0
+        )
+        singleton = (
+            await connection.execute(
+                select(
+                    ExternalSourceProjectionGeneration.id,
+                    ExternalSourceProjectionGeneration.generation,
+                )
+            )
+        ).one()
+
+    assert tuple(singleton) == (1, 0)
+
+
 @pytest.mark.postgres
 async def test_application_session_factory_uses_the_isolated_schema(
     monkeypatch: pytest.MonkeyPatch,
@@ -123,8 +233,8 @@ async def test_application_session_factory_uses_the_isolated_schema(
     assert application_engine.sync_engine.pool is not application_pool
     assert str(get_settings().database_url) == original_database_url
     assert get_settings().sync_database_url == original_sync_database_url
-    assert get_engine().dialect.name == "sqlite"
-    assert get_session_factory().kw["bind"].dialect.name == "sqlite"
+    assert get_engine().dialect.name == "postgresql"
+    assert get_session_factory().kw["bind"].dialect.name == "postgresql"
     assert base_url is not None
     assert not await _postgres_schema_exists(base_url, schema)
 
@@ -177,7 +287,7 @@ async def test_postgres_schema_failure_cleanup_restores_process_state(
     )
     assert str(get_settings().database_url) == original_database_url
     assert get_settings().sync_database_url == original_sync_database_url
-    assert get_engine().dialect.name == "sqlite"
-    assert get_session_factory().kw["bind"].dialect.name == "sqlite"
+    assert get_engine().dialect.name == "postgresql"
+    assert get_session_factory().kw["bind"].dialect.name == "postgresql"
     assert base_url is not None
     assert not await _postgres_schema_exists(base_url, schema)

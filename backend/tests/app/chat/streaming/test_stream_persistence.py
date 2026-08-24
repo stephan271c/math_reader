@@ -166,7 +166,9 @@ async def test_assistant_replacement_advances_canonical_revision_once(
         assistant_message_id=replacement_id,
         turn_id=turn_id,
         emitted_text="new answer",
-        persisted_ui_parts=[],
+        persisted_ui_parts=[
+            AssistantTextPart(type="text", text="new answer", state="done")
+        ],
         replacement_plan=AnsweredRegenerationReplacementPlan(
             human_message_id=human_id,
             turn_id=turn_id,
@@ -185,7 +187,12 @@ async def test_assistant_replacement_advances_canonical_revision_once(
     assert history.canonical_revision == 1
     assert [(message.id, message.content) for message in history.messages] == [
         (human_id, "question"),
-        (replacement_id, "new answer"),
+        (replacement_id, ""),
+    ]
+    replacement = history.messages[-1]
+    assert replacement.metadata_json is not None
+    assert replacement.metadata_json["ui_parts"] == [
+        {"type": "text", "text": "new answer", "state": "done"}
     ]
 
 
@@ -470,10 +477,10 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         )
         assert stored is not None
         assert stored.metadata_json is not None
-        stored_tool = cast(dict[str, Any], stored.metadata_json["ui_parts"][1])
+        stored_tool = cast(dict[str, Any], stored.metadata_json["ui_parts"][0])
         stored_statement = cast(
             dict[str, Any],
-            stored.metadata_json["ui_parts"][3],
+            stored.metadata_json["ui_parts"][1],
         )
         assert stored_tool["input"] == {"summary": "All project documents"}
         assert "output" not in stored_tool
@@ -484,8 +491,8 @@ async def test_repository_json_is_detached_from_completed_stream_state(
             metadata=stored.metadata_json,
         )
         assert projected is not None
-        projected_tool = projected.model_dump(mode="json")["ui_parts"][1]
-        projected_statement = projected.model_dump(mode="json")["ui_parts"][3]
+        projected_tool = projected.model_dump(mode="json")["ui_parts"][0]
+        projected_statement = projected.model_dump(mode="json")["ui_parts"][1]
         assert projected_tool["input"] == {"summary": "All project documents"}
         assert "output" not in projected_tool
         assert projected_statement["input"] == {"summary": "Query: Theorem 1.1"}

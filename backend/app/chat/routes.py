@@ -10,7 +10,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.responses import StreamingResponse
 
 from app.api.dependencies import get_session
@@ -67,7 +67,6 @@ from app.chat.streaming.response import (
     stream_headers,
 )
 from app.core.request_id import require_request_id
-from app.db.session import get_session_factory
 from app.observability.diagnostics import require_diagnostic_recorder
 from app.chat.thread_workspace_state import (
     ThreadWorkspaceState,
@@ -340,8 +339,10 @@ async def observe_chat_thread(
     """Stream complete current-state observations without a replay cursor."""
 
     manager = get_retained_chat_run_manager(request)
+    session_factory = request.app.state.session_factory
     initial = await _sample_chat_thread_observation(
         manager=manager,
+        session_factory=session_factory,
         thread_id=thread_id,
     )
 
@@ -352,6 +353,7 @@ async def observe_chat_thread(
             await manager.wait_for_observation_change(thread_id, generation)
             generation, observation = await _sample_chat_thread_observation(
                 manager=manager,
+                session_factory=session_factory,
                 thread_id=thread_id,
             )
 
@@ -365,13 +367,14 @@ async def observe_chat_thread(
 async def _sample_chat_thread_observation(
     *,
     manager: RetainedChatRunManager,
+    session_factory: async_sessionmaker[AsyncSession],
     thread_id: UUID,
 ) -> tuple[int, ChatThreadObservation]:
     """Read manager and SQL authority without emitting a torn idle snapshot."""
 
     while True:
         generation_before, running_before = await manager.observation_sample(thread_id)
-        async with get_session_factory()() as session:
+        async with session_factory() as session:
             canonical_revision = await ChatRepository(session).get_canonical_revision(
                 thread_id
             )

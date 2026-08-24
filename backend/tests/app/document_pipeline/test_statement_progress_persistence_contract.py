@@ -14,7 +14,6 @@ from app.document_pipeline.state import (
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
-    DocumentArtifact,
     DocumentStatementExtractionCheckpoint,
 )
 from app.ingestion.statements import StatementExtractionService
@@ -25,38 +24,26 @@ from doc_processing.extraction.contracts import (
 )
 import doc_processing.extraction.statement_pipeline as statement_pipeline
 from doc_processing.extraction.statement_pipeline import StatementPipelineResult
-from doc_processing.layout.artifacts.pdf_line_index import (
-    PDF_LINE_INDEX_VERSION,
-    build_pdf_line_index,
-)
 from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSION
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
 )
-from tests.app.factories import default_ocr_source_pdf
+from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
 async def _seed_ocr_ready_document(session_factory, document_id) -> UUID:
-    source_pdf = default_ocr_source_pdf()
+    await seed_ocr_ready_document(
+        session_factory,
+        document_id=document_id,
+        markdown="# Doc\n\nStatement text.",
+        blocks=canonical_ocr_payload("Statement text.", index=1),
+        alignment_ready=True,
+    )
     async with session_factory() as session:
-        document = Document(
-            id=document_id,
-            title="Doc",
-            original_filename="doc.pdf",
-            status=DocumentStatus.statements_pending,
-        )
-        session.add(document)
-        artifact = DocumentArtifact(
-            document_id=document_id,
-            source_pdf=source_pdf,
-            ocr_markdown="# Doc\n\nStatement text.",
-            ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
-        )
-        pdf_line_index = build_pdf_line_index(source_pdf)
-        artifact.pdf_line_index_json = pdf_line_index.to_payload()
-        artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
-        session.add(artifact)
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.statements_pending
         await session.commit()
         return document.pipeline_generation_id
 
@@ -156,8 +143,7 @@ async def test_statement_progress_persistence_failure_is_best_effort(
                 )
             )
         ).all()
-        assert len(cached_parts) == 1
-        assert cached_parts[0].payload_json["response"] == []
+        assert cached_parts == []
     progress_warnings = [
         record
         for record in caplog.records

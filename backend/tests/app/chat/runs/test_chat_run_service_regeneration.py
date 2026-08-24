@@ -265,41 +265,6 @@ async def test_regeneration_duplicate_index_zero_is_not_treated_as_initial(
     assert checkpoint_history.replay_allow_clean_root_calls == [False]
 
 
-async def test_regeneration_does_not_require_removed_sql_context_ledger(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
-    checkpoint_history = _FakeCheckpointHistory()
-    admitted = await _admit_turn(
-        session_factory=session_factory,
-        thread_id=thread_id,
-        checkpoint_history=checkpoint_history,
-        payload=chat_submit_command(message="Try once"),
-        answer=False,
-    )
-    async with session_factory() as session:
-        repository = ChatRepository(session)
-        thread = await repository.get_thread_basic(thread_id)
-        assert thread is not None
-        assert isinstance(thread.metadata_json, dict)
-        assert "context_baseline" not in thread.metadata_json
-        assert "project_document_snapshot_ledger" not in thread.metadata_json
-
-    async with session_factory() as session:
-        prepared = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
-            settings=chat_run_settings(),
-        ).prepare_regeneration_for_streaming_target(
-            thread_id=thread_id,
-            target_message_id=admitted.prepared.human_message_id,
-            payload=chat_regenerate_command(),
-        )
-
-    assert prepared.canonical_base.kind is CanonicalRunBaseKind.CLEAN_ROOT
-
-
 async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_changes(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,

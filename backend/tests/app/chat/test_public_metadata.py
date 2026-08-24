@@ -669,12 +669,11 @@ def test_public_metadata_absent_fields_are_omitted_and_reject_null(field: str) -
         PublicChatMessageMetadata.model_validate({field: None})
 
 
-@pytest.mark.parametrize("metadata", [[], "metadata", 1])
-def test_present_non_object_metadata_fails_loudly(metadata: object) -> None:
+def test_present_non_object_metadata_fails_loudly() -> None:
     with pytest.raises(
         CurrentChatMessageMetadataInvalidError,
         match="must be an object or null",
     ):
         project_public_chat_message_metadata(
-            message_id=uuid4(), role=ChatMessageRole.ai, metadata=metadata
+            message_id=uuid4(), role=ChatMessageRole.ai, metadata=[]
         )

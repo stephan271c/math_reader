@@ -73,6 +73,7 @@ def test_embedding_width_validator_accepts_only_the_production_schema() -> None:
         validate_production_embedding_dimensions(PRODUCTION_EMBEDDING_DIMENSIONS - 1)
 
 
+@pytest.mark.toolchain
 def test_worker_import_rejects_embedding_width_before_task_registration() -> None:
     environment = os.environ.copy()
     environment["PGVECTOR_DIMENSIONS"] = "3"

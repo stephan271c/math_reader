@@ -768,17 +768,3 @@ def test_invalid_saved_config_stops_before_compose_up(launcher) -> None:
     assert result.returncode != 0
     assert "saved application settings are invalid" in result.stderr
     assert not any(event.endswith(" up --no-build -d") for event in _events(events))
-
-
-def test_launcher_contains_no_process_supervisor_protocol() -> None:
-    script = (REPOSITORY_ROOT / "scripts" / "prod.sh").read_text(encoding="utf-8")
-
-    for obsolete in (
-        "setsid",
-        "process_start_time",
-        "process_group_is_alive",
-        "WORKER_TOKEN",
-        "prod-worker.owner",
-        "kill -KILL",
-    ):
-        assert obsolete not in script

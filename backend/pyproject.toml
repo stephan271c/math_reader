@@ -80,7 +80,6 @@ research = [
     "pandas>=3.0.0",
 ]
 dev = [
-    "aiosqlite>=0.22.1",
     "pre-commit>=4.6.0",
     "pyright>=1.1.410",
     "pytest>=9.0.2",
@@ -105,15 +104,16 @@ filterwarnings = [
     "error::pytest.PytestUnhandledThreadExceptionWarning",
 ]
 markers = [
-    "domain: pure or filesystem-backed document-domain tests",
+    "component: in-process application behavior without production persistence",
+    "domain: tests with no database, network, subprocess, or service",
     "fast: ordinary bounded local tests with no external service or toolchain",
     "loopback: test may open loopback sockets but not external connections",
-    "migration: Alembic migration contract requiring an isolated database",
+    "migration: Alembic contract requiring a disposable PostgreSQL database",
     "network: explicit external-network contract; excluded from ordinary runs",
     "postgres: PostgreSQL/pgvector/pg_textsearch contract; requires explicit service configuration",
+    "postgres_concurrency: independent PostgreSQL connections, locks, or transaction visibility",
     "research: research-pipeline test with a larger dependency/runtime envelope",
     "slow: intentionally slow test excluded from ordinary local and CI lanes",
-    "sqlite: application/service test using the isolated SQLite fixture",
     "toolchain: real subprocess, compiler, launcher, or import-policy contract",
 ]
 

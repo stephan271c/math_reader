@@ -168,20 +168,6 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     assert len(actual) == 51
 
 
-def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> None:
-    deleted_operations = {
-        ("get", "/api/v1/documents"),
-        ("get", "/api/v1/documents/{document_id}"),
-        ("get", "/api/v1/projects/{project_id}"),
-        ("post", "/api/v1/projects/{project_id}/documents/link-existing"),
-    }
-    actual = {
-        (method, path) for method, path, _operation in iter_operations(openapi_schema)
-    }
-    assert deleted_operations.isdisjoint(actual)
-    assert "DocumentRead" not in openapi_schema["components"]["schemas"]
-
-
 def test_openapi_discriminators_reference_their_declared_union_members(
     openapi_schema: dict,
 ) -> None:

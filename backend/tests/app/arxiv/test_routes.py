@@ -349,25 +349,6 @@ async def test_import_service_leaves_source_request_owned_until_processing_admis
         assert checkpoint is None
 
 
-async def test_arxiv_import_rejects_removed_title_override(
-    app,
-    client,
-    pdf_bytes: bytes,
-) -> None:
-    project_id = await _create_project(client, name="retired arXiv title")
-    fake = _FakeArxivClient(_acquired(pdf_bytes))
-    app.state.arxiv_client = fake
-
-    response = await client.post(
-        f"/api/v1/projects/{project_id}/documents/arxiv",
-        json={"arxiv_identifier": "2012.34567", "title": "Retired override"},
-    )
-
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "request_validation_failed"
-    assert fake.requests == []
-
-
 async def test_arxiv_import_uses_identifier_fallback_without_acquired_title(
     app,
     client,
@@ -438,13 +419,6 @@ def test_arxiv_request_keeps_domain_value_and_serializes_as_string() -> None:
         "title": "Arxiv Identifier",
         "type": "string",
     }
-
-
-def test_arxiv_request_rejects_removed_request_key() -> None:
-    removed_key = "arxiv_" + "reference"
-
-    with pytest.raises(ValueError):
-        ArxivDocumentImportRequest.model_validate({removed_key: "2012.34567"})
 
 
 @pytest.mark.parametrize(

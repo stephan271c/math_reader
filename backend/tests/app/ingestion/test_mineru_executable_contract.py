@@ -142,6 +142,7 @@ async def _assert_process_not_running(pid: int) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.toolchain
 async def test_executable_fake_contract_probes_invokes_and_reads_output_tree(
     tmp_path: Path,
 ) -> None:
@@ -180,6 +181,7 @@ async def test_executable_fake_contract_probes_invokes_and_reads_output_tree(
 
 
 @pytest.mark.asyncio
+@pytest.mark.toolchain
 async def test_executable_fake_runs_through_public_composition_to_canonical_result(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -229,6 +231,7 @@ async def test_executable_fake_runs_through_public_composition_to_canonical_resu
 
 
 @pytest.mark.asyncio
+@pytest.mark.toolchain
 async def test_timeout_terminates_and_reaps_the_fake_cli_process_group(
     tmp_path: Path,
 ) -> None:
@@ -245,6 +248,7 @@ async def test_timeout_terminates_and_reaps_the_fake_cli_process_group(
 
 
 @pytest.mark.asyncio
+@pytest.mark.toolchain
 async def test_cancellation_settles_the_fake_cli_process_group_before_reraising(
     tmp_path: Path,
 ) -> None:

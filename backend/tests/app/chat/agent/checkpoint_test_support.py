@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.outputs import ChatResult
 from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.runtime_config import (
     pdf_chat_agent_config,
@@ -95,6 +96,7 @@ def _chat_context() -> PdfChatModelCallContext:
 async def _run_turn(
     checkpointer: BaseCheckpointSaver,
     *,
+    session_factory: async_sessionmaker[AsyncSession],
     thread_id: str,
     turn_id: str,
     content: str,
@@ -107,7 +109,11 @@ async def _run_turn(
         if assistant_run_id is not None
         else EchoChatModel()
     )
-    agent = create_test_pdf_chat_agent(model=model, checkpointer=checkpointer)
+    agent = create_test_pdf_chat_agent(
+        model=model,
+        checkpointer=checkpointer,
+        session_factory=session_factory,
+    )
     await agent.ainvoke(
         {
             "messages": [
@@ -148,7 +154,6 @@ def _assistant_row(
     turn_id: UUID,
     assistant_id: UUID,
     checkpoint_id: str,
-    producer_id: UUID | None = None,
 ) -> ChatMessage:
     return ChatMessage(
         id=assistant_id,
@@ -156,11 +161,5 @@ def _assistant_row(
         role=ChatMessageRole.ai,
         content="answer",
         turn_id=turn_id,
-        metadata_json={
-            "canonical_checkpoint": {
-                "checkpoint_id": checkpoint_id,
-                "turn_id": str(turn_id),
-                "producer_assistant_run_id": str(producer_id or assistant_id),
-            },
-        },
+        metadata_json={"checkpoint_id": checkpoint_id},
     )

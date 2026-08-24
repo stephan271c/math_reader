@@ -8,14 +8,11 @@ from pydantic import TypeAdapter, ValidationError
 from app.chat.schemas import (
     ActiveSelectionRectRequest,
     ActiveSelectionRequest,
-    ChatAssistantHistoryMessageRead,
     ChatForkRequest,
-    ChatHumanHistoryMessageRead,
     ChatStreamEditRequest,
     ChatStreamRegenerateRequest,
     ChatStreamRequest,
     ChatStreamSubmitRequest,
-    ChatThreadCreate,
     ChatThreadWorkspaceStateUpdate,
     MAX_HUMAN_MESSAGE_CHARS,
 )
@@ -196,22 +193,6 @@ def test_active_selection_compact_anchors_are_reused_as_immutable_domain_values(
     }
 
 
-@pytest.mark.parametrize(
-    "field_name",
-    [
-        "raw_pdf_text",
-        "statements",
-        "selection_expansion",
-        "sentence_indices",
-        "source_offsets",
-        "debug_metrics",
-    ],
-)
-def test_active_selection_rejects_removed_resolver_fields(field_name: str) -> None:
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        ActiveSelectionRequest.model_validate(_selection_payload() | {field_name: None})
-
-
 def test_active_selection_schema_exposes_only_product_input_fields() -> None:
     assert set(ActiveSelectionRequest.model_json_schema()["properties"]) == {
         "document_id",
@@ -245,6 +226,20 @@ def test_public_regenerate_variant_admits_only_runtime_and_target_fields() -> No
 
     assert isinstance(request, ChatStreamRegenerateRequest)
     assert request.agent_runtime_override.route_ref is not None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [_submit_stream_payload(), _edit_stream_payload(), _regenerate_stream_payload()],
+    ids=["submit", "edit", "regenerate"],
+)
+def test_public_stream_variants_reject_unknown_fields(
+    payload: dict[str, object],
+) -> None:
+    payload["unexpectedField"] = True
+
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        _CHAT_STREAM_REQUEST_ADAPTER.validate_python(payload)
 
 
 @pytest.mark.parametrize(
@@ -311,113 +306,17 @@ def test_public_text_commands_reject_message_over_limit(command: str) -> None:
         _CHAT_STREAM_REQUEST_ADAPTER.validate_python(payload)
 
 
-@pytest.mark.parametrize("command", ["submit", "edit"])
 @pytest.mark.parametrize(
     "extra_field",
-    [
-        "operation",
-        "submission_id",
-        "thread_id",
-        "target_message_id",
-        "assistant_message_id",
-        "human_message_id",
-        "message_id",
-        "messageId",
-        "trigger",
-        "message",
-        "action",
-    ],
+    ["selections", "workspaceState"],
 )
-def test_public_text_commands_reject_legacy_wrappers_and_duplicate_ids(
-    command: str,
-    extra_field: str,
-) -> None:
-    payload = (
-        _submit_stream_payload() if command == "submit" else _edit_stream_payload()
-    )
-    payload[extra_field] = "obsolete"
-
-    with pytest.raises(ValidationError) as exc_info:
-        _CHAT_STREAM_REQUEST_ADAPTER.validate_python(payload)
-
-    assert any(
-        error["loc"][-1] == extra_field and error["type"] == "extra_forbidden"
-        for error in exc_info.value.errors()
-    )
-
-
-@pytest.mark.parametrize(
-    "legacy_field",
-    ["currentPdfName", "currentPdfDocumentId", "currentPdfPage"],
-)
-@pytest.mark.parametrize("command", ["submit", "edit"])
-def test_public_text_commands_reject_removed_legacy_current_pdf_fields(
-    legacy_field: str,
-    command: str,
-) -> None:
-    payload = (
-        _submit_stream_payload() if command == "submit" else _edit_stream_payload()
-    )
-    payload[legacy_field] = "legacy current PDF value"
-
-    with pytest.raises(ValidationError) as exc_info:
-        _CHAT_STREAM_REQUEST_ADAPTER.validate_python(payload)
-
-    assert any(
-        error["loc"][-1] == legacy_field and error["type"] == "extra_forbidden"
-        for error in exc_info.value.errors()
-    )
-
-
-@pytest.mark.parametrize(
-    "extra_field",
-    [
-        "message",
-        "selections",
-        "currentPdfName",
-        "currentPdfDocumentId",
-        "currentPdfPage",
-        "workspaceState",
-        "id",
-        "thread_id",
-        "trigger",
-        "messageId",
-        "action",
-    ],
-)
-def test_chat_regenerate_request_rejects_new_or_derived_context_fields(
+def test_chat_regenerate_request_rejects_submit_owned_context_fields(
     extra_field: str,
 ) -> None:
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         _CHAT_STREAM_REQUEST_ADAPTER.validate_python(
             _regenerate_stream_payload() | {extra_field: "unexpected"}
         )
-
-
-@pytest.mark.parametrize(
-    "legacy_payload",
-    [
-        {
-            "id": "00000000-0000-0000-0000-000000000001",
-            "trigger": "submit-message",
-            "message": {
-                "id": "00000000-0000-0000-0000-000000000002",
-                "role": "user",
-                "parts": [{"type": "text", "text": "question"}],
-            },
-        },
-        {
-            "id": "00000000-0000-0000-0000-000000000001",
-            "trigger": "regenerate-message",
-            "messageId": "00000000-0000-0000-0000-000000000002",
-        },
-    ],
-)
-def test_public_stream_request_rejects_complete_legacy_ai_sdk_envelopes(
-    legacy_payload: dict[str, object],
-) -> None:
-    with pytest.raises(ValidationError):
-        _CHAT_STREAM_REQUEST_ADAPTER.validate_python(legacy_payload)
 
 
 def test_public_submit_accepts_selection_count_limit() -> None:
@@ -482,28 +381,12 @@ def test_malformed_later_selection_rejects_complete_request() -> None:
         _CHAT_STREAM_REQUEST_ADAPTER.validate_python(payload)
 
 
-@pytest.mark.parametrize("selections", [None, [], [_selection_payload()]])
-def test_public_edit_request_rejects_selection_collection(
-    selections: object,
-) -> None:
+def test_public_edit_request_rejects_removed_selection_collection() -> None:
     payload = _edit_stream_payload()
-    payload["selections"] = selections
+    payload["selections"] = [_selection_payload()]
 
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         _CHAT_STREAM_REQUEST_ADAPTER.validate_python(payload)
-
-
-def test_chat_thread_create_rejects_initial_message() -> None:
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        ChatThreadCreate.model_validate(
-            {
-                "title": "New thread",
-                "initialMessage": {
-                    "message": "No longer accepted",
-                    "messageId": str(uuid4()),
-                },
-            }
-        )
 
 
 @pytest.mark.parametrize("command", ["submit", "edit"])
@@ -534,33 +417,3 @@ def test_fork_request_rejects_malformed_workspace_state(
 ) -> None:
     with pytest.raises(ValidationError):
         ChatForkRequest.model_validate({"workspaceState": workspace_state})
-
-
-@pytest.mark.parametrize(
-    ("schema", "payload"),
-    [
-        (
-            ChatHumanHistoryMessageRead,
-            {
-                "id": str(uuid4()),
-                "role": "human",
-                "text": "question",
-                "content": "legacy duplicate",
-                "thread_id": str(uuid4()),
-            },
-        ),
-        (
-            ChatAssistantHistoryMessageRead,
-            {
-                "id": str(uuid4()),
-                "role": "ai",
-                "parts": [],
-                "content": "legacy duplicate",
-                "created_at": "2026-01-01T00:00:00Z",
-            },
-        ),
-    ],
-)
-def test_history_rows_reject_removed_legacy_fields(schema, payload) -> None:
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        schema.model_validate(payload)

@@ -186,7 +186,7 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
                     markdown_start_offset=0,
                     markdown_end_offset=1,
                     statement_part_memberships_json=[],
-                    embedding=[0.1, 0.2],
+                    embedding=[0.1, 0.2, *([0.0] * 1022)],
                 ),
             ]
         )

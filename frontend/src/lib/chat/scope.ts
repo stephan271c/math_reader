@@ -43,13 +43,6 @@ export interface PendingSelection extends PendingSelectionInput {
 type ExactPendingSelectionInput<T extends PendingSelectionInput> = T &
   Record<Exclude<keyof T, keyof PendingSelectionInput>, never>;
 
-const pendingSelectionInputKeys = new Set<string>([
-  "identity",
-  "document_title",
-  "pages",
-  "text",
-]);
-
 function throwPendingSelectionValidationError(message: string): never {
   const error = new Error(message) as PendingSelectionValidationError;
   Object.defineProperty(error, pendingSelectionValidationErrorBrand, {
@@ -69,54 +62,15 @@ export function isPendingSelectionValidationError(
   );
 }
 
-const viewerPendingSelectionIdentityKeys = new Set<string>([
-  "type",
-  "viewerDocumentId",
-]);
-
-const backendPendingSelectionIdentityKeys = new Set<string>([
-  "type",
-  "backendDocumentId",
-  "viewerDocumentId",
-]);
-
 function unexpectedPendingSelectionIdentityType(identityType: unknown): never {
   throw new Error(
     `Unexpected pending selection identity type: ${String(identityType)}`,
   );
 }
 
-function pendingSelectionIdentityKeys(
-  identity: PendingSelectionDocumentIdentity,
-): Set<string> {
-  const identityType = identity.type as unknown;
-
-  switch (identity.type) {
-    case "backend":
-      return backendPendingSelectionIdentityKeys;
-    case "viewer":
-      return viewerPendingSelectionIdentityKeys;
-    default:
-      return unexpectedPendingSelectionIdentityType(identityType);
-  }
-}
-
-function validatePendingSelectionIdentity(
-  identity: PendingSelectionDocumentIdentity,
-): void {
-  const allowedKeys = pendingSelectionIdentityKeys(identity);
-
-  for (const key of Object.keys(identity)) {
-    if (!allowedKeys.has(key)) {
-      throw new Error(`Unexpected pending selection identity field: ${key}`);
-    }
-  }
-}
-
 function canonicalizePendingSelectionIdentity(
   identity: PendingSelectionDocumentIdentity,
 ): PendingSelectionDocumentIdentity {
-  validatePendingSelectionIdentity(identity);
   const identityType = identity.type as unknown;
 
   switch (identity.type) {
@@ -219,12 +173,6 @@ function canonicalizePendingSelectionPages(
 export function createPendingSelection<const T extends PendingSelectionInput>(
   input: ExactPendingSelectionInput<T>,
 ): PendingSelection {
-  for (const key of Object.keys(input)) {
-    if (!pendingSelectionInputKeys.has(key)) {
-      throw new Error(`Unexpected pending selection field: ${key}`);
-    }
-  }
-
   const identity = canonicalizePendingSelectionIdentity(input.identity);
   if (typeof input.text !== "string" || input.text.trim().length === 0) {
     throwPendingSelectionValidationError(
@@ -235,9 +183,12 @@ export function createPendingSelection<const T extends PendingSelectionInput>(
 
   return Object.defineProperty(
     {
-      ...input,
       identity,
       pages,
+      text: input.text,
+      ...(input.document_title !== undefined
+        ? { document_title: input.document_title }
+        : {}),
     },
     pendingSelectionBrand,
     {

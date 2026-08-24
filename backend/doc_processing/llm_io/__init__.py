@@ -9,7 +9,6 @@ if TYPE_CHECKING:
         extract_json_from_text,
         extract_response_text,
         normalize_llm_payload,
-        parse_response_entries,
     )
 
 __all__ = [
@@ -17,7 +16,6 @@ __all__ = [
     "extract_response_text",
     "get_client",
     "normalize_llm_payload",
-    "parse_response_entries",
     "send_llm_request",
 ]
 
@@ -25,7 +23,6 @@ _LAZY_EXPORTS = {
     "extract_json_from_text": (".payloads", "extract_json_from_text"),
     "extract_response_text": (".payloads", "extract_response_text"),
     "normalize_llm_payload": (".payloads", "normalize_llm_payload"),
-    "parse_response_entries": (".payloads", "parse_response_entries"),
     "get_client": (".client_config", "get_client"),
     "send_llm_request": (".litellm_client", "send_llm_request"),
 }

@@ -1,23 +1,30 @@
 from __future__ import annotations
 
+from uuid import uuid4
+
 from app.core.config import get_settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.ingestion.statements import StatementExtractionService
 from app.statement_index.queries import StatementIndexQueries
 from doc_processing.extraction.contracts import StatementPipelineConfig
+from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
 async def test_statement_extraction_projects_unresolved_reference_losses(
     session_factory,
-    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = await app_factory.create_ocr_ready_document(
-        ocr_markdown="# Doc\n\nStatement text.",
-        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    markdown = "# Doc\n\nStatement text.\n\nUnresolved reference statement."
+    document_id = uuid4()
+    await seed_ocr_ready_document(
+        session_factory,
+        document_id=document_id,
+        markdown=markdown,
+        blocks=canonical_ocr_payload(markdown, index=1),
+        alignment_ready=True,
     )
 
     async def fake_run_statement_pipeline_async(**kwargs):
@@ -37,6 +44,9 @@ async def test_statement_extraction_projects_unresolved_reference_losses(
                             "author_label": "1",
                             "system_number": "1",
                             "statement": "Statement text.",
+                            "markdown_start_offset": markdown.index("Statement text."),
+                            "markdown_end_offset": markdown.index("Statement text.")
+                            + len("Statement text."),
                             "references": [{"raw": "Theorem 1", "resolved_index": 0}],
                         },
                         {
@@ -45,6 +55,13 @@ async def test_statement_extraction_projects_unresolved_reference_losses(
                             "author_label": "2",
                             "system_number": "2",
                             "statement": "Unresolved reference statement.",
+                            "markdown_start_offset": markdown.index(
+                                "Unresolved reference statement."
+                            ),
+                            "markdown_end_offset": markdown.index(
+                                "Unresolved reference statement."
+                            )
+                            + len("Unresolved reference statement."),
                             "references": [
                                 {"raw": "Theorem 9", "resolved_index": None}
                             ],

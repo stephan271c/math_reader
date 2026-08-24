@@ -220,7 +220,8 @@ def test_bounded_sync_collection_rejects_streamed_overflow() -> None:
     "payload",
     [
         b"\x1f\x8bnotgzip",
-        gzip.compress(b"\\documentclass{article}") + gzip.compress(b"x" * 10_000),
+        gzip.compress(b"\\documentclass{article}", mtime=0)
+        + gzip.compress(b"x" * 10_000, mtime=0),
     ],
 )
 def test_source_inspection_rejects_malformed_or_concatenated_gzip(

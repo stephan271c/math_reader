@@ -96,7 +96,7 @@ CI uses four explicit bounded commands:
 
 - `pnpm test:e2e:ci:bounded`: selected Chromium contracts, 480 seconds.
 - `pnpm test:e2e:real-pdf:bounded`: focused real-viewer smoke, 240 seconds.
-- `pnpm test:e2e:production:bounded`: production SSR plus real FastAPI/SQLite
+- `pnpm test:e2e:production:bounded`: production SSR plus real FastAPI/PostgreSQL
   upload and chat stream, 420 seconds, without `NEXT_PUBLIC_E2E`.
 - `pnpm test:e2e:compat:bounded`: the tagged Firefox/WebKit compatibility
   subset, 480 seconds.

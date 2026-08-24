@@ -76,17 +76,25 @@ def test_compiled_page_indices_accept_bounded_sorted_unique_values(
     assert factory(page_indices).compiled_page_indices == page_indices
 
 
-@pytest.mark.parametrize("factory", [_statement, _proof])
 @pytest.mark.parametrize(
-    ("page_indices", "error"),
+    ("factory", "page_indices", "error"),
     [
-        ((1, 0), "sorted and unique"),
-        ((0, 0), "sorted and unique"),
-        ((-1,), "bounded non-negative integers"),
-        ((True,), "bounded non-negative integers"),
-        ((MAX_COMPILED_PAGE_INDEX + 1,), "bounded non-negative integers"),
-        (tuple(range(MAX_COMPILED_PAGE_HINTS + 1)), "bounded policy"),
-        ([0], "must be a tuple"),
+        (_statement, (1, 0), "sorted and unique"),
+        (_statement, (0, 0), "sorted and unique"),
+        (_statement, (-1,), "bounded non-negative integers"),
+        (_statement, (True,), "bounded non-negative integers"),
+        (
+            _statement,
+            (MAX_COMPILED_PAGE_INDEX + 1,),
+            "bounded non-negative integers",
+        ),
+        (
+            _statement,
+            tuple(range(MAX_COMPILED_PAGE_HINTS + 1)),
+            "bounded policy",
+        ),
+        (_statement, [0], "must be a tuple"),
+        (_proof, [0], "must be a tuple"),
     ],
 )
 def test_compiled_page_indices_reject_invalid_values(

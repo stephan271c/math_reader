@@ -708,7 +708,7 @@ async def test_embeddings_use_model_text_without_changing_canonical_evidence() -
     runtime = _RecordingEmbeddingRuntime()
     settings = Settings(
         _env_file=None,
-        pgvector_dimensions=3,
+        pgvector_dimensions=1024,
         embedding_batch_size=8,
     )
 
@@ -739,7 +739,7 @@ async def test_oversized_embedding_chunk_uses_single_item_inference_batches() ->
     runtime = _RecordingEmbeddingRuntime()
     settings = Settings(
         _env_file=None,
-        pgvector_dimensions=3,
+        pgvector_dimensions=1024,
         embedding_batch_size=8,
     )
 

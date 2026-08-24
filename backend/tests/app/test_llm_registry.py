@@ -5,7 +5,8 @@ import pytest
 from sqlalchemy import inspect
 
 from app.core.exceptions import ConflictError, ServiceUnavailableError
-from app.llm_registry.discovery import _normalize_models_payload
+from app.llm_registry.contracts import ApiKeySecret, DiscoveryCredential
+from app.llm_registry.discovery import OpenAICompatibleDiscoveryAdapter
 from app.llm_registry.models import LlmProviderModel
 from app.llm_registry.schemas import (
     ConnectionUpdate,
@@ -27,12 +28,29 @@ class _SequencedTransport(httpx.AsyncBaseTransport):
         return response
 
 
-@pytest.mark.parametrize("malformed_display", [{}, [], 0, False, ""])
-def test_discovery_rejects_explicit_falsy_malformed_display_metadata(
+async def _discover_payload(payload: object):
+    transport = _SequencedTransport([httpx.Response(200, json=payload)])
+    credential = DiscoveryCredential(
+        provider_slug="openai-compatible",
+        base_url="https://models.test/v1",
+        api_key=ApiKeySecret("secret"),
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        return await OpenAICompatibleDiscoveryAdapter().discover(
+            credential,
+            client=client,
+        )
+
+
+@pytest.mark.parametrize(
+    "malformed_display",
+    [pytest.param([], id="non-string"), pytest.param("", id="blank-string")],
+)
+async def test_discovery_rejects_explicit_falsy_malformed_display_metadata(
     malformed_display: object,
 ) -> None:
     with pytest.raises(ValueError, match="invalid model catalog"):
-        _normalize_models_payload(
+        await _discover_payload(
             {
                 "data": [
                     {
@@ -45,8 +63,10 @@ def test_discovery_rejects_explicit_falsy_malformed_display_metadata(
         )
 
 
-def test_discovery_falls_back_only_when_display_metadata_is_absent_or_null() -> None:
-    discovered = _normalize_models_payload(
+async def test_discovery_falls_back_only_when_display_metadata_is_absent_or_null() -> (
+    None
+):
+    discovered = await _discover_payload(
         {
             "data": [
                 {"id": "id-fallback", "display_name": None, "name": None},

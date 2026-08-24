@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import (
     CheckpointTurnReplay,
@@ -149,6 +150,7 @@ class _FakeCheckpointHistory:
 async def seed_rich_checkpoint_turn(
     checkpointer: BaseCheckpointSaver,
     *,
+    session_factory: async_sessionmaker[AsyncSession],
     thread_id: UUID,
     turn_id: UUID,
     human_message_id: UUID,
@@ -166,6 +168,7 @@ async def seed_rich_checkpoint_turn(
     agent = create_test_pdf_chat_agent(
         model=ScriptedToolChatModel(responses=[response]),
         checkpointer=checkpointer,
+        session_factory=session_factory,
     )
     await agent.ainvoke(
         {"messages": [HumanMessage(content=human_content, id=str(human_message_id))]},

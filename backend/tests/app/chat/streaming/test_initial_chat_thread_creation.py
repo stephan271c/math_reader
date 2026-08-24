@@ -22,6 +22,7 @@ from tests.app.chat_streaming_helpers import (
 )
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
+    chat_run_settings,
     chat_submit_command,
     selection_requests,
     workspace_command_fields,
@@ -344,6 +345,7 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
         prepared = await ChatRunService(
             session,
             app.state.pdf_chat_checkpoint_history,
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(

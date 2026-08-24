@@ -281,12 +281,6 @@ def _normalize_response_data(
     if isinstance(response, list):
         return response
     if isinstance(response, dict):
-        if "statements" in response or "results" in response:
-            legacy_keys = sorted({"statements", "results"} & set(response))
-            raise ValueError(
-                "Normalized extraction response uses legacy wrapper key(s) "
-                f"{legacy_keys}; expected a list response"
-            )
         if allow_response_object and set(response) == {"response"}:
             raw_response = response.get("response")
             if isinstance(raw_response, list):
@@ -467,19 +461,6 @@ def classify_extraction_completion(
         ):
             raw_items = parsed_value["response"]
         else:
-            legacy_keys = sorted({"statements", "results"} & set(parsed_value))
-            if legacy_keys:
-                raise _output_contract_error(
-                    "Statement extraction response uses legacy wrapper key(s) "
-                    f"{legacy_keys}; expected a list response",
-                    reason=(
-                        ExtractionOutputFailureReason.UNSUPPORTED_RESPONSE_ENVELOPE
-                    ),
-                    parsed_json=parsed_json,
-                    finish_reason=finish_reason,
-                    raw_candidate_count=1,
-                    admitted_candidate_count=0,
-                )
             admitted_singleton = _admit_provider_statement(
                 parsed_value,
                 statement_index=0,

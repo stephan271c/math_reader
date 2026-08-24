@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.external_sources.models import (
     ExternalSourceDocument,
@@ -16,7 +16,6 @@ from app.external_sources.models import (
 )
 from app.external_sources.retrieval import (
     MAX_EXTERNAL_SOURCE_RESULTS_PER_SOURCE,
-    ExternalSourceRetrievalDatabaseBoundaryError,
     ExternalSourceRetrievalInvariantError,
     ExternalSourceRetrievalService,
     _project_bm25_result,
@@ -29,16 +28,6 @@ def test_source_selection_is_ordered_validated_and_deduplicated() -> None:
         ExternalSource.NLAB,
     )
     assert normalize_external_sources(("wikipedia",)) == (ExternalSource.WIKIPEDIA,)
-
-
-async def test_retrieval_rejects_non_postgresql_database_boundary(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    async with session_factory() as session:
-        with pytest.raises(
-            ExternalSourceRetrievalDatabaseBoundaryError, match="requires PostgreSQL"
-        ):
-            ExternalSourceRetrievalService(session)
 
 
 @pytest.mark.parametrize(

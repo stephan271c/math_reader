@@ -292,12 +292,11 @@ def test_dev_script_has_valid_bash_syntax_and_is_a_thin_delegate() -> None:
     )
 
 
-def test_compose_profiles_glm_and_no_longer_defines_a_worker() -> None:
+def test_compose_profiles_glm_and_reuses_the_backend_environment() -> None:
     compose = COMPOSE_FILE.read_text(encoding="utf-8")
 
     assert 'profiles: ["glmocr"]' in compose
     assert "  ocr:" in compose
-    assert "celery_worker:" not in compose
     assert "celery_backend_venv:/workspace/backend/.venv" in compose
 
 
@@ -307,7 +306,6 @@ def test_normal_compose_uses_the_preloaded_pinned_pg_textsearch_image() -> None:
 
     assert "math-reader-postgres:18-pgvector-pg-textsearch-1.3.1" in compose
     assert "context: ./docker/postgres" in compose
-    assert "init-evaluation-extensions.sql" not in compose
     assert "shared_preload_libraries=pg_textsearch" in compose
     assert "current_setting('shared_preload_libraries')" in compose
     assert "pg_isready -U postgres -d math_reader" in compose
@@ -315,7 +313,6 @@ def test_normal_compose_uses_the_preloaded_pinned_pg_textsearch_image() -> None:
     assert "PG_TEXTSEARCH_AMD64_SHA256=" in dockerfile
     assert "PG_TEXTSEARCH_ARM64_SHA256=" in dockerfile
     assert "Unsupported architecture:" in dockerfile
-    assert "docker-entrypoint-initdb.d" not in dockerfile
 
 
 def test_normal_compose_and_host_launch_plan_share_fixed_postgres_port() -> None:

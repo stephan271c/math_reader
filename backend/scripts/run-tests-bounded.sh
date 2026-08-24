@@ -13,18 +13,18 @@ case "$tier" in
   fast)
     marker="fast"
     ;;
-  domain|sqlite)
-    marker="$tier and not postgres and not network and not slow and not toolchain and not research and not migration"
+  domain|component)
+    marker="$tier and not postgres and not postgres_concurrency and not network and not slow and not toolchain and not research and not migration"
     ;;
-  migration|slow|toolchain|research)
-    marker="$tier and not postgres and not network"
+  slow|toolchain|research)
+    marker="$tier and not postgres and not postgres_concurrency and not migration and not network"
     ;;
-  postgres)
+  postgres|postgres_concurrency|migration)
     if [ -z "${POSTGRES_TEST_DATABASE_URL:-}" ]; then
-      echo "POSTGRES_TEST_DATABASE_URL must be set for the postgres lane." >&2
+      echo "POSTGRES_TEST_DATABASE_URL must be set for the $tier lane." >&2
       exit 2
     fi
-    marker="postgres"
+    marker="$tier"
     ;;
   network)
     if [ "${ALLOW_EXTERNAL_NETWORK_TESTS:-}" != "1" ]; then
@@ -34,7 +34,7 @@ case "$tier" in
     marker="network"
     ;;
   all-local)
-    marker="not postgres and not network and not slow and not toolchain and not research and not migration"
+    marker="not postgres and not postgres_concurrency and not network and not slow and not toolchain and not research and not migration"
     ;;
   *)
     echo "Unknown tier: $tier" >&2
@@ -71,8 +71,8 @@ case "$workers" in
     ;;
 esac
 
-if [ "$tier" = "postgres" ] && [ "$workers" != "1" ]; then
-  echo "The postgres lane is serial until per-worker isolation is proven." >&2
+if [[ "$tier" =~ ^(postgres|postgres_concurrency|migration)$ ]] && [ "$workers" != "1" ]; then
+  echo "The $tier lane is serial until per-worker isolation is proven." >&2
   exit 2
 fi
 
@@ -86,7 +86,7 @@ if [ ! -f .venv/bin/activate ]; then
 fi
 source .venv/bin/activate
 
-if [ "$tier" = "postgres" ]; then
+if [[ "$tier" =~ ^(postgres|postgres_concurrency|migration)$ ]]; then
   if ! uv run --no-sync python -m tests.postgres_support; then
     exit 1
   fi

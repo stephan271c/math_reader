@@ -76,50 +76,86 @@ def test_can_pin_an_unversioned_reference() -> None:
 @pytest.mark.parametrize(
     "submitted",
     [
-        "",
-        "not-an-id",
-        "2012.34567 2012.40014",
-        "arXiv:2012.34567,arXiv:2012.40014",
-        "https://example.com/abs/2012.34567",
-        "https://arxiv.org.example.com/abs/2012.34567",
-        "https://example-arxiv.org/abs/2012.34567",
-        "https://user@arxiv.org/abs/2012.34567",
-        "https://user:secret@arxiv.org/abs/2012.34567",
-        "https://arxiv.org:443/abs/2012.34567",
-        "ftp://arxiv.org/abs/2012.34567",
-        "file://arxiv.org/abs/2012.34567",
-        "//arxiv.org/abs/2012.34567",
-        "https://arxiv.org/html/2012.34567",
-        "https://arxiv.org/abs/2012.34567/extra",
-        "https://arxiv.org/abs/2012.34567//",
-        "https://arxiv.org/abs/2012.34567.pdf.exe",
-        "https://arxiv.org/abs%2f2012.34567",
-        "https://arxiv.org/abs/math%2F0309136",
-        "https://arxiv.org/abs/%2e%2e/2012.34567",
-        "https://arxiv.org/abs/..%252f2012.34567",
-        "https://arxiv.org/abs/2012.34567?other=2012.40014",
-        "https://arxiv.org/abs/2012.34567#arXiv:2012.40014",
-        "https://arxiv.org/abs/2012.34567?next=%31%37%30%31.00001",
-        "1613.09375",
-        "1600.09375",
-        "0703.0001",
-        "1412.00001",
-        "1501.0001",
-        "1612.00000",
-        "1612.123",
-        "1612.123456",
-        "2012.34567v0",
-        "2012.34567v01",
-        "2012.34567v",
-        "math/0313136",
-        "math/0300136",
-        "math/0309000",
-        "unknown/0309136",
-        "Math/0309136",
-        "math/0312999v0",
-        "math/0312999v01",
-        "math%2F0309136",
-        "2012.34567.pdf",
+        pytest.param("", id="empty-input"),
+        pytest.param("not-an-id", id="malformed-input"),
+        pytest.param("2012.34567 2012.40014", id="ambiguous-whitespace-separated-ids"),
+        pytest.param(
+            "arXiv:2012.34567,arXiv:2012.40014",
+            id="ambiguous-comma-separated-ids",
+        ),
+        pytest.param("https://example.com/abs/2012.34567", id="untrusted-host"),
+        pytest.param(
+            "https://arxiv.org.example.com/abs/2012.34567",
+            id="host-spoofing-suffix",
+        ),
+        pytest.param(
+            "https://example-arxiv.org/abs/2012.34567",
+            id="host-spoofing-lookalike",
+        ),
+        pytest.param("https://user@arxiv.org/abs/2012.34567", id="userinfo-username"),
+        pytest.param(
+            "https://user:secret@arxiv.org/abs/2012.34567",
+            id="userinfo-password",
+        ),
+        pytest.param("https://arxiv.org:443/abs/2012.34567", id="explicit-port"),
+        pytest.param("ftp://arxiv.org/abs/2012.34567", id="unsupported-ftp-scheme"),
+        pytest.param("file://arxiv.org/abs/2012.34567", id="unsupported-file-scheme"),
+        pytest.param("//arxiv.org/abs/2012.34567", id="scheme-relative-url"),
+        pytest.param("https://arxiv.org/html/2012.34567", id="unsupported-path-prefix"),
+        pytest.param("https://arxiv.org/abs/2012.34567/extra", id="extra-path-segment"),
+        pytest.param("https://arxiv.org/abs/2012.34567//", id="empty-path-segments"),
+        pytest.param(
+            "https://arxiv.org/abs/2012.34567.pdf.exe",
+            id="malformed-pdf-suffix",
+        ),
+        pytest.param(
+            "https://arxiv.org/abs%2f2012.34567",
+            id="encoded-route-separator",
+        ),
+        pytest.param(
+            "https://arxiv.org/abs/math%2F0309136",
+            id="encoded-identifier-separator",
+        ),
+        pytest.param(
+            "https://arxiv.org/abs/%2e%2e/2012.34567",
+            id="encoded-traversal-segment",
+        ),
+        pytest.param(
+            "https://arxiv.org/abs/..%252f2012.34567",
+            id="double-encoded-traversal-separator",
+        ),
+        pytest.param(
+            "https://arxiv.org/abs/2012.34567?other=2012.40014",
+            id="query-secondary-identifier",
+        ),
+        pytest.param(
+            "https://arxiv.org/abs/2012.34567#arXiv:2012.40014",
+            id="fragment-secondary-identifier",
+        ),
+        pytest.param(
+            "https://arxiv.org/abs/2012.34567?next=%31%37%30%31.00001",
+            id="encoded-query-secondary-identifier",
+        ),
+        pytest.param("1613.09375", id="modern-month-above-range"),
+        pytest.param("1600.09375", id="modern-month-zero"),
+        pytest.param("0703.0001", id="modern-id-before-era"),
+        pytest.param("1412.00001", id="modern-pre-2015-sequence-too-long"),
+        pytest.param("1501.0001", id="modern-post-2015-sequence-too-short"),
+        pytest.param("1612.00000", id="modern-zero-sequence"),
+        pytest.param("1612.123", id="modern-sequence-too-short"),
+        pytest.param("1612.123456", id="modern-sequence-too-long"),
+        pytest.param("2012.34567v0", id="modern-version-zero"),
+        pytest.param("2012.34567v01", id="modern-version-leading-zero"),
+        pytest.param("2012.34567v", id="modern-version-missing-number"),
+        pytest.param("math/0313136", id="historical-month-above-range"),
+        pytest.param("math/0300136", id="historical-month-zero"),
+        pytest.param("math/0309000", id="historical-zero-sequence"),
+        pytest.param("unknown/0309136", id="historical-unknown-category"),
+        pytest.param("Math/0309136", id="historical-category-case"),
+        pytest.param("math/0312999v0", id="historical-version-zero"),
+        pytest.param("math/0312999v01", id="historical-version-leading-zero"),
+        pytest.param("math%2F0309136", id="bare-encoded-separator"),
+        pytest.param("2012.34567.pdf", id="bare-pdf-suffix"),
     ],
 )
 def test_rejects_invalid_or_ambiguous_references(submitted: str) -> None:
@@ -129,34 +165,19 @@ def test_rejects_invalid_or_ambiguous_references(submitted: str) -> None:
         normalize_arxiv_identifier(submitted)
 
 
-@pytest.mark.parametrize("version", [0, -1, True, 1.5, "2"])
-def test_pin_requires_a_positive_integer(version: object) -> None:
+def test_pin_delegates_invalid_version_validation_to_constructor() -> None:
     identifier = normalize_arxiv_identifier("2012.34567")
 
     with pytest.raises(ValueError, match="positive integer"):
-        identifier.with_version(version)  # type: ignore[arg-type]
+        identifier.with_version(True)
 
 
 @pytest.mark.parametrize(
     "base_id",
     [
-        "not-an-id",
-        "2012.34567v2",
-        " 2012.34567",
-        "../2012.34567",
-        "https://arxiv.org/abs/2012.34567",
-        "2012.34567?download=1",
-        "2012.34567#page=2",
-        "1612%2E09375",
-        "2012.34567,2012.40014",
-        "1613.09375",
-        "1412.00001",
-        "1501.0001",
-        "1612.00000",
-        "math/0313136",
-        "math/0309000",
-        "unknown/0309136",
-        161209375,
+        pytest.param(161209375, id="non-string"),
+        pytest.param("not-an-id", id="parser-rejection"),
+        pytest.param("2012.34567v2", id="canonical-pair-mismatch"),
     ],
 )
 def test_direct_construction_rejects_noncanonical_base_id(base_id: object) -> None:
@@ -164,7 +185,16 @@ def test_direct_construction_rejects_noncanonical_base_id(base_id: object) -> No
         ArxivIdentifier(base_id, None)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("version", [0, -1, True, 1.5, "2"])
+@pytest.mark.parametrize(
+    "version",
+    [
+        pytest.param(0, id="zero"),
+        pytest.param(-1, id="negative"),
+        pytest.param(True, id="bool-as-int"),
+        pytest.param(1.5, id="non-integral-number"),
+        pytest.param("2", id="string"),
+    ],
+)
 def test_direct_construction_rejects_invalid_version(version: object) -> None:
     with pytest.raises(ValueError, match="positive integer"):
         ArxivIdentifier("2012.34567", version)  # type: ignore[arg-type]

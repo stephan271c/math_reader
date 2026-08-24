@@ -10,7 +10,7 @@ from sqlalchemy import case, delete, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.upsert import dialect_upsert_insert
+from app.db.upsert import postgres_upsert_insert
 from app.external_sources.models import (
     ExternalSourceCatalogIdentity,
     ExternalSourceSyncState,
@@ -376,9 +376,7 @@ class ExternalSourceRepository:
     ) -> None:
         """Atomically retain the newest invalidation for one logical work key."""
 
-        statement = dialect_upsert_insert(
-            self.session, ExternalSourceProjectionStale
-        ).values(
+        statement = postgres_upsert_insert(ExternalSourceProjectionStale).values(
             owner_source=owner_source,
             owner_source_key=owner_source_key,
             generation=generation,

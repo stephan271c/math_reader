@@ -324,66 +324,39 @@ class DocumentChatAnchorRepository:
         return bounded_page, next_cursor
 
     def _selection_rectangle_projection(self):
-        """Build page/rectangle JSON table projections for a supported dialect."""
+        """Build PostgreSQL page/rectangle JSON table projections."""
 
-        dialect_name = self.session.get_bind().dialect.name
-        if dialect_name == "postgresql":
-            page = (
-                func.jsonb_array_elements(DocumentChatAnchor.pages_json)
-                .table_valued("value", with_ordinality="position")
-                .render_derived()
-                .alias("selection_page")
-            )
-            rect = (
-                func.jsonb_array_elements(page.c.value.op("->")("rects"))
-                .table_valued("value", with_ordinality="position")
-                .render_derived()
-                .alias("selection_rect")
-            )
-            page_index = cast(page.c.value.op("->>")("page_index"), Integer)
-        else:
-            page = (
-                func.json_each(DocumentChatAnchor.pages_json)
-                .table_valued("key", "value")
-                .alias("selection_page")
-            )
-            rect = (
-                func.json_each(func.json_extract(page.c.value, "$.rects"))
-                .table_valued("key", "value")
-                .alias("selection_rect")
-            )
-            page_index = cast(func.json_extract(page.c.value, "$.page_index"), Integer)
+        page = (
+            func.jsonb_array_elements(DocumentChatAnchor.pages_json)
+            .table_valued("value", with_ordinality="position")
+            .render_derived()
+            .alias("selection_page")
+        )
+        rect = (
+            func.jsonb_array_elements(page.c.value.op("->")("rects"))
+            .table_valued("value", with_ordinality="position")
+            .render_derived()
+            .alias("selection_rect")
+        )
+        page_index = cast(page.c.value.op("->>")("page_index"), Integer)
         return (
             page,
             rect,
-            cast(
-                page.c.position if dialect_name == "postgresql" else page.c.key, Integer
-            ),
-            cast(
-                rect.c.position if dialect_name == "postgresql" else rect.c.key, Integer
-            ),
+            cast(page.c.position, Integer),
+            cast(rect.c.position, Integer),
             page_index,
         )
 
     def _page_overlap_predicate(self, *, page_start: int, page_end: int):
-        """Build the supported-dialect JSON array overlap predicate."""
+        """Build the PostgreSQL JSONB page-overlap predicate."""
 
-        dialect_name = self.session.get_bind().dialect.name
-        if dialect_name == "postgresql":
-            page = (
-                func.jsonb_array_elements(DocumentChatAnchor.pages_json)
-                .table_valued("value")
-                .render_derived()
-                .alias("anchor_page")
-            )
-            page_index = cast(page.c.value.op("->>")("page_index"), Integer)
-        else:
-            page = (
-                func.json_each(DocumentChatAnchor.pages_json)
-                .table_valued("key", "value")
-                .alias("anchor_page")
-            )
-            page_index = cast(func.json_extract(page.c.value, "$.page_index"), Integer)
+        page = (
+            func.jsonb_array_elements(DocumentChatAnchor.pages_json)
+            .table_valued("value")
+            .render_derived()
+            .alias("anchor_page")
+        )
+        page_index = cast(page.c.value.op("->>")("page_index"), Integer)
         return exists(
             select(1).select_from(page).where(page_index.between(page_start, page_end))
         )

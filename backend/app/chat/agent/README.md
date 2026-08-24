@@ -16,8 +16,8 @@ indexes are dependencies, not responsibilities of this package.
   protocol installs the run-owned model, tools, safety middleware, checkpoint
   saver, and model-call observability.
 - `runtime.py` starts one agent, checkpoint-history reader, and checkpoint
-  forker for the FastAPI lifespan. `checkpointer.py` selects PostgreSQL-backed
-  persistence in production and an in-memory saver for SQLite-backed tests.
+  forker for the FastAPI lifespan. `checkpointer.py` owns the PostgreSQL-backed
+  runtime saver and an explicit process-local memory saver used by focused tests.
 - `turn_input.py`, `input_types.py`, and `prompt.py` convert prepared chat
   context into the message shape accepted by the graph and define the durable
   PDF evidence and citation instructions.

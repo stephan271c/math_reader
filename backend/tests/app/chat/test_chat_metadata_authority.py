@@ -10,6 +10,7 @@ from app.chat.repository import ChatRepository
 from app.chat.runs.mutation import ChatMutationAuthority
 from app.chat.runs.service import ChatRunService
 from tests.app.chat_request_helpers import (
+    chat_run_settings,
     chat_submit_command,
     checkpoint_history_dependency,
 )
@@ -70,6 +71,7 @@ async def test_prepare_stream_commits_service_prepared_run(
         return await ChatRunService(
             session,
             checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(message="Committed prepared run"),
@@ -105,6 +107,7 @@ async def test_prepare_stream_exception_rolls_back_and_releases_mutex(
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(message="Must roll back"),
@@ -145,6 +148,7 @@ async def test_prepare_stream_rejects_service_result_for_different_thread_before
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=prepared_thread_id,
             payload=chat_submit_command(message="Wrong requested thread"),

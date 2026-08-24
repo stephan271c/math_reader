@@ -10,7 +10,6 @@ import time
 
 import pytest
 
-import doc_processing.tex_source as tex_source_package
 from doc_processing.tex_source import (
     AuxCompilationLimits,
     AuxOutputError,
@@ -781,16 +780,6 @@ def test_compilation_artifacts_reject_noncanonical_mapping_whitespace(
             label_to_display_number=labels,
             bibliography_key_to_marker=bibliography,
         )
-
-
-def test_package_exports_no_historical_compiler_profile_constants() -> None:
-    assert not hasattr(tex_source_package, "HISTORICAL_AUX_COMPILATION_PROFILE")
-    assert not hasattr(tex_source_package, "TRUSTED_ARXIV_LOCAL_PROFILE")
-    assert not hasattr(aux_compiler_module, "HISTORICAL_AUX_COMPILATION_PROFILE")
-    assert not hasattr(aux_compiler_module, "TRUSTED_ARXIV_LOCAL_PROFILE")
-    limits = AuxCompilationLimits()
-    assert not hasattr(limits, "max_diagnostic_chars")
-    assert not hasattr(limits, "max_synctex_file_bytes")
 
 
 @pytest.mark.parametrize(

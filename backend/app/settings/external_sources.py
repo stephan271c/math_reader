@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.external_sources.models import (
@@ -84,17 +83,8 @@ class ExternalSourceSettingsService:
             }
             for source, enabled in EXTERNAL_SOURCE_DEFAULTS
         ]
-        dialect_name = self.session.bind.dialect.name if self.session.bind else ""
-        if dialect_name == "postgresql":
-            statement = postgresql_insert(ExternalSourceSetting).values(values)
-            statement = statement.on_conflict_do_nothing(index_elements=["source"])
-        elif dialect_name == "sqlite":
-            statement = sqlite_insert(ExternalSourceSetting).values(values)
-            statement = statement.on_conflict_do_nothing(index_elements=["source"])
-        else:  # The application supports PostgreSQL; SQLite is the test boundary.
-            raise RuntimeError(
-                f"Unsupported settings database dialect: {dialect_name or 'unknown'}"
-            )
+        statement = postgresql_insert(ExternalSourceSetting).values(values)
+        statement = statement.on_conflict_do_nothing(index_elements=["source"])
         await self.session.execute(statement)
 
     async def _ordered_rows(self) -> tuple[ExternalSourceSetting, ...]:

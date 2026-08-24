@@ -251,18 +251,12 @@ def _first_provider_completion_choice(completion: dict[str, Any]) -> dict[str, A
 
 
 def _response_data_from_parsed_json(parsed: Any) -> list[Any]:
-    """Return the canonical response list and reject known legacy wrappers."""
+    """Return the canonical response list."""
 
     if isinstance(parsed, list):
         return parsed
     if not isinstance(parsed, dict):
         raise ValueError("Extracted response JSON is not an array or response object")
-    legacy_keys = sorted({"statements", "results"} & set(parsed))
-    if legacy_keys:
-        raise ValueError(
-            "Extracted response object uses legacy wrapper key(s) "
-            f"{legacy_keys}; expected 'response'"
-        )
     if "response" not in parsed:
         raise ValueError("Extracted response object does not contain 'response'")
     response = parsed.get("response")
@@ -410,37 +404,6 @@ def parse_provider_completion_payload(
     }
 
 
-def parse_response_entries(value: Any) -> list[dict[str, Any]]:
-    """Return object entries from a canonical ``response`` list."""
-    if isinstance(value, list):
-        response = value
-
-    elif isinstance(value, dict):
-        legacy_keys = sorted({"output", "statements", "results"} & set(value))
-        if legacy_keys:
-            raise ValueError(f"Legacy payload key(s) {legacy_keys} are not accepted")
-        response = value.get("response")
-        if isinstance(response, list):
-            pass
-        elif isinstance(response, str):
-            raise ValueError("Canonical response must be a list, not a string")
-        elif isinstance(value.get("choices"), list):
-            raise ValueError("Raw provider completions are not normalized artifacts")
-        else:
-            raise ValueError("Canonical payload must contain a 'response' list")
-    else:
-        raise ValueError(
-            f"Canonical response is not a list or payload object: {type(value).__name__}"
-        )
-
-    entries: list[dict[str, Any]] = []
-    for index, item in enumerate(response):
-        if not isinstance(item, dict):
-            raise ValueError(f"Response item {index} is not an object")
-        entries.append(item)
-    return entries
-
-
 def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Normalize a canonical payload or explicit live completion into one schema."""
     if not isinstance(payload, dict):
@@ -494,9 +457,6 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 "Raw completion payload field 'raw_response_chars' must be an integer"
             )
     else:
-        legacy_keys = sorted({"output", "statements", "results"} & set(payload))
-        if legacy_keys:
-            raise ValueError(f"Legacy payload key(s) {legacy_keys} are not accepted")
         response = payload.get("response")
         if isinstance(response, list):
             response_data = response

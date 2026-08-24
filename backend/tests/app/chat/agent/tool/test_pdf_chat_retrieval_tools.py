@@ -28,6 +28,10 @@ from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 
 
+def _embedding(leading_value: float) -> list[float]:
+    return [leading_value] + [0.0] * (get_settings().pgvector_dimensions - 1)
+
+
 async def _retrieve_seeded_tool_chunks(
     service: RetrievalService,
     *,
@@ -145,6 +149,22 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     session_factory,
     monkeypatch,
 ) -> None:
+    async def resolve_companion_geometry(_document_id, spans, *, session):
+        del session
+        return tuple(
+            ResolvedMarkdownGeometry(
+                span=span,
+                pdf_regions=(AppPdfRegion(page_index=0, bbox_2d=(1, 2, 3, 4)),),
+                line_regions=(AppLineRegion(page_index=0, bbox_2d=(1, 2, 3, 4)),),
+            )
+            for span in spans
+        )
+
+    monkeypatch.setattr(
+        statement_context_module,
+        "resolve_geometry_for_markdown_spans",
+        resolve_companion_geometry,
+    )
     project_id, first_document_id = await app_factory.create_project_with_document(
         title="first"
     )
@@ -169,7 +189,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     markdown_start_offset=0,
                     markdown_end_offset=1,
                     statement_part_memberships_json=[],
-                    embedding=[0.5, 0.0],
+                    embedding=_embedding(0.5),
                 ),
                 DocumentChunk(
                     document_id=UUID(second_document["id"]),
@@ -181,7 +201,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     statement_part_memberships_json=[
                         {"statement_index": 9, "parts": ["statement"]}
                     ],
-                    embedding=[2.0, 0.0],
+                    embedding=_embedding(2.0),
                 ),
                 DocumentStatement(
                     document_id=UUID(second_document["id"]),
@@ -294,8 +314,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     )
     assert project_results[0]["document_title"] == "second"
     assert project_results[0]["markdown_location"] == {
-        "start_line": 2,
-        "end_line": 3,
+        "start_line": None,
+        "end_line": None,
         "start_offset": 5,
         "end_offset": 28,
     }
@@ -337,6 +357,22 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
     session_factory,
     monkeypatch,
 ) -> None:
+    async def resolve_companion_geometry(_document_id, spans, *, session):
+        del session
+        return tuple(
+            ResolvedMarkdownGeometry(
+                span=span,
+                pdf_regions=(AppPdfRegion(page_index=0, bbox_2d=(1, 2, 3, 4)),),
+                line_regions=(AppLineRegion(page_index=0, bbox_2d=(1, 2, 3, 4)),),
+            )
+            for span in spans
+        )
+
+    monkeypatch.setattr(
+        statement_context_module,
+        "resolve_geometry_for_markdown_spans",
+        resolve_companion_geometry,
+    )
     project_id, document_id = await app_factory.create_project_with_document(
         title="relationships.pdf"
     )
@@ -358,7 +394,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
                     statement_part_memberships_json=[
                         {"statement_index": 3, "parts": ["statement"]}
                     ],
-                    embedding=[1.0, 0.0],
+                    embedding=_embedding(1.0),
                 ),
                 DocumentStatement(
                     document_id=document_id,
@@ -512,7 +548,7 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
                     statement_part_memberships_json=[
                         {"statement_index": 7, "parts": ["statement"]}
                     ],
-                    embedding=[2.0, 0.0],
+                    embedding=_embedding(2.0),
                 ),
                 DocumentChunk(
                     document_id=document_id,
@@ -524,7 +560,7 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
                     statement_part_memberships_json=[
                         {"statement_index": 7, "parts": ["proof"]}
                     ],
-                    embedding=[1.0, 0.0],
+                    embedding=_embedding(1.0),
                 ),
                 DocumentChunk(
                     document_id=document_id,
@@ -536,7 +572,7 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
                     statement_part_memberships_json=[
                         {"statement_index": 8, "parts": ["statement"]}
                     ],
-                    embedding=[0.1, 0.0],
+                    embedding=_embedding(0.1),
                 ),
                 DocumentStatement(
                     document_id=document_id,

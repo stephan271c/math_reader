@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
 from typing import Any, cast
@@ -19,6 +20,9 @@ from app.documents.models import (
     DocumentStatementExtractionCheckpoint,
 )
 from app.ingestion.statements import StatementExtractionService
+from app.ingestion.extraction_checkpoint import (
+    extraction_checkpoint_input_fingerprint,
+)
 from app.rag.config import app_rag_chunking_config
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
@@ -40,7 +44,10 @@ from doc_processing.layout.artifacts.pdf_line_index import (
     build_pdf_line_index,
 )
 from doc_processing.llm_io.jobs import load_prompt_file
-from doc_processing.selection.alignment import iter_alignment_page_shards
+from doc_processing.selection.alignment import (
+    ALIGNMENT_VERSION,
+    iter_alignment_page_shards,
+)
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.ocr_source_fixtures import (
@@ -109,6 +116,7 @@ def _build_synthetic_layout(
             document_id="synthetic-statement-location-replay",
             source=source,
             pdf_line_index=line_index,
+            ocr_revision=1,
         )
     )
     return source_pdf, blocks, line_index, shards
@@ -167,11 +175,14 @@ async def _seed_replay(
         session.add(
             DocumentStatementExtractionCheckpoint(
                 document_id=document_id,
-                run_key=run_key,
+                pipeline_generation_id=generation_id,
                 chunk_id=chunk.chunk_id,
-                source_start=chunk.start,
-                source_end=chunk.end,
-                payload_json=payload,
+                input_fingerprint=extraction_checkpoint_input_fingerprint(
+                    extraction_config_fingerprint=run_key,
+                    chunk=chunk,
+                ),
+                normalized_result_json={"response": list(payload["response"])},
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
             )
         )
         for shard in shards:
@@ -179,15 +190,9 @@ async def _seed_replay(
                 DocumentAlignmentPage(
                     document_id=document_id,
                     page_index=shard.page_index,
-                    alignment_version=shard.alignment_version,
+                    alignment_version=ALIGNMENT_VERSION,
                     pipeline_generation_id=shard.pipeline_generation_id,
-                    pdf_line_count=shard.pdf_line_count,
-                    mapped_line_count=shard.mapped_line_count,
-                    markdown_start_offset=shard.markdown_start_offset,
-                    markdown_end_offset=shard.markdown_end_offset,
-                    markdown_start_line=shard.markdown_start_line,
-                    markdown_end_line=shard.markdown_end_line,
-                    confidence=shard.confidence,
+                    ocr_revision=shard.ocr_revision,
                     alignment_json=shard.alignment_json,
                 )
             )
@@ -220,13 +225,6 @@ async def _admit_and_claim_rag(
         pipeline_generation_id=generation_id,
         run_token=admission.run_token,
     )
-
-
-def _canonical_span(location: Any) -> tuple[int, int]:
-    assert location is not None
-    canonical = [item for item in location.text_locations if item.role == "canonical"]
-    assert len(canonical) == 1
-    return canonical[0].span.start, canonical[0].span.end
 
 
 @pytest.mark.timeout(120)
@@ -270,7 +268,7 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
         _env_file=None,
         tex_aux_compilation_enabled=False,
         pipeline_diagnostic_detail=PipelineDiagnosticDetail.STANDARD,
-        pgvector_dimensions=2,
+        pgvector_dimensions=1024,
     )
     statement_count = await StatementExtractionService(
         session_factory,
@@ -310,9 +308,6 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
         statement_start = markdown.index(statement_text)
         statement_span = (statement_start, statement_start + len(statement_text))
         assert statement_source_span_offsets(record.source_span) == statement_span
-        assert _canonical_span(record.statement_location) == statement_span
-        assert record.statement_location is not None
-        assert record.statement_location.geometry_slices
 
         proof_text = expected["proof"]
         if proof_text is None:
@@ -320,26 +315,30 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
                 None,
                 None,
             )
-            assert record.proof_location is None
         else:
             proof_start = markdown.index(proof_text)
             proof_span = (proof_start, proof_start + len(proof_text))
             assert statement_source_span_offsets(record.proof_source_span) == proof_span
-            assert _canonical_span(record.proof_location) == proof_span
-            assert record.proof_location is not None
-            assert record.proof_location.geometry_slices
 
     assert len(rag_sources) == statement_count
     for record, rag_source in zip(records, rag_sources, strict=True):
         assert rag_source.statement_index == record.statement_index
-        assert rag_source.statement_location == record.statement_location
-        assert rag_source.proof_location == record.proof_location
+        assert (
+            rag_source.markdown_start_offset,
+            rag_source.markdown_end_offset,
+        ) == statement_source_span_offsets(record.source_span)
+        assert (
+            rag_source.proof_markdown_start_offset,
+            rag_source.proof_markdown_end_offset,
+        ) == statement_source_span_offsets(record.proof_source_span)
 
     embedded_texts: list[str] = []
 
     def embed_texts(texts: list[str], **_kwargs: object) -> list[list[float]]:
         embedded_texts.extend(texts)
-        return [[float(index), 1.0] for index, _text in enumerate(texts)]
+        return [
+            [float(index), 1.0, *([0.0] * 1022)] for index, _text in enumerate(texts)
+        ]
 
     fence = await _admit_and_claim_rag(
         session_factory,

@@ -410,26 +410,6 @@ async def test_annotations_save_accepts_exact_snapshot_size_with_envelope(
     assert response.status_code == 204
 
 
-@pytest.mark.parametrize(
-    "path,method",
-    [
-        ("pdf/original", "get"),
-        ("pdf/annotated", "put"),
-        ("pdf/annotated", "delete"),
-    ],
-)
-async def test_removed_pdf_routes_are_not_found(
-    client,
-    app_factory,
-    pdf_bytes: bytes,
-    path: str,
-    method: str,
-) -> None:
-    document_id = await app_factory.create_ocr_pending_document(source_pdf=pdf_bytes)
-    response = await client.request(method, f"/api/v1/documents/{document_id}/{path}")
-    assert response.status_code == 404
-
-
 async def test_get_document_pdf_returns_404_when_artifact_is_missing(
     client,
     app_factory,

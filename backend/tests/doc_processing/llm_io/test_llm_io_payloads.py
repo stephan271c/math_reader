@@ -10,7 +10,6 @@ from doc_processing.llm_io.payloads import (
     extract_json_from_text,
     normalize_llm_payload,
     parse_provider_completion_json,
-    parse_response_entries,
 )
 
 
@@ -176,18 +175,6 @@ class PayloadNormalizationTests(unittest.TestCase):
         self.assertIsNone(normalized["finish_reason"])
         self.assertEqual(normalized["response"][0]["type"], "Lemma")
 
-    def test_normalize_rejects_legacy_output_shape(self) -> None:
-        payload = {
-            "source_file": "dummy.md",
-            "model": "z-ai/glm5",
-            "usage": {"prompt_tokens": 2, "completion_tokens": 5, "total_tokens": 7},
-            "reasoning": "thinking text",
-            "output": '[{"type":"Definition","statement":"A definition."}]',
-        }
-
-        with self.assertRaisesRegex(ValueError, "Legacy payload key"):
-            normalize_llm_payload(payload)
-
     def test_normalize_rejects_saved_response_string(self) -> None:
         payload = {
             "source_file": "dummy.md",
@@ -195,16 +182,6 @@ class PayloadNormalizationTests(unittest.TestCase):
         }
 
         with self.assertRaisesRegex(ValueError, "response.*list"):
-            normalize_llm_payload(payload)
-
-    def test_normalize_rejects_legacy_keys_even_with_response(self) -> None:
-        payload = {
-            "source_file": "dummy.md",
-            "response": [self._minimal_statement()],
-            "results": [],
-        }
-
-        with self.assertRaisesRegex(ValueError, "Legacy payload key"):
             normalize_llm_payload(payload)
 
     def test_normalize_rejects_bare_provider_completion(self) -> None:
@@ -217,24 +194,6 @@ class PayloadNormalizationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "raw_completion"):
             normalize_llm_payload(completion)
 
-    def test_normalize_rejects_legacy_raw_completion_wrappers(self) -> None:
-        completion = {
-            "choices": [
-                {
-                    "message": {
-                        "content": json.dumps(
-                            {"results": [self._minimal_statement("Definition")]}
-                        )
-                    }
-                }
-            ]
-        }
-
-        with self.assertRaisesRegex(ValueError, "legacy wrapper"):
-            normalize_llm_payload(
-                {"source_file": "dummy.md", "raw_completion": completion}
-            )
-
     def test_extract_json_from_text_handles_invalid_escapes(self) -> None:
         raw = r'[{"type":"Definition","statement":"\alpha + \beta"}]'
         extracted = extract_json_from_text(raw)
@@ -246,48 +205,6 @@ class PayloadNormalizationTests(unittest.TestCase):
     def test_extract_json_from_text_returns_none_for_malformed(self) -> None:
         extracted = extract_json_from_text("not json at all")
         self.assertIsNone(extracted)
-
-    def test_parse_response_entries_rejects_legacy_shapes(self) -> None:
-        with self.assertRaisesRegex(ValueError, "not a list"):
-            parse_response_entries(json.dumps([self._minimal_statement("Lemma")]))
-
-        with self.assertRaisesRegex(ValueError, "Raw provider completions"):
-            parse_response_entries(
-                {
-                    "choices": [
-                        {
-                            "message": {
-                                "content": json.dumps([self._minimal_statement()])
-                            }
-                        }
-                    ]
-                }
-            )
-
-
-@pytest.mark.parametrize(
-    ("payload", "expected_type"),
-    [
-        pytest.param(
-            {"response": [{"type": "Theorem"}]},
-            "Theorem",
-            id="canonical-payload-object",
-        ),
-        pytest.param(
-            [{"type": "Remark"}],
-            "Remark",
-            id="response-list",
-        ),
-    ],
-)
-def test_parse_response_entries_accepts_canonical_shapes(
-    payload: object,
-    expected_type: str,
-) -> None:
-    entries = parse_response_entries(payload)
-
-    assert len(entries) == 1
-    assert entries[0]["type"] == expected_type
 
 
 if __name__ == "__main__":

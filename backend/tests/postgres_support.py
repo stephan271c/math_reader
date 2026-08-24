@@ -21,9 +21,11 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.pool import NullPool
 
 
 POSTGRES_TEST_DATABASE_ENV = "POSTGRES_TEST_DATABASE_URL"
+SUPPORTED_POSTGRES_MAJOR = 18
 _SAFE_DATABASE_RE = re.compile(r"(?:^test_|_test$)")
 
 
@@ -33,6 +35,20 @@ class UnsafePostgresTestTarget(ValueError):
 
 class PostgresTestServiceUnavailable(RuntimeError):
     """The explicitly configured production-shaped service is unavailable."""
+
+
+def _preserve_teardown_error(
+    first_error: BaseException | None,
+    error: BaseException,
+    *,
+    operation: str,
+) -> BaseException:
+    """Keep the first teardown failure while recording every later failure."""
+
+    if first_error is None:
+        return error
+    first_error.add_note(f"Additional failure while {operation}: {error!r}")
+    return first_error
 
 
 @dataclass(frozen=True)
@@ -95,6 +111,16 @@ def preflight_postgres_test_service(url: URL) -> PostgresTestServiceVersions:
     )
     try:
         with engine.connect() as connection:
+            postgres_version_num = connection.execute(
+                text("SELECT current_setting('server_version_num')::integer")
+            ).scalar_one()
+            postgres_major = int(postgres_version_num) // 10_000
+            if postgres_major != SUPPORTED_POSTGRES_MAJOR:
+                raise PostgresTestServiceUnavailable(
+                    "PostgreSQL tests require repository-supported PostgreSQL "
+                    f"{SUPPORTED_POSTGRES_MAJOR}; the configured service reports "
+                    f"major version {postgres_major}."
+                )
             postgres_version = connection.execute(
                 text("SELECT current_setting('server_version')")
             ).scalar_one()
@@ -259,7 +285,13 @@ async def isolated_postgres_schema(
                 )
 
                 async with test_engine.begin() as connection:
-                    await connection.run_sync(Base.metadata.create_all)
+                    # A developer database may contain unrelated objects in public.
+                    # Create the complete application schema in the isolated target
+                    # without allowing search-path-visible tables to satisfy
+                    # SQLAlchemy's check-first probes.
+                    await connection.run_sync(
+                        Base.metadata.create_all, checkfirst=False
+                    )
                     await connection.execute(
                         ExternalSourceProjectionGeneration.__table__.insert().values(
                             id=1,
@@ -301,33 +333,181 @@ async def isolated_postgres_schema(
                 await admin_engine.dispose()
 
 
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def postgres_worker_database() -> AsyncIterator[PostgresTestDatabase]:
+    """Create the production-shaped schema once for the pytest worker."""
+
+    url = await asyncio.to_thread(postgres_test_url_or_skip)
+    schema = f"test_{uuid4().hex}"
+    admin_engine = create_async_engine(
+        _asyncpg_url(url),
+        connect_args={"statement_cache_size": 0},
+        poolclass=NullPool,
+    )
+    test_engine: AsyncEngine | None = None
+    try:
+        async with admin_engine.connect() as connection:
+            autocommit = await connection.execution_options(
+                isolation_level="AUTOCOMMIT"
+            )
+            await autocommit.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            await autocommit.execute(
+                text("CREATE EXTENSION IF NOT EXISTS pg_textsearch")
+            )
+            await autocommit.execute(text(f'CREATE SCHEMA "{schema}"'))
+
+        test_engine = create_async_engine(
+            _asyncpg_url(url),
+            connect_args=_schema_connect_args(schema),
+            poolclass=NullPool,
+        )
+        import app.db.models  # noqa: F401
+        from app.db.base import Base
+        from app.external_sources.models import ExternalSourceProjectionGeneration
+
+        async with test_engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all, checkfirst=False)
+            await connection.execute(
+                ExternalSourceProjectionGeneration.__table__.insert().values(
+                    id=1,
+                    generation=0,
+                )
+            )
+        yield PostgresTestDatabase(engine=test_engine, schema=schema, url=url)
+    finally:
+        if test_engine is not None:
+            await test_engine.dispose()
+        try:
+            async with admin_engine.connect() as connection:
+                autocommit = await connection.execution_options(
+                    isolation_level="AUTOCOMMIT"
+                )
+                await autocommit.execute(
+                    text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+                )
+        finally:
+            await admin_engine.dispose()
+
+
 @pytest_asyncio.fixture
 async def postgres_database(
+    postgres_worker_database: PostgresTestDatabase,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[PostgresTestDatabase]:
-    async with isolated_postgres_schema(monkeypatch) as database:
-        yield database
+    """Bind application globals to the worker schema for one ordinary test."""
+
+    import app.db.session as session_module
+    from app.core.config import get_settings
+    from app.db.session import get_engine, get_session_factory
+
+    database = postgres_worker_database
+    with monkeypatch.context() as database_env:
+        application_engines: list[AsyncEngine] = []
+        application_engine_factory = session_module.create_async_engine
+
+        def create_schema_application_engine(*args, **kwargs) -> AsyncEngine:
+            connect_args = dict(kwargs.pop("connect_args", {}))
+            server_settings = dict(connect_args.pop("server_settings", {}))
+            server_settings["search_path"] = f"{database.schema},public"
+            connect_args.update(
+                server_settings=server_settings,
+                statement_cache_size=0,
+            )
+            engine = application_engine_factory(
+                *args,
+                connect_args=connect_args,
+                **kwargs,
+            )
+            application_engines.append(engine)
+            return engine
+
+        database_env.setenv(
+            "DATABASE_URL",
+            _asyncpg_url(database.url).render_as_string(hide_password=False),
+        )
+        database_env.setenv(
+            "SYNC_DATABASE_URL",
+            database.url.set(drivername="postgresql+psycopg").render_as_string(
+                hide_password=False
+            ),
+        )
+        database_env.setattr(
+            session_module,
+            "create_async_engine",
+            create_schema_application_engine,
+        )
+        get_settings.cache_clear()
+        get_engine.cache_clear()
+        get_session_factory.cache_clear()
+        try:
+            yield database
+        finally:
+            teardown_error: BaseException | None = None
+            for application_engine in reversed(application_engines):
+                try:
+                    await application_engine.dispose()
+                except BaseException as exc:  # noqa: BLE001
+                    teardown_error = _preserve_teardown_error(
+                        teardown_error,
+                        exc,
+                        operation="disposing an application-created test engine",
+                    )
+            for cached_factory in (
+                get_session_factory,
+                get_engine,
+                get_settings,
+            ):
+                try:
+                    cached_factory.cache_clear()
+                except BaseException as exc:  # noqa: BLE001
+                    teardown_error = _preserve_teardown_error(
+                        teardown_error,
+                        exc,
+                        operation=f"clearing {cached_factory.__name__}",
+                    )
+
+            try:
+                import app.db.models  # noqa: F401
+                from app.db.base import Base
+                from app.external_sources.models import (
+                    ExternalSourceProjectionGeneration,
+                )
+
+                table_names = ", ".join(
+                    f'"{table.name}"' for table in reversed(Base.metadata.sorted_tables)
+                )
+                async with database.engine.begin() as connection:
+                    await connection.execute(
+                        text(f"TRUNCATE TABLE {table_names} RESTART IDENTITY CASCADE")
+                    )
+                    await connection.execute(
+                        ExternalSourceProjectionGeneration.__table__.insert().values(
+                            id=1,
+                            generation=0,
+                        )
+                    )
+            except BaseException as exc:  # noqa: BLE001
+                teardown_error = _preserve_teardown_error(
+                    teardown_error,
+                    exc,
+                    operation="resetting the PostgreSQL worker schema",
+                )
+
+            if teardown_error is not None:
+                raise teardown_error
 
 
 @pytest_asyncio.fixture
 async def postgres_session_factory(
     postgres_database: PostgresTestDatabase,
 ) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    """Allow production commit() calls while an outer rollback owns isolation."""
+    """Provide independent sessions bound to the resettable worker schema."""
 
-    connection = await postgres_database.engine.connect()
-    transaction = await connection.begin()
     factory = async_sessionmaker(
-        bind=connection,
+        bind=postgres_database.engine,
         expire_on_commit=False,
-        join_transaction_mode="create_savepoint",
     )
-    try:
-        yield factory
-    finally:
-        if transaction.is_active:
-            await transaction.rollback()
-        await connection.close()
+    yield factory
 
 
 @contextmanager

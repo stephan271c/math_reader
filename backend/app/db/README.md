@@ -2,7 +2,7 @@
 
 This package defines the application's shared SQLAlchemy persistence boundary. It owns
 the declarative base and common mixins, complete ORM metadata registration,
-async engine and session factories, dialect-aware column types, and a few narrowly
+async engine and session factories, PostgreSQL column types, and a few narrowly
 scoped DML helpers.
 
 Domain models, repositories, and transaction decisions remain in packages such as
@@ -47,11 +47,11 @@ with retained historical records are outside this policy.
   populates `Base.metadata` for Alembic, startup, CLI utilities, and tests.
 - `session.py`: cached async engine/sessionmaker for the web process and a disposable
   `NullPool` sessionmaker context for worker tasks.
-- `types.py`: pgvector/JSON vector storage plus NUL-stripping string, text, JSON,
-  string-list, and integer-list decorators with PostgreSQL and SQLite variants.
+- `types.py`: pgvector/JSONB storage plus NUL-stripping string, text, JSON,
+  string-list, and integer-list decorators for PostgreSQL.
 - `sanitization.py`: recursive NUL removal used at bind time by the shared types.
-- `upsert.py`: selects PostgreSQL or SQLite insert builders that expose conflict
-  update methods.
+- `upsert.py`: returns PostgreSQL insert builders that expose conflict-update
+  methods.
 - `results.py`: validates that a DML result has a sane, known row count before a
   caller uses it for ownership or concurrency decisions.
 
@@ -75,9 +75,8 @@ yields one `AsyncSession`. Services and routes decide when to flush, commit, or 
 back. Celery document-pipeline tasks use `task_session_factory_context()` so each
 task closes the engine it creates rather than retaining a process-global pool.
 
-At persistence time, custom types remove unsupported NUL characters and select the
-native PostgreSQL representation where available. SQLite representations exist for
-the bounded application test harness and do not redefine the production schema.
+At persistence time, custom types remove unsupported NUL characters and use the
+application's native PostgreSQL representation.
 
 ## Usage
 
@@ -96,9 +95,9 @@ creating engines inside domain code. Use `task_session_factory_context()` only a
 standalone task boundaries. Import `app.db.models` before inspecting
 `Base.metadata`; importing `Base` alone does not register domain tables.
 
-Use `dialect_upsert_insert()` only when the operation intentionally supports both
-PostgreSQL and SQLite, and use `dml_rowcount()` when correctness depends on the
-database confirming the number of affected rows.
+Use `postgres_upsert_insert()` for conflict-update statements, and use
+`dml_rowcount()` when correctness depends on PostgreSQL confirming the number of
+affected rows.
 
 ## Key invariants
 
@@ -114,7 +113,7 @@ database confirming the number of affected rows.
   objects; timestamp mixins use database defaults and SQLAlchemy updates.
 - NUL sanitization preserves supported container shape and non-NUL content. It is a
   storage compatibility guard, not input validation or arbitrary coercion.
-- PostgreSQL uses JSONB, arrays, and configured pgvector dimensions where defined;
-  SQLite uses JSON compatibility variants for tests.
-- Upsert helpers reject unknown dialects, and row-count helpers fail rather than
-  treating an unsupported or unknown count as success.
+- PostgreSQL JSONB, arrays, and the fixed pgvector dimension are the only physical
+  application schema.
+- Row-count helpers fail rather than treating an unsupported or unknown count as
+  success.

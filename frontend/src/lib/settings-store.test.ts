@@ -19,23 +19,13 @@ test("settings store canonicalizes invalid chunk limits", () => {
   assert.equal(useSettingsStore.getState().extractionChunkLimit, 12000);
 });
 
-test("settings migration removes every legacy credential and route field", () => {
+test("settings migration preserves the current extraction chunk limit", () => {
   const migrated = migrateSettingsState({
-    agentApiKey: "agent-secret",
-    agentBaseUrl: "https://agent.test/v1",
-    agentModel: "agent-model",
-    agentProvider: "openai",
-    agentReasoningEffort: "high",
-    extractionApiKey: "extraction-secret",
-    extractionBaseUrl: "https://extraction.test/v1",
     extractionChunkLimit: 12000,
-    extractionModel: "extraction-model",
-    extractionProvider: "openrouter",
-    extractionReasoningEffort: "medium",
+    apiKey: "secret sentinel",
   }) as Record<string, unknown>;
 
   assert.deepEqual(migrated, { extractionChunkLimit: 12000 });
-  assert.equal(JSON.stringify(migrated).includes("secret"), false);
 });
 
 test("settings migration rejects invalid chunk limits", () => {

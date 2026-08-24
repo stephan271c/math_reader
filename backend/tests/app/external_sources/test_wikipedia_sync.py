@@ -175,8 +175,8 @@ async def _documents(
 def _settings(tmp_path: Path) -> Settings:
     return Settings(
         _env_file=None,
-        database_url="sqlite+aiosqlite:///unused",
-        pgvector_dimensions=3,
+        database_url="postgresql+asyncpg://test:test@127.0.0.1:1/unused_test",
+        pgvector_dimensions=1024,
         embedding_batch_size=32,
         external_source_wikipedia_zim_path=tmp_path / "wikipedia.zim",
     )
@@ -233,7 +233,7 @@ async def test_snapshot_import_skips_unchanged_embedding_after_identity_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings = _settings(tmp_path)
-    first_runtime = _EmbeddingRuntime(3)
+    first_runtime = _EmbeddingRuntime(1024)
     first_provider = _Provider("checkpoint-1", _Reader(_articles()), tmp_path / "cache")
     token, version = await _admit(session_factory)
     await WikipediaExternalSourceSynchronizer(
@@ -250,7 +250,7 @@ async def test_snapshot_import_skips_unchanged_embedding_after_identity_pass(
     assert first_runtime.calls == 2
     assert first_provider.cleanups == 1
 
-    second_runtime = _EmbeddingRuntime(3)
+    second_runtime = _EmbeddingRuntime(1024)
     second_provider = _Provider(
         "checkpoint-2", _Reader(_articles()), tmp_path / "cache"
     )
@@ -321,7 +321,7 @@ async def test_snapshot_two_pass_resolves_wikipedia_section_fragments(
     await WikipediaExternalSourceSynchronizer(
         session_factory,
         settings=_settings(tmp_path),
-        embedding_runtime=_EmbeddingRuntime(3),
+        embedding_runtime=_EmbeddingRuntime(1024),
         snapshot_provider=_Provider(
             "checkpoint-fragments", _Reader(articles), tmp_path / "cache"
         ),
@@ -385,12 +385,12 @@ async def test_chunk_bound_change_republishes_wikipedia_articles_exactly_once(
             ),
         ).synchronize_admitted(lease_token=token, preference_version=version)
 
-    baseline_runtime = _EmbeddingRuntime(3)
+    baseline_runtime = _EmbeddingRuntime(1024)
     await synchronize_once("checkpoint-1", settings, baseline_runtime)
     assert baseline_runtime.calls == 2
 
     changed_settings = settings.model_copy(update={setting_name: replacement})
-    changed_runtime = _EmbeddingRuntime(3)
+    changed_runtime = _EmbeddingRuntime(1024)
     await synchronize_once("checkpoint-2", changed_settings, changed_runtime)
     assert changed_runtime.calls == 2
 
@@ -401,7 +401,7 @@ async def test_chunk_bound_change_republishes_wikipedia_articles_exactly_once(
         "app.external_sources.wikipedia_sync.build_external_source_chunks",
         expensive_work_would_be_repeated,
     )
-    retry_runtime = _EmbeddingRuntime(3)
+    retry_runtime = _EmbeddingRuntime(1024)
     await synchronize_once("checkpoint-3", changed_settings, retry_runtime)
     assert retry_runtime.calls == 0
 
@@ -414,7 +414,7 @@ async def test_changed_article_replaces_one_document_and_removed_article_disappe
     await WikipediaExternalSourceSynchronizer(
         session_factory,
         settings=settings,
-        embedding_runtime=_EmbeddingRuntime(3),
+        embedding_runtime=_EmbeddingRuntime(1024),
         snapshot_provider=_Provider(
             "checkpoint-1", _Reader(_articles()), tmp_path / "cache"
         ),
@@ -428,7 +428,7 @@ async def test_changed_article_replaces_one_document_and_removed_article_disappe
     )
     assert "source changed" not in original_fetch.text
 
-    runtime = _EmbeddingRuntime(3)
+    runtime = _EmbeddingRuntime(1024)
     token, version = await _admit(session_factory)
     await WikipediaExternalSourceSynchronizer(
         session_factory,
@@ -459,7 +459,7 @@ async def test_failed_run_retains_completed_documents_and_checkpoint_then_resume
     session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
 ) -> None:
     settings = _settings(tmp_path)
-    failing_runtime = _EmbeddingRuntime(3, fail_on_call=2)
+    failing_runtime = _EmbeddingRuntime(1024, fail_on_call=2)
     provider = _Provider("checkpoint-failed", _Reader(_articles()), tmp_path / "cache")
     token, version = await _admit(session_factory)
 
@@ -479,7 +479,7 @@ async def test_failed_run_retains_completed_documents_and_checkpoint_then_resume
         assert state.upstream_commit is None
         assert state.last_error_code == "wikipedia_sync_failed"
 
-    retry_runtime = _EmbeddingRuntime(3)
+    retry_runtime = _EmbeddingRuntime(1024)
     token, version = await _admit(session_factory)
     await WikipediaExternalSourceSynchronizer(
         session_factory,
@@ -513,7 +513,7 @@ async def test_interrupted_target_rename_repairs_referencing_document_on_retry(
     await WikipediaExternalSourceSynchronizer(
         session_factory,
         settings=settings,
-        embedding_runtime=_EmbeddingRuntime(3),
+        embedding_runtime=_EmbeddingRuntime(1024),
         snapshot_provider=_Provider(
             "checkpoint-initial",
             _Reader(initial_articles),
@@ -532,7 +532,7 @@ async def test_interrupted_target_rename_repairs_referencing_document_on_retry(
         await WikipediaExternalSourceSynchronizer(
             session_factory,
             settings=settings,
-            embedding_runtime=_EmbeddingRuntime(3, fail_on_call=2),
+            embedding_runtime=_EmbeddingRuntime(1024, fail_on_call=2),
             snapshot_provider=_Provider(
                 "checkpoint-renamed",
                 _Reader(renamed_articles),
@@ -545,7 +545,7 @@ async def test_interrupted_target_rename_repairs_referencing_document_on_retry(
     assert interrupted["M_Unrelated"].id == unrelated_id
     assert "reference: Target" in interrupted["Z_Source"].chunks[0].model_text
 
-    retry_runtime = _EmbeddingRuntime(3)
+    retry_runtime = _EmbeddingRuntime(1024)
     token, version = await _admit(session_factory)
     await WikipediaExternalSourceSynchronizer(
         session_factory,
@@ -583,7 +583,7 @@ async def test_target_section_identity_change_rebuilds_only_affected_documents(
     await WikipediaExternalSourceSynchronizer(
         session_factory,
         settings=settings,
-        embedding_runtime=_EmbeddingRuntime(3),
+        embedding_runtime=_EmbeddingRuntime(1024),
         snapshot_provider=_Provider(
             "checkpoint-section-initial",
             _Reader(initial_articles),
@@ -605,7 +605,7 @@ async def test_target_section_identity_change_rebuilds_only_affected_documents(
             "<h2>Part</h2><p>Target part.</p>",
         ),
     }
-    runtime = _EmbeddingRuntime(3)
+    runtime = _EmbeddingRuntime(1024)
     token, version = await _admit(session_factory)
     await WikipediaExternalSourceSynchronizer(
         session_factory,
@@ -649,7 +649,7 @@ async def test_same_snapshot_reads_only_projection_stale_wikipedia_article(
     await WikipediaExternalSourceSynchronizer(
         session_factory,
         settings=settings,
-        embedding_runtime=_EmbeddingRuntime(3),
+        embedding_runtime=_EmbeddingRuntime(1024),
         snapshot_provider=_Provider(
             "checkpoint-targeted", _Reader(articles), tmp_path / "cache"
         ),
@@ -666,7 +666,7 @@ async def test_same_snapshot_reads_only_projection_stale_wikipedia_article(
         )
 
     reader = _BrokenEnumerationReader(articles)
-    runtime = _EmbeddingRuntime(3)
+    runtime = _EmbeddingRuntime(1024)
     token, version = await _admit(session_factory)
     await WikipediaExternalSourceSynchronizer(
         session_factory,
@@ -685,7 +685,7 @@ async def test_same_snapshot_reads_only_projection_stale_wikipedia_article(
     await WikipediaExternalSourceSynchronizer(
         session_factory,
         settings=settings,
-        embedding_runtime=_EmbeddingRuntime(3),
+        embedding_runtime=_EmbeddingRuntime(1024),
         snapshot_provider=_Provider("checkpoint-targeted", reader, tmp_path / "cache"),
     ).synchronize_admitted(lease_token=token, preference_version=version)
     assert reader.loads == []
@@ -699,7 +699,7 @@ async def test_enumeration_failure_keeps_existing_rows_and_checkpoint(
     await WikipediaExternalSourceSynchronizer(
         session_factory,
         settings=settings,
-        embedding_runtime=_EmbeddingRuntime(3),
+        embedding_runtime=_EmbeddingRuntime(1024),
         snapshot_provider=_Provider(
             "checkpoint-good", _Reader(_articles()), tmp_path / "cache"
         ),
@@ -715,7 +715,7 @@ async def test_enumeration_failure_keeps_existing_rows_and_checkpoint(
         await WikipediaExternalSourceSynchronizer(
             session_factory,
             settings=settings,
-            embedding_runtime=_EmbeddingRuntime(3),
+            embedding_runtime=_EmbeddingRuntime(1024),
             snapshot_provider=broken,
         ).synchronize_admitted(lease_token=token, preference_version=version)
 
@@ -747,7 +747,7 @@ async def test_cancellation_after_document_cleans_staging_and_resumes_incrementa
         await WikipediaExternalSourceSynchronizer(
             session_factory,
             settings=settings,
-            embedding_runtime=_EmbeddingRuntime(3),
+            embedding_runtime=_EmbeddingRuntime(1024),
             snapshot_provider=provider,
             after_document=cancel_after_first,
         ).synchronize_admitted(lease_token=token, preference_version=version)
@@ -758,7 +758,7 @@ async def test_cancellation_after_document_cleans_staging_and_resumes_incrementa
         state = await session.get(ExternalSourceSyncState, "wikipedia")
         assert state is not None and state.upstream_commit is None
 
-    retry_runtime = _EmbeddingRuntime(3)
+    retry_runtime = _EmbeddingRuntime(1024)
     token, version = await _admit(session_factory)
     await WikipediaExternalSourceSynchronizer(
         session_factory,
@@ -795,7 +795,7 @@ async def test_cancellation_rejoins_archive_read_before_unlinking_real_candidate
         WikipediaExternalSourceSynchronizer(
             session_factory,
             settings=settings,
-            embedding_runtime=_EmbeddingRuntime(3),
+            embedding_runtime=_EmbeddingRuntime(1024),
             snapshot_provider=StagedProvider(),
         ).synchronize_admitted(lease_token=token, preference_version=version)
     )
@@ -817,7 +817,7 @@ async def test_imported_wikipedia_exact_title_search_and_fetch_use_postgres_rows
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings = _settings(tmp_path)
-    runtime = _EmbeddingRuntime(3)
+    runtime = _EmbeddingRuntime(1024)
     token, version = await _admit(session_factory)
     await WikipediaExternalSourceSynchronizer(
         session_factory,

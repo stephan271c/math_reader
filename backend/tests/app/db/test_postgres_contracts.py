@@ -8,7 +8,7 @@ import sqlalchemy as sa
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import MetaData, Table, select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.types import (
     NulStrippingIntegerList,
@@ -18,11 +18,10 @@ from app.db.types import (
     NulStrippingText,
 )
 from app.projects.models import Project
+from tests.postgres_support import isolated_postgres_schema
 
 
-pytestmark = pytest.mark.postgres
-
-
+@pytest.mark.postgres
 async def test_postgres_contract_proves_dialect_extension_and_declared_indexes(
     postgres_database,
 ) -> None:
@@ -69,60 +68,62 @@ async def test_postgres_contract_proves_dialect_extension_and_declared_indexes(
     assert "ix_document_chunks_search_text_english_gin" not in indexes
 
 
+@pytest.mark.postgres
 async def test_postgres_types_round_trip_nul_jsonb_arrays_uuid_and_vector(
-    postgres_database,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    metadata = MetaData()
-    contracts = Table(
-        "postgres_type_contracts",
-        metadata,
-        sa.Column("id", sa.Uuid(), primary_key=True),
-        sa.Column("name", NulStrippingString(255), nullable=False),
-        sa.Column("body", NulStrippingText(), nullable=False),
-        sa.Column("payload_json", NulStrippingJSON(), nullable=False),
-        sa.Column("labels", NulStrippingStringList(), nullable=False),
-        sa.Column("positions", NulStrippingIntegerList(), nullable=False),
-        sa.Column("embedding", Vector(3), nullable=False),
-    )
-    async with postgres_database.engine.begin() as connection:
-        await connection.run_sync(metadata.create_all)
-
-    row_id = uuid4()
-    async with postgres_database.engine.begin() as connection:
-        await connection.execute(
-            contracts.insert().values(
-                id=row_id,
-                name="na\x00me",
-                body="bo\x00dy",
-                payload_json={"bad\x00key": ["va\x00lue", {"nested": "x\x00y"}]},
-                labels=["a\x00b", "c"],
-                positions=[1, 3],
-                embedding=[0.25, 0.5, 0.75],
-            )
+    async with isolated_postgres_schema(monkeypatch) as database:
+        metadata = MetaData()
+        contracts = Table(
+            "postgres_type_contracts",
+            metadata,
+            sa.Column("id", sa.Uuid(), primary_key=True),
+            sa.Column("name", NulStrippingString(255), nullable=False),
+            sa.Column("body", NulStrippingText(), nullable=False),
+            sa.Column("payload_json", NulStrippingJSON(), nullable=False),
+            sa.Column("labels", NulStrippingStringList(), nullable=False),
+            sa.Column("positions", NulStrippingIntegerList(), nullable=False),
+            sa.Column("embedding", Vector(3), nullable=False),
         )
+        async with database.engine.begin() as connection:
+            await connection.run_sync(metadata.create_all)
 
-    async with postgres_database.engine.connect() as connection:
-        row = (await connection.execute(select(contracts))).mappings().one()
-        type_names = (
+        row_id = uuid4()
+        async with database.engine.begin() as connection:
             await connection.execute(
-                text(
-                    "SELECT pg_typeof(payload_json)::text, "
-                    "pg_typeof(labels)::text, pg_typeof(positions)::text, "
-                    "pg_typeof(embedding)::text FROM postgres_type_contracts"
+                contracts.insert().values(
+                    id=row_id,
+                    name="na\x00me",
+                    body="bo\x00dy",
+                    payload_json={"bad\x00key": ["va\x00lue", {"nested": "x\x00y"}]},
+                    labels=["a\x00b", "c"],
+                    positions=[1, 3],
+                    embedding=[0.25, 0.5, 0.75],
                 )
             )
-        ).one()
+        async with database.engine.connect() as connection:
+            row = (await connection.execute(select(contracts))).mappings().one()
+            type_names = (
+                await connection.execute(
+                    text(
+                        "SELECT pg_typeof(payload_json)::text, "
+                        "pg_typeof(labels)::text, pg_typeof(positions)::text, "
+                        "pg_typeof(embedding)::text FROM postgres_type_contracts"
+                    )
+                )
+            ).one()
 
-    assert row["id"] == row_id
-    assert row["name"] == "name"
-    assert row["body"] == "body"
-    assert row["payload_json"] == {"badkey": ["value", {"nested": "xy"}]}
-    assert row["labels"] == ["ab", "c"]
-    assert row["positions"] == [1, 3]
-    assert list(row["embedding"]) == pytest.approx([0.25, 0.5, 0.75])
-    assert tuple(type_names) == ("jsonb", "text[]", "integer[]", "vector")
+        assert row["id"] == row_id
+        assert row["name"] == "name"
+        assert row["body"] == "body"
+        assert row["payload_json"] == {"badkey": ["value", {"nested": "xy"}]}
+        assert row["labels"] == ["ab", "c"]
+        assert row["positions"] == [1, 3]
+        assert list(row["embedding"]) == pytest.approx([0.25, 0.5, 0.75])
+        assert tuple(type_names) == ("jsonb", "text[]", "integer[]", "vector")
 
 
+@pytest.mark.postgres
 async def test_arxiv_source_storage_is_minimal_and_drops_forensic_enum(
     postgres_database,
 ) -> None:
@@ -154,42 +155,7 @@ async def test_arxiv_source_storage_is_minimal_and_drops_forensic_enum(
     assert enum_count == 0
 
 
-async def test_production_commit_is_rolled_back_by_outer_test_transaction(
-    postgres_database,
-) -> None:
-    connection = await postgres_database.engine.connect()
-    outer = await connection.begin()
-    factory = async_sessionmaker(
-        bind=connection,
-        expire_on_commit=False,
-        join_transaction_mode="create_savepoint",
-    )
-    project_id = uuid4()
-    try:
-        async with factory() as session:
-            session.add(Project(id=project_id, name="committed inside savepoint"))
-            await session.commit()
-        assert (
-            await connection.scalar(
-                select(sa.func.count())
-                .select_from(Project)
-                .where(Project.id == project_id)
-            )
-        ) == 1
-    finally:
-        await outer.rollback()
-        await connection.close()
-
-    async with postgres_database.engine.connect() as independent:
-        assert (
-            await independent.scalar(
-                select(sa.func.count())
-                .select_from(Project)
-                .where(Project.id == project_id)
-            )
-        ) == 0
-
-
+@pytest.mark.postgres_concurrency
 async def test_independent_sessions_coordinate_unique_admission_without_sleeps(
     postgres_database,
 ) -> None:

@@ -12,6 +12,7 @@ from tests.safety import deny_network, install_hermetic_environment
 from tests.postgres_support import (  # noqa: F401
     postgres_database,
     postgres_session_factory,
+    postgres_worker_database,
 )
 
 
@@ -22,6 +23,19 @@ install_hermetic_environment(os.environ)
 
 
 _FIRST_PARTY_LOGGER_NAMES = ("app", "doc_processing")
+_EXECUTION_TIERS = (
+    "domain",
+    "component",
+    "postgres",
+    "postgres_concurrency",
+    "migration",
+    "toolchain",
+    "research",
+    "network",
+)
+_POSTGRES_FIXTURES = frozenset(
+    {"session_factory", "postgres_session_factory", "postgres_database"}
+)
 
 
 @pytest.fixture(autouse=True)
@@ -56,7 +70,7 @@ def _deny_unregistered_network(
 
     if any(
         request.node.get_closest_marker(name) is not None
-        for name in ("network", "postgres")
+        for name in ("migration", "network", "postgres", "postgres_concurrency")
     ):
         return
     allow_loopback = request.node.get_closest_marker("loopback") is not None
@@ -68,28 +82,56 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
     for item in items:
         path = Path(str(item.path)).as_posix()
-        requires_postgres = item.get_closest_marker("postgres") is not None
-        requires_network = item.get_closest_marker("network") is not None
-        if requires_postgres or requires_network:
-            # Explicit service ownership wins over every path-based tier.
-            pass
-        elif "/research_pipeline/" in path:
-            item.add_marker(pytest.mark.research)
-        elif "/db/" in path and "migration" in path:
-            item.add_marker(pytest.mark.migration)
-        elif path.endswith("/test_local_dev_contracts.py") or any(
-            part in path
-            for part in (
-                "/tex_aux/test_compiler.py",
-                "/doc_processing/integration/",
-                "/app/test_support/test_import_isolation.py",
+        assigned_tiers = [
+            name
+            for name in _EXECUTION_TIERS
+            if item.get_closest_marker(name) is not None
+        ]
+        if not assigned_tiers:
+            if _POSTGRES_FIXTURES.intersection(item.fixturenames):
+                tier = "postgres"
+            elif "/research_pipeline/" in path:
+                tier = "research"
+            elif path.endswith("/test_local_dev_contracts.py") or any(
+                part in path
+                for part in (
+                    "/tex_aux/test_compiler.py",
+                    "/doc_processing/integration/",
+                    "/app/test_support/test_import_isolation.py",
+                    "/test_execution_tier_collection.py",
+                )
+            ):
+                tier = "toolchain"
+            elif path.startswith("tests/app/") or "/tests/app/" in path:
+                tier = "component"
+            else:
+                tier = "domain"
+            item.add_marker(getattr(pytest.mark, tier))
+            assigned_tiers = [tier]
+
+        if len(assigned_tiers) != 1:
+            raise pytest.UsageError(
+                f"{item.nodeid} belongs to contradictory execution tiers: "
+                f"{', '.join(assigned_tiers)}"
             )
-        ):
-            item.add_marker(pytest.mark.toolchain)
-        elif path.startswith("tests/app/") or "/tests/app/" in path:
-            item.add_marker(pytest.mark.sqlite)
-        else:
-            item.add_marker(pytest.mark.domain)
+
+        tier = assigned_tiers[0]
+        ordinary_fixtures = sorted(_POSTGRES_FIXTURES.intersection(item.fixturenames))
+        if ordinary_fixtures:
+            if tier == "migration":
+                raise pytest.UsageError(
+                    f"{item.nodeid} is marked migration but requests ordinary "
+                    "application PostgreSQL fixtures: "
+                    f"{', '.join(ordinary_fixtures)}. Migration tests must use "
+                    "a disposable migration database."
+                )
+            if tier not in {"postgres", "postgres_concurrency"}:
+                raise pytest.UsageError(
+                    f"{item.nodeid} requests PostgreSQL fixtures "
+                    f"{', '.join(ordinary_fixtures)} but resolves to execution tier "
+                    f"{tier}. Supported PostgreSQL tiers are postgres and "
+                    "postgres_concurrency."
+                )
 
         excluded_from_fast = any(
             item.get_closest_marker(name) is not None
@@ -97,6 +139,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                 "migration",
                 "network",
                 "postgres",
+                "postgres_concurrency",
                 "research",
                 "slow",
                 "toolchain",

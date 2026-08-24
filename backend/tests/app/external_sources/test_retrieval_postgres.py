@@ -24,11 +24,11 @@ from app.external_sources.retrieval import (
     ExternalSourceRetrievalService,
     _build_keyword_search,
 )
-from app.rag.retrieval import _rrf_candidate_limit
 from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 
 
 pytestmark = pytest.mark.postgres
+_PLANNER_CANDIDATE_LIMIT = 60
 
 
 class _FixedEmbeddingRuntime:
@@ -108,7 +108,7 @@ async def test_production_shaped_external_source_plan_uses_bm25_index(
         keyword_search = _build_keyword_search(
             normalized_query="indexable",
             source=ExternalSource.NLAB,
-            candidate_limit=_rrf_candidate_limit(1),
+            candidate_limit=_PLANNER_CANDIDATE_LIMIT,
             excluded_document_keys=set(),
         )
         compiled = select(keyword_search.c.chunk_id, keyword_search.c.rank).compile(

@@ -678,7 +678,6 @@ async def test_project_document_listing_default_max_and_stable_keyset_pages(
                 project_id=project.id,
                 document_id=document.id,
                 created_at=common_created_at,
-                updated_at=common_created_at,
             )
             for document in documents
         )
@@ -991,7 +990,7 @@ async def test_project_document_listing_projects_embedding_state_pairs_without_r
                     markdown_start_offset=0,
                     markdown_end_offset=1,
                     statement_part_memberships_json=[],
-                    embedding=[0.1],
+                    embedding=[0.1, *([0.0] * 1023)],
                 ),
                 DocumentChunk(
                     document_id=partial_document.id,
@@ -1001,7 +1000,7 @@ async def test_project_document_listing_projects_embedding_state_pairs_without_r
                     markdown_start_offset=1,
                     markdown_end_offset=2,
                     statement_part_memberships_json=[],
-                    embedding=[0.2],
+                    embedding=[0.2, *([0.0] * 1023)],
                 ),
             ]
         )

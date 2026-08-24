@@ -11,8 +11,13 @@ frontend_port="$2"
 runtime_dir=".runtime/playwright-full-stack"
 mkdir -p "$runtime_dir"
 
-export DATABASE_URL="sqlite+aiosqlite:///./$runtime_dir/database.sqlite3"
-export SYNC_DATABASE_URL="sqlite:///./$runtime_dir/database.sqlite3"
+if [ -z "${POSTGRES_TEST_DATABASE_URL:-}" ]; then
+  echo "POSTGRES_TEST_DATABASE_URL must be set for the production-stack browser server." >&2
+  exit 2
+fi
+
+export DATABASE_URL="$POSTGRES_TEST_DATABASE_URL"
+export SYNC_DATABASE_URL="${POSTGRES_TEST_DATABASE_URL/postgresql+asyncpg/postgresql+psycopg}"
 export FRONTEND_PORT="$frontend_port"
 export OCR_ENABLED="false"
 export OCR_MANAGE_CONTAINER="false"

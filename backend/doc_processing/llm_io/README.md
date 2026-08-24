@@ -52,8 +52,8 @@ fails, unscheduled or unfinished work is stopped and the callback exception esca
 Use `get_client` followed by `send_llm_request` for a live request. Production
 extraction and research runners import `load_prompt_file` and `run_llm_jobs` directly
 from `jobs`. Use `normalize_llm_payload` when admitting a generic serialized
-completion envelope, `parse_response_entries` when consuming its object entries, and
-the functions in `usage` only at provider/accounting adapter boundaries.
+completion envelope and the functions in `usage` only at provider/accounting adapter
+boundaries.
 
 The package root exposes the common transport and payload helpers, but scheduling and
 usage utilities remain module-level APIs. `doc_processing.extraction.normalization`
@@ -74,8 +74,9 @@ validation.
   Accounting construction or storage failure is logged without changing provider
   success or replacing a provider exception; task cancellation still propagates.
 - Raw provider completions are admitted only under `raw_completion`. Canonical
-  artifacts require a list-valued `response` and reject raw `choices` plus legacy
-  `output`, `statements`, and `results` wrappers.
+  artifacts require a list-valued `response`, so a bare provider completion with
+  `choices` is not canonical. Current fields are projected directly; normalization
+  does not maintain a denylist of historical wrapper names.
 - Payload parsing may repair common invalid JSON escapes, but it does not repair the
   semantic response schema. Downstream owners remain responsible for entry fields.
 - Job concurrency is clamped to at least one, result order follows input order, and

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 import pytest
@@ -85,45 +86,12 @@ def isolate_user_configuration(
 
 @pytest_asyncio.fixture
 async def session_factory(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    postgres_session_factory: async_sessionmaker[AsyncSession],
 ) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    from sqlalchemy import event
-    from sqlalchemy.ext.asyncio import create_async_engine
-    from sqlalchemy.pool import NullPool
-    import app.db.models  # noqa: F401
-    from app.core.config import get_settings
-    from app.db.base import Base
-    from app.db.session import get_engine, get_session_factory
-    from app.external_sources.models import ExternalSourceProjectionGeneration
     from app.llm_registry.models import LlmProvider
 
-    database_path = tmp_path / "test.sqlite3"
-    database_url = f"sqlite+aiosqlite:///{database_path}"
-    monkeypatch.setenv("DATABASE_URL", database_url)
-    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
-
-    def create_test_engine(*args, **kwargs):
-        kwargs.setdefault("poolclass", NullPool)
-        return create_async_engine(*args, **kwargs)
-
-    monkeypatch.setattr("app.db.session.create_async_engine", create_test_engine)
-    get_settings.cache_clear()
-    get_engine.cache_clear()
-    get_session_factory.cache_clear()
-
-    engine = get_engine()
-    if database_url.startswith("sqlite"):
-        event.listen(engine.sync_engine, "connect", _enable_sqlite_foreign_keys)
-    async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.create_all)
-        await connection.execute(
-            ExternalSourceProjectionGeneration.__table__.insert().values(
-                id=1,
-                generation=0,
-            )
-        )
-        await connection.execute(
+    async with postgres_session_factory() as session:
+        await session.execute(
             LlmProvider.__table__.insert(),
             [
                 {
@@ -142,15 +110,9 @@ async def session_factory(
                 ) in _BUILTIN_LLM_PROVIDERS
             ],
         )
+        await session.commit()
 
-    factory = get_session_factory()
-    try:
-        yield factory
-    finally:
-        await engine.dispose()
-        get_settings.cache_clear()
-        get_engine.cache_clear()
-        get_session_factory.cache_clear()
+    yield postgres_session_factory
 
 
 @pytest.fixture
@@ -259,6 +221,9 @@ async def app(
     captured_document_tasks: CapturedDocumentTasks,
 ) -> AsyncIterator[FastAPI]:
     from app.api.dependencies import get_session
+    from app.chat.agent.checkpointer import create_memory_checkpointer
+    from app.chat.runs.mutation import ChatMutationAuthority
+    from app.chat.runs.retained import RetainedChatRunManager
     from app.core.config import get_settings
     from app.main import create_app
     from tests.app.chat_agent_helpers import EchoChatModel, create_test_pdf_chat_agent
@@ -295,6 +260,15 @@ async def app(
         create_app_test_pdf_chat_agent,
     )
 
+    @asynccontextmanager
+    async def generate_memory_checkpointer():
+        yield create_memory_checkpointer()
+
+    monkeypatch.setattr(
+        "app.chat.agent.runtime.generate_checkpointer",
+        generate_memory_checkpointer,
+    )
+
     async def no_startup_maintenance(
         _app: FastAPI,
         *,
@@ -303,13 +277,15 @@ async def app(
         del run_at
         return None
 
-    # Ordinary request tests do not own daily-maintenance behavior. Keeping that
-    # background database task out of the shared app fixture also guarantees its
-    # aiosqlite worker cannot outlive the per-test event loop. Startup wiring and
-    # failure isolation are exercised directly in test_startup_maintenance.py.
+    # Ordinary request tests do not own daily-maintenance behavior. Startup wiring
+    # and failure isolation are exercised directly in test_startup_maintenance.py.
     monkeypatch.setattr("app.main._run_startup_maintenance", no_startup_maintenance)
     test_app = create_app()
     test_app.state.session_factory = test_session_factory
+    test_app.state.chat_mutation_authority = ChatMutationAuthority(test_session_factory)
+    test_app.state.retained_chat_run_manager = RetainedChatRunManager(
+        test_app.state.chat_mutation_authority
+    )
 
     async def override_get_session() -> AsyncIterator[AsyncSession]:
         async with session_factory() as session:
@@ -354,15 +330,6 @@ def pdf_bytes() -> bytes:
         return document.tobytes()
     finally:
         document.close()
-
-
-def _enable_sqlite_foreign_keys(dbapi_connection, connection_record) -> None:
-    del connection_record
-    cursor = dbapi_connection.cursor()
-    try:
-        cursor.execute("PRAGMA foreign_keys=ON")
-    finally:
-        cursor.close()
 
 
 @pytest.fixture(autouse=True)

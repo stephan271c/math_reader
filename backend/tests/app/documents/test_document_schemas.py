@@ -269,18 +269,9 @@ def test_statement_citation_target_rejects_more_than_64_regions() -> None:
     [
         {"page_index": -1, "rect": {"x0": 0, "y0": 0, "x1": 1, "y1": 1}},
         {"page_index": 1, "rect": {"x0": 0, "y0": 0, "x1": 0, "y1": 1}},
-        {
-            "page_index": 1,
-            "rect": {"x0": 0, "y0": 0, "x1": 1, "y1": 1},
-            "kind": "pdf",
-        },
-        {
-            "page_index": 1,
-            "rect": {"x0": 0, "y0": 0, "x1": 1, "y1": 1, "legacy": True},
-        },
     ],
 )
-def test_citation_region_rejects_invalid_or_legacy_geometry(
+def test_citation_region_rejects_invalid_geometry(
     region: dict[str, object],
 ) -> None:
     with pytest.raises(ValidationError):

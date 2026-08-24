@@ -531,12 +531,12 @@ async def test_rag_embedding_persists_progress_after_each_batch(
     def fake_embed_texts(texts, **kwargs):
         assert kwargs["batch_size"] == 2
         embedded_batches.append(texts)
-        return [[float(index), 1.0] for index, _text in enumerate(texts)]
+        return [[float(index), *([0.0] * 1023)] for index, _text in enumerate(texts)]
 
     settings = Settings(
         _env_file=None,
         embedding_batch_size=2,
-        pgvector_dimensions=2,
+        pgvector_dimensions=1024,
     )
     service = RAGIndexingService(
         session_factory,
@@ -583,7 +583,7 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
     settings = Settings(
         _env_file=None,
         embedding_batch_size=2,
-        pgvector_dimensions=2,
+        pgvector_dimensions=1024,
     )
     first_run_batches: list[list[str]] = []
 
@@ -591,7 +591,7 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
         first_run_batches.append(texts)
         if len(first_run_batches) == 2:
             raise RuntimeError("worker interrupted")
-        return [[1.0, 0.0] for _text in texts]
+        return [[1.0, *([0.0] * 1023)] for _text in texts]
 
     with pytest.raises(RuntimeError, match="worker interrupted"):
         await RAGIndexingService(
@@ -638,7 +638,7 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
 
     def resumed_embed_texts(texts, **_kwargs):
         resumed_batches.append(texts)
-        return [[0.0, 1.0] for _text in texts]
+        return [[0.0, 1.0, *([0.0] * 1022)] for _text in texts]
 
     checkpoint_fence = await _claim_plan(session_factory, fence, result)
     embedded_result = await RAGIndexingService(

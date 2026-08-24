@@ -2,17 +2,12 @@
 
 from typing import Any
 
-from sqlalchemy import JSON, Integer, String, Text
+from sqlalchemy import Integer, String, Text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from pgvector.sqlalchemy import Vector
 from sqlalchemy.types import TypeDecorator, TypeEngine
 
 from app.db.sanitization import strip_nul_chars
-
-try:
-    from pgvector.sqlalchemy import Vector
-except ImportError:  # pragma: no cover
-    Vector = None
-
 
 PRODUCTION_EMBEDDING_DIMENSIONS = 1024
 
@@ -32,17 +27,13 @@ def validate_production_embedding_dimensions(configured_dimensions: int) -> None
 
 
 def embedding_vector_type() -> TypeEngine[object]:
-    """Return the fixed production vector type, with a SQLite JSON fallback.
+    """Return the fixed production PostgreSQL vector type.
 
     The physical PostgreSQL schema is not deployment configuration. Embedding
     providers must satisfy this one storage dimension before a write is admitted.
     """
 
-    if Vector is None:
-        return JSON(none_as_null=True)
-    return Vector(PRODUCTION_EMBEDDING_DIMENSIONS).with_variant(
-        JSON(none_as_null=True), "sqlite"
-    )
+    return Vector(PRODUCTION_EMBEDDING_DIMENSIONS)
 
 
 class NulStrippingString(TypeDecorator[str]):
@@ -66,45 +57,30 @@ class NulStrippingText(TypeDecorator[str]):
 
 
 class NulStrippingJSON(TypeDecorator[Any]):
-    """JSON/JSONB column that recursively strips NUL characters before binding."""
+    """JSONB column that recursively strips NUL characters before binding."""
 
-    impl = JSON
+    impl = JSONB
     cache_ok = True
-
-    def load_dialect_impl(self, dialect: Any) -> TypeEngine[Any]:
-        if dialect.name == "postgresql":
-            return dialect.type_descriptor(JSONB())
-        return dialect.type_descriptor(JSON())
 
     def process_bind_param(self, value: Any, dialect: Any) -> Any:
         return strip_nul_chars(value)
 
 
 class NulStrippingStringList(TypeDecorator[list[str]]):
-    """String-list column stored as PostgreSQL ARRAY or JSON in SQLite tests."""
+    """String-list column stored as a PostgreSQL text ARRAY."""
 
-    impl = JSON
+    impl = ARRAY(Text())
     cache_ok = True
-
-    def load_dialect_impl(self, dialect: Any) -> TypeEngine[Any]:
-        if dialect.name == "postgresql":
-            return dialect.type_descriptor(ARRAY(Text()))
-        return dialect.type_descriptor(JSON())
 
     def process_bind_param(self, value: Any, dialect: Any) -> Any:
         return strip_nul_chars(value)
 
 
 class NulStrippingIntegerList(TypeDecorator[list[int]]):
-    """Integer-list column stored as PostgreSQL ARRAY or JSON in SQLite tests."""
+    """Integer-list column stored as a PostgreSQL integer ARRAY."""
 
-    impl = JSON
+    impl = ARRAY(Integer())
     cache_ok = True
-
-    def load_dialect_impl(self, dialect: Any) -> TypeEngine[Any]:
-        if dialect.name == "postgresql":
-            return dialect.type_descriptor(ARRAY(Integer()))
-        return dialect.type_descriptor(JSON())
 
     def process_bind_param(self, value: Any, dialect: Any) -> Any:
         return strip_nul_chars(value)

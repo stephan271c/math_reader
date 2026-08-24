@@ -408,12 +408,15 @@ async def test_document_pipeline_service_rejects_malformed_statements_before_rep
 
 async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs(
     session_factory,
-    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = await app_factory.create_ocr_ready_document(
-        ocr_markdown="# Doc\n\nStatement text.",
-        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    document_id = uuid4()
+    await seed_ocr_ready_document(
+        session_factory,
+        document_id=document_id,
+        markdown="# Doc\n\nStatement text.",
+        blocks=canonical_ocr_payload("Statement text.", index=1),
+        alignment_ready=True,
     )
 
     async def fake_run_statement_pipeline_async(**kwargs):
@@ -437,7 +440,8 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
                             "used_by": [
                                 {"statement_index": 0, "note": "Used\x00 later"}
                             ],
-                            "source_offsets": {"start": 0, "end": "bad\x00"},
+                            "markdown_start_offset": 7,
+                            "markdown_end_offset": 22,
                             "debug_note": "Bad\x00 debug",
                         },
                     ],
@@ -475,12 +479,15 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
 
 async def test_document_pipeline_service_reports_and_clears_statement_progress(
     session_factory,
-    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = await app_factory.create_ocr_ready_document(
-        ocr_markdown="# Doc\n\nStatement text.",
-        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    document_id = uuid4()
+    await seed_ocr_ready_document(
+        session_factory,
+        document_id=document_id,
+        markdown="# Doc\n\nStatement text.",
+        blocks=canonical_ocr_payload("Statement text.", index=1),
+        alignment_ready=True,
     )
     observed_progress: list[dict | None] = []
 
@@ -523,6 +530,8 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
                             "author_label": "1",
                             "system_number": "1",
                             "statement": "Statement text.",
+                            "markdown_start_offset": 7,
+                            "markdown_end_offset": 22,
                         }
                     ],
                     "summary": {},
@@ -1128,7 +1137,7 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
                 statement_part_memberships_json=[
                     {"statement_index": 0, "parts": ["statement"]}
                 ],
-                embedding=[1.0, 0.0],
+                embedding=[1.0, *([0.0] * 1023)],
             )
         )
         await session.commit()

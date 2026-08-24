@@ -23,7 +23,7 @@ def _tar_payload(filename: str, content: bytes) -> bytes:
     [
         (b"\\documentclass{article}", ArxivSourceMagicType.tex, True),
         (
-            gzip.compress(b"\\begin{document}hello"),
+            gzip.compress(b"\\begin{document}hello", mtime=0),
             ArxivSourceMagicType.gzip_tex,
             True,
         ),

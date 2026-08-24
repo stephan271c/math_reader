@@ -17,6 +17,7 @@ from app.chat.agent.runtime_config import (
     pdf_chat_agent_config,
 )
 from app.chat.context.assistant_metadata import assistant_metadata_from_storage
+from app.chat.enums import ChatMessageRole
 from app.chat.forking import ChatForkService
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
@@ -120,9 +121,7 @@ async def _checkpoint_contents(
         )
         assert assistant_row is not None
         assert assistant_row.metadata_json is not None
-        checkpoint_id = assistant_row.metadata_json["canonical_checkpoint"][
-            "checkpoint_id"
-        ]
+        checkpoint_id = assistant_row.metadata_json["checkpoint_id"]
     checkpoint = await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
         pdf_chat_agent_config(thread_id, checkpoint_id=checkpoint_id)
     )
@@ -348,15 +347,13 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
             source_rows[-1].metadata_json,
             message_id=source_rows[-1].id,
         )
-    assert source_target_metadata.canonical_checkpoint is not None
-    assert source_latest_metadata.canonical_checkpoint is not None
+    assert source_target_metadata.checkpoint_id is not None
+    assert source_latest_metadata.checkpoint_id is not None
     source_checkpoint = (
         await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
             pdf_chat_agent_config(
                 source["id"],
-                checkpoint_id=(
-                    source_target_metadata.canonical_checkpoint.checkpoint_id
-                ),
+                checkpoint_id=source_target_metadata.checkpoint_id,
             )
         )
     )
@@ -373,9 +370,7 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
         await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
             pdf_chat_agent_config(
                 source["id"],
-                checkpoint_id=(
-                    source_latest_metadata.canonical_checkpoint.checkpoint_id
-                ),
+                checkpoint_id=source_latest_metadata.checkpoint_id,
             )
         )
     )
@@ -422,14 +417,12 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
             fork_rows[-1].metadata_json,
             message_id=fork_rows[-1].id,
         )
-    assert copied_target_metadata.canonical_checkpoint is not None
+    assert copied_target_metadata.checkpoint_id is not None
     copied_checkpoint = (
         await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
             pdf_chat_agent_config(
                 forked["id"],
-                checkpoint_id=(
-                    copied_target_metadata.canonical_checkpoint.checkpoint_id
-                ),
+                checkpoint_id=copied_target_metadata.checkpoint_id,
             )
         )
     )
@@ -493,12 +486,12 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
             regenerated_assistant.metadata_json,
             message_id=regenerated_assistant.id,
         )
-    assert regenerated_metadata.canonical_checkpoint is not None
+    assert regenerated_metadata.checkpoint_id is not None
     regenerated_checkpoint = (
         await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
             pdf_chat_agent_config(
                 forked["id"],
-                checkpoint_id=regenerated_metadata.canonical_checkpoint.checkpoint_id,
+                checkpoint_id=regenerated_metadata.checkpoint_id,
             )
         )
     )
@@ -553,7 +546,7 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
         await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
             pdf_chat_agent_config(
                 source["id"],
-                checkpoint_id=source_target_metadata.canonical_checkpoint.checkpoint_id,
+                checkpoint_id=source_target_metadata.checkpoint_id,
             )
         )
     )
@@ -565,9 +558,7 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
         await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
             pdf_chat_agent_config(
                 source["id"],
-                checkpoint_id=(
-                    source_latest_metadata.canonical_checkpoint.checkpoint_id
-                ),
+                checkpoint_id=source_latest_metadata.checkpoint_id,
             )
         )
     )
@@ -718,21 +709,30 @@ async def test_fork_copies_only_relational_anchor_prefix(
                 }
             ],
         )
-        session.add_all([prefix_anchor, later_anchor])
+        source_stable_anchor = DocumentChatAnchor(
+            document_id=document_id,
+            thread_id=source_thread_id,
+            message_id=None,
+            selection_index=None,
+            source=DocumentChatAnchorSource.thread_anchor,
+            selected_text="prefix anchor",
+            pages_json=deepcopy(prefix_anchor.pages_json),
+        )
+        session.add_all([prefix_anchor, later_anchor, source_stable_anchor])
         await session.flush()
         await session.commit()
 
         source_row_snapshot = _message_graph_snapshot(
             await list_persisted_chat_messages(session, source_thread_id)
         )
-        source_anchor_snapshot = _anchor_graph_snapshot([prefix_anchor, later_anchor])
+        source_anchor_snapshot = _anchor_graph_snapshot(
+            [prefix_anchor, later_anchor, source_stable_anchor]
+        )
         source_first_assistant = await repository.get_message(
             source_thread_id, first_assistant_id
         )
         assert source_first_assistant is not None
-        source_canonical_ref = dict(
-            source_first_assistant.metadata_json["canonical_checkpoint"]
-        )
+        source_checkpoint_id = source_first_assistant.metadata_json["checkpoint_id"]
         prefix_anchor_id = UUID(str(prefix_anchor.id))
 
     forked = await _fork(client, source["id"], str(first_assistant_id))
@@ -743,22 +743,15 @@ async def test_fork_copies_only_relational_anchor_prefix(
         ("ai", "Echo: First question"),
     ]
     fork_human_id = UUID(fork_visible[0]["id"])
-    fork_assistant_id = UUID(fork_visible[1]["id"])
 
     async with session_factory() as session:
         fork_rows = await list_persisted_chat_messages(session, fork_thread_id)
-        fork_rows_by_content = {message.content: message for message in fork_rows}
-        assert set(fork_rows_by_content) == {
-            "First question",
-            "Echo: First question",
-        }
-
-        copied_assistant = fork_rows_by_content["Echo: First question"]
-        copied_canonical_ref = copied_assistant.metadata_json["canonical_checkpoint"]
-        assert copied_canonical_ref == {
-            **source_canonical_ref,
-            "producer_assistant_run_id": str(fork_assistant_id),
-        }
+        assert [(message.role, message.content) for message in fork_rows] == [
+            (ChatMessageRole.human, "First question"),
+            (ChatMessageRole.ai, ""),
+        ]
+        copied_assistant = fork_rows[1]
+        assert copied_assistant.metadata_json["checkpoint_id"] == source_checkpoint_id
 
         fork_anchors = await _anchors_for_thread(session, fork_thread_id)
         assert len(fork_anchors) == 2
@@ -801,9 +794,8 @@ async def test_fork_copies_only_relational_anchor_prefix(
         )
         source_first_assistant = await session.get(ChatMessage, first_assistant_id)
         assert source_first_assistant is not None
-        assert (
-            source_first_assistant.metadata_json["canonical_checkpoint"]
-            == source_canonical_ref
+        assert source_first_assistant.metadata_json["checkpoint_id"] == (
+            source_checkpoint_id
         )
 
 
@@ -835,9 +827,7 @@ async def test_fork_a5_regenerates_and_continues_without_mutating_a10(
         fork_rows = await list_persisted_chat_messages(session, UUID(forked["id"]))
         for assistant_row in fork_rows[1::2]:
             assert assistant_row.metadata_json is not None
-            assert assistant_row.metadata_json["canonical_checkpoint"][
-                "producer_assistant_run_id"
-            ] == str(assistant_row.id)
+            assert isinstance(assistant_row.metadata_json["checkpoint_id"], str)
 
     copied_a5_id = fork_messages[-1]["id"]
     regeneration = await client.post(
@@ -897,23 +887,24 @@ async def test_fork_and_next_submit_ignore_newer_raw_checkpoint_branches(
         assert first_assistant_row.metadata_json is not None
         assert second_assistant_row is not None
         assert second_assistant_row.metadata_json is not None
-        first_ref = dict(first_assistant_row.metadata_json["canonical_checkpoint"])
-        second_ref = dict(second_assistant_row.metadata_json["canonical_checkpoint"])
+        first_checkpoint_id = first_assistant_row.metadata_json["checkpoint_id"]
+        second_turn_id = second_assistant_row.turn_id
+        assert second_turn_id is not None
 
     rogue_source_assistant_id = uuid4()
     await app.state.pdf_chat_agent.ainvoke(
         {"messages": [HumanMessage(content="Uncommitted rerun", id=str(uuid4()))]},
         config=pdf_chat_agent_config(
             source["id"],
-            checkpoint_id=first_ref["checkpoint_id"],
-            turn_id=second_ref["turn_id"],
+            checkpoint_id=first_checkpoint_id,
+            turn_id=str(second_turn_id),
             assistant_run_id=str(rogue_source_assistant_id),
         ),
         context=_pdf_chat_model_call_context(
             project_id=project["id"],
             correlation_thread_id=source["id"],
             correlation_chat_message_id=str(rogue_source_assistant_id),
-            correlation_chat_turn_id=second_ref["turn_id"],
+            correlation_chat_turn_id=str(second_turn_id),
         ),
     )
 
@@ -934,14 +925,14 @@ async def test_fork_and_next_submit_ignore_newer_raw_checkpoint_branches(
         )
         assert copied_assistant is not None
         assert copied_assistant.metadata_json is not None
-        copied_ref = dict(copied_assistant.metadata_json["canonical_checkpoint"])
+        copied_checkpoint_id = copied_assistant.metadata_json["checkpoint_id"]
     rogue_fork_turn_id = uuid4()
     rogue_fork_assistant_id = uuid4()
     await app.state.pdf_chat_agent.ainvoke(
         {"messages": [HumanMessage(content="Raw-latest only", id=str(uuid4()))]},
         config=pdf_chat_agent_config(
             forked["id"],
-            checkpoint_id=copied_ref["checkpoint_id"],
+            checkpoint_id=copied_checkpoint_id,
             turn_id=str(rogue_fork_turn_id),
             assistant_run_id=str(rogue_fork_assistant_id),
         ),
@@ -965,57 +956,6 @@ async def test_fork_and_next_submit_ignore_newer_raw_checkpoint_branches(
         "Canonical continuation",
         "Echo: Canonical continuation",
     ]
-
-
-async def test_fork_failed_next_turn_can_regenerate_unanswered_human(
-    client,
-    app,
-) -> None:
-    project = (
-        await client.post("/api/v1/projects", json={"name": "Fork recovery"})
-    ).json()
-    source = await _create_thread(client, project["id"], title="Source")
-    await _run(client, app, source["id"], "First")
-    source_messages = await _messages(client, source["id"])
-    forked = await _fork(client, source["id"], source_messages[-1]["id"])
-
-    compiled_agent = app.state.pdf_chat_agent
-    failing = _RecordingFailingAgent()
-    app.state.pdf_chat_agent = failing
-    failed_admission = await client.post(
-        f"/api/v1/chat/threads/{forked['id']}/stream",
-        json={
-            "command": "submit",
-            "text": "Retry me",
-            "workspaceState": _workspace_state(),
-            "selections": [],
-        },
-    )
-    assert failed_admission.status_code == 200
-    failed_messages = await _messages(client, forked["id"])
-    assert [message["content"] for message in failed_messages] == [
-        "First",
-        "Echo: First",
-        "Retry me",
-    ]
-
-    app.state.pdf_chat_agent = compiled_agent
-    regeneration = await client.post(
-        f"/api/v1/chat/threads/{forked['id']}/stream",
-        json={
-            "command": "regenerate",
-            "targetMessageId": failed_messages[-1]["id"],
-        },
-    )
-    assert regeneration.status_code == 200, regeneration.text
-    recovered = await _messages(client, forked["id"])
-    assert [message["content"] for message in recovered] == [
-        "First",
-        "Echo: First",
-        "Retry me",
-        "Echo: Retry me",
-    ]
-    assert await _messages(client, source["id"]) == source_messages
 
 
 async def test_fork_names_increment_across_the_same_lineage(client, app) -> None:
@@ -1175,9 +1115,7 @@ async def test_undecodable_earlier_assistant_rolls_back_fork_before_checkpoint_c
         assert first_assistant is not None
         assert first_assistant.metadata_json is not None
         metadata = dict(first_assistant.metadata_json)
-        canonical_ref = dict(metadata["canonical_checkpoint"])
-        canonical_ref["producer_assistant_run_id"] = "not-a-uuid"
-        metadata["canonical_checkpoint"] = canonical_ref
+        metadata["checkpoint_id"] = 7
         first_assistant.metadata_json = metadata
         await session.commit()
 

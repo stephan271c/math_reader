@@ -1,17 +1,14 @@
 from __future__ import annotations
 
-from pathlib import Path
 from uuid import uuid4
 
 import sqlalchemy as sa
-from sqlalchemy import create_engine
-from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import ARRAY
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.enums import ChatMessageRole
-from app.db.base import Base
 from app.projects.models import Project
 from app.db.sanitization import strip_nul_chars, strip_nul_chars_from_string
 from app.db.types import NulStrippingIntegerList, NulStrippingStringList
@@ -43,19 +40,14 @@ def test_strip_nul_chars_from_string_preserves_non_nul_content() -> None:
     assert strip_nul_chars_from_string(" alpha\x00 beta ") == " alpha beta "
 
 
-def test_string_text_and_json_types_strip_nul_chars_on_persist(
-    tmp_path: Path,
+async def test_string_text_and_json_types_strip_nul_chars_on_persist(
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    engine = create_engine(f"sqlite:///{tmp_path / 'nul-stripping.sqlite3'}")
-    Base.metadata.create_all(
-        engine,
-        tables=[Project.__table__, ChatThread.__table__, ChatMessage.__table__],
-    )
     project_id = uuid4()
     thread_id = uuid4()
     message_id = uuid4()
 
-    with Session(engine) as session:
+    async with session_factory() as session:
         project = Project(id=project_id, name="Pro\x00ject")
         thread = ChatThread(
             id=thread_id,
@@ -78,12 +70,12 @@ def test_string_text_and_json_types_strip_nul_chars_on_persist(
             },
         )
         session.add_all([project, thread, message])
-        session.commit()
+        await session.commit()
 
-    with Session(engine) as session:
-        project = session.get(Project, project_id)
-        thread = session.get(ChatThread, thread_id)
-        message = session.get(ChatMessage, message_id)
+    async with session_factory() as session:
+        project = await session.get(Project, project_id)
+        thread = await session.get(ChatThread, thread_id)
+        message = await session.get(ChatMessage, message_id)
 
         assert project is not None
         assert thread is not None
@@ -105,7 +97,7 @@ def test_string_text_and_json_types_strip_nul_chars_on_persist(
 def test_string_list_type_strips_nul_chars_on_bind() -> None:
     value = ["E\x00=mc", "x\x00+y"]
 
-    assert NulStrippingStringList().process_bind_param(value, sqlite.dialect()) == [
+    assert NulStrippingStringList().process_bind_param(value, postgresql.dialect()) == [
         "E=mc",
         "x+y",
     ]
@@ -114,21 +106,19 @@ def test_string_list_type_strips_nul_chars_on_bind() -> None:
 def test_integer_list_type_preserves_integer_values_on_bind() -> None:
     value = [1, 2]
 
-    assert NulStrippingIntegerList().process_bind_param(value, sqlite.dialect()) == [
+    assert NulStrippingIntegerList().process_bind_param(
+        value, postgresql.dialect()
+    ) == [
         1,
         2,
     ]
 
 
-def test_list_types_use_json_for_sqlite_and_arrays_for_postgres() -> None:
-    sqlite_dialect = sqlite.dialect()
+def test_list_types_use_postgres_arrays() -> None:
     postgres_dialect = postgresql.dialect()
 
     string_list = NulStrippingStringList()
     integer_list = NulStrippingIntegerList()
-
-    assert isinstance(string_list.load_dialect_impl(sqlite_dialect), sa.JSON)
-    assert isinstance(integer_list.load_dialect_impl(sqlite_dialect), sa.JSON)
 
     postgres_string_type = string_list.load_dialect_impl(postgres_dialect)
     assert isinstance(postgres_string_type, ARRAY)

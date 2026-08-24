@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.agent.pdf_chat as pdf_chat_module
 from app.chat.agent.checkpointer import create_memory_checkpointer
@@ -11,9 +14,11 @@ from tests.app.chat_agent_helpers import EchoChatModel, create_test_pdf_chat_age
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
 
+_INERT_SESSION_FACTORY = cast(async_sessionmaker[AsyncSession], object())
+
+
 async def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(
     monkeypatch,
-    session_factory,
 ) -> None:
     captured: dict[str, object] = {}
     sentinel = object()
@@ -27,7 +32,7 @@ async def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(
     checkpointer = create_memory_checkpointer()
     pdf_chat_module.create_pdf_chat_agent(
         checkpointer=checkpointer,
-        session_factory=session_factory,
+        session_factory=_INERT_SESSION_FACTORY,
         settings=get_settings(),
         embedding_runtime=StubEmbeddingRuntime(),
     )
@@ -53,7 +58,6 @@ async def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(
 
 def test_internal_compiler_accepts_fixed_model_resolver(
     monkeypatch,
-    session_factory,
 ) -> None:
     captured: dict[str, object] = {}
     sentinel = object()
@@ -72,16 +76,16 @@ def test_internal_compiler_accepts_fixed_model_resolver(
     create_test_pdf_chat_agent(
         model=explicit_model,
         checkpointer=create_memory_checkpointer(),
-        session_factory=session_factory,
+        session_factory=_INERT_SESSION_FACTORY,
     )
 
     assert captured["model"] is explicit_model
 
 
-def test_production_builder_requires_checkpointer(session_factory) -> None:
+def test_production_builder_requires_checkpointer() -> None:
     with pytest.raises(TypeError, match="checkpointer"):
         pdf_chat_module.create_pdf_chat_agent(  # type: ignore[call-arg]
-            session_factory=session_factory,
+            session_factory=_INERT_SESSION_FACTORY,
             settings=get_settings(),
             embedding_runtime=StubEmbeddingRuntime(),
         )

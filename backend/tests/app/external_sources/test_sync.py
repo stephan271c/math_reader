@@ -34,7 +34,7 @@ from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 
 
 class _EmbeddingRuntime:
-    def __init__(self, dimensions: int = 3) -> None:
+    def __init__(self, dimensions: int = 1024) -> None:
         self.dimensions = dimensions
         self.calls = 0
         self.texts: list[str] = []
@@ -64,9 +64,9 @@ async def test_same_source_syncs_serialize_the_mutable_checkout(
 ) -> None:
     settings = Settings(
         _env_file=None,
-        database_url="sqlite+aiosqlite:///unused",
+        database_url="postgresql+asyncpg://test:test@127.0.0.1:1/unused_test",
         external_source_corpora_dir=tmp_path,
-        pgvector_dimensions=3,
+        pgvector_dimensions=1024,
     )
     synchronizers = (
         ExternalSourceSynchronizer(
@@ -247,7 +247,6 @@ def _git(repository: Path, *arguments: str) -> str:
     return result.stdout.strip()
 
 
-@pytest.mark.toolchain
 async def test_manual_sync_uses_canonical_embedded_document_path(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
@@ -272,11 +271,11 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
 
     settings = Settings(
         _env_file=None,
-        database_url="sqlite+aiosqlite:///unused",
+        database_url="postgresql+asyncpg://test:test@127.0.0.1:1/unused_test",
         external_source_corpora_dir=tmp_path / "workspaces",
         external_source_nlab_repository_url=upstream.as_uri(),
         external_source_nlab_branch="main",
-        pgvector_dimensions=3,
+        pgvector_dimensions=1024,
     )
     parsed_source_keys: list[str] = []
     parse_external_source_file = sync_module.parse_external_source_file
@@ -398,7 +397,6 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
         )
 
 
-@pytest.mark.toolchain
 async def test_nlab_sync_resolves_only_admitted_cross_corpus_targets(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
@@ -449,11 +447,11 @@ async def test_nlab_sync_resolves_only_admitted_cross_corpus_targets(
 
     settings = Settings(
         _env_file=None,
-        database_url="sqlite+aiosqlite:///unused",
+        database_url="postgresql+asyncpg://test:test@127.0.0.1:1/unused_test",
         external_source_corpora_dir=tmp_path / "workspaces-cross-corpus",
         external_source_nlab_repository_url=upstream.as_uri(),
         external_source_nlab_branch="main",
-        pgvector_dimensions=3,
+        pgvector_dimensions=1024,
     )
     await ExternalSourceSynchronizer(
         session_factory,

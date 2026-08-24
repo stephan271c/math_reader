@@ -321,7 +321,11 @@ async def test_snapshot_retries_when_run_starts_during_sql_read(
         paused_revision_read,
     )
     snapshot_task = asyncio.create_task(
-        _sample_chat_thread_observation(manager=manager, thread_id=thread_id)
+        _sample_chat_thread_observation(
+            manager=manager,
+            session_factory=session_factory,
+            thread_id=thread_id,
+        )
     )
     await sql_read_started.wait()
     producer_release = asyncio.Event()
@@ -375,7 +379,11 @@ async def test_idle_snapshot_retries_to_include_revision_committed_before_settle
         stale_first_revision_read,
     )
     snapshot_task = asyncio.create_task(
-        _sample_chat_thread_observation(manager=manager, thread_id=thread_id)
+        _sample_chat_thread_observation(
+            manager=manager,
+            session_factory=session_factory,
+            thread_id=thread_id,
+        )
     )
     await sql_read_started.wait()
     async with session_factory() as session:
@@ -404,6 +412,7 @@ async def test_process_restart_preserves_revision_and_reports_idle(
     restarted_manager = RetainedChatRunManager(_PreparationAuthority())
     _, observation = await _sample_chat_thread_observation(
         manager=restarted_manager,
+        session_factory=session_factory,
         thread_id=thread_id,
     )
 
@@ -591,15 +600,17 @@ async def test_real_persistence_is_public_before_idle_and_wins_racing_stop(
         assistant = persisted[-1]
         assert assistant.id == UUID(history.json()["messages"][-1]["id"])
         assert assistant.metadata_json is not None
-        checkpoint_metadata = dict(assistant.metadata_json["canonical_checkpoint"])
         exact_checkpoint = (
             await app.state.pdf_chat_checkpoint_history.resolve_canonical_head(
                 thread_id=thread_id,
                 assistant_message=assistant,
             )
         )
-        assert checkpoint_metadata == exact_checkpoint.to_metadata()
-        assert checkpoint_metadata["producer_assistant_run_id"] == str(assistant.id)
+        assert (
+            assistant.metadata_json["checkpoint_id"] == exact_checkpoint.checkpoint_id
+        )
+        assert exact_checkpoint.producer_assistant_run_id == assistant.id
+        assert exact_checkpoint.turn_id == assistant.turn_id
     finally:
         release_persistence.set()
         release_settlement.set()
@@ -866,7 +877,16 @@ async def test_fresh_manager_reports_committed_public_history_without_replay(
         async with session_factory() as session:
             persisted = await list_persisted_chat_messages(session, thread_id)
         assert len(persisted) == 2
-        assert persisted[-1].metadata_json is not None
-        assert "canonical_checkpoint" in persisted[-1].metadata_json
+        assistant = persisted[-1]
+        assert assistant.metadata_json is not None
+        exact_checkpoint = (
+            await app.state.pdf_chat_checkpoint_history.resolve_canonical_head(
+                thread_id=thread_id,
+                assistant_message=assistant,
+            )
+        )
+        assert (
+            assistant.metadata_json["checkpoint_id"] == exact_checkpoint.checkpoint_id
+        )
     finally:
         await observation_response.body_iterator.aclose()

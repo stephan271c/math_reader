@@ -385,12 +385,12 @@ async def test_document_publications_survive_failure_and_retry_skips_fresh_work(
     await _initialize_preferences(session_factory)
     settings = Settings(
         _env_file=None,
-        database_url="sqlite+aiosqlite:///unused",
-        pgvector_dimensions=3,
+        database_url="postgresql+asyncpg://test:test@127.0.0.1:1/unused_test",
+        pgvector_dimensions=1024,
         embedding_batch_size=32,
         external_source_corpora_dir=tmp_path,
     )
-    failing_runtime = _EmbeddingRuntime(3, fail_on_call=2)
+    failing_runtime = _EmbeddingRuntime(1024, fail_on_call=2)
     synchronizer = ExternalSourceSynchronizer(
         session_factory,
         settings=settings,
@@ -418,7 +418,7 @@ async def test_document_publications_survive_failure_and_retry_skips_fresh_work(
         assert state.upstream_commit is None
         assert state.last_error_code == "sync_failed"
 
-    retry_runtime = _EmbeddingRuntime(3)
+    retry_runtime = _EmbeddingRuntime(1024)
     retry = ExternalSourceSynchronizer(
         session_factory,
         settings=settings,
@@ -440,7 +440,7 @@ async def test_document_publications_survive_failure_and_retry_skips_fresh_work(
         assert state.last_error_code is None
         assert state.last_error_code is None
 
-    changed_runtime = _EmbeddingRuntime(3)
+    changed_runtime = _EmbeddingRuntime(1024)
     changed_model = ExternalSourceSynchronizer(
         session_factory,
         settings=settings.model_copy(
@@ -476,8 +476,8 @@ async def test_chunk_bound_change_republishes_git_documents_exactly_once(
     await _initialize_preferences(session_factory)
     settings = Settings(
         _env_file=None,
-        database_url="sqlite+aiosqlite:///unused",
-        pgvector_dimensions=3,
+        database_url="postgresql+asyncpg://test:test@127.0.0.1:1/unused_test",
+        pgvector_dimensions=1024,
         external_source_corpora_dir=tmp_path,
     )
 
@@ -495,13 +495,13 @@ async def test_chunk_bound_change_republishes_git_documents_exactly_once(
             "nlab", lease_token=token, preference_version=version
         )
 
-    baseline_runtime = _EmbeddingRuntime(3)
+    baseline_runtime = _EmbeddingRuntime(1024)
     baseline = await synchronize_once(settings, baseline_runtime)
     assert baseline.changed_documents == 2
     assert baseline_runtime.calls == 2
 
     changed_settings = settings.model_copy(update={setting_name: replacement})
-    changed_runtime = _EmbeddingRuntime(3)
+    changed_runtime = _EmbeddingRuntime(1024)
     changed = await synchronize_once(changed_settings, changed_runtime)
     assert changed.changed_documents == 2
     assert changed_runtime.calls == 2
@@ -520,7 +520,7 @@ async def test_chunk_bound_change_republishes_git_documents_exactly_once(
             AssertionError("fresh documents must not be chunked")
         ),
     )
-    retry_runtime = _EmbeddingRuntime(3)
+    retry_runtime = _EmbeddingRuntime(1024)
     retry = await synchronize_once(changed_settings, retry_runtime)
     assert retry.changed_documents == 0
     assert retry_runtime.calls == 0
@@ -534,7 +534,7 @@ async def test_full_manifest_reconciliation_restores_content_after_partial_run(
     await _initialize_preferences(session_factory)
     settings = Settings(
         _env_file=None,
-        pgvector_dimensions=3,
+        pgvector_dimensions=1024,
         external_source_corpora_dir=tmp_path,
     )
     source_key = "pages/restored/content.md"
@@ -553,7 +553,7 @@ async def test_full_manifest_reconciliation_restores_content_after_partial_run(
 
     await run_snapshot(
         _SnapshotWorkspace("a" * 40, {source_key: "# Restored\n\nOriginal."}),
-        _EmbeddingRuntime(3),
+        _EmbeddingRuntime(1024),
     )
 
     failed_snapshot = _SnapshotWorkspace(
@@ -561,7 +561,7 @@ async def test_full_manifest_reconciliation_restores_content_after_partial_run(
         {"pages/new/content.md": "# New\n\nThis preparation fails."},
     )
     with pytest.raises(RuntimeError, match="injected embedding failure"):
-        await run_snapshot(failed_snapshot, _EmbeddingRuntime(3, fail_on_call=1))
+        await run_snapshot(failed_snapshot, _EmbeddingRuntime(1024, fail_on_call=1))
     async with session_factory() as session:
         assert (
             await session.scalar(
@@ -576,7 +576,7 @@ async def test_full_manifest_reconciliation_restores_content_after_partial_run(
 
     await run_snapshot(
         _SnapshotWorkspace("c" * 40, {source_key: "# Restored\n\nOriginal."}),
-        _EmbeddingRuntime(3),
+        _EmbeddingRuntime(1024),
     )
     async with session_factory() as session:
         restored = await session.scalar(
@@ -597,7 +597,7 @@ async def test_same_checkpoint_reconciles_only_cross_corpus_projection_stale_doc
     await _initialize_preferences(session_factory)
     settings = Settings(
         _env_file=None,
-        pgvector_dimensions=3,
+        pgvector_dimensions=1024,
         external_source_corpora_dir=tmp_path,
     )
     target = wikipedia_article_to_document(
@@ -661,7 +661,7 @@ async def test_same_checkpoint_reconciles_only_cross_corpus_projection_stale_doc
             "nlab", lease_token=token, preference_version=version
         )
 
-    await run(_EmbeddingRuntime(3))
+    await run(_EmbeddingRuntime(1024))
     assert workspace.enumerations == 1
     async with session_factory() as session:
         unrelated = await session.scalar(
@@ -689,7 +689,7 @@ async def test_same_checkpoint_reconciles_only_cross_corpus_projection_stale_doc
         return parse(source, source_key, raw_source, **kwargs)
 
     monkeypatch.setattr(sync_module, "parse_external_source_file", record_parse)
-    runtime = _EmbeddingRuntime(3)
+    runtime = _EmbeddingRuntime(1024)
     result = await run(runtime)
     assert result.changed_documents == 1
     assert runtime.calls == 1
@@ -716,7 +716,7 @@ async def test_same_checkpoint_reconciles_only_cross_corpus_projection_stale_doc
 
     workspace.reads.clear()
     parsed.clear()
-    no_change_runtime = _EmbeddingRuntime(3)
+    no_change_runtime = _EmbeddingRuntime(1024)
     current = await run(no_change_runtime)
     assert current.was_current
     assert workspace.enumerations == 1
@@ -746,7 +746,7 @@ async def test_same_checkpoint_reconciles_only_cross_corpus_projection_stale_doc
                 )
             ),
         )
-    missing_chunk_runtime = _EmbeddingRuntime(3)
+    missing_chunk_runtime = _EmbeddingRuntime(1024)
     repaired = await run(missing_chunk_runtime)
     assert repaired.changed_documents == 1
     assert missing_chunk_runtime.calls == 1

@@ -17,7 +17,7 @@ const threadId = canonicalThreadId("thread-1");
 const createdThreadId = "11111111-1111-4111-8111-111111111111";
 const humanMessageId = "00000000-0000-4000-8000-000000000101";
 const assistantMessageId = "00000000-0000-4000-8000-000000000102";
-const legacyAssistantMessageId = "00000000-0000-4000-8000-000000000103";
+const earlierAssistantMessageId = "00000000-0000-4000-8000-000000000103";
 const now = "2026-07-13T12:00:00.000Z";
 const workspaceState = {
   activeDocumentId: "document-1",
@@ -239,8 +239,8 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
             role: "ai",
           },
           {
-            id: legacyAssistantMessageId,
-            parts: [{ type: "text", text: "Legacy answer", state: "done" }],
+            id: earlierAssistantMessageId,
+            parts: [{ type: "text", text: "Earlier answer", state: "done" }],
             role: "ai",
           },
         ],
@@ -266,7 +266,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
     [
       { id: humanMessageId, role: "user" },
       { id: assistantMessageId, role: "assistant" },
-      { id: legacyAssistantMessageId, role: "assistant" },
+      { id: earlierAssistantMessageId, role: "assistant" },
     ],
   );
   assert.deepEqual(page.messages[1].parts, [
@@ -283,7 +283,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
     { type: "text", text: "Answer", state: "done" },
   ]);
   assert.deepEqual(page.messages[2].parts, [
-    { type: "text", text: "Legacy answer", state: "done" },
+    { type: "text", text: "Earlier answer", state: "done" },
   ]);
   assert.deepEqual(page.messages[0].metadata?.selections, [
     {
@@ -351,28 +351,5 @@ test("history ingress rejects a malformed non-citation display part", async () =
         }),
       () => getChatThreadHistoryPageForApi(apiUrl, threadId),
     ),
-  );
-});
-
-test("history API adapter rejects removed assistant routing metadata", async () => {
-  await assert.rejects(
-    withMockFetch(
-      async () =>
-        jsonResponse({
-          canonical_revision: 1,
-          has_more: false,
-          messages: [
-            {
-              id: assistantMessageId,
-              model_id: "00000000-0000-4000-8000-000000000104",
-              parts: [{ state: "done", text: "Answer", type: "text" }],
-              role: "ai",
-            },
-          ],
-          next_cursor: null,
-        }),
-      () => getChatThreadHistoryPageForApi(apiUrl, threadId),
-    ),
-    /unrecognized key/i,
   );
 });

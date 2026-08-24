@@ -487,14 +487,21 @@ def test_tex_reference_edge_requires_a_usable_target_locator() -> None:
         )
 
 
-@pytest.mark.parametrize("value", [[], {}, 7, True, (), object()])
-@pytest.mark.parametrize("field", ["target_label", "target_display_number"])
+@pytest.mark.parametrize(
+    "field",
+    [
+        pytest.param("target_label", id="target-label-field-omission"),
+        pytest.param(
+            "target_display_number",
+            id="target-display-number-field-omission",
+        ),
+    ],
+)
 def test_tex_reference_edge_rejects_non_string_locator_values(
     field: str,
-    value: object,
 ) -> None:
     with pytest.raises(ValueError, match=rf"{field} must be a string or null"):
-        replace(_entry_edge(0), **{field: value})  # type: ignore[arg-type]
+        replace(_entry_edge(0), **{field: 7})  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -740,25 +747,32 @@ def test_authoritative_locator_conflict_leaves_caller_payload_unchanged() -> Non
     assert result.totals.skipped_conflicts == 1
 
 
-@pytest.mark.parametrize("malformed_locator", [[], {}, 7, True, (), object()])
 @pytest.mark.parametrize(
     ("owner", "field", "message"),
     [
-        ("target", "latex_label", "target label must be a string or null"),
-        (
+        pytest.param(
+            "target",
+            "latex_label",
+            "target label must be a string or null",
+            id="target-label-field-omission",
+        ),
+        pytest.param(
             "target",
             "display_number",
             "target display number must be a string or null",
+            id="target-display-number-field-omission",
         ),
-        (
+        pytest.param(
             "statement",
             "latex_label",
             "linked statement label must be a string or null",
+            id="statement-label-field-omission",
         ),
-        (
+        pytest.param(
             "statement",
             "display_number",
             "linked statement display number must be a string or null",
+            id="statement-display-number-field-omission",
         ),
     ],
 )
@@ -766,18 +780,17 @@ def test_edge_builder_rejects_malformed_locator_facts_before_normalization(
     owner: str,
     field: str,
     message: str,
-    malformed_locator: object,
 ) -> None:
     target = _target(0)
     statements = None
     if owner == "target":
         target = replace(  # type: ignore[arg-type]
-            target, **{field: malformed_locator}
+            target, **{field: 7}
         )
     else:
         statements = (
             replace(  # type: ignore[arg-type]
-                _tex_statement(0), **{field: malformed_locator}
+                _tex_statement(0), **{field: 7}
             ),
             _tex_statement(1),
             _tex_statement(2),

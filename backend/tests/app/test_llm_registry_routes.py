@@ -60,7 +60,6 @@ def test_registry_openapi_is_symbolic_and_marks_secret_write_only(
         "remote_model_id",
         "display_name",
         "editable",
-        "available",
         "reasoning_control",
     }
     assert set(schemas["TaskSelectionUpdate"]["properties"]) == {
@@ -78,10 +77,6 @@ def test_registry_openapi_is_symbolic_and_marks_secret_write_only(
         "modelDisplayName",
         "reasoningEffort",
     }
-    assert "TaskAuthorityUpdate" not in schemas
-    assert all(
-        "modelId" not in schema.get("properties", {}) for schema in schemas.values()
-    )
 
 
 @pytest.mark.asyncio

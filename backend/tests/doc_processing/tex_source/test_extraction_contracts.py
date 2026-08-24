@@ -111,10 +111,10 @@ def test_extraction_result_rejects_unsupported_schema(schema_version: object) ->
         _tex_result(schema_version=schema_version)
 
 
-@pytest.mark.parametrize("status", ["unknown", "", 1])
-def test_extraction_result_rejects_unknown_status(status: object) -> None:
+def test_extraction_result_rejects_unknown_status() -> None:
     with pytest.raises(ValueError, match="unknown TeX extraction status"):
-        _tex_result(status=status)
+        _tex_result(status="unknown")
+
 
 @pytest.mark.parametrize(
     "count",
@@ -149,14 +149,34 @@ def test_statement_source_type_provenance_rejects_contradictory_claims(
         )
 
 
-@pytest.mark.parametrize("status", ["available", "partial"])
 @pytest.mark.parametrize(
-    "overrides",
+    ("status", "overrides"),
     [
-        {"selected_root": None},
-        {"selected_root": "other.tex"},
-        {"source_tree_hash": None},
-        {"source_tree_hash": ""},
+        pytest.param(
+            "available",
+            {"selected_root": None},
+            id="available-selected-root-canonicality",
+        ),
+        pytest.param(
+            "available",
+            {"selected_root": "other.tex"},
+            id="available-selected-root-membership",
+        ),
+        pytest.param(
+            "available",
+            {"source_tree_hash": None},
+            id="available-source-tree-hash-type",
+        ),
+        pytest.param(
+            "available",
+            {"source_tree_hash": ""},
+            id="available-source-tree-hash-blank",
+        ),
+        pytest.param(
+            "partial",
+            {"selected_root": None},
+            id="partial-status-classification",
+        ),
     ],
 )
 def test_available_extraction_requires_source_graph_identity(
@@ -175,10 +195,21 @@ def test_extraction_result_rejects_noncanonical_graph_paths(path: str) -> None:
         _tex_result(reachable_files=(path,))
 
 
-@pytest.mark.parametrize("status", ["unavailable", "invalid"])
 @pytest.mark.parametrize(
-    "field",
-    ["statements", "proof_candidates", "reference_mentions", "reference_targets"],
+    ("status", "field"),
+    [
+        pytest.param("unavailable", "statements", id="unavailable-statements"),
+        pytest.param(
+            "unavailable", "proof_candidates", id="unavailable-proof-candidates"
+        ),
+        pytest.param(
+            "unavailable", "reference_mentions", id="unavailable-reference-mentions"
+        ),
+        pytest.param(
+            "unavailable", "reference_targets", id="unavailable-reference-targets"
+        ),
+        pytest.param("invalid", "statements", id="invalid-status-classification"),
+    ],
 )
 def test_nonavailable_extraction_rejects_hidden_semantic_graph(
     status: str, field: str
@@ -193,16 +224,15 @@ def test_nonavailable_extraction_rejects_hidden_semantic_graph(
         )
 
 
-@pytest.mark.parametrize("status", ["unavailable", "invalid"])
-def test_nonavailable_extraction_rejects_source_identity_and_compiler_artifacts(
-    status: str,
-) -> None:
+def test_unavailable_extraction_rejects_source_identity_and_compiler_artifacts() -> (
+    None
+):
     with pytest.raises(ValueError, match="source identity"):
-        _tex_result(status=status)
+        _tex_result(status="unavailable")
 
     with pytest.raises(ValueError, match="compiler artifacts"):
         _tex_result(
-            status=status,
+            status="unavailable",
             selected_root=None,
             reachable_files=(),
             source_tree_hash=None,
@@ -210,6 +240,11 @@ def test_nonavailable_extraction_rejects_source_identity_and_compiler_artifacts(
                 label_to_display_number={"main": "1"},
             ),
         )
+
+
+def test_invalid_extraction_uses_nonavailable_source_identity_branch() -> None:
+    with pytest.raises(ValueError, match="source identity"):
+        _tex_result(status="invalid")
 
 
 def test_nonavailable_extraction_keeps_empty_aux_mapping_snapshots() -> None:

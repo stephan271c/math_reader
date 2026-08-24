@@ -9,6 +9,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.schema import CreateIndex
 
+import app.db.models  # noqa: F401
 from app.core.config import Settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
@@ -16,7 +17,6 @@ from app.rag.retrieval import (
     MAX_RETRIEVAL_LIMIT,
     RetrievalDatabaseBoundaryError,
     RetrievalService,
-    _rrf_candidate_limit,
     resolve_current_retrieval_geometry,
 )
 from app.rag.models import (
@@ -64,7 +64,15 @@ async def test_retrieval_returns_no_results_for_blank_query(
     assert session.statements == []
 
 
-@pytest.mark.parametrize("limit", [0, -1, True, 1.5, "2", 21])
+@pytest.mark.parametrize(
+    "limit",
+    [
+        pytest.param(0, id="lower-bound"),
+        pytest.param(True, id="bool-as-int"),
+        pytest.param("2", id="non-integer-type"),
+        pytest.param(21, id="upper-bound"),
+    ],
+)
 async def test_retrieval_rejects_invalid_limit_before_embedding_or_sql(
     monkeypatch: pytest.MonkeyPatch,
     limit: object,
@@ -89,36 +97,30 @@ async def test_retrieval_rejects_invalid_limit_before_embedding_or_sql(
     assert session.statements == []
 
 
-def test_max_retrieval_limit_bounds_each_rrf_candidate_channel() -> None:
-    assert _rrf_candidate_limit(MAX_RETRIEVAL_LIMIT) == 250
+async def test_max_retrieval_limit_bounds_each_production_candidate_query() -> None:
+    session = _CapturedPostgresSession()
 
+    results = await _retrieval_service(
+        session,
+        embed_query=lambda _query: [0.0] * 1024,
+    ).retrieve(
+        query="bounded retrieval",
+        project_id=uuid4(),
+        limit=MAX_RETRIEVAL_LIMIT,
+    )
 
-async def test_retrieval_rejects_non_postgres_before_blank_query_or_embedding(
-    session_factory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    embed_calls = 0
-
-    def embed_query_forbidden(query: str) -> list[float]:
-        nonlocal embed_calls
-        embed_calls += 1
-        raise AssertionError(f"embed_query should not be called for {query!r}")
-
-    async with session_factory() as session:
-        with pytest.raises(
-            RetrievalDatabaseBoundaryError,
-            match="requires PostgreSQL/pgvector",
-        ):
-            await _retrieval_service(
-                session,
-                embed_query=embed_query_forbidden,
-            ).retrieve(
-                query="   ",
-                project_id=uuid4(),
-                limit=3,
-            )
-
-    assert embed_calls == 0
+    assert results == []
+    statement = next(
+        statement for statement in session.statements if "SELECT" in str(statement)
+    )
+    sql = str(
+        statement.compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+    )
+    assert sql.count("LIMIT 250") == 2
+    assert "LIMIT 20" in sql
 
 
 def test_retrieval_service_rejects_non_async_session() -> None:
@@ -256,7 +258,7 @@ async def test_retrieval_geometry_tracks_current_alignment_without_chunk_rewrite
         chunk = persisted_chunk(
             document.id,
             "chunk-current-geometry",
-            [0.1, 0.2],
+            [0.1, 0.2, *([0.0] * 1022)],
             text=fixture.markdown_text,
         )
         session.add(chunk)

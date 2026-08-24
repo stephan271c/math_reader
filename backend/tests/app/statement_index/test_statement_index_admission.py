@@ -145,7 +145,7 @@ def test_statement_display_name_normalizes_prechange_rows_idempotently() -> None
     )
 
 
-async def test_statement_index_persists_canonical_display_components_under_sqlite(
+async def test_statement_index_persists_canonical_display_components_under_postgres(
     session_factory,
 ) -> None:
     document_id = uuid4()

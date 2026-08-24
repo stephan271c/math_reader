@@ -10,7 +10,7 @@ from uuid import UUID
 from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db.upsert import dialect_upsert_insert
+from app.db.upsert import postgres_upsert_insert
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.models import DocumentStatementExtractionCheckpoint
 from doc_processing.extraction.chunks import MarkdownChunk
@@ -168,8 +168,7 @@ class DocumentStatementExtractionCheckpointStore:
         }
         async with self.session_factory() as session:
             await self._require_authority(session, lock=True)
-            statement = dialect_upsert_insert(
-                session,
+            statement = postgres_upsert_insert(
                 DocumentStatementExtractionCheckpoint,
             ).values(
                 document_id=self.document_id,

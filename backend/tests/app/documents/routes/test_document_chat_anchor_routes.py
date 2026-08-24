@@ -286,20 +286,6 @@ async def test_chat_anchor_overlay_uses_hard_keyset_pages_and_scoped_cursor(
         )
 
 
-async def test_manual_chat_anchor_mutation_routes_are_removed(
-    client,
-    app_factory,
-) -> None:
-    _, document_id = await app_factory.create_project_with_document()
-    url = f"/api/v1/documents/{document_id}/chat-anchors"
-
-    create = await client.post(url, json={})
-    delete = await client.delete(f"{url}/{UUID(int=1)}")
-
-    assert create.status_code == 405
-    assert delete.status_code == 404
-
-
 async def test_selected_thread_highlights_return_only_exact_linked_geometry(
     client,
     session_factory,

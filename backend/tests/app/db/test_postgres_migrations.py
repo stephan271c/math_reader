@@ -16,7 +16,7 @@ from app.db.base import Base
 from tests.postgres_support import isolated_postgres_migration_url
 
 
-pytestmark = pytest.mark.postgres
+pytestmark = pytest.mark.migration
 
 
 @contextmanager
@@ -69,3 +69,20 @@ def test_postgres_empty_database_to_current_head_matches_application_schema(
             )
 
         command.upgrade(config, "head")
+
+
+def test_schema_baseline_rejects_non_postgresql_connections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = Config("alembic.ini")
+    revision = ScriptDirectory.from_config(config).get_revision("0001_current_schema")
+    assert revision is not None
+
+    class UnsupportedBind:
+        class dialect:
+            name = "sqlite"
+
+    monkeypatch.setattr(revision.module.op, "get_bind", lambda: UnsupportedBind())
+
+    with pytest.raises(RuntimeError, match="baseline requires PostgreSQL"):
+        revision.module.upgrade()

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from uuid import uuid4
 
 import pytest
@@ -160,17 +159,14 @@ def test_stable_overlay_rejects_unexpected_persisted_rectangle_fields() -> None:
     assert "unexpected persisted rectangle fields: rotation" in message
 
 
-@pytest.mark.parametrize("sqlite_scalar", [False, True])
-def test_selection_highlight_hydrates_postgres_mapping_or_sqlite_json_string(
-    sqlite_scalar: bool,
-) -> None:
+def test_selection_highlight_hydrates_postgres_mapping() -> None:
     raw_rect = {"x0": 1.125, "y0": 2.25, "x1": 3.5, "y1": 4.75}
     row = ThreadSelectionHighlightRow(
         anchor_id=uuid4(),
         page_position=0,
         rect_position=0,
         page_index=6,
-        rect_json=json.dumps(raw_rect) if sqlite_scalar else raw_rect,
+        rect_json=raw_rect,
     )
 
     highlight = serialize_thread_selection_highlight(row, document_id=uuid4())

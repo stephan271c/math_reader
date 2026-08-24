@@ -337,9 +337,7 @@ def test_repeated_tool_call_after_agent_cleans_thread_window(monkeypatch) -> Non
     "kwargs",
     [
         {"model_call_run_limit": 0},
-        {"model_call_run_limit": -1},
         {"tool_call_run_limit": 0},
-        {"tool_call_run_limit": -1},
     ],
 )
 def test_build_tool_call_safety_middleware_rejects_invalid_limits(

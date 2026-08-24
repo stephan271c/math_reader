@@ -40,10 +40,11 @@ from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.alignment_fixtures import alignment_source_fixture
+from tests.app.extraction_reference_fixtures import emergency_extraction_reference
 from tests.app.factories import AppTestFactory, default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_payload
 
-pytestmark = pytest.mark.postgres
+pytestmark = pytest.mark.postgres_concurrency
 
 
 def _factory(postgres_database) -> async_sessionmaker[AsyncSession]:
@@ -145,9 +146,9 @@ async def test_postgres_concurrent_statement_retries_both_publish_repair_work(
         DocumentPipelineStateService.mark_statement_extraction_pending_if_resumable
     )
 
-    async def synchronized_update(self, claimed_document_id):
+    async def synchronized_update(self, claimed_document_id, **kwargs):
         await barrier.wait()
-        return await original(self, claimed_document_id)
+        return await original(self, claimed_document_id, **kwargs)
 
     monkeypatch.setattr(
         DocumentPipelineStateService,
@@ -159,7 +160,10 @@ async def test_postgres_concurrent_statement_retries_both_publish_repair_work(
         async with factory() as session:
             admission = await DocumentIngestService(
                 session
-            ).mark_statement_extraction_pending_for_resume(document_id)
+            ).mark_statement_extraction_pending_for_resume(
+                document_id,
+                extraction_config_reference=emergency_extraction_reference(),
+            )
             await session.commit()
             return admission
 
@@ -839,6 +843,7 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
                     page_index=0,
                     alignment_version=1,
                     pipeline_generation_id=document.pipeline_generation_id,
+                    ocr_revision=artifact.ocr_revision,
                     alignment_json={"owner": "old"},
                 ),
             ]

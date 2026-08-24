@@ -46,7 +46,7 @@ independently.
 
 1. `playwright.config.ts` starts the mocked suite with `NEXT_PUBLIC_E2E=1`.
    `playwright.production.config.ts` builds and starts production Next.js plus a
-   disposable real FastAPI/SQLite server without that shortcut.
+   disposable real FastAPI/PostgreSQL server without that shortcut.
 2. A spec imports `test` and `expect` from `./fixtures/test`, then installs the
    smallest scenario fixture needed before navigating.
 3. Playwright drives the real UI while fixture handlers return backend-shaped

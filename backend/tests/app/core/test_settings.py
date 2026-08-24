@@ -146,32 +146,6 @@ def test_wikipedia_zim_path_can_be_configured_from_environment(
     assert settings.external_source_wikipedia_zim_path == archive
 
 
-def test_removed_external_source_environment_names_do_not_configure_settings(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    legacy_path = tmp_path / "legacy"
-    for env_name in (
-        "REFERENCE_WIKIPEDIA_ZIM_PATH",
-        "REFERENCE_CORPORA_DIR",
-        "REFERENCE_NLAB_REPOSITORY_URL",
-        "REFERENCE_NLAB_BRANCH",
-        "REFERENCE_STACKS_REPOSITORY_URL",
-        "REFERENCE_STACKS_BRANCH",
-        "REFERENCE_SYNC_GIT_TIMEOUT_SECONDS",
-        "REFERENCE_CHUNK_SOFT_MIN_CHARS",
-        "REFERENCE_CHUNK_SOFT_MAX_CHARS",
-    ):
-        monkeypatch.setenv(env_name, str(legacy_path))
-
-    settings = Settings(_env_file=None)
-
-    assert settings.external_source_corpora_dir == (
-        REPOSITORY_ROOT / ".runtime" / "external_sources"
-    )
-    assert settings.external_source_wikipedia_zim_path != legacy_path
-
-
 def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for env_name in (
         "APP_EXTRACTION_CHUNK_MAX_CHARS",
@@ -260,28 +234,6 @@ def test_pipeline_diagnostic_detail_rejects_blank_or_unknown_values(
 
     with pytest.raises(ValidationError, match="pipeline_diagnostic_detail"):
         Settings(_env_file=None)
-
-
-def test_removed_observability_fields_and_env_names_do_not_participate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    removed_names = (
-        "_".join(("request", "timing", "enabled")),
-        "_".join(("db", "logging", "enabled")),
-        "_".join(("statement", "matcher", "diagnostics", "enabled")),
-        "_".join(("embedding", "verbose", "diagnostics")),
-        "_".join(("observability", "level")),
-        "diagnostic_event_persistence_enabled",
-        "diagnostic_event_retention_days",
-        "llm_usage_logging_enabled",
-    )
-    for field_name in removed_names:
-        monkeypatch.setenv(field_name.upper(), "false")
-
-    settings = Settings(_env_file=None, **dict.fromkeys(removed_names, True))
-
-    assert not (set(removed_names) & set(Settings.model_fields))
-    assert settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.STANDARD
 
 
 def test_embedding_execution_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:

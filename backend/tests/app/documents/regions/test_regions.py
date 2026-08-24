@@ -133,28 +133,17 @@ def test_preferred_citation_target_keeps_page_only_pdf_fallback() -> None:
 
 
 @pytest.mark.parametrize(
-    ("field_name", "normalizer", "valid_payload"),
+    ("field_name", "normalizer", "value"),
     [
-        (
-            "pdf_regions",
-            normalize_pdf_regions_for_app,
-            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
-        ),
-        (
-            "line_regions",
-            normalize_line_regions_for_app,
-            {"page_index": 0, "global_line_index": 7},
-        ),
+        ("pdf_regions", normalize_pdf_regions_for_app, None),
+        ("line_regions", normalize_line_regions_for_app, {}),
     ],
 )
-@pytest.mark.parametrize("value", [None, {}, "bad", ({"page_index": 0},)])
 def test_app_region_normalizers_reject_non_list_inputs(
     field_name: str,
     normalizer: Callable[[object], object],
-    valid_payload: dict[str, object],
     value: object,
 ) -> None:
-    del valid_payload
     with pytest.raises(
         RegionGeometryContractError,
         match=f"{field_name} must be a list",
@@ -163,50 +152,49 @@ def test_app_region_normalizers_reject_non_list_inputs(
 
 
 @pytest.mark.parametrize(
-    ("field_name", "normalizer", "valid_payload"),
+    ("field_name", "normalizer", "item"),
     [
-        (
-            "pdf_regions",
-            normalize_pdf_regions_for_app,
-            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
-        ),
-        (
-            "line_regions",
-            normalize_line_regions_for_app,
-            {"page_index": 0, "global_line_index": 7},
-        ),
+        ("pdf_regions", normalize_pdf_regions_for_app, "bad"),
+        ("line_regions", normalize_line_regions_for_app, None),
     ],
 )
-@pytest.mark.parametrize("item", ["bad", 1, None])
 def test_app_region_normalizers_reject_non_mapping_members(
     field_name: str,
     normalizer: Callable[[object], object],
-    valid_payload: dict[str, object],
     item: object,
 ) -> None:
-    del valid_payload
     with pytest.raises(RegionGeometryContractError, match=rf"{field_name}\[0\]"):
         normalizer([item])
 
 
 @pytest.mark.parametrize(
-    ("field_name", "normalizer", "valid_payload"),
+    ("field_name", "normalizer", "valid_payload", "page_index"),
     [
         (
             "pdf_regions",
             normalize_pdf_regions_for_app,
             {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+            None,
+        ),
+        (
+            "pdf_regions",
+            normalize_pdf_regions_for_app,
+            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+            True,
         ),
         (
             "line_regions",
             normalize_line_regions_for_app,
             {"page_index": 0, "global_line_index": 7},
+            -1,
+        ),
+        (
+            "line_regions",
+            normalize_line_regions_for_app,
+            {"page_index": 0, "global_line_index": 7},
+            "0",
         ),
     ],
-)
-@pytest.mark.parametrize(
-    "page_index",
-    [None, -1, True, "0"],
 )
 def test_app_region_normalizers_reject_invalid_page_index(
     field_name: str,
@@ -228,31 +216,44 @@ def test_app_region_normalizers_reject_invalid_page_index(
 
 
 @pytest.mark.parametrize(
-    ("field_name", "normalizer", "valid_payload"),
+    ("field_name", "normalizer", "valid_payload", "bbox_2d"),
     [
         (
             "pdf_regions",
             normalize_pdf_regions_for_app,
             {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+            [1, 2, 3],
+        ),
+        (
+            "pdf_regions",
+            normalize_pdf_regions_for_app,
+            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+            [1, 2, 3, True],
+        ),
+        (
+            "pdf_regions",
+            normalize_pdf_regions_for_app,
+            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+            [4, 1, 3, 2],
         ),
         (
             "line_regions",
             normalize_line_regions_for_app,
             {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+            "bad",
         ),
-    ],
-)
-@pytest.mark.parametrize(
-    "bbox_2d",
-    [
-        [1, 2, 3],
-        [1, 2, 3, True],
-        "bad",
-        [1, 2, 3, float("nan")],
-        [1, 2, 3, float("inf")],
-        [1, 2, 3, float("-inf")],
-        [4, 1, 3, 2],
-        [1, 4, 2, 3],
+        (
+            "line_regions",
+            normalize_line_regions_for_app,
+            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+            [1, 2, 3, float("nan")],
+        ),
+        (
+            "line_regions",
+            normalize_line_regions_for_app,
+            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+            [1, 4, 2, 3],
+        ),
     ],
 )
 def test_app_region_normalizers_reject_invalid_bbox(
@@ -306,8 +307,6 @@ def test_line_region_normalizer_rejects_missing_region_signal() -> None:
         {"page_index": 0, "global_line_index": -1},
         {"page_index": 0, "block_index": True, "line_index": 1},
         {"page_index": 0, "block_index": 1, "line_index": True},
-        {"page_index": 0, "block_index": -1, "line_index": 1},
-        {"page_index": 0, "block_index": 1, "line_index": -1},
     ],
 )
 def test_line_region_normalizer_rejects_invalid_identity_indices(

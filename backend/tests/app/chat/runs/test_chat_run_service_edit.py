@@ -267,6 +267,7 @@ async def test_edit_selects_target_ancestry_not_raw_latest(
     first_assistant_id = uuid4()
     first_ref = await seed_rich_checkpoint_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=thread_id,
         turn_id=first.turn_id,
         human_message_id=first.human_message_id,
@@ -308,6 +309,7 @@ async def test_edit_selects_target_ancestry_not_raw_latest(
     second_assistant_id = uuid4()
     second_ref = await seed_rich_checkpoint_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=thread_id,
         turn_id=second.turn_id,
         human_message_id=second.human_message_id,
@@ -342,6 +344,7 @@ async def test_edit_selects_target_ancestry_not_raw_latest(
 
     rogue_ref = await seed_rich_checkpoint_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=thread_id,
         turn_id=second.turn_id,
         human_message_id=uuid4(),

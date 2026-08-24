@@ -36,6 +36,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.core.config import get_settings
 from app.db.session import get_session_factory
+from app.db.types import PRODUCTION_EMBEDDING_DIMENSIONS
 from app.rag.models import DocumentChunk
 from app.llm_registry.contracts import ApiKeySecret
 from app.llm_registry.task_routing import ResolvedLlmRoute
@@ -289,7 +290,7 @@ async def _seed_ready_document(
                 markdown_start_offset=0,
                 markdown_end_offset=41,
                 statement_part_memberships_json=[],
-                embedding=[1.0, 0.0],
+                embedding=[1.0] + [0.0] * (PRODUCTION_EMBEDDING_DIMENSIONS - 1),
             )
         )
         await session.commit()

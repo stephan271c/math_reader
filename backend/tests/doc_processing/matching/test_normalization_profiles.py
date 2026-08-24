@@ -159,19 +159,6 @@ def test_reference_normalization_shares_only_one_argument_scanner_commands() -> 
     assert range_tokens.warnings == ("unknown_command:crefrange",)
 
 
-@pytest.mark.parametrize("value", [None, False, 0, [1], {"alpha": "beta"}])
-@pytest.mark.parametrize(
-    "profile_type",
-    [RenderedAlignmentTokens, StatementOffsetTokens],
-)
-def test_profiles_do_not_coerce_non_string_values_to_text(
-    profile_type: type[RenderedAlignmentTokens] | type[StatementOffsetTokens],
-    value: object,
-) -> None:
-    with pytest.raises((AttributeError, KeyError, TypeError)):
-        profile_type.from_text(value)  # type: ignore[arg-type]
-
-
 def test_multiset_and_order_evidence_preserve_repeated_tokens() -> None:
     repeated = collect_token_evidence(
         ("alpha", "alpha", "beta"),

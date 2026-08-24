@@ -19,7 +19,7 @@ from app.arxiv.admission import ArxivRequestGate
 from app.arxiv.client import ArxivClient, build_httpx_client
 from app.arxiv.models import ArxivDocumentSource
 from app.core.config import Settings, get_settings
-from app.db.upsert import dialect_upsert_insert
+from app.db.upsert import postgres_upsert_insert
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentTexSourceCheckpoint
@@ -242,7 +242,7 @@ async def stage_document_tex_source_checkpoint(
         "source_magic_type": source.magic_type.value,
         "expires_at": datetime.now(UTC) + retention,
     }
-    statement = dialect_upsert_insert(session, DocumentTexSourceCheckpoint).values(
+    statement = postgres_upsert_insert(DocumentTexSourceCheckpoint).values(
         document_id=document_id,
         pipeline_generation_id=expected_generation_id,
         **values,

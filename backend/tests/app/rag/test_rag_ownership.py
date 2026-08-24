@@ -190,7 +190,7 @@ async def test_automatic_handoff_joins_and_explicit_resume_replaces(
                 markdown_start_offset=0,
                 markdown_end_offset=10,
                 statement_part_memberships_json=[],
-                embedding=[1.0, 0.0],
+                embedding=[1.0, *([0.0] * 1023)],
             )
         )
         await session.commit()
@@ -250,7 +250,7 @@ async def test_explicit_resume_replaces_every_recoverable_state_and_keeps_checkp
                 markdown_start_offset=0,
                 markdown_end_offset=15,
                 statement_part_memberships_json=[],
-                embedding=[1.0, 0.0],
+                embedding=[1.0, *([0.0] * 1023)],
             )
         )
         await session.commit()
@@ -326,7 +326,7 @@ async def test_explicit_resume_rejects_status_without_rag_authority(
                 markdown_start_offset=0,
                 markdown_end_offset=9,
                 statement_part_memberships_json=[],
-                embedding=[1.0, 0.0],
+                embedding=[1.0, *([0.0] * 1023)],
             )
         )
         await session.commit()
@@ -375,7 +375,7 @@ async def test_claim_allows_only_explicit_broker_redelivery_of_active_token(
         )
 
 
-@pytest.mark.postgres
+@pytest.mark.postgres_concurrency
 async def test_two_postgres_sessions_converge_on_one_rag_owner(
     postgres_database,
 ) -> None:
@@ -513,7 +513,7 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
         result,
         model_name="test-model",
         backend="torch",
-        dimensions=2,
+        dimensions=1024,
     )
     async with session_factory() as session:
         repository = RAGWorkRepository(session)
@@ -534,11 +534,11 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
     async with session_factory() as session:
         with pytest.raises(ValueError, match="non-finite"):
             await RAGCheckpointRepository(session).store_chunk_embeddings(
-                embeddings={"chunk_0": [float("nan"), 0.0]},
+                embeddings={"chunk_0": [float("nan"), *([0.0] * 1023)]},
                 fence=_checkpoint_fence(fence, plan_key),
                 completed=1,
                 total=2,
-                expected_dimensions=2,
+                expected_dimensions=1024,
             )
         await session.rollback()
 
@@ -551,11 +551,11 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
             patch.setattr(rag_repository, "embedding_progress", fail_progress)
             with pytest.raises(RuntimeError, match="progress write failed"):
                 await RAGCheckpointRepository(session).store_chunk_embeddings(
-                    embeddings={"chunk_0": [1.0, 0.0]},
+                    embeddings={"chunk_0": [1.0, *([0.0] * 1023)]},
                     fence=_checkpoint_fence(fence, plan_key),
                     completed=1,
                     total=2,
-                    expected_dimensions=2,
+                    expected_dimensions=1024,
                 )
         await session.rollback()
     async with session_factory() as session:
@@ -574,11 +574,11 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
 
     async with session_factory() as session:
         await RAGCheckpointRepository(session).store_chunk_embeddings(
-            embeddings={"chunk_0": [1.0, 0.0]},
+            embeddings={"chunk_0": [1.0, *([0.0] * 1023)]},
             fence=_checkpoint_fence(fence, plan_key),
             completed=1,
             total=2,
-            expected_dimensions=2,
+            expected_dimensions=1024,
         )
         await session.commit()
     async with session_factory() as session:
@@ -620,11 +620,11 @@ async def test_replaced_token_cannot_mutate_the_resumed_run(
         repository = RAGWorkRepository(session)
         with pytest.raises(RAGOwnershipLostError):
             await RAGCheckpointRepository(session).store_chunk_embeddings(
-                embeddings={"chunk_0": [1.0, 0.0]},
+                embeddings={"chunk_0": [1.0, *([0.0] * 1023)]},
                 fence=_checkpoint_fence(old_fence),
                 completed=1,
                 total=1,
-                expected_dimensions=2,
+                expected_dimensions=1024,
             )
         with pytest.raises(RAGOwnershipLostError):
             await repository.complete(fence=old_fence)
@@ -671,7 +671,7 @@ async def test_checkpoint_discard_rolls_back_plan_chunks_and_progress_together(
                 markdown_start_offset=0,
                 markdown_end_offset=10,
                 statement_part_memberships_json=[],
-                embedding=[1.0, 0.0],
+                embedding=[1.0, *([0.0] * 1023)],
             )
         )
         await session.commit()
@@ -729,9 +729,9 @@ async def test_stale_generation_cannot_checkpoint_progress(
     async with session_factory() as session:
         with pytest.raises(RAGOwnershipLostError):
             await RAGCheckpointRepository(session).store_chunk_embeddings(
-                embeddings={"missing": [1.0, 0.0]},
+                embeddings={"missing": [1.0, *([0.0] * 1023)]},
                 fence=_checkpoint_fence(fence),
                 completed=0,
                 total=1,
-                expected_dimensions=2,
+                expected_dimensions=1024,
             )

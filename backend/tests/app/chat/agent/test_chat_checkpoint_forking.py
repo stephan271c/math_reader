@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.base import CheckpointTuple
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.checkpoints import CanonicalCheckpointError
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
@@ -34,7 +35,9 @@ def _pending_application_messages(checkpoint: CheckpointTuple) -> list[BaseMessa
     return messages
 
 
-async def test_fork_remaps_application_messages_and_head_identity() -> None:
+async def test_fork_remaps_application_messages_and_head_identity(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     forker = PdfChatCheckpointForker(checkpointer=checkpointer)
@@ -48,6 +51,7 @@ async def test_fork_remaps_application_messages_and_head_identity() -> None:
 
     await _run_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=str(source_thread_id),
         turn_id=str(turn_id),
         content="Question",
@@ -99,7 +103,9 @@ async def test_fork_remaps_application_messages_and_head_identity() -> None:
     }
 
 
-async def test_fork_remaps_pending_application_message_ids() -> None:
+async def test_fork_remaps_pending_application_message_ids(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     forker = PdfChatCheckpointForker(checkpointer=checkpointer)
@@ -113,6 +119,7 @@ async def test_fork_remaps_pending_application_message_ids() -> None:
 
     await _run_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=str(source_thread_id),
         turn_id=str(turn_id),
         content="Question",
@@ -168,7 +175,9 @@ async def test_fork_remaps_pending_application_message_ids() -> None:
     ]
 
 
-async def test_fork_preserves_source_application_facts() -> None:
+async def test_fork_preserves_source_application_facts(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     forker = PdfChatCheckpointForker(checkpointer=checkpointer)
@@ -180,6 +189,7 @@ async def test_fork_preserves_source_application_facts() -> None:
 
     await _run_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=str(source_thread_id),
         turn_id=str(turn_id),
         content="Source question",
@@ -282,6 +292,7 @@ async def test_fork_preserves_source_application_facts() -> None:
 
 async def test_fork_rejects_checkpoint_id_changed_during_storage(
     monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
@@ -294,6 +305,7 @@ async def test_fork_rejects_checkpoint_id_changed_during_storage(
     turn_id = uuid4()
     await _run_turn(
         checkpointer,
+        session_factory=session_factory,
         thread_id=str(source_thread_id),
         turn_id=str(turn_id),
         content="Question",

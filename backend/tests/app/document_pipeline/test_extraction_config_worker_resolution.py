@@ -39,6 +39,7 @@ from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.normalization import ExtractionOutputContractError
+from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -508,13 +509,16 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
 
 async def test_output_retry_failure_is_resumable_with_fresh_missing_chunk_budget(
     session_factory,
-    app_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     markdown = "Theorem 1. First statement.\n\nTheorem 2. Second statement."
-    document_id = await app_factory.create_ocr_ready_document(
-        ocr_markdown=markdown,
-        ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
+    document_id = uuid4()
+    await seed_ocr_ready_document(
+        session_factory,
+        document_id=document_id,
+        markdown=markdown,
+        blocks=canonical_ocr_payload(markdown, index=1),
+        alignment_ready=True,
     )
     provider_calls = {"first": 0, "second": 0}
     flow_calls: list[tuple[PipelinePhase, UUID]] = []
@@ -701,10 +705,16 @@ async def test_process_document_statements_task_marks_failed_on_config_resolutio
 
 async def test_process_document_statements_task_marks_indexing_failed_when_flow_enqueue_fails(
     session_factory,
-    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = await app_factory.create_ocr_ready_document()
+    document_id = uuid4()
+    await seed_ocr_ready_document(
+        session_factory,
+        document_id=document_id,
+        markdown="# Parsed OCR",
+        blocks=canonical_ocr_payload("# Parsed OCR", index=1),
+        alignment_ready=True,
+    )
     async with session_factory() as session:
         session.add(
             DocumentChunk(

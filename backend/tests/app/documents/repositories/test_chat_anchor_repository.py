@@ -72,7 +72,9 @@ async def test_overlay_query_filters_in_database_and_projects_only_bounded_field
     assert not hasattr(rows[0], "source_offsets_json")
     assert not hasattr(rows[0], "sentence_indices_json")
     assert not hasattr(rows[0], "selected_text")
-    query = next(statement for statement in statements if "json_each" in statement)
+    query = next(
+        statement for statement in statements if "jsonb_array_elements" in statement
+    )
     select_list = query.split("FROM document_chat_anchors", 1)[0]
     assert "substr(document_chat_anchors.selected_text" in select_list
     assert "document_chat_anchors.source_offsets_json" not in query

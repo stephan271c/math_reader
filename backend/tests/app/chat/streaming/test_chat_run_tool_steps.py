@@ -199,7 +199,6 @@ async def test_retained_run_persists_completed_tool_state(
         "state": "done",
     }
     expected_ui_parts = [
-        {"type": "step-start"},
         {
             "type": "tool-read_file",
             "toolCallId": "call-read",

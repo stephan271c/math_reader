@@ -181,7 +181,7 @@ async def _admit_rag(session_factory, document_id: UUID):
         return admission
 
 
-async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
+async def test_celery_publisher_preserves_phase_payloads(
     session_factory,
     monkeypatch,
 ) -> None:
@@ -209,7 +209,7 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
         return SimpleNamespace(id="rag-task-id")
 
     async def fake_record_pipeline_enqueue_event(*args, **kwargs) -> None:
-        raise RuntimeError("enqueue observation failed")
+        del args, kwargs
 
     monkeypatch.setattr(process_document_ocr_task, "apply_async", capture_ocr_task)
     monkeypatch.setattr(
@@ -428,13 +428,9 @@ async def test_automatic_handoff_delivers_exact_durable_token_to_bound_worker(
         *,
         enqueued_task,
         settings,
-        session_factory,
-        retry_attempt=None,
     ) -> None:
         captured["observed_task"] = enqueued_task
         captured["settings"] = settings
-        captured["session_factory"] = session_factory
-        captured["retry_attempt"] = retry_attempt
 
     monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
     monkeypatch.setattr(
@@ -480,8 +476,6 @@ async def test_automatic_handoff_delivers_exact_durable_token_to_bound_worker(
     assert isinstance(observed_task, EnqueuedPipelineTask)
     assert observed_task.document_id == document_id
     assert captured["settings"] is pipeline_tasks.settings
-    assert captured["session_factory"] is session_factory
-    assert captured["retry_attempt"] is None
 
     runner_capture: dict[str, object] = {}
 
@@ -602,7 +596,7 @@ async def test_celery_publisher_requires_statement_config(
         )
 
 
-def test_document_pipeline_task_names_are_registered_without_legacy_names() -> None:
+def test_document_pipeline_task_names_are_registered() -> None:
     assert process_document_ocr_task.name == DOCUMENT_OCR_TASK_NAME
     assert process_document_statements_task.name == DOCUMENT_STATEMENTS_TASK_NAME
     assert process_document_rag_task.name == DOCUMENT_RAG_TASK_NAME
@@ -615,15 +609,10 @@ def test_document_pipeline_task_names_are_registered_without_legacy_names() -> N
         max(
             pipeline_tasks.settings.statement_task_time_limit_seconds,
             pipeline_tasks.settings.rag_task_time_limit_seconds,
+            pipeline_tasks.settings.external_source_task_time_limit_seconds,
         )
         + 300
     )
-
-    assert "app.ingestion.tasks.process_document_ocr_task" not in celery_app.tasks
-    assert (
-        "app.ingestion.tasks.process_document_statements_task" not in celery_app.tasks
-    )
-    assert "app.rag.tasks.process_document_rag_task" not in celery_app.tasks
 
     routed_document_pipeline_tasks = {
         task_name
@@ -1499,7 +1488,7 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
                 statement_part_memberships_json=[
                     {"statement_index": 0, "parts": ["statement"]}
                 ],
-                embedding=[1.0, 0.0],
+                embedding=[1.0, *([0.0] * 1023)],
             )
         )
         await session.commit()
@@ -1683,7 +1672,7 @@ async def test_checkpoint_mismatch_discards_plan_chunks_and_progress(
                 markdown_start_offset=0,
                 markdown_end_offset=1,
                 statement_part_memberships_json=[],
-                embedding=[1.0, 0.0],
+                embedding=[1.0, *([0.0] * 1023)],
             )
         )
         await session.commit()

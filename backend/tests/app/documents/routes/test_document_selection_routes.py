@@ -8,13 +8,6 @@ import pytest
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from doc_processing.layout.alignment.alignment_policy import (
-    ALIGNMENT_NORMALIZATION_PROFILE_ID,
-    ALIGNMENT_POLICY_ID,
-    ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
-    ALIGNMENT_POLICY_PROVENANCE_VERSION,
-)
-from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 from doc_processing.selection.alignment import ALIGNMENT_VERSION
 
 
@@ -74,46 +67,19 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
     )
     async with session_factory() as session:
         document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
         assert document is not None
+        assert artifact is not None
         stale_generation_id = uuid4()
         assert stale_generation_id != document.pipeline_generation_id
-        stale_alignment_json = {
-            "source_alignment_version": ALIGNMENT_VERSION,
-            "document_id": str(document_id),
-            "page_index": 0,
-            "pipeline_generation_id": str(stale_generation_id),
-            "lines": [
-                {
-                    "global_line_index": 0,
-                    "page_index": 0,
-                    "block_index": 2,
-                    "line_index": 0,
-                    "bbox_2d": [0, 0, 100, 20],
-                    "text": "Stale mapped raw.",
-                    "markdown_fragments": [
-                        {"markdown_offsets": {"start": 0, "end": 16}}
-                    ],
-                }
-            ],
-            "build_summary": {
-                "line_count": 1,
-                "mapped_line_count": 1,
-            },
-        }
         session.add(
             DocumentAlignmentPage(
                 document_id=document_id,
                 page_index=0,
                 alignment_version=ALIGNMENT_VERSION,
                 pipeline_generation_id=stale_generation_id,
-                pdf_line_count=1,
-                mapped_line_count=1,
-                markdown_start_offset=0,
-                markdown_end_offset=16,
-                markdown_start_line=1,
-                markdown_end_line=1,
-                confidence="high",
-                alignment_json=stale_alignment_json,
+                ocr_revision=artifact.ocr_revision,
+                alignment_json={"mappings": []},
             )
         )
         await session.commit()
@@ -146,14 +112,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
         assert alignment_page is not None
         assert alignment_page.alignment_version == ALIGNMENT_VERSION
         assert alignment_page.pipeline_generation_id == stale_generation_id
-        assert alignment_page.pdf_line_count == 1
-        assert alignment_page.mapped_line_count == 1
-        assert alignment_page.markdown_start_offset == 0
-        assert alignment_page.markdown_end_offset == 16
-        assert alignment_page.markdown_start_line == 1
-        assert alignment_page.markdown_end_line == 1
-        assert alignment_page.confidence == "high"
-        assert alignment_page.alignment_json == stale_alignment_json
+        assert alignment_page.alignment_json == {"mappings": []}
 
 
 async def test_selection_resolve_returns_alignment_unavailable_for_missing_shard(
@@ -185,74 +144,6 @@ async def test_selection_resolve_returns_alignment_unavailable_for_missing_shard
     assert error["code"] == "document_alignment_unavailable"
     assert error["details"]["requested_page_indices"] == [0]
     assert error["details"]["missing_page_indices"] == [0]
-    assert error["details"]["stale_page_indices"] == []
-
-
-async def test_selection_resolve_returns_alignment_unavailable_for_partial_shards(
-    client,
-    session_factory,
-    app_factory,
-) -> None:
-    document_id = await app_factory.create_alignment_ready_document(
-        title="Partially Aligned Document",
-        original_filename="partially-aligned.pdf",
-        markdown_text="Mapped markdown.",
-    )
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        assert document is not None
-        current_alignment_json = {
-            "source_alignment_version": ALIGNMENT_VERSION,
-            "alignment_policy_id": ALIGNMENT_POLICY_ID,
-            "alignment_policy_provenance_version": ALIGNMENT_POLICY_PROVENANCE_VERSION,
-            "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
-            "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
-            "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
-            "document_id": str(document_id),
-            "page_index": 0,
-            "pipeline_generation_id": str(document.pipeline_generation_id),
-            "page": {"page_index": 0, "width": 360.0, "height": 400.0},
-            "lines": [],
-            "build_summary": {
-                "line_count": 0,
-                "mapped_line_count": 0,
-            },
-        }
-        session.add(
-            DocumentAlignmentPage(
-                document_id=document_id,
-                page_index=0,
-                alignment_version=ALIGNMENT_VERSION,
-                pipeline_generation_id=document.pipeline_generation_id,
-                pdf_line_count=0,
-                mapped_line_count=0,
-                alignment_json=current_alignment_json,
-            )
-        )
-        await session.commit()
-
-    response = await client.post(
-        f"/api/v1/documents/{document_id}/selection/resolve",
-        json={
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 0, "y0": 0, "x1": 100, "y1": 20}],
-                },
-                {
-                    "page_index": 1,
-                    "rects": [{"x0": 0, "y0": 0, "x1": 100, "y1": 20}],
-                },
-            ],
-            "text": "Mapped raw.",
-        },
-    )
-
-    assert response.status_code == 409
-    error = response.json()["error"]
-    assert error["code"] == "document_alignment_unavailable"
-    assert error["details"]["requested_page_indices"] == [0, 1]
-    assert error["details"]["missing_page_indices"] == [1]
     assert error["details"]["stale_page_indices"] == []
 
 

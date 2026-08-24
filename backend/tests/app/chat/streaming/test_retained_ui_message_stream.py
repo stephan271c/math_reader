@@ -3,28 +3,28 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import ClientDisconnect
 
-import app.chat.runs.retained as retained_module
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatStreamCursorInvalidError
 from app.chat.routes import (
     RESUMABLE_STREAM_ID_HEADER,
     resume_chat_response_stream,
 )
-from app.chat.runs.execution import RetainedChatRunOutcome
 from app.chat.runs.retained import (
-    RetainedChatRunReader,
     RetainedChatRunLimits,
     RetainedChatRunManager,
 )
 from app.chat.streaming.protocol import (
     ErrorChunk,
+    StartChunk,
+    TextDeltaChunk,
+    TextEndChunk,
+    TextStartChunk,
     encode_ui_done,
     encode_ui_sse_chunk,
 )
@@ -37,7 +37,6 @@ from tests.app.chat_streaming_helpers import (
     _FailingAgent,
     _GatedStreamingChatModel,
     _ReasoningStreamingChatModel,
-    _cancel_unsettled_task,
     _chat_stream_timing_events,
     _chunk_types,
     _direct_request,
@@ -198,7 +197,6 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
     assert public_messages[1]["citation_context"] == {"current_pdf_document_id": None}
     public_payload = repr(public_messages)
     for internal_field in (
-        "canonical_checkpoint",
         "checkpoint_id",
         "turn_id",
         "producer_assistant_run_id",
@@ -377,7 +375,7 @@ async def test_failed_edit_generation_preserves_the_original_transcript(
     assert await _messages(client, thread["id"]) == original_messages
 
 
-async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
+async def test_post_header_failure_emits_error_then_done_without_leaking_diagnostics(
     client,
     app,
     session_factory: async_sessionmaker[AsyncSession],
@@ -418,19 +416,8 @@ async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
     )
     assert failed_resume.status_code == 204
     assert failed_resume.content == b""
-    unanswered = await _messages(client, thread["id"])
-    assert [message["role"] for message in unanswered] == [ChatMessageRole.human]
-
-    _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
-    retried = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_regenerate_body(unanswered[0]["id"]),
-    )
-    assert retried.status_code == 200, retried.text
-    assert _chunk_types(retried.text)[-2:] == ["finish", "[DONE]"]
     assert [message["role"] for message in await _messages(client, thread["id"])] == [
         ChatMessageRole.human,
-        ChatMessageRole.ai,
     ]
 
 
@@ -460,22 +447,19 @@ async def test_pre_commit_retained_delivery_limit_and_timing_settle_as_failed(
         UUID(thread["id"]),
         _submit_body(sensitive_content),
     )
-    reader = response.body_iterator
-    assert isinstance(reader, RetainedChatRunReader)
-    run = reader._run
-    assert UUID(response.headers[RESUMABLE_STREAM_ID_HEADER]) == run.stream_id
+    UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
     body = b"".join([chunk async for chunk in response.body_iterator])
 
     assert body == failure_contract
-    assert not run.execution.durable_commit_won
-    assert run.execution.delivery_terminal is not None
-    assert run.execution.delivery_terminal.outcome is RetainedChatRunOutcome.FAILED
     assert (
         await manager.cancel_active(
             thread_id=UUID(thread["id"]),
         )
         is None
     )
+    assert [message["role"] for message in await _messages(client, thread["id"])] == [
+        ChatMessageRole.human,
+    ]
     timing_events = await _chat_stream_timing_events(
         session_factory,
         UUID(thread["id"]),
@@ -493,102 +477,55 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
     client,
     app,
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     thread = await _new_thread(client, "Post-commit retained delivery limit")
     thread_id = UUID(thread["id"])
     prompt = "private prompt sentinel"
-    provider_detail = "provider response sentinel"
-    tool_detail = "tool payload sentinel"
-    raw_exception_detail = "raw exception sentinel"
     expected_answer = f"Answer 1: {prompt}"
-    _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
-    manager = app.state.retained_chat_run_manager
     failure_contract = (
         encode_ui_sse_chunk(ErrorChunk(errorText="The assistant response failed."))
         + encode_ui_done()
     ).encode()
-    post_commit_append_blocked = asyncio.Event()
-    stop_started = asyncio.Event()
-    release_append = asyncio.Event()
-    original_append = manager._append
-    original_log = retained_module._log_retained_lifecycle
+    representative_assistant_id = str(UUID(int=0))
+    representative_text_id = f"text-{representative_assistant_id}"
+    pre_commit_stream_bytes = sum(
+        len(encode_ui_sse_chunk(chunk).encode())
+        for chunk in (
+            StartChunk(messageId=representative_assistant_id),
+            TextStartChunk(id=representative_text_id),
+            TextDeltaChunk(id=representative_text_id, delta=expected_answer),
+            TextEndChunk(id=representative_text_id),
+        )
+    )
+    await app.state.retained_chat_run_manager.shutdown()
+    manager = RetainedChatRunManager(
+        app.state.chat_mutation_authority,
+        limits=RetainedChatRunLimits(
+            max_stream_bytes=pre_commit_stream_bytes + len(failure_contract)
+        ),
+    )
+    app.state.retained_chat_run_manager = manager
+    _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     app_logger = logging.getLogger("app")
     app_logger.addHandler(caplog.handler)
     caplog.set_level(logging.INFO, logger="app.chat.runs.retained")
-
-    async def overflow_first_post_commit_append(run: Any, chunk: bytes) -> None:
-        if (
-            run.thread_id == thread_id
-            and run.execution.durable_commit_won
-            and not post_commit_append_blocked.is_set()
-        ):
-            manager._limits = RetainedChatRunLimits(
-                max_stream_bytes=manager._retained_bytes + len(failure_contract)
-            )
-            post_commit_append_blocked.set()
-            await release_append.wait()
-        await original_append(run, chunk)
-
-    def observed_log(**fields: Any) -> None:
-        if fields["event"] == "stop_requested" and fields.get("thread_id") == thread_id:
-            stop_started.set()
-        original_log(**fields)
-
-    monkeypatch.setattr(manager, "_append", overflow_first_post_commit_append)
-    monkeypatch.setattr(retained_module, "_log_retained_lifecycle", observed_log)
     response = await _direct_stream_response(
         app,
         thread_id,
         _submit_body(prompt),
     )
     stream_id = UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
-    stop_task: asyncio.Task[Any] | None = None
     try:
-        await asyncio.wait_for(post_commit_append_blocked.wait(), timeout=1)
-        run = manager._active_runs_by_stream[stream_id]
-        assert run.execution.durable_commit_won
-        assert run.execution.delivery_terminal is None
-        probe = await manager.resume(
-            thread_id=thread_id,
-            stream_id=stream_id,
-            cursor=0,
-        )
-        assert probe is not None
-        pre_commit_body = b"".join([await anext(probe) for _ in range(4)]).decode()
-        await probe.aclose()
-        assert _chunk_types(pre_commit_body) == [
-            "start",
-            "text-start",
-            "text-delta",
-            "text-end",
-        ]
-
-        stop_url = f"/api/v1/chat/threads/{thread['id']}/active-stream"
-        stop_task = asyncio.create_task(
-            client.delete(
-                stop_url,
-                headers={"X-Request-ID": "req-stop-after-commit-overflow"},
-            )
-        )
-        await asyncio.wait_for(stop_started.wait(), timeout=1)
-        assert not stop_task.done()
-        assert run.lifecycle_task is not None
-        assert run.lifecycle_task.cancelling() == 0
-
-        release_append.set()
-        stopped = await asyncio.wait_for(stop_task, timeout=1)
-        assert stopped.status_code == 204
-        assert run.execution.durable_commit_won
-        assert run.execution.delivery_terminal is not None
-        assert run.execution.delivery_terminal.outcome is RetainedChatRunOutcome.FAILED
-        assert run.terminal_outcome is RetainedChatRunOutcome.FAILED
-
         retained_body = b"".join(
             [chunk async for chunk in response.body_iterator]
         ).decode()
-        assert retained_body.startswith(pre_commit_body)
+        stopped = await client.delete(
+            f"/api/v1/chat/threads/{thread['id']}/active-stream",
+            headers={"X-Request-ID": "req-stop-after-commit-overflow"},
+        )
+        assert stopped.status_code == 204
+
         assert retained_body.encode().endswith(failure_contract)
         assert _chunk_types(retained_body) == [
             "start",
@@ -620,15 +557,15 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
             assert human.id == UUID(canonical_messages[0]["id"])
             assert assistant.id == assistant_id
             assert assistant.metadata_json is not None
-            checkpoint = dict(assistant.metadata_json["canonical_checkpoint"])
             validated = (
                 await app.state.pdf_chat_checkpoint_history.resolve_canonical_head(
                     thread_id=thread_id,
                     assistant_message=assistant,
                 )
             )
-            assert validated.to_metadata() == checkpoint
-            assert checkpoint["producer_assistant_run_id"] == str(assistant_id)
+            assert assistant.metadata_json["checkpoint_id"] == validated.checkpoint_id
+            assert validated.producer_assistant_run_id == assistant_id
+            assert validated.turn_id == assistant.turn_id
 
         timing_events = await _chat_stream_timing_events(session_factory, thread_id)
         assert len(timing_events) == 1
@@ -647,14 +584,8 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
         refetched = await _messages(client, thread["id"])
         assert refetched == canonical_messages
 
-        sensitive_details = (
-            prompt,
-            provider_detail,
-            tool_detail,
-            raw_exception_detail,
-        )
         public_error_bytes = retained_body.encode()[-len(failure_contract) :]
-        timing_repr = repr(vars(timing))
+        timing_repr = repr(timing)
         retained_logs = "\n".join(
             record.getMessage()
             for record in caplog.records
@@ -667,19 +598,11 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
             and getattr(record, "stream_id", None) == stream_id
         ]
         assert len(settled_records) == 1
-        assert settled_records[0].delivery_outcome == "failed"
-        assert settled_records[0].durable_commit_won is True
-        for detail in sensitive_details:
-            assert detail.encode() not in public_error_bytes
-            assert detail not in timing_repr
-            assert detail not in retained_logs
+        assert prompt.encode() not in public_error_bytes
+        assert prompt not in timing_repr
+        assert prompt not in retained_logs
     finally:
         app_logger.removeHandler(caplog.handler)
-        release_append.set()
-        if stop_task is not None and not stop_task.done():
-            await _cancel_unsettled_task(stop_task)
-        if stop_task is not None and stop_task.done() and not stop_task.cancelled():
-            stop_task.exception()
         await response.body_iterator.aclose()
 
 

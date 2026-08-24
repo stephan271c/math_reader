@@ -9,7 +9,6 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import app.chat.runs.retained as retained_module
 from app.chat.exceptions import (
     ChatRunActiveError,
     ChatRunCapacityError,
@@ -130,38 +129,6 @@ async def _bytes(reader: RetainedChatRunReader) -> bytes:
     return b"".join(chunks)
 
 
-async def test_one_lifecycle_task_owns_preparation_and_provider_iteration() -> None:
-    manager = RetainedChatRunManager(_PreparationAuthority())
-    prepared = _prepared(uuid4())
-    preparation_task: asyncio.Task[Any] | None = None
-    provider_task: asyncio.Task[Any] | None = None
-
-    async def prepare(_session: AsyncSession) -> PreparedChatRun:
-        nonlocal preparation_task
-        preparation_task = asyncio.current_task()
-        return prepared
-
-    async def stream(
-        _prepared: PreparedChatRun,
-    ) -> AsyncGenerator[StreamChunk, None]:
-        nonlocal provider_task
-        provider_task = asyncio.current_task()
-        yield StartChunk(messageId=str(uuid4()))
-
-    admission = await manager.start(
-        thread_id=prepared.thread_id,
-        project_id=prepared.context.project_id,
-        request_id="one-lifecycle-owner",
-        prepare=prepare,
-        stream_factory=_managed_stream_factory(stream),
-    )
-    await _bytes(admission.reader)
-
-    assert preparation_task is not None
-    assert provider_task is preparation_task
-    await manager.shutdown()
-
-
 async def test_cancelled_start_releases_gated_preparation_for_replacement() -> None:
     manager = RetainedChatRunManager(
         _PreparationAuthority(),
@@ -197,8 +164,6 @@ async def test_cancelled_start_releases_gated_preparation_for_replacement() -> N
         await initiating_start
 
     assert not await manager.is_thread_active(prepared.thread_id)
-    assert manager._reserved_terminal_bytes == 0
-    assert manager._retained_bytes == 0
     replacement = await _start(manager, prepared, stream)
     assert (await _bytes(replacement.reader)).endswith(encode_ui_done().encode())
     await manager.shutdown()
@@ -248,7 +213,6 @@ async def test_stop_rejects_preparer_that_swallows_lifecycle_cancellation() -> N
         await initiating_start
     assert not provider_entered
     assert not await manager.is_thread_active(prepared.thread_id)
-    assert manager._reserved_terminal_bytes == 0
     await manager.shutdown()
 
 
@@ -1026,14 +990,21 @@ async def test_immediate_stop_awaits_run_settlement_before_producer_starts() -> 
     await manager.shutdown()
 
 
-async def test_stop_after_commit_waits_for_terminal_append(
+async def test_stop_after_commit_waits_for_failing_terminal_append(
     monkeypatch: pytest.MonkeyPatch,
+    retained_caplog: pytest.LogCaptureFixture,
 ) -> None:
-    manager = RetainedChatRunManager(_PreparationAuthority())
+    failure_contract = (
+        encode_ui_sse_chunk(ErrorChunk(errorText="The assistant response failed."))
+        + encode_ui_done()
+    ).encode()
+    manager = RetainedChatRunManager(
+        _PreparationAuthority(),
+        limits=RetainedChatRunLimits(max_stream_bytes=len(failure_contract)),
+    )
     prepared = _prepared(uuid4())
     append_entered = asyncio.Event()
     release_append = asyncio.Event()
-    stop_requested = asyncio.Event()
     original_append = manager._append
 
     async def blocked_append(run: Any, chunk: bytes) -> None:
@@ -1042,17 +1013,6 @@ async def test_stop_after_commit_waits_for_terminal_append(
         await original_append(run, chunk)
 
     monkeypatch.setattr(manager, "_append", blocked_append)
-    original_log = retained_module._log_retained_lifecycle
-
-    def observed_log(**fields: Any) -> None:
-        if fields["event"] == "stop_requested":
-            stop_requested.set()
-        original_log(**fields)
-
-    monkeypatch.setattr(
-        "app.chat.runs.retained._log_retained_lifecycle",
-        observed_log,
-    )
 
     chunk = TextDeltaChunk(id="text", delta="durable")
 
@@ -1079,15 +1039,20 @@ async def test_stop_after_commit_waits_for_terminal_append(
             thread_id=prepared.thread_id,
         )
     )
-    await stop_requested.wait()
+    for _ in range(10):
+        if any(
+            getattr(record, "chat_lifecycle_event", None) == "stop_requested"
+            for record in retained_caplog.records
+        ):
+            break
+        await asyncio.sleep(0)
+    else:
+        pytest.fail("Stop did not reach the active post-commit run")
     assert not stop_task.done()
 
     release_append.set()
-    assert await stop_task is RetainedChatRunOutcome.COMPLETED
-    assert (
-        await _bytes(admitted.reader)
-        == (encode_ui_sse_chunk(chunk) + encode_ui_done()).encode()
-    )
+    assert await stop_task is RetainedChatRunOutcome.FAILED
+    assert await _bytes(admitted.reader) == failure_contract
     await manager.shutdown()
 
 

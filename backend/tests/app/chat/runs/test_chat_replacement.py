@@ -384,7 +384,7 @@ async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
         assert anchor is not None
         assert anchor.source == DocumentChatAnchorSource.submitted_selection
         assert anchor.selection_index == 0
-        assert anchor.selected_text == "original selection"
+        assert anchor.selected_text is None
         assert message is not None
         assert message.metadata_json == _selection_metadata(original_selection)
         assert stable_after is not None

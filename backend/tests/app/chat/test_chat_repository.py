@@ -39,7 +39,7 @@ async def test_repository_persists_only_current_visible_message_contracts(
             metadata_json=assistant_message_metadata(
                 ui_parts=(AssistantTextPart(type="text", text="answer", state="done"),),
                 citation_context=None,
-                checkpoint_id=None,
+                checkpoint_id="checkpoint-1",
             ),
         )
         await session.commit()
@@ -53,7 +53,8 @@ async def test_repository_persists_only_current_visible_message_contracts(
     assert [message.turn_id for message in messages] == [turn_id, turn_id]
     assert messages[0].metadata_json is None
     assert messages[1].metadata_json == {
-        "ui_parts": [{"type": "text", "text": "answer", "state": "done"}]
+        "ui_parts": [{"type": "text", "text": "answer", "state": "done"}],
+        "checkpoint_id": "checkpoint-1",
     }
     assert "turn_context_json" not in ChatMessage.__table__.c
 

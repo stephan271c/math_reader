@@ -23,6 +23,7 @@ from app.chat.agent.runtime_config import (
     pdf_chat_agent_config,
 )
 from app.chat.checkpoints import CanonicalCheckpointRef
+from app.chat.context.assistant_metadata import AssistantTextPart
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
 from app.chat.repository import ChatRepository
@@ -32,10 +33,12 @@ from app.chat.runs.service import ChatRunService
 from app.chat.streaming.persistence import persist_assistant_message
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
+from app.llm_registry.models import LlmProvider
 from app.projects.models import Project
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat.agent.checkpoint_test_support import _run_turn
 from tests.app.chat_request_helpers import (
+    chat_run_settings,
     chat_submit_command,
     checkpoint_history_dependency,
     selection_requests,
@@ -43,7 +46,7 @@ from tests.app.chat_request_helpers import (
 from tests.app.factories import AppTestFactory
 
 
-pytestmark = pytest.mark.postgres
+pytestmark = pytest.mark.postgres_concurrency
 
 
 def _factory(postgres_database) -> async_sessionmaker[AsyncSession]:
@@ -87,6 +90,7 @@ def _pending_messages(checkpoint) -> list[BaseMessage]:
 
 async def test_async_postgres_checkpointer_preserves_canonical_fork_contract(
     postgres_database,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     source_thread_id = uuid4()
     target_thread_id = uuid4()
@@ -114,6 +118,7 @@ async def test_async_postgres_checkpointer_preserves_canonical_fork_contract(
 
         await _run_turn(
             checkpointer,
+            session_factory=session_factory,
             thread_id=str(source_thread_id),
             turn_id=str(first_turn_id),
             content="First PostgreSQL turn",
@@ -127,6 +132,7 @@ async def test_async_postgres_checkpointer_preserves_canonical_fork_contract(
         )
         await _run_turn(
             checkpointer,
+            session_factory=session_factory,
             thread_id=str(source_thread_id),
             turn_id=str(second_turn_id),
             content="Second PostgreSQL turn",
@@ -246,6 +252,17 @@ async def test_postgres_submit_failure_rolls_back_complete_staged_turn(
     app_factory = AppTestFactory(factory)
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
+    async with factory() as session:
+        session.add(
+            LlmProvider(
+                slug="openai",
+                display_name="OpenAI",
+                adapter_family="openai",
+                default_base_url="https://api.openai.com/v1",
+                discovery_capability="remote",
+            )
+        )
+        await session.commit()
     prepared_message_id: UUID | None = None
     authority = ChatMutationAuthority(factory)
 
@@ -254,6 +271,7 @@ async def test_postgres_submit_failure_rolls_back_complete_staged_turn(
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(),
+            settings=chat_run_settings(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(
@@ -370,7 +388,9 @@ async def test_postgres_regeneration_replacement_is_atomic_on_constraint_failure
             assistant_message_id=replacement_id,
             turn_id=turn_id,
             emitted_text="replacement",
-            persisted_ui_parts=[],
+            persisted_ui_parts=[
+                AssistantTextPart(type="text", text="replacement", state="done")
+            ],
             replacement_plan=AnsweredRegenerationReplacementPlan(
                 human_message_id=human_id,
                 turn_id=turn_id,

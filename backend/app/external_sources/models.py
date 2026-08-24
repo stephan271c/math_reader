@@ -245,13 +245,13 @@ class ExternalSourceSearchChunk(UUIDPrimaryKeyMixin, Base):
             "search_text",
             postgresql_using="bm25",
             postgresql_with={"text_config": "'english'"},
-        ).ddl_if(dialect="postgresql"),
+        ),
         Index(
             EXTERNAL_SOURCE_CHUNK_HNSW_INDEX_NAME,
             "embedding",
             postgresql_using="hnsw",
             postgresql_ops={"embedding": "vector_ip_ops"},
-        ).ddl_if(dialect="postgresql"),
+        ),
     )
 
     document_id: Mapped[UUID] = mapped_column(
@@ -295,7 +295,6 @@ class ExternalSourceReferenceEdge(UUIDPrimaryKeyMixin, Base):
             "target_source_key",
             unique=True,
             postgresql_where=text("target_section_key IS NULL"),
-            sqlite_where=text("target_section_key IS NULL"),
         ),
         Index(
             "uq_external_source_reference_edge_section",
@@ -305,7 +304,6 @@ class ExternalSourceReferenceEdge(UUIDPrimaryKeyMixin, Base):
             "target_section_key",
             unique=True,
             postgresql_where=text("target_section_key IS NOT NULL"),
-            sqlite_where=text("target_section_key IS NOT NULL"),
         ),
         Index("ix_external_source_reference_edges_document", "document_id"),
         Index(

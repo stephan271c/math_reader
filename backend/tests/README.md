@@ -14,8 +14,8 @@ network, PostgreSQL, compiler, or subprocess contracts run only in explicit lane
 - `doc_processing/` covers parsing, matching, extraction, reconciliation, references,
   layout, selection, retrieval, and offline research flows. Test modules mirror the
   production packages and name the contract they own.
-- `app/` covers FastAPI composition, application services and repositories, async
-  SQLite state, ingestion and worker handoffs, documents, chat, statement indexing,
+- `app/` covers FastAPI composition, application services and repositories,
+  PostgreSQL state, ingestion and worker handoffs, documents, chat, statement indexing,
   RAG, observability, settings, migrations, and PostgreSQL-only contracts.
 - `fixtures/` contains tracked real-world excerpts, provider outputs, wire samples,
   and deterministic goldens. Only families with non-obvious generation or
@@ -40,8 +40,8 @@ network, PostgreSQL, compiler, or subprocess contracts run only in explicit lane
 ```text
 pytest collection
     -> sanitize credentials and force offline/CPU-only defaults
-    -> assign domain, sqlite, research, toolchain, migration, or service markers
-    -> build isolated typed, filesystem, SQLite, or PostgreSQL state
+    -> assign domain, component, PostgreSQL, concurrency, migration, or opt-in markers
+    -> build isolated typed, filesystem, or PostgreSQL state
     -> call the owning production boundary
     -> assert exact behavior, durable state, or serialized evidence
     -> drain resources and remove isolated state
@@ -60,13 +60,15 @@ From `backend`, activate the project environment and use the bounded runner:
 source .venv/bin/activate
 bash scripts/run-tests-bounded.sh fast
 bash scripts/run-tests-bounded.sh domain
-bash scripts/run-tests-bounded.sh sqlite
+bash scripts/run-tests-bounded.sh component
+POSTGRES_TEST_DATABASE_URL=postgresql+asyncpg://... \
+  bash scripts/run-tests-bounded.sh postgres
 ```
 
-`fast` selects ordinary bounded local tests; `domain` excludes application/database
-tests, and `sqlite` selects ordinary application tests. Other contracts use their
-named lanes and prerequisites from `TESTING_GUIDELINES.md`; pass paths after the lane
-to focus a run.
+`fast` is the union of cheap domain and component feedback. `domain` owns pure and
+filesystem behavior, while `component` owns in-process application behavior without
+production persistence. PostgreSQL, concurrency, migration, toolchain, research, and
+network contracts use their named lanes; pass paths after the lane to focus a run.
 
 ## Key invariants
 
@@ -80,9 +82,10 @@ to focus a run.
   adds an aggregate timeout when GNU `timeout` is available, requests a memory bound
   when available, and permits only bounded parallelism. Automation can require both
   aggregate bounds; PostgreSQL remains serial.
-- SQLite fixtures prove ordinary application semantics only. PostgreSQL tests require
-  an explicit URL naming an unambiguous disposable test database, use isolated random
-  schemas, and never start infrastructure or accept a production-like target.
+- Persistence tests require an explicit URL naming an unambiguous disposable test
+  database and use the repository PostgreSQL 18/pgvector/pg_textsearch stack. Ordinary
+  tests share a worker schema that is truncated and canonically reseeded after every
+  test; concurrency and migrations own dedicated connections or databases.
 - Shared builders produce coherent production-shaped values and must not bypass the
   validation being tested. Fakes capture external delegation; assertions still target
   the response, state, ownership fence, or failure behavior owned by production code.

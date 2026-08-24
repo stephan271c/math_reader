@@ -15,16 +15,6 @@ const uploadLifecycleRejected = {
   upload: { status: "uploading" },
 } satisfies ViewerDocumentSession;
 
-const legacyUploadStatusRejected = {
-  id: "viewer-temp",
-  name: "Local.pdf",
-  status: "loaded",
-  error: null,
-  source: "local-upload",
-  // @ts-expect-error legacy uploadStatus is not part of the viewer model.
-  uploadStatus: "uploading",
-} satisfies ViewerDocumentSession;
-
 const mixedLocalBackendIdentityRejected = {
   id: "viewer-temp",
   name: "Local.pdf",
@@ -56,7 +46,6 @@ const annotationSaveStateRejected = {
 } satisfies ViewerDocumentSession;
 
 void uploadLifecycleRejected;
-void legacyUploadStatusRejected;
 void mixedLocalBackendIdentityRejected;
 void duplicateProjectBackendIdentityRejected;
 void annotationSaveStateRejected;

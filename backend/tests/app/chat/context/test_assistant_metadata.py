@@ -394,27 +394,6 @@ def test_statement_mention_storage_rejects_whitespace_only_statement_name() -> N
         )
 
 
-def test_statement_mention_storage_rejects_removed_resolution_diagnostics() -> None:
-    annotation = _annotation_part()
-    occurrence = annotation["data"]["occurrences"][0]  # type: ignore[index]
-    occurrence["text_part_index"] = 0  # type: ignore[index]
-    occurrence["start_utf16"] = 0  # type: ignore[index]
-    occurrence["end_utf16"] = 11  # type: ignore[index]
-    occurrence["resolution"] = {"method": "exact"}  # type: ignore[index]
-
-    with pytest.raises(AssistantMetadataDecodeError):
-        assistant_metadata_from_storage(
-            {
-                "ui_parts": [
-                    {"type": "text", "text": "Theorem 4.5", "state": "done"},
-                    annotation,
-                ],
-                "citation_context": {"current_pdf_document_id": "doc-1"},
-            },
-            message_id=uuid4(),
-        )
-
-
 def test_current_pdf_metadata_requires_finalized_statement_annotations() -> None:
     with pytest.raises(
         ValidationError,
@@ -491,22 +470,9 @@ def test_malformed_supported_version_fails_with_message_context() -> None:
         )
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4.0, 5, True])
-def test_unsupported_version_fails_with_message_context(version: object) -> None:
-    message_id = uuid4()
-    with pytest.raises(
-        AssistantMetadataDecodeError,
-        match=rf"Stored assistant message {message_id} metadata is undecodable",
-    ):
-        assistant_metadata_from_storage(
-            {"message_schema_version": version},
-            message_id=message_id,
-        )
-
-
-@pytest.mark.parametrize("empty_response", [False, 1, 1.0, "true"])
-def test_hydration_rejects_non_boolean_true_empty_response(
-    empty_response: object,
+@pytest.mark.parametrize("retired_field", ["message_schema_version", "empty_response"])
+def test_retired_top_level_metadata_fields_are_rejected_by_closed_model(
+    retired_field: str,
 ) -> None:
     message_id = uuid4()
     with pytest.raises(
@@ -516,7 +482,7 @@ def test_hydration_rejects_non_boolean_true_empty_response(
         assistant_metadata_from_storage(
             {
                 "ui_parts": [{"type": "step-start"}],
-                "empty_response": empty_response,
+                retired_field: True,
             },
             message_id=message_id,
         )

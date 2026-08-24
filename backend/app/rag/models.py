@@ -44,8 +44,7 @@ class DocumentChunk(UUIDPrimaryKeyMixin, Base):
             "markdown_start_offset < markdown_end_offset",
             name="ck_document_chunks_markdown_offsets",
         ),
-        # PostgreSQL owns production semantic and BM25 keyword search. Other
-        # dialects keep the table shape but intentionally skip these indexes.
+        # PostgreSQL owns production semantic and BM25 keyword search.
         Index(
             "ix_document_chunks_embedding_hnsw_ip",
             "embedding",
@@ -53,13 +52,13 @@ class DocumentChunk(UUIDPrimaryKeyMixin, Base):
             postgresql_ops={"embedding": "vector_ip_ops"},
             postgresql_with={"m": 16, "ef_construction": 64},
             postgresql_where=text("embedding IS NOT NULL"),
-        ).ddl_if(dialect="postgresql"),
+        ),
         Index(
             DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME,
             "search_text",
             postgresql_using="bm25",
             postgresql_with={"text_config": "'english'"},
-        ).ddl_if(dialect="postgresql"),
+        ),
     )
 
     document_id: Mapped[UUID] = mapped_column(

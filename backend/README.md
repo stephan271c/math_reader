@@ -89,4 +89,5 @@ their opt-ins.
 - Chat mutation currently assumes one trusted local user and one chat-serving API
   process; its locks and retained stream buffers are not distributed coordination.
 - PostgreSQL-specific migrations, vector search, and lexical search require the
-  guarded PostgreSQL test lane. SQLite tests do not prove those contracts.
+  guarded PostgreSQL 18 test lanes; no alternate application database substitutes
+  for those contracts.

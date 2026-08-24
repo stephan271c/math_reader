@@ -121,14 +121,6 @@ def test_rag_chunk_adapter_requires_minimal_fields(missing_field: str) -> None:
         RagChunkDraft.from_chunking_payload(payload)
 
 
-def test_direct_chunk_rejects_removed_persistence_fields() -> None:
-    payload = _chunk().model_dump(mode="json")
-    payload["page_indices"] = [0]
-
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        RagChunkDraft.model_validate(payload)
-
-
 @pytest.mark.parametrize(
     ("field_name", "value"),
     [
@@ -331,21 +323,6 @@ def test_rag_indexing_result_derives_count_and_freezes_nested_values() -> None:
         result.chunker.config.max_chars = 200
     with pytest.raises(ValidationError):
         result.chunks[0].text = "mutated"
-
-
-def test_rag_indexing_result_rejects_removed_manifest_and_derived_fields() -> None:
-    payload = {
-        "document_id": _DOCUMENT_ID,
-        "ocr_revision": 1,
-        "chunker": _CHUNKER,
-        "statement_span_validation": _STATEMENT_SPAN_VALIDATION,
-        "chunks": [],
-        "chunk_count": 0,
-        "rag_manifest": {},
-    }
-
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        RagIndexingResult.model_validate(payload)
 
 
 def test_rag_indexing_result_with_embeddings_preserves_parent_and_order() -> None:

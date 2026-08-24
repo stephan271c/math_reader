@@ -23,7 +23,6 @@ from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.schemas import ChatStreamRequest
 from app.chat.streaming.protocol import StreamChunk
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
-from app.db.session import get_session_factory
 from app.observability.contracts import DiagnosticEvent
 from tests.app.chat_agent_helpers import (
     _prepared_pdf_chat_context,
@@ -209,7 +208,7 @@ async def _direct_stream_response(
 ):
     request = Request({"type": "http", "app": app, "headers": []})
     request.state.request_id = f"req-{thread_id}"
-    async with get_session_factory()() as session:
+    async with app.state.session_factory() as session:
         return await stream_chat_response(
             thread_id=thread_id,
             payload=ChatStreamRequest.model_validate(body),

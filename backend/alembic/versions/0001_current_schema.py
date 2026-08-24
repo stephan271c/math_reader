@@ -52,19 +52,21 @@ def _require_pg_textsearch_preload(bind: sa.Connection) -> None:
         )
 
 
+def _require_postgresql(bind: sa.Connection) -> None:
+    if bind.dialect.name != "postgresql":
+        raise RuntimeError("The Math Reader schema baseline requires PostgreSQL.")
+
+
 def upgrade() -> None:
     bind = op.get_bind()
-    dialect_name = bind.dialect.name
-    if dialect_name == "postgresql":
-        _require_pg_textsearch_preload(bind)
-        op.execute("CREATE EXTENSION IF NOT EXISTS vector")
-        op.execute("CREATE EXTENSION IF NOT EXISTS pg_textsearch")
+    _require_postgresql(bind)
+    _require_pg_textsearch_preload(bind)
+    op.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    op.execute("CREATE EXTENSION IF NOT EXISTS pg_textsearch")
 
-    json_type = postgresql.JSONB() if dialect_name == "postgresql" else sa.JSON()
-    string_list_type = (
-        postgresql.ARRAY(sa.Text()) if dialect_name == "postgresql" else sa.JSON()
-    )
-    embedding_type = Vector(1024) if dialect_name == "postgresql" else sa.JSON()
+    json_type = postgresql.JSONB()
+    string_list_type = postgresql.ARRAY(sa.Text())
+    embedding_type = Vector(1024)
 
     op.create_table(
         "documents",
@@ -298,16 +300,12 @@ def upgrade() -> None:
         sa.Column("ocr_markdown", sa.Text(), nullable=True),
         sa.Column(
             "ocr_blocks_json",
-            sa.JSON().with_variant(
-                postgresql.JSONB(astext_type=sa.Text()), "postgresql"
-            ),
+            postgresql.JSONB(astext_type=sa.Text()),
             nullable=True,
         ),
         sa.Column(
             "pdf_line_index_json",
-            sa.JSON().with_variant(
-                postgresql.JSONB(astext_type=sa.Text()), "postgresql"
-            ),
+            postgresql.JSONB(astext_type=sa.Text()),
             nullable=True,
         ),
         sa.Column("pdf_line_index_version", sa.Integer(), nullable=True),
@@ -513,7 +511,6 @@ def upgrade() -> None:
         ["document_id", "target_source", "target_source_key"],
         unique=True,
         postgresql_where=sa.text("target_section_key IS NULL"),
-        sqlite_where=sa.text("target_section_key IS NULL"),
     )
     op.create_index(
         "uq_external_source_reference_edge_section",
@@ -521,7 +518,6 @@ def upgrade() -> None:
         ["document_id", "target_source", "target_source_key", "target_section_key"],
         unique=True,
         postgresql_where=sa.text("target_section_key IS NOT NULL"),
-        sqlite_where=sa.text("target_section_key IS NOT NULL"),
     )
     op.create_table(
         "external_source_resolution_dependencies",
@@ -811,7 +807,6 @@ def upgrade() -> None:
         "document_chat_anchors",
         ["document_id", "id"],
         unique=False,
-        sqlite_where=sa.text("source = 'thread_anchor'"),
         postgresql_where=sa.text("source = 'thread_anchor'"),
     )
     op.create_index(
@@ -819,9 +814,6 @@ def upgrade() -> None:
         "document_chat_anchors",
         ["thread_id", "document_id", "id"],
         unique=False,
-        sqlite_where=sa.text(
-            "source = 'submitted_selection' AND message_id IS NOT NULL"
-        ),
         postgresql_where=sa.text(
             "source = 'submitted_selection' AND message_id IS NOT NULL"
         ),
@@ -837,9 +829,6 @@ def upgrade() -> None:
         "document_chat_anchors",
         ["thread_id", "message_id", "selection_index"],
         unique=True,
-        sqlite_where=sa.text(
-            "source = 'submitted_selection' AND message_id IS NOT NULL"
-        ),
         postgresql_where=sa.text(
             "source = 'submitted_selection' AND message_id IS NOT NULL"
         ),
@@ -849,7 +838,6 @@ def upgrade() -> None:
         "document_chat_anchors",
         ["thread_id"],
         unique=True,
-        sqlite_where=sa.text("source = 'thread_anchor'"),
         postgresql_where=sa.text("source = 'thread_anchor'"),
     )
 
@@ -902,19 +890,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    dialect_name = op.get_bind().dialect.name
+    _require_postgresql(op.get_bind())
     op.drop_index(
         "uq_document_chat_anchors_thread_anchor",
         table_name="document_chat_anchors",
-        sqlite_where=sa.text("source = 'thread_anchor'"),
         postgresql_where=sa.text("source = 'thread_anchor'"),
     )
     op.drop_index(
         "uq_document_chat_anchors_submitted_selection_message_index",
         table_name="document_chat_anchors",
-        sqlite_where=sa.text(
-            "source = 'submitted_selection' AND message_id IS NOT NULL"
-        ),
         postgresql_where=sa.text(
             "source = 'submitted_selection' AND message_id IS NOT NULL"
         ),
@@ -925,9 +909,6 @@ def downgrade() -> None:
     op.drop_index(
         "ix_document_chat_anchors_thread_document_submitted",
         table_name="document_chat_anchors",
-        sqlite_where=sa.text(
-            "source = 'submitted_selection' AND message_id IS NOT NULL"
-        ),
         postgresql_where=sa.text(
             "source = 'submitted_selection' AND message_id IS NOT NULL"
         ),
@@ -935,7 +916,6 @@ def downgrade() -> None:
     op.drop_index(
         "ix_document_chat_anchors_document_thread_anchor",
         table_name="document_chat_anchors",
-        sqlite_where=sa.text("source = 'thread_anchor'"),
         postgresql_where=sa.text("source = 'thread_anchor'"),
     )
     op.drop_index(
@@ -988,13 +968,11 @@ def downgrade() -> None:
         "uq_external_source_reference_edge_section",
         table_name="external_source_reference_edges",
         postgresql_where=sa.text("target_section_key IS NOT NULL"),
-        sqlite_where=sa.text("target_section_key IS NOT NULL"),
     )
     op.drop_index(
         "uq_external_source_reference_edge_page",
         table_name="external_source_reference_edges",
         postgresql_where=sa.text("target_section_key IS NULL"),
-        sqlite_where=sa.text("target_section_key IS NULL"),
     )
     op.drop_index(
         "ix_external_source_reference_edges_target",
@@ -1063,6 +1041,5 @@ def downgrade() -> None:
     op.drop_table("external_source_documents")
     op.drop_index("ix_documents_status", table_name="documents")
     op.drop_table("documents")
-    if dialect_name == "postgresql":
-        op.execute("DROP EXTENSION IF EXISTS pg_textsearch")
-        op.execute("DROP EXTENSION IF EXISTS vector")
+    op.execute("DROP EXTENSION IF EXISTS pg_textsearch")
+    op.execute("DROP EXTENSION IF EXISTS vector")

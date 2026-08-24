@@ -10,8 +10,10 @@ from typing import Any
 
 
 INVALID_CREDENTIAL = ""
-HERMETIC_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
-HERMETIC_SYNC_DATABASE_URL = "sqlite:///:memory:"
+HERMETIC_DATABASE_URL = "postgresql+asyncpg://test:test@127.0.0.1:1/math_reader_test"
+HERMETIC_SYNC_DATABASE_URL = (
+    "postgresql+psycopg://test:test@127.0.0.1:1/math_reader_test"
+)
 TEST_SUBPROCESS_TIMEOUT_SECONDS = 60
 
 _CREDENTIAL_ENV_NAMES = (
