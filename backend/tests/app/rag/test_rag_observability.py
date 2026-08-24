@@ -73,7 +73,7 @@ def _work_repository(session) -> RAGWorkRepository:
     )
 
 
-async def test_rag_indexing_records_stage_events_with_counts_and_model(
+async def test_rag_indexing_records_bounded_stage_events(
     session_factory,
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
@@ -144,28 +144,8 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
 
     chunking_completed = event_by_type["document_pipeline.rag.chunking.completed"]
     assert chunking_completed.duration_ms is not None
-    assert chunking_completed.fields["stage"] == "chunking"
     assert chunking_completed.status == "completed"
-    assert chunking_completed.fields["chunk_count"] == 2
-
-    embedding_started = event_by_type["document_pipeline.rag.embedding.started"]
-    embedding_completed = event_by_type["document_pipeline.rag.embedding.completed"]
-    assert embedding_started.fields["chunk_count"] == 2
-    assert embedding_started.fields["embedding_model"] == "test-embedding-model"
-    assert embedding_started.fields["embedding_device"] == "cpu"
-    assert embedding_started.fields["embedding_backend"] == "torch"
-    assert embedding_started.fields["embedding_batch_size"] == 32
-    assert embedding_completed.fields["embedding_count"] == 2
-    assert embedding_completed.fields["embedding_model"] == "test-embedding-model"
-    assert embedding_completed.fields["embedding_device"] == "cpu"
-    assert embedding_completed.fields["embedding_backend"] == "torch"
-    assert embedding_completed.fields["embedding_batch_size"] == 32
-
-    vector_completed = event_by_type["document_pipeline.rag.vector_write.completed"]
-    assert vector_completed.fields["chunk_count"] == 2
-    assert vector_completed.fields["embedding_count"] == 2
-    assert vector_completed.fields["vector_write_count"] == 2
-    assert vector_completed.fields["upsert_count"] == 2
+    assert all(not hasattr(event, "fields") for event in events)
 
     assert all(event.correlation.pipeline_phase == "rag" for event in events)
     assert all(event.correlation.document_id == document_id for event in events)
@@ -182,18 +162,10 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
         for record in caplog.records
         if '"metric":"math_reader_pipeline_progress_units"' in record.message
     ]
-    assert any(
-        '"measure":"completed","phase":"rag"' in message and '"value":"0"' in message
-        for message in progress_logs
-    )
-    assert any(
-        '"measure":"completed","phase":"rag"' in message and '"value":"2"' in message
-        for message in progress_logs
-    )
-    assert all('"kind":"histogram"' in message for message in progress_logs)
+    assert progress_logs == []
 
 
-async def test_rag_embedding_diagnostics_report_executed_model(
+async def test_rag_embedding_diagnostics_exclude_model_identity(
     session_factory,
     monkeypatch,
 ) -> None:
@@ -232,23 +204,12 @@ async def test_rag_embedding_diagnostics_report_executed_model(
     )
 
     events = await _events_for_document(session_factory, document_id)
-    event_by_type = {event.event_name: event for event in events}
     assert executed_configs == [("injected-model", "cpu", "torch", 32, True)]
-    assert (
-        event_by_type["document_pipeline.rag.embedding.started"].fields[
-            "embedding_model"
-        ]
-        == executed_configs[0][0]
-    )
-    assert (
-        event_by_type["document_pipeline.rag.embedding.completed"].fields[
-            "embedding_model"
-        ]
-        == executed_configs[0][0]
-    )
+    assert all(not hasattr(event, "fields") for event in events)
+    assert "injected-model" not in " ".join(map(str, events))
 
 
-async def test_standard_rag_observability_keeps_terminal_counts_without_detail(
+async def test_standard_rag_observability_keeps_terminal_outcomes_without_detail(
     session_factory,
     monkeypatch,
 ) -> None:
@@ -282,15 +243,7 @@ async def test_standard_rag_observability_keeps_terminal_counts_without_detail(
     assert not [event for event in events if event.status == "started"]
     for stage in ("input_load", "chunking", "embedding", "vector_write"):
         assert f"document_pipeline.rag.{stage}.completed" in event_by_type
-    input_payload = event_by_type["document_pipeline.rag.input_load.completed"].fields
-    assert "ocr_layout_cache_hit" not in input_payload
-    assert "alignment_mode" not in input_payload
-    assert (
-        event_by_type["document_pipeline.rag.embedding.completed"].fields[
-            "embedding_count"
-        ]
-        == 2
-    )
+    assert all(not hasattr(event, "fields") for event in events)
 
 
 async def test_off_rag_observability_preserves_progress_cache_and_publication(
@@ -491,8 +444,8 @@ async def test_rag_input_load_precondition_failures_record_stage_failure(
     assert failed.level == "error"
     assert failed.status == "failed"
     assert failed.error_type == "ValueError"
-    assert failed.error_message is None
-    assert failed.fields["stage"] == "input_load"
+    assert not hasattr(failed, "error_message")
+    assert not hasattr(failed, "fields")
     assert "document_pipeline.rag.chunking.started" not in event_by_type
     assert "document_pipeline.rag.embedding.started" not in event_by_type
     assert "document_pipeline.rag.vector_write.started" not in event_by_type
@@ -583,7 +536,7 @@ async def test_rag_input_load_rejects_unopenable_source_pdf_before_chunking(
     assert "document_pipeline.rag.input_load.started" in event_by_type
     failed = event_by_type["document_pipeline.rag.input_load.failed"]
     assert failed.error_type == "DocumentPdfLineIndexUnavailableError"
-    assert failed.error_message is None
+    assert not hasattr(failed, "error_message")
     assert "document_pipeline.rag.chunking.started" not in event_by_type
 
     async with session_factory() as session:
@@ -622,8 +575,8 @@ async def test_rag_input_load_missing_document_records_skipped_not_failed(
     assert skipped.level == "info"
     assert skipped.status == "skipped"
     assert skipped.error_type is None
-    assert skipped.error_message is None
-    assert skipped.fields["missing_document"] is True
+    assert not hasattr(skipped, "error_message")
+    assert not hasattr(skipped, "fields")
     assert not [event for event in events if event.level == "error"]
     assert not [event for event in events if event.status == "failed"]
 
@@ -672,9 +625,8 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
     assert skipped.level == "info"
     assert skipped.status == "skipped"
     assert skipped.error_type is None
-    assert skipped.error_message is None
-    assert skipped.fields["missing_document"] is True
-    assert skipped.fields["vector_write_count"] == 2
+    assert not hasattr(skipped, "error_message")
+    assert not hasattr(skipped, "fields")
     assert not [
         event
         for event in events
@@ -725,9 +677,8 @@ async def test_rag_vector_write_stale_source_records_skipped_not_failed(
     assert skipped.level == "info"
     assert skipped.status == "skipped"
     assert skipped.error_type is None
-    assert skipped.error_message is None
-    assert skipped.fields["stale_source"] is True
-    assert skipped.fields["vector_write_count"] == 2
+    assert not hasattr(skipped, "error_message")
+    assert not hasattr(skipped, "fields")
     assert not [
         event
         for event in events
@@ -781,8 +732,8 @@ async def test_rag_vector_write_failure_records_stage_error(
     assert failed.level == "error"
     assert failed.status == "failed"
     assert failed.error_type == "RuntimeError"
-    assert failed.error_message is None
-    assert failed.fields["stage"] == "vector_write"
+    assert not hasattr(failed, "error_message")
+    assert not hasattr(failed, "fields")
     assert failed.error_type == "RuntimeError"
 
 

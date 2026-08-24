@@ -206,14 +206,6 @@ def test_zai_generate_calls_raw_litellm_completion(
         "output_token_details": {"reasoning": 2},
     }
     assert result.generations[0].message.response_metadata == {
-        "model": "glm-5.1",
-        "token_usage": {
-            "prompt_tokens": 9,
-            "completion_tokens": 4,
-            "total_tokens": 13,
-            "prompt_tokens_details": {"cached_tokens": 3},
-            "completion_tokens_details": {"reasoning_tokens": 2},
-        },
         "hidden_params": {"response_cost": "0.0025"},
     }
 
@@ -282,13 +274,7 @@ async def test_zai_astream_calls_raw_litellm_acompletion(
         "output_tokens": 5,
         "total_tokens": 12,
     }
-    assert chunks[2].message.response_metadata == {
-        "token_usage": {
-            "prompt_tokens": 7,
-            "completion_tokens": 5,
-            "total_tokens": 12,
-        }
-    }
+    assert chunks[2].message.response_metadata == {}
 
 
 async def test_zai_adapter_exhausts_exact_attempt_count_without_hidden_retries(

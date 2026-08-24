@@ -17,12 +17,14 @@ from app.documents.exceptions import (
     DocumentPdfNotFoundError,
     DocumentStatementExtractionNotResumableError,
 )
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import Document, DocumentArtifact, DocumentTexSourceCheckpoint
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
+from app.ingestion.tex_source import stage_document_tex_source_checkpoint
 from app.projects.repository import ProjectsRepository
 from app.rag.ownership import RAGWorkRepository
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
 
 
 def _ingest(session, session_factory) -> DocumentIngestService:
@@ -554,6 +556,15 @@ async def test_record_statement_extraction_enqueue_failure_marks_statement_faile
     async with session_factory() as session:
         stored = await session.get(Document, document_id)
         assert stored is not None
+        await stage_document_tex_source_checkpoint(
+            session,
+            document_id=document_id,
+            expected_generation_id=stored.pipeline_generation_id,
+            source=ArxivSourceFetch.downloaded(
+                rb"\documentclass{article}",
+                magic_type=ArxivSourceMagicType.tex,
+            ),
+        )
         document = await _ingest(
             session, session_factory
         ).record_statement_extraction_enqueue_failure(
@@ -563,6 +574,17 @@ async def test_record_statement_extraction_enqueue_failure_marks_statement_faile
         await session.commit()
 
     assert document.status == DocumentStatus.statement_failed
+    async with session_factory() as session:
+        assert (
+            await session.get(
+                DocumentTexSourceCheckpoint,
+                {
+                    "document_id": document_id,
+                    "pipeline_generation_id": document.pipeline_generation_id,
+                },
+            )
+            is None
+        )
 
 
 async def test_concurrent_explicit_rag_retries_create_distinct_tokens(

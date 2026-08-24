@@ -24,9 +24,8 @@ from litellm import acompletion, completion
 from pydantic import Field
 
 from doc_processing.llm_io.usage import (
-    dict_or_none,
     langchain_usage_metadata_from_raw_usage,
-    safe_zai_response_metadata,
+    response_cost_metadata,
 )
 from app.chat.agent.provider_retry import (
     PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
@@ -363,7 +362,7 @@ def _generation_chunks_from_zai_chunk(chunk: Any) -> list[ChatGenerationChunk]:
     if not choices:
         if usage_metadata is not None or usage is not None:
             message = AIMessageChunk(content="")
-            _attach_zai_chunk_usage(message, usage, usage_metadata)
+            _attach_zai_chunk_usage(message, usage_metadata)
             return [ChatGenerationChunk(message=message)]
         return []
 
@@ -381,7 +380,7 @@ def _generation_chunks_from_zai_chunk(chunk: Any) -> list[ChatGenerationChunk]:
             content=content_blocks,
             additional_kwargs={"reasoning_content": reasoning_content},
         )
-        _attach_zai_chunk_usage(message, usage, usage_metadata)
+        _attach_zai_chunk_usage(message, usage_metadata)
         chunks.append(ChatGenerationChunk(message=message))
         usage = None
         usage_metadata = None
@@ -391,7 +390,7 @@ def _generation_chunks_from_zai_chunk(chunk: Any) -> list[ChatGenerationChunk]:
         message = AIMessageChunk(
             content=content,
         )
-        _attach_zai_chunk_usage(message, usage, usage_metadata)
+        _attach_zai_chunk_usage(message, usage_metadata)
         chunks.append(ChatGenerationChunk(message=message))
         usage = None
         usage_metadata = None
@@ -408,14 +407,14 @@ def _generation_chunks_from_zai_chunk(chunk: Any) -> list[ChatGenerationChunk]:
             content="",
             tool_call_chunks=tool_call_chunks,
         )
-        _attach_zai_chunk_usage(message, usage, usage_metadata)
+        _attach_zai_chunk_usage(message, usage_metadata)
         chunks.append(ChatGenerationChunk(message=message))
         usage = None
         usage_metadata = None
 
     if not chunks and (usage_metadata is not None or usage is not None):
         message = AIMessageChunk(content="")
-        _attach_zai_chunk_usage(message, usage, usage_metadata)
+        _attach_zai_chunk_usage(message, usage_metadata)
         chunks.append(ChatGenerationChunk(message=message))
 
     return chunks
@@ -426,23 +425,17 @@ def _attach_zai_response_observability(message: AIMessage, response: Any) -> Non
     usage_metadata = langchain_usage_metadata_from_raw_usage(usage)
     if usage_metadata is not None:
         message.usage_metadata = usage_metadata
-    metadata = safe_zai_response_metadata(response, usage=usage)
+    metadata = response_cost_metadata(response)
     if metadata:
         message.response_metadata = metadata
 
 
 def _attach_zai_chunk_usage(
     message: AIMessageChunk,
-    usage: Any,
     usage_metadata: UsageMetadata | None,
 ) -> None:
     if usage_metadata is not None:
         message.usage_metadata = usage_metadata
-    raw_usage = dict_or_none(usage)
-    if raw_usage is not None:
-        metadata = dict(getattr(message, "response_metadata", {}) or {})
-        metadata["token_usage"] = raw_usage
-        message.response_metadata = metadata
 
 
 def _langchain_tool_call_from_response(tool_call: Any) -> ToolCall | None:

@@ -7,6 +7,26 @@ from typing import Literal
 
 
 @dataclass(frozen=True, slots=True)
+class ExternalSourceCatalogLookup:
+    """One exact resolver lookup tier used for targeted invalidation."""
+
+    target_source: Literal["nlab", "stacks", "wikipedia"]
+    lookup_kind: Literal["exact", "normalized"]
+    lookup_identity: str
+    scope_source_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalSourceCatalogIdentity:
+    """One target tuple contributed to a resolver catalog lookup."""
+
+    lookup: ExternalSourceCatalogLookup
+    target_source_key: str
+    target_title: str
+    target_section_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ExternalSourceReference:
     """Resolved structural target retained inside the local reference graph."""
 
@@ -136,6 +156,7 @@ class ParsedExternalSourceDocument:
     markdown: str
     sections: tuple[ExternalSourceSection, ...]
     link_occurrences: tuple[ExternalSourceLinkOccurrence, ...] = ()
+    resolution_dependencies: tuple[ExternalSourceCatalogLookup, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.source or not self.source_key:

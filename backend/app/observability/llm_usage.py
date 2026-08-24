@@ -7,7 +7,7 @@ import logging
 from uuid import UUID
 
 from app.observability.contracts import JsonScalar, LlmUsageRecord
-from app.observability.metrics import DEFAULT_METRIC_SINK, MetricSample, MetricSink
+from app.observability.metrics import MetricSample, emit_metric
 
 logger = logging.getLogger(__name__)
 
@@ -15,18 +15,12 @@ logger = logging.getLogger(__name__)
 class NormalizedLlmUsageRecorder:
     """Project normalized usage into safe logs and low-cardinality metrics."""
 
-    def __init__(self, metrics: MetricSink = DEFAULT_METRIC_SINK) -> None:
-        self.metrics = metrics
-
     async def record(self, record: LlmUsageRecord) -> None:
         try:
             _log_usage(record)
+            _emit_usage_metrics(record)
         except Exception:  # noqa: BLE001
-            logger.warning("Failed to emit normalized LLM usage log.")
-        try:
-            _emit_usage_metrics(self.metrics, record)
-        except Exception:  # noqa: BLE001
-            logger.warning("Failed to emit normalized LLM usage metrics.")
+            logger.warning("Failed to emit normalized LLM usage telemetry.")
 
 
 def _log_usage(record: LlmUsageRecord) -> None:
@@ -50,12 +44,12 @@ def _log_usage(record: LlmUsageRecord) -> None:
     )
 
 
-def _emit_usage_metrics(metrics: MetricSink, record: LlmUsageRecord) -> None:
+def _emit_usage_metrics(record: LlmUsageRecord) -> None:
     labels = {
         "operation": record.operation,
         "outcome": "success" if record.success else "failure",
     }
-    metrics.emit(
+    emit_metric(
         MetricSample(
             name="math_reader_llm_calls_total",
             kind="counter",
@@ -72,7 +66,7 @@ def _emit_usage_metrics(metrics: MetricSink, record: LlmUsageRecord) -> None:
     ):
         value = getattr(record.metrics, field_name)
         if value is not None:
-            metrics.emit(
+            emit_metric(
                 MetricSample(
                     name=metric_name,
                     kind="counter",
@@ -81,7 +75,7 @@ def _emit_usage_metrics(metrics: MetricSink, record: LlmUsageRecord) -> None:
                 )
             )
     if record.metrics.duration_ms is not None:
-        metrics.emit(
+        emit_metric(
             MetricSample(
                 name="math_reader_llm_duration_ms",
                 kind="histogram",

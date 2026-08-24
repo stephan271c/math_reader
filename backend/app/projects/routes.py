@@ -43,6 +43,7 @@ from app.documents.schemas import (
 )
 from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
+from app.ingestion.tex_source import stage_document_tex_source_checkpoint
 from app.observability.diagnostics import require_diagnostic_recorder
 from app.observability.contracts import CorrelationSnapshot
 from app.projects.exceptions import ProjectNameConflictError, ProjectNotFoundError
@@ -483,17 +484,30 @@ async def import_arxiv_project_document(
             settings.processing_checkpoint_retention_hours
         ),
     )
-    document = await service.create_record(
+    imported = await service.create_record(
         project_id=project_id,
         document_id=document_id,
         requested_identifier=requested_identifier,
         observer=acquisition_observer,
     )
+    document = imported.document
     if document.id != document_id:
         raise RuntimeError("arXiv import created an unexpected document identity")
     # As with uploads, workers need committed source bytes and provenance.
     await session.commit()
     if settings.ocr_auto_process_on_upload:
+        # Keep the archive request-owned until this concrete generation reaches
+        # the processing-publication boundary. The admitted pipeline can then
+        # reuse it without another remote request.
+        if extraction_config is not None:
+            await stage_document_tex_source_checkpoint(
+                session,
+                document_id=document.id,
+                expected_generation_id=document.pipeline_generation_id,
+                source=imported.source,
+                retention=service.checkpoint_retention,
+            )
+            await session.commit()
         try:
             await handoff_dispatcher.dispatch_ocr(
                 document_id,

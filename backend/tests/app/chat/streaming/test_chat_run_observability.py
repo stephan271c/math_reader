@@ -210,7 +210,7 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     assert str(usage_event.chat_turn_id) == turn_id
     assert usage_event.llm_call_id is not None
     assert usage_event.operation == "pdf_chat"
-    assert usage_event.provider == "usage-streaming-test-model"
+    assert not hasattr(usage_event, "provider")
     assert usage_event.success is True
     assert usage_event.input_tokens == 10
     assert usage_event.cached_input_tokens == 3
@@ -229,7 +229,7 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     assert timing_event.status == "completed"
     assert timing_event.level == "info"
     assert timing_event.payload_json == {}
-    assert timing_event.error_message is None
+    assert not hasattr(timing_event, "error_message")
     assert timing_event.duration_ms is not None
 
 
@@ -344,7 +344,6 @@ async def test_model_repr_in_failure_observability_does_not_expose_credential() 
     )
 
     await recorder.record_model_failure(
-        model=model,
         llm_call_id="llm_repr_safe_failure",
         duration_ms=1,
         exc=RuntimeError(f"Provider failed for {model!r}"),
@@ -353,7 +352,7 @@ async def test_model_repr_in_failure_observability_does_not_expose_credential() 
     event = CapturedUsage(llm_usage_records[-1])
     assert event.success is False
     assert event.error_type == "RuntimeError"
-    assert event.error_message is None
+    assert not hasattr(event, "error_message")
     _assert_credential_not_rendered(vars(event), credential)
 
 
@@ -807,7 +806,7 @@ def _assert_one_timing(
     assert timing.correlation.request_id == "req-managed-timing"
     assert timing.status == status
     assert timing.error_type == error_type
-    assert timing.error_message is None
+    assert not hasattr(timing, "error_message")
 
 
 async def test_retained_buffer_failure_survives_nested_close_cancellation(

@@ -181,6 +181,7 @@ async def publish_prepared_external_source_document(
     source: str,
     lease_token: UUID,
     preference_version: int,
+    observed_stale_generation: int | None = None,
 ) -> None:
     """Fence and atomically replace one complete document in a short transaction."""
 
@@ -190,12 +191,42 @@ async def publish_prepared_external_source_document(
             await ExternalSourceSyncStateService(session).require_lease(
                 source, lease_token
             )
-            await ExternalSourceRepository(session).replace_document(
+            repository = ExternalSourceRepository(session)
+            await repository.replace_document(
                 prepared.document,
                 prepared.chunks,
                 embeddings=prepared.embeddings,
                 content_hash=prepared.content_hash,
                 index_fingerprint=prepared.index_fingerprint,
+            )
+            if observed_stale_generation is not None:
+                await repository.clear_projection_stale(
+                    source,
+                    prepared.document.source_key,
+                    observed_stale_generation,
+                )
+
+
+async def publish_external_source_projection_metadata(
+    session_factory: async_sessionmaker[AsyncSession],
+    document: ParsedExternalSourceDocument,
+    *,
+    source: str,
+    lease_token: UUID,
+    preference_version: int,
+    observed_stale_generation: int | None = None,
+) -> None:
+    """Fence and publish dependencies for an otherwise unchanged projection."""
+
+    async with session_factory() as session:
+        async with session.begin():
+            await require_current_preference(session, source, preference_version)
+            await ExternalSourceSyncStateService(session).require_lease(
+                source, lease_token
+            )
+            await ExternalSourceRepository(session).refresh_projection_metadata(
+                document,
+                observed_stale_generation=observed_stale_generation,
             )
 
 
@@ -211,4 +242,5 @@ __all__ = [
     "external_source_index_state_is_fresh",
     "prepare_external_source_document",
     "publish_prepared_external_source_document",
+    "publish_external_source_projection_metadata",
 ]

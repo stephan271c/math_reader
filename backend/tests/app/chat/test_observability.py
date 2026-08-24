@@ -150,13 +150,13 @@ async def test_chat_stream_timing_records_event_shape() -> None:
     assert len(service.records) == 1
     record = service.records[0]
     assert record.event_name == "chat.stream"
-    assert record.message == "PDF chat stream delivery failed."
     assert record.correlation == correlation
     assert record.status == "failed"
     assert record.level == "error"
     assert record.duration_ms == 3
     assert record.error_type == "ChatStreamError"
-    assert record.error_message is None
+    assert not hasattr(record, "message")
+    assert not hasattr(record, "error_message")
 
 
 async def test_chat_llm_observability_sink_failure_does_not_raise() -> None:
@@ -171,7 +171,6 @@ async def test_chat_llm_observability_sink_failure_does_not_raise() -> None:
     recorder._usage_recorder = BrokenUsageRecorder()  # type: ignore[assignment]
 
     await recorder.record_model_success(
-        model=_UsageChatModel(),
         response=ModelResponse(
             result=[
                 AIMessage(
@@ -271,13 +270,7 @@ async def test_chat_failure_accounting_does_not_replace_provider_exception(
     with pytest.raises(_ProviderError, match="provider failed"):
         await middleware.awrap_model_call(request, handle)
 
-    assert (
-        sum(
-            record.message == "Failed to record chat LLM usage accounting."
-            for record in caplog.records
-        )
-        == 1
-    )
+    assert "Failed to record chat LLM usage accounting." not in caplog.text
 
 
 async def test_chat_accounting_does_not_swallow_cancellation() -> None:
@@ -293,7 +286,6 @@ async def test_chat_accounting_does_not_swallow_cancellation() -> None:
 
     with pytest.raises(asyncio.CancelledError):
         await recorder.record_model_success(
-            model=_UsageChatModel(),
             response=ModelResponse(result=[AIMessage(content="Provider response.")]),
             llm_call_id="llm_cancelled_accounting",
             duration_ms=1,

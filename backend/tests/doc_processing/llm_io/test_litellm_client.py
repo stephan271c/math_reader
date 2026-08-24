@@ -406,15 +406,15 @@ async def test_send_llm_request_records_success_usage_event(
     assert record.operation == "statement_extraction"
     assert record.llm_call_id == "llm_test_chunk_001"
     assert record.success is True
-    assert record.provider == "openrouter"
-    assert record.model == "provider/model"
     assert record.metrics.input_tokens == 10
     assert record.metrics.cached_input_tokens == 4
     assert record.metrics.output_tokens == 6
     assert record.metrics.reasoning_tokens == 2
     assert record.metrics.total_tokens == 16
     assert record.metrics.cost == Decimal("0.0012")
-    assert record.cost_source == "litellm_response"
+    assert not hasattr(record, "provider")
+    assert not hasattr(record, "model")
+    assert not hasattr(record, "cost_source")
 
 
 async def test_send_llm_request_records_nullable_cost_when_unavailable(
@@ -450,7 +450,7 @@ async def test_send_llm_request_records_nullable_cost_when_unavailable(
 
     assert observer.records[0].metrics.input_tokens is None
     assert observer.records[0].metrics.cost is None
-    assert observer.records[0].cost_source == "unavailable"
+    assert not hasattr(observer.records[0], "cost_source")
 
 
 async def test_send_llm_request_returns_completion_without_usage_observer_for_partial_usage(
@@ -724,7 +724,7 @@ async def test_send_llm_request_records_final_failure_without_changing_exception
     assert observer.records[0].llm_call_id == "llm_test_failure"
     assert observer.records[0].success is False
     assert observer.records[0].error_type == "_FakeAPIConnectionError"
-    assert observer.records[0].error_message is None
+    assert not hasattr(observer.records[0], "error_message")
     assert observer.records[0].metrics.cost is None
 
 
@@ -833,7 +833,7 @@ async def test_send_llm_request_does_not_retry_local_completion_conversion_failu
     assert observer.records[0].llm_call_id == "llm_bad_completion"
     assert observer.records[0].success is False
     assert observer.records[0].error_type == "TypeError"
-    assert observer.records[0].error_message is None
+    assert not hasattr(observer.records[0], "error_message")
 
 
 @pytest.mark.parametrize(

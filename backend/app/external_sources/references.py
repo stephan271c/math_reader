@@ -11,6 +11,8 @@ from typing import Literal
 from urllib.parse import unquote, urlparse
 
 from app.external_sources.contracts import (
+    ExternalSourceCatalogIdentity,
+    ExternalSourceCatalogLookup,
     ExternalSourceLinkOccurrence,
     ExternalSourceReference,
     ParsedExternalSourceDocument,
@@ -94,6 +96,55 @@ class ExternalSourceReferenceCatalog:
         if reference not in normalized_targets:
             normalized_targets.append(reference)
 
+    def identities(self) -> tuple[ExternalSourceCatalogIdentity, ...]:
+        """Return the deterministic catalog projection contributed so far."""
+
+        rows: list[ExternalSourceCatalogIdentity] = []
+        for lookup_kind, values in (
+            ("exact", self._exact),
+            ("normalized", self._normalized),
+        ):
+            for (source, identity), targets in values.items():
+                rows.extend(
+                    _catalog_identity(source, lookup_kind, identity, None, target)
+                    for target in targets
+                )
+        for lookup_kind, values in (
+            ("exact", self._scoped_exact),
+            ("normalized", self._scoped_normalized),
+        ):
+            for (source, scope, identity), targets in values.items():
+                rows.extend(
+                    _catalog_identity(source, lookup_kind, identity, scope, target)
+                    for target in targets
+                )
+        return tuple(sorted(set(rows), key=_identity_sort_key))
+
+    def add_identity(self, identity: ExternalSourceCatalogIdentity) -> None:
+        """Hydrate one persisted identity without re-normalizing its lookup key."""
+
+        target = ExternalSourceReference(
+            source=identity.lookup.target_source,
+            article=identity.target_source_key,
+            title=identity.target_title,
+            section_key=identity.target_section_key,
+        )
+        key = identity.lookup
+        if key.scope_source_key is None:
+            values = self._exact if key.lookup_kind == "exact" else self._normalized
+            targets = values[(key.target_source, key.lookup_identity)]
+        else:
+            values = (
+                self._scoped_exact
+                if key.lookup_kind == "exact"
+                else self._scoped_normalized
+            )
+            targets = values[
+                (key.target_source, key.scope_source_key, key.lookup_identity)
+            ]
+        if target not in targets:
+            targets.append(target)
+
     def resolve(
         self,
         source: str,
@@ -101,10 +152,12 @@ class ExternalSourceReferenceCatalog:
         *,
         source_key: str | None = None,
         scoped_only: bool = False,
+        dependencies: set[ExternalSourceCatalogLookup] | None = None,
     ) -> tuple[str, ExternalSourceReference | None]:
         if scoped_only and source_key is None:
             raise ValueError("scoped-only reference resolution requires a source key")
         if source_key is not None:
+            _record_dependency(dependencies, source, "exact", lookup, source_key)
             scoped_exact = self._scoped_exact.get(
                 (source, source_key, _exact_identity(lookup)), ()
             )
@@ -113,6 +166,9 @@ class ExternalSourceReferenceCatalog:
             if len(scoped_exact) > 1:
                 return "ambiguous", None
             if scoped_only:
+                _record_dependency(
+                    dependencies, source, "normalized", lookup, source_key
+                )
                 scoped_normalized = self._scoped_normalized.get(
                     (source, source_key, _normalized_identity(lookup)), ()
                 )
@@ -121,12 +177,14 @@ class ExternalSourceReferenceCatalog:
                 return (
                     ("ambiguous", None) if scoped_normalized else ("unresolved", None)
                 )
+        _record_dependency(dependencies, source, "exact", lookup, None)
         exact = self._exact.get((source, _exact_identity(lookup)), ())
         if len(exact) == 1:
             return "resolved", exact[0]
         if len(exact) > 1:
             return "ambiguous", None
         if source_key is not None:
+            _record_dependency(dependencies, source, "normalized", lookup, source_key)
             scoped_normalized = self._scoped_normalized.get(
                 (source, source_key, _normalized_identity(lookup)), ()
             )
@@ -134,6 +192,7 @@ class ExternalSourceReferenceCatalog:
                 return "resolved", scoped_normalized[0]
             if len(scoped_normalized) > 1:
                 return "ambiguous", None
+        _record_dependency(dependencies, source, "normalized", lookup, None)
         normalized = self._normalized.get((source, _normalized_identity(lookup)), ())
         if len(normalized) == 1:
             return "resolved", normalized[0]
@@ -245,11 +304,12 @@ def resolve_document_links(
     catalog: ExternalSourceReferenceCatalog,
 ) -> ParsedExternalSourceDocument:
     resolved: list[ExternalSourceLinkOccurrence] = []
+    dependencies: set[ExternalSourceCatalogLookup] = set()
     for occurrence in document.link_occurrences:
         if occurrence.relation == "external":
             resolved.append(replace(occurrence, resolution_status="external"))
             continue
-        if occurrence.relation != "reference":
+        if occurrence.relation not in {"reference", "include"}:
             resolved.append(occurrence)
             continue
         target_source, lookup = _resolution_identity(document, occurrence)
@@ -261,6 +321,7 @@ def resolve_document_links(
                 f"{lookup}#{occurrence.fragment}",
                 source_key=document.source_key,
                 scoped_only=occurrence.self_document and target_source == "nlab",
+                dependencies=dependencies,
             )
         else:
             status, target = "unresolved", None
@@ -269,6 +330,7 @@ def resolve_document_links(
                 target_source,
                 lookup,
                 source_key=document.source_key,
+                dependencies=dependencies,
             )
         resolved.append(
             replace(
@@ -278,7 +340,81 @@ def resolve_document_links(
                 target_source_key=target.article if target is not None else None,
             )
         )
-    return replace(document, link_occurrences=tuple(resolved))
+    return replace(
+        document,
+        link_occurrences=tuple(resolved),
+        resolution_dependencies=tuple(sorted(dependencies, key=_lookup_sort_key)),
+    )
+
+
+def exact_catalog_identity(value: str) -> str:
+    return _exact_identity(value)
+
+
+def normalized_catalog_identity(value: str) -> str:
+    return _normalized_identity(value)
+
+
+def _record_dependency(
+    dependencies: set[ExternalSourceCatalogLookup] | None,
+    source: str,
+    lookup_kind: str,
+    lookup: str,
+    scope_source_key: str | None,
+) -> None:
+    if dependencies is None:
+        return
+    identity = (
+        _exact_identity(lookup)
+        if lookup_kind == "exact"
+        else _normalized_identity(lookup)
+    )
+    dependencies.add(
+        ExternalSourceCatalogLookup(
+            target_source=source,  # type: ignore[arg-type]
+            lookup_kind=lookup_kind,  # type: ignore[arg-type]
+            lookup_identity=identity,
+            scope_source_key=scope_source_key,
+        )
+    )
+
+
+def _catalog_identity(
+    source: str,
+    lookup_kind: str,
+    lookup_identity: str,
+    scope_source_key: str | None,
+    target: ExternalSourceReference,
+) -> ExternalSourceCatalogIdentity:
+    return ExternalSourceCatalogIdentity(
+        lookup=ExternalSourceCatalogLookup(
+            target_source=source,  # type: ignore[arg-type]
+            lookup_kind=lookup_kind,  # type: ignore[arg-type]
+            lookup_identity=lookup_identity,
+            scope_source_key=scope_source_key,
+        ),
+        target_source_key=target.article,
+        target_title=target.title,
+        target_section_key=target.section_key,
+    )
+
+
+def _lookup_sort_key(value: ExternalSourceCatalogLookup) -> tuple[str, ...]:
+    return (
+        value.target_source,
+        value.lookup_kind,
+        value.scope_source_key or "",
+        value.lookup_identity,
+    )
+
+
+def _identity_sort_key(value: ExternalSourceCatalogIdentity) -> tuple[str, ...]:
+    return (
+        *_lookup_sort_key(value.lookup),
+        value.target_source_key,
+        value.target_title,
+        value.target_section_key or "",
+    )
 
 
 def resolved_projection_fingerprint(document: ParsedExternalSourceDocument) -> str:
@@ -715,4 +851,6 @@ __all__ = [
     "render_model_text",
     "resolved_projection_fingerprint",
     "resolve_document_links",
+    "exact_catalog_identity",
+    "normalized_catalog_identity",
 ]

@@ -9,30 +9,78 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.external_sources.models import (
+    ExternalSourceCatalogIdentity as StoredCatalogIdentity,
     ExternalSource,
     ExternalSourceDocument,
     ExternalSourceNlabAlias,
     ExternalSourceSection,
 )
 from app.external_sources.references import ExternalSourceReferenceCatalog
+from app.external_sources.contracts import (
+    ExternalSourceCatalogIdentity,
+    ExternalSourceCatalogLookup,
+    ParsedExternalSourceDocument,
+)
 
 
 async def stored_reference_catalog(
     session: AsyncSession,
     *,
-    exclude_source: ExternalSource,
+    exclude_source: ExternalSource | None = None,
 ) -> ExternalSourceReferenceCatalog:
     """Catalog persisted targets without hydrating document content or vectors."""
 
     catalog = ExternalSourceReferenceCatalog()
-    document_identities = await session.execute(
-        select(
-            ExternalSourceDocument.source,
-            ExternalSourceDocument.source_key,
-            ExternalSourceDocument.title,
+    statement = select(
+        StoredCatalogIdentity.target_source,
+        StoredCatalogIdentity.lookup_kind,
+        StoredCatalogIdentity.lookup_identity,
+        StoredCatalogIdentity.scope_source_key,
+        StoredCatalogIdentity.target_source_key,
+        StoredCatalogIdentity.target_title,
+        StoredCatalogIdentity.target_section_key,
+    )
+    if exclude_source is not None:
+        statement = statement.where(
+            StoredCatalogIdentity.target_source != exclude_source.value
         )
-        .where(ExternalSourceDocument.source != exclude_source.value)
-        .order_by(
+    stored_rows = (
+        await session.execute(
+            statement.order_by(
+                StoredCatalogIdentity.target_source,
+                StoredCatalogIdentity.lookup_kind,
+                StoredCatalogIdentity.lookup_hash,
+                StoredCatalogIdentity.target_source_key,
+            )
+        )
+    ).all()
+    for row in stored_rows:
+        catalog.add_identity(
+            ExternalSourceCatalogIdentity(
+                lookup=ExternalSourceCatalogLookup(
+                    target_source=row.target_source,
+                    lookup_kind=row.lookup_kind,
+                    lookup_identity=row.lookup_identity,
+                    scope_source_key=row.scope_source_key or None,
+                ),
+                target_source_key=row.target_source_key,
+                target_title=row.target_title,
+                target_section_key=row.target_section_key or None,
+            )
+        )
+    # Compatibility for databases created before the dependency projection was
+    # populated. Full reconciliation replaces this fallback snapshot.
+    document_statement = select(
+        ExternalSourceDocument.source,
+        ExternalSourceDocument.source_key,
+        ExternalSourceDocument.title,
+    )
+    if exclude_source is not None:
+        document_statement = document_statement.where(
+            ExternalSourceDocument.source != exclude_source.value
+        )
+    document_identities = await session.execute(
+        document_statement.order_by(
             ExternalSourceDocument.source,
             ExternalSourceDocument.source_key,
         )
@@ -53,22 +101,24 @@ async def stored_reference_catalog(
                 sections=(),
             )
 
+    section_statement = select(
+        ExternalSourceDocument.source,
+        ExternalSourceDocument.source_key,
+        ExternalSourceDocument.title,
+        ExternalSourceSection.section_key,
+        ExternalSourceSection.title,
+        ExternalSourceSection.tag,
+        ExternalSourceSection.label,
+    ).join(
+        ExternalSourceSection,
+        ExternalSourceSection.document_id == ExternalSourceDocument.id,
+    )
+    if exclude_source is not None:
+        section_statement = section_statement.where(
+            ExternalSourceDocument.source != exclude_source.value
+        )
     section_identities = await session.execute(
-        select(
-            ExternalSourceDocument.source,
-            ExternalSourceDocument.source_key,
-            ExternalSourceDocument.title,
-            ExternalSourceSection.section_key,
-            ExternalSourceSection.title,
-            ExternalSourceSection.tag,
-            ExternalSourceSection.label,
-        )
-        .join(
-            ExternalSourceSection,
-            ExternalSourceSection.document_id == ExternalSourceDocument.id,
-        )
-        .where(ExternalSourceDocument.source != exclude_source.value)
-        .order_by(
+        section_statement.order_by(
             ExternalSourceDocument.source,
             ExternalSourceDocument.source_key,
             ExternalSourceSection.ordinal,
@@ -110,7 +160,7 @@ async def stored_reference_catalog(
                 section_title=section_title,
             )
 
-    redirect_identities = await session.execute(
+    redirect_statement = (
         select(
             ExternalSourceDocument.source_key,
             ExternalSourceDocument.title,
@@ -122,9 +172,14 @@ async def stored_reference_catalog(
         )
         .where(
             ExternalSourceDocument.source == ExternalSource.NLAB.value,
-            ExternalSourceDocument.source != exclude_source.value,
         )
-        .order_by(
+    )
+    if exclude_source is not None:
+        redirect_statement = redirect_statement.where(
+            ExternalSourceDocument.source != exclude_source.value
+        )
+    redirect_identities = await session.execute(
+        redirect_statement.order_by(
             ExternalSourceDocument.source_key,
             ExternalSourceNlabAlias.alias,
         )
@@ -137,6 +192,60 @@ async def stored_reference_catalog(
             source_key=source_key,
         )
     return catalog
+
+
+def reference_identity_projection(
+    document: ParsedExternalSourceDocument,
+) -> tuple[ExternalSourceCatalogIdentity, ...]:
+    """Build exactly the identities one admitted document contributes."""
+
+    catalog = ExternalSourceReferenceCatalog()
+    if document.source == ExternalSource.NLAB.value:
+        catalog.add(
+            source="nlab",
+            lookup=document.title,
+            title=document.title,
+            source_key=document.source_key,
+        )
+        for section in document.sections:
+            add_nlab_section_identities(
+                catalog,
+                source_key=document.source_key,
+                title=document.title,
+                section_key=section.key,
+                section_title=section.title,
+                label=section.label,
+            )
+        for occurrence in document.link_occurrences:
+            if occurrence.relation == "redirect_alias":
+                catalog.add(
+                    source="nlab",
+                    lookup=occurrence.raw_target,
+                    title=document.title,
+                    source_key=document.source_key,
+                )
+    elif document.source == ExternalSource.STACKS.value:
+        for section in document.sections:
+            if section.tag:
+                full_label = (
+                    f"{PurePosixPath(document.source_key).stem}-{section.label}"
+                    if section.label
+                    else None
+                )
+                add_stacks_tag_identity(
+                    catalog,
+                    source_key=document.source_key,
+                    tag=section.tag,
+                    full_label=full_label,
+                )
+    elif document.source == ExternalSource.WIKIPEDIA.value:
+        add_wikipedia_identities(
+            catalog,
+            path=document.source_key,
+            title=document.title,
+            sections=((section.key, section.title) for section in document.sections),
+        )
+    return catalog.identities()
 
 
 def add_nlab_section_identities(
@@ -259,4 +368,5 @@ __all__ = [
     "add_stacks_tag_identity",
     "add_wikipedia_identities",
     "stored_reference_catalog",
+    "reference_identity_projection",
 ]

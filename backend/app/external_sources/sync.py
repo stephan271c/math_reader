@@ -36,9 +36,15 @@ from app.external_sources.indexing import (
     external_source_document_is_fresh,
     external_source_index_fingerprint,
     prepare_external_source_document,
+    publish_external_source_projection_metadata,
     publish_prepared_external_source_document,
 )
-from app.external_sources.models import ExternalSource, ExternalSourceDocument
+from app.external_sources.models import (
+    ExternalSource,
+    ExternalSourceDocument,
+    ExternalSourceSection,
+    ExternalSourceSyncState,
+)
 from app.external_sources.parsing import parse_external_source_file, parse_nlab_document
 from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.references import (
@@ -130,6 +136,14 @@ class GitExternalSourceWorkspace:
     def prepare(
         self, previous_commit: str | None, *, rebuild: bool = False
     ) -> ExternalSourceUpdatePlan:
+        checkpoint = self.prepare_checkpoint(previous_commit, rebuild=rebuild)
+        return self.enumerate(checkpoint)
+
+    def prepare_checkpoint(
+        self, previous_commit: str | None, *, rebuild: bool = False
+    ) -> ExternalSourceUpdatePlan:
+        """Fetch and verify one checkpoint without enumerating its manifest."""
+
         self._fetch()
         current_commit = self._git("rev-parse", "FETCH_HEAD").strip()
         _require_commit_hash(current_commit)
@@ -140,18 +154,33 @@ class GitExternalSourceWorkspace:
         self._git("checkout", "--detach", "--force", current_commit)
         self._prepared_commit = current_commit
 
-        stacks_tags = None
-        if self.spec.source is ExternalSource.STACKS:
-            stacks_tags = _parse_stacks_tags(
-                self.read_blob(current_commit, "tags/tags")
-            )
         return ExternalSourceUpdatePlan(
             source=self.spec.source,
             previous_commit=previous_commit,
             current_commit=current_commit,
-            changed_source_keys=tuple(sorted(set(self._initial_paths(current_commit)))),
-            stacks_tags=stacks_tags,
+            changed_source_keys=(),
             rebuild=rebuild,
+        )
+
+    def enumerate(
+        self, checkpoint: ExternalSourceUpdatePlan
+    ) -> ExternalSourceUpdatePlan:
+        """Expand a verified checkpoint for a required full reconciliation."""
+
+        stacks_tags = None
+        if self.spec.source is ExternalSource.STACKS:
+            stacks_tags = _parse_stacks_tags(
+                self.read_blob(checkpoint.current_commit, "tags/tags")
+            )
+        return ExternalSourceUpdatePlan(
+            source=self.spec.source,
+            previous_commit=checkpoint.previous_commit,
+            current_commit=checkpoint.current_commit,
+            changed_source_keys=tuple(
+                sorted(set(self._initial_paths(checkpoint.current_commit)))
+            ),
+            stacks_tags=stacks_tags,
+            rebuild=checkpoint.rebuild,
         )
 
     def read_blob(self, commit: str, source_key: str) -> str:
@@ -298,17 +327,59 @@ class ExternalSourceSynchronizer:
         async with self.session_factory() as read_session:
             repository = ExternalSourceRepository(read_session)
             previous_commit = await repository.current_commit(source)
+            state = await read_session.get(ExternalSourceSyncState, source.value)
+            pending_stale = dict(await repository.projection_stale_documents(source))
 
         workspace = self._workspace(source)
         self._report_progress(source, stage="preparing")
-        # Reconcile the complete target manifest on every admitted run. A net
-        # diff from only the last successful checkpoint is insufficient after a
-        # partial B run when a later C snapshot restores A-era content. Full
-        # enumeration remains cheap relative to parsing/embedding because fresh
-        # rows are rejected by hash and indexing fingerprint before either step.
-        plan = await asyncio.to_thread(
-            workspace.prepare, previous_commit, rebuild=force_rebuild
+        prepare_checkpoint = getattr(workspace, "prepare_checkpoint", None)
+        fallback_plan: ExternalSourceUpdatePlan | None = None
+        if prepare_checkpoint is None:
+            fallback_plan = await asyncio.to_thread(
+                workspace.prepare, previous_commit, rebuild=force_rebuild
+            )
+            checkpoint_plan = ExternalSourceUpdatePlan(
+                source=fallback_plan.source,
+                previous_commit=fallback_plan.previous_commit,
+                current_commit=fallback_plan.current_commit,
+                changed_source_keys=(),
+                rebuild=fallback_plan.rebuild,
+            )
+        else:
+            checkpoint_plan = await asyncio.to_thread(
+                prepare_checkpoint, previous_commit, rebuild=force_rebuild
+            )
+
+        index_fingerprint = external_source_index_fingerprint(self.settings)
+        full_reconciliation = bool(
+            force_rebuild
+            or checkpoint_plan.current_commit != previous_commit
+            or state is None
+            or state.reconciliation_incomplete
+            or state.completed_index_fingerprint != index_fingerprint
         )
+        if full_reconciliation:
+            await self._mark_reconciliation_started(
+                source, lease_token, preference_version
+            )
+            if fallback_plan is not None:
+                plan = fallback_plan
+            else:
+                plan = await asyncio.to_thread(workspace.enumerate, checkpoint_plan)
+            stale_generations = pending_stale
+        else:
+            async with self.session_factory() as read_session:
+                stale = await ExternalSourceRepository(
+                    read_session
+                ).projection_stale_documents(source)
+            stale_generations = dict(stale)
+            plan = ExternalSourceUpdatePlan(
+                source=checkpoint_plan.source,
+                previous_commit=checkpoint_plan.previous_commit,
+                current_commit=checkpoint_plan.current_commit,
+                changed_source_keys=tuple(stale_generations),
+                rebuild=False,
+            )
         owned_stacks_tags = _owned_stacks_tags(
             plan.stacks_tags or {},
             plan.changed_source_keys,
@@ -318,11 +389,10 @@ class ExternalSourceSynchronizer:
             soft_min_chars=self.settings.external_source_chunk_soft_min_chars,
             soft_max_chars=self.settings.external_source_chunk_soft_max_chars,
         )
-        index_fingerprint = external_source_index_fingerprint(self.settings)
         async with self.session_factory() as read_session:
             reference_catalog = await stored_reference_catalog(
                 read_session,
-                exclude_source=source,
+                exclude_source=source if full_reconciliation else None,
             )
             stored_keys = set(
                 await read_session.scalars(
@@ -331,14 +401,17 @@ class ExternalSourceSynchronizer:
                     )
                 )
             )
-        reference_catalog = await asyncio.to_thread(
-            self._add_incoming_reference_identities,
-            reference_catalog,
-            workspace,
-            plan,
-            owned_stacks_tags,
-        )
-        deleted_keys = stored_keys - set(plan.changed_source_keys)
+        if full_reconciliation:
+            reference_catalog = await asyncio.to_thread(
+                self._add_incoming_reference_identities,
+                reference_catalog,
+                workspace,
+                plan,
+                owned_stacks_tags,
+            )
+            deleted_keys = stored_keys - set(plan.changed_source_keys)
+        else:
+            deleted_keys = set()
 
         total = len(deleted_keys) + len(plan.changed_source_keys)
         completed = 0
@@ -349,6 +422,7 @@ class ExternalSourceSynchronizer:
                 source_key,
                 lease_token=lease_token,
                 preference_version=preference_version,
+                observed_stale_generation=stale_generations.get(source_key),
             )
             completed += 1
             self._report_apply_progress(
@@ -359,27 +433,6 @@ class ExternalSourceSynchronizer:
             await self._heartbeat_and_require_preference(
                 source, lease_token, preference_version
             )
-            if not force_rebuild and plan.previous_commit == plan.current_commit:
-                async with self.session_factory() as read_session:
-                    current = await read_session.scalar(
-                        select(ExternalSourceDocument)
-                        .where(
-                            ExternalSourceDocument.source == source.value,
-                            ExternalSourceDocument.source_key == source_key,
-                        )
-                        .options(selectinload(ExternalSourceDocument.chunks))
-                    )
-                    if current is not None and external_source_document_is_fresh(
-                        current,
-                        content_hash=current.content_hash,
-                        index_fingerprint=index_fingerprint,
-                        allow_empty=True,
-                    ):
-                        completed += 1
-                        self._report_apply_progress(
-                            source, completed, total, rebuilding=plan.rebuild
-                        )
-                        continue
             raw_source, title, stacks_tags = await self._read_document_inputs(
                 workspace,
                 plan,
@@ -442,8 +495,18 @@ class ExternalSourceSynchronizer:
                     source=source.value,
                     lease_token=lease_token,
                     preference_version=preference_version,
+                    observed_stale_generation=stale_generations.get(source_key),
                 )
                 published += 1
+            else:
+                await publish_external_source_projection_metadata(
+                    self.session_factory,
+                    document,
+                    source=source.value,
+                    lease_token=lease_token,
+                    preference_version=preference_version,
+                    observed_stale_generation=stale_generations.get(source_key),
+                )
             completed += 1
             self._report_apply_progress(
                 source, completed, total, rebuilding=plan.rebuild
@@ -454,6 +517,7 @@ class ExternalSourceSynchronizer:
             lease_token,
             plan.current_commit,
             preference_version=preference_version,
+            index_fingerprint=index_fingerprint,
         )
         if not published and not deleted_keys and not plan.rebuild:
             self._report_progress(source, stage="current")
@@ -481,6 +545,24 @@ class ExternalSourceSynchronizer:
             ).strip()
         elif plan.source is ExternalSource.STACKS:
             stacks_tags = _stacks_tags_for_source(owned_stacks_tags, source_key)
+            if not stacks_tags:
+                async with self.session_factory() as session:
+                    rows = await session.execute(
+                        select(ExternalSourceSection.label, ExternalSourceSection.tag)
+                        .join(ExternalSourceDocument)
+                        .where(
+                            ExternalSourceDocument.source == plan.source.value,
+                            ExternalSourceDocument.source_key == source_key,
+                            ExternalSourceSection.tag.is_not(None),
+                        )
+                    )
+                stem = PurePosixPath(source_key).stem
+                stacks_tags = {
+                    identity: tag
+                    for label, tag in rows
+                    if label and tag
+                    for identity in (label, f"{stem}-{label}")
+                }
         return raw_source, title, stacks_tags
 
     def _add_incoming_reference_identities(
@@ -543,6 +625,7 @@ class ExternalSourceSynchronizer:
         *,
         lease_token: UUID,
         preference_version: int,
+        observed_stale_generation: int | None = None,
     ) -> None:
         async with self.session_factory() as session:
             async with session.begin():
@@ -552,9 +635,12 @@ class ExternalSourceSynchronizer:
                 await ExternalSourceSyncStateService(session).heartbeat(
                     source.value, lease_token
                 )
-                await ExternalSourceRepository(session).delete_document(
-                    source, source_key
-                )
+                repository = ExternalSourceRepository(session)
+                await repository.delete_document(source, source_key)
+                if observed_stale_generation is not None:
+                    await repository.clear_projection_stale(
+                        source, source_key, observed_stale_generation
+                    )
 
     async def _heartbeat_and_require_preference(
         self,
@@ -578,6 +664,7 @@ class ExternalSourceSynchronizer:
         checkpoint: str,
         *,
         preference_version: int,
+        index_fingerprint: str | None = None,
     ) -> None:
         async with self.session_factory() as session:
             async with session.begin():
@@ -585,8 +672,26 @@ class ExternalSourceSynchronizer:
                     session, source.value, preference_version
                 )
                 await ExternalSourceSyncStateService(session).record_success(
-                    source.value, lease_token, checkpoint
+                    source.value,
+                    lease_token,
+                    checkpoint,
+                    index_fingerprint=index_fingerprint,
                 )
+
+    async def _mark_reconciliation_started(
+        self,
+        source: ExternalSource,
+        lease_token: UUID,
+        preference_version: int,
+    ) -> None:
+        async with self.session_factory() as session:
+            async with session.begin():
+                await require_current_preference(
+                    session, source.value, preference_version
+                )
+                await ExternalSourceSyncStateService(
+                    session
+                ).mark_reconciliation_started(source.value, lease_token)
 
     async def _record_failure(self, source: ExternalSource, lease_token: UUID) -> None:
         async with self.session_factory() as session:

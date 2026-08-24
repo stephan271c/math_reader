@@ -213,6 +213,17 @@ class DocumentPipelineStateService:
             lock=True,
         )
         document.status = status
+        if status == DocumentStatus.failed:
+            # A failed OCR generation no longer owns an admitted path to
+            # statement extraction. A later admission can re-fetch its exact
+            # arXiv identity if optional source evidence is still available.
+            await self.session.execute(
+                delete(DocumentTexSourceCheckpoint).where(
+                    DocumentTexSourceCheckpoint.document_id == document_id,
+                    DocumentTexSourceCheckpoint.pipeline_generation_id
+                    == expected_generation_id,
+                )
+            )
         if status != DocumentStatus.statements_pending:
             _clear_statement_extraction_lease(document)
         preserves_active_embedding_progress = (
@@ -231,6 +242,29 @@ class DocumentPipelineStateService:
             document.processing_progress_json = None
         await self.session.flush()
         await self.session.refresh(document)
+        return document
+
+    async def mark_statement_handoff_failed(
+        self,
+        *,
+        document_id: UUID,
+        expected_generation_id: UUID,
+    ) -> Document:
+        """Close an unpublished statement handoff and discard its temporary input."""
+
+        document = await self.update_status(
+            document_id,
+            DocumentStatus.statement_failed,
+            expected_generation_id=expected_generation_id,
+        )
+        await self.session.execute(
+            delete(DocumentTexSourceCheckpoint).where(
+                DocumentTexSourceCheckpoint.document_id == document_id,
+                DocumentTexSourceCheckpoint.pipeline_generation_id
+                == expected_generation_id,
+            )
+        )
+        await self.session.flush()
         return document
 
     async def claim_statement_extraction_task(

@@ -366,7 +366,8 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
     assert parsed_source_keys.count("pages/1/content.md") == 3
     assert parsed_source_keys.count("pages/2/content.md") == 3
     assert parsed_source_keys.count("pages/3/content.md") == 2
-    assert catalog_builds == 4
+    # The proven same-checkpoint no-op does not rebuild the incoming catalog.
+    assert catalog_builds == 3
     assert fingerprint_calls == 4
     assert resolution_calls == 8
     assert projection_hash_calls == 8

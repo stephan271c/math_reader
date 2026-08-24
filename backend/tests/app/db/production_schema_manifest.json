@@ -879,6 +879,96 @@
       "identity": "",
       "name": "id",
       "nullable": false,
+      "table": "external_source_catalog_identities",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "external_source_catalog_identities",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "target_source",
+      "nullable": false,
+      "table": "external_source_catalog_identities",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "lookup_kind",
+      "nullable": false,
+      "table": "external_source_catalog_identities",
+      "type": "character varying(16)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "lookup_identity",
+      "nullable": false,
+      "table": "external_source_catalog_identities",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "lookup_hash",
+      "nullable": false,
+      "table": "external_source_catalog_identities",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "scope_source_key",
+      "nullable": false,
+      "table": "external_source_catalog_identities",
+      "type": "character varying(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "target_source_key",
+      "nullable": false,
+      "table": "external_source_catalog_identities",
+      "type": "character varying(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "target_title",
+      "nullable": false,
+      "table": "external_source_catalog_identities",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "target_section_key",
+      "nullable": false,
+      "table": "external_source_catalog_identities",
+      "type": "character varying(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
       "table": "external_source_documents",
       "type": "uuid"
     },
@@ -987,6 +1077,51 @@
       "identity": "",
       "name": "id",
       "nullable": false,
+      "table": "external_source_projection_generations",
+      "type": "integer"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "generation",
+      "nullable": false,
+      "table": "external_source_projection_generations",
+      "type": "bigint"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "owner_source",
+      "nullable": false,
+      "table": "external_source_projection_stale",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "owner_source_key",
+      "nullable": false,
+      "table": "external_source_projection_stale",
+      "type": "character varying(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "generation",
+      "nullable": false,
+      "table": "external_source_projection_stale",
+      "type": "bigint"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
       "table": "external_source_reference_edges",
       "type": "uuid"
     },
@@ -1024,6 +1159,69 @@
       "name": "target_section_key",
       "nullable": true,
       "table": "external_source_reference_edges",
+      "type": "character varying(1024)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "external_source_resolution_dependencies",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "external_source_resolution_dependencies",
+      "type": "uuid"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "target_source",
+      "nullable": false,
+      "table": "external_source_resolution_dependencies",
+      "type": "character varying(32)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "lookup_kind",
+      "nullable": false,
+      "table": "external_source_resolution_dependencies",
+      "type": "character varying(16)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "lookup_identity",
+      "nullable": false,
+      "table": "external_source_resolution_dependencies",
+      "type": "text"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "lookup_hash",
+      "nullable": false,
+      "table": "external_source_resolution_dependencies",
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "scope_source_key",
+      "nullable": false,
+      "table": "external_source_resolution_dependencies",
       "type": "character varying(1024)"
     },
     {
@@ -1322,6 +1520,24 @@
       "nullable": true,
       "table": "external_source_sync_states",
       "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "completed_index_fingerprint",
+      "nullable": true,
+      "table": "external_source_sync_states",
+      "type": "character varying(256)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "reconciliation_incomplete",
+      "nullable": false,
+      "table": "external_source_sync_states",
+      "type": "boolean"
     },
     {
       "default": null,
@@ -2066,6 +2282,33 @@
     {
       "deferrable": false,
       "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES external_source_documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "external_source_catalog_identities_document_id_fkey",
+      "table": "external_source_catalog_identities",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "external_source_catalog_identities_pkey",
+      "table": "external_source_catalog_identities",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (document_id, target_source, lookup_kind, scope_source_key, lookup_hash, target_source_key, target_section_key)",
+      "kind": "u",
+      "name": "uq_external_source_catalog_identity",
+      "table": "external_source_catalog_identities",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
       "definition": "CHECK (source::text = ANY (ARRAY['nlab'::character varying, 'stacks'::character varying, 'wikipedia'::character varying]::text[]))",
       "kind": "c",
       "name": "ck_external_source_documents_source",
@@ -2120,6 +2363,33 @@
     {
       "deferrable": false,
       "deferred": false,
+      "definition": "CHECK (id = 1)",
+      "kind": "c",
+      "name": "ck_external_source_projection_generation_id",
+      "table": "external_source_projection_generations",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "external_source_projection_generations_pkey",
+      "table": "external_source_projection_generations",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (owner_source, owner_source_key)",
+      "kind": "p",
+      "name": "external_source_projection_stale_pkey",
+      "table": "external_source_projection_stale",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
       "definition": "FOREIGN KEY (document_id) REFERENCES external_source_documents(id) ON DELETE CASCADE",
       "kind": "f",
       "name": "external_source_reference_edges_document_id_fkey",
@@ -2133,6 +2403,33 @@
       "kind": "p",
       "name": "external_source_reference_edges_pkey",
       "table": "external_source_reference_edges",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES external_source_documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "external_source_resolution_dependencies_document_id_fkey",
+      "table": "external_source_resolution_dependencies",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "external_source_resolution_dependencies_pkey",
+      "table": "external_source_resolution_dependencies",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (document_id, target_source, lookup_kind, scope_source_key, lookup_hash)",
+      "kind": "u",
+      "name": "uq_external_source_resolution_dependency",
+      "table": "external_source_resolution_dependencies",
       "validated": true
     },
     {
@@ -3369,6 +3666,141 @@
         }
       ],
       "method": "btree",
+      "name": "external_source_catalog_identities_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_catalog_identities",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_source",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "lookup_kind",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "scope_source_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "lookup_hash",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_external_source_catalog_identity_lookup",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_catalog_identities",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_source",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "lookup_kind",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "scope_source_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "lookup_hash",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_source_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_section_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_external_source_catalog_identity",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_catalog_identities",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
       "name": "external_source_documents_pkey",
       "predicate": null,
       "primary": true,
@@ -3504,6 +3936,56 @@
       "ready": true,
       "reloptions": [],
       "table": "external_source_nlab_aliases",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.int4_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "external_source_projection_generations_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_projection_generations",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "owner_source",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "owner_source_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "external_source_projection_stale_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_projection_stale",
       "unique": true,
       "valid": true
     },
@@ -3657,6 +4139,125 @@
       "ready": true,
       "reloptions": [],
       "table": "external_source_reference_edges",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "external_source_resolution_dependencies_pkey",
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_resolution_dependencies",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_source",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "lookup_kind",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "scope_source_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "lookup_hash",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_external_source_resolution_dependency_lookup",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_resolution_dependencies",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "target_source",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "lookup_kind",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "scope_source_key",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "lookup_hash",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_external_source_resolution_dependency",
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_resolution_dependencies",
       "unique": true,
       "valid": true
     },
@@ -4173,6 +4774,10 @@
       "reloptions": []
     },
     {
+      "name": "external_source_catalog_identities",
+      "reloptions": []
+    },
+    {
       "name": "external_source_documents",
       "reloptions": []
     },
@@ -4181,7 +4786,19 @@
       "reloptions": []
     },
     {
+      "name": "external_source_projection_generations",
+      "reloptions": []
+    },
+    {
+      "name": "external_source_projection_stale",
+      "reloptions": []
+    },
+    {
       "name": "external_source_reference_edges",
+      "reloptions": []
+    },
+    {
+      "name": "external_source_resolution_dependencies",
       "reloptions": []
     },
     {

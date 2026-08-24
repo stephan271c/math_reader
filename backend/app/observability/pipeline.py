@@ -21,8 +21,6 @@ from app.observability.timing import duration_ms
 
 logger = logging.getLogger(__name__)
 
-_MISSING = object()
-
 
 class PipelineTaskOutcome(StrEnum):
     COMPLETED = "completed"
@@ -76,17 +74,6 @@ def require_celery_request_id(celery_request: object | None) -> str:
     )
 
 
-def celery_retry_attempt(celery_request: object | None) -> int | None:
-    retries = getattr(celery_request, "retries", _MISSING)
-    if retries is _MISSING:
-        return None
-    if isinstance(retries, bool):
-        raise TypeError("Celery retry attempt must be an int when present.")
-    if isinstance(retries, int):
-        return retries
-    raise TypeError("Celery retry attempt must be an int when present.")
-
-
 def celery_parent_request_id(celery_request: object | None) -> str | None:
     headers = getattr(celery_request, "headers", None)
     if headers is None:
@@ -129,14 +116,11 @@ async def run_pipeline_task_lifecycle(
             raise
 
     start = perf_counter()
-    retry_attempt = celery_retry_attempt(celery_request)
     if settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.VERBOSE:
         await record_pipeline_lifecycle_event(
             pipeline_phase=pipeline_phase,
             status="started",
-            message=f"{pipeline_phase} task started.",
             correlation=correlation,
-            retry_attempt=retry_attempt,
             settings=settings,
         )
     try:
@@ -146,24 +130,19 @@ async def run_pipeline_task_lifecycle(
         await record_pipeline_lifecycle_event(
             pipeline_phase=pipeline_phase,
             status="failed",
-            message=f"{pipeline_phase} task failed.",
             level="error",
             correlation=correlation,
             duration_ms=duration_ms(start, perf_counter()),
             error_type=type(exc).__name__,
-            retry_attempt=retry_attempt,
             settings=settings,
-            exception=exc,
         )
         raise
 
     await record_pipeline_lifecycle_event(
         pipeline_phase=pipeline_phase,
         status=status.value,
-        message=f"{pipeline_phase} task {status.value}.",
         correlation=correlation,
         duration_ms=duration_ms(start, perf_counter()),
-        retry_attempt=retry_attempt,
         settings=settings,
     )
     return status
@@ -173,14 +152,11 @@ async def record_pipeline_lifecycle_event(
     *,
     pipeline_phase: str,
     status: str,
-    message: str,
     level: str = "info",
     duration_ms: int | None = None,
     error_type: str | None = None,
     correlation: CorrelationSnapshot,
-    retry_attempt: int | None = None,
     settings: Settings,
-    exception: BaseException | None = None,
 ) -> None:
     if settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.OFF:
         return
@@ -192,21 +168,18 @@ async def record_pipeline_lifecycle_event(
 
     event = DiagnosticEvent(
         event_name=f"document_pipeline.{pipeline_phase}.{status}",
-        message=message,
         correlation=correlation.merge(pipeline_phase=pipeline_phase),
         level=level,
         status=status,
         duration_ms=duration_ms,
         error_type=error_type,
-        fields=(None if retry_attempt is None else {"retry_attempt": retry_attempt}),
     )
-    await DiagnosticRecorder().record(event, exception=exception)
+    await DiagnosticRecorder().record(event)
 
 
 async def async_record_pipeline_enqueue_event(
     enqueued_task: pipeline_publication.EnqueuedPipelineTask,
     *,
-    retry_attempt: int | None = None,
     settings: Settings,
 ) -> None:
     if settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.OFF:
@@ -218,13 +191,10 @@ async def async_record_pipeline_enqueue_event(
         parent_request_id=enqueued_task.parent_request_id,
         pipeline_phase=enqueued_task.pipeline_phase,
     )
-    message = f"{enqueued_task.pipeline_phase} task enqueued."
     event = DiagnosticEvent(
         event_name=f"document_pipeline.{enqueued_task.pipeline_phase}.enqueued",
-        message=message,
         correlation=correlation,
         status="enqueued",
-        fields=(None if retry_attempt is None else {"retry_attempt": retry_attempt}),
     )
     await DiagnosticRecorder().record(event)
 

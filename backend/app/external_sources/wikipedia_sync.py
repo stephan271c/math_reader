@@ -42,12 +42,14 @@ from app.external_sources.indexing import (
     external_source_index_fingerprint,
     external_source_index_state_is_fresh,
     prepare_external_source_document,
+    publish_external_source_projection_metadata,
     publish_prepared_external_source_document,
 )
 from app.external_sources.models import (
     ExternalSource,
     ExternalSourceDocument,
     ExternalSourceSearchChunk,
+    ExternalSourceSyncState,
 )
 from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.wikipedia_zim import (
@@ -149,7 +151,37 @@ class WikipediaExternalSourceSynchronizer:
             soft_min_chars=self.settings.external_source_chunk_soft_min_chars,
             soft_max_chars=self.settings.external_source_chunk_soft_max_chars,
         )
+        async with self.session_factory() as session:
+            state = await session.get(ExternalSourceSyncState, WIKIPEDIA_SOURCE.value)
+            stale_documents = await ExternalSourceRepository(
+                session
+            ).projection_stale_documents(WIKIPEDIA_SOURCE)
+        full_reconciliation = bool(
+            state is None
+            or state.upstream_commit != snapshot.checkpoint
+            or state.reconciliation_incomplete
+            or state.completed_index_fingerprint != fingerprint
+        )
+        if not full_reconciliation:
+            await self._publish_targeted_snapshot(
+                snapshot,
+                dict(stale_documents),
+                fingerprint=fingerprint,
+                chunking_config=chunking_config,
+                lease_token=lease_token,
+                preference_version=preference_version,
+            )
+            await self._record_success(
+                lease_token,
+                preference_version,
+                snapshot.checkpoint,
+                fingerprint,
+            )
+            return
+
+        await self._mark_reconciliation_started(lease_token, preference_version)
         descriptors = await _run_archive_call(snapshot.reader.article_descriptors)
+        observed_stale = dict(stale_documents)
         async with self.session_factory() as session:
             reference_catalog = await stored_reference_catalog(
                 session,
@@ -236,6 +268,16 @@ class WikipediaExternalSourceSynchronizer:
                     source=WIKIPEDIA_SOURCE.value,
                     lease_token=lease_token,
                     preference_version=preference_version,
+                    observed_stale_generation=observed_stale.get(source_key),
+                )
+            else:
+                await publish_external_source_projection_metadata(
+                    self.session_factory,
+                    document,
+                    source=WIKIPEDIA_SOURCE.value,
+                    lease_token=lease_token,
+                    preference_version=preference_version,
+                    observed_stale_generation=observed_stale.get(source_key),
                 )
             if self.after_document is not None:
                 self.after_document(article.path)
@@ -247,6 +289,7 @@ class WikipediaExternalSourceSynchronizer:
                 source_key,
                 lease_token=lease_token,
                 preference_version=preference_version,
+                observed_stale_generation=observed_stale.get(source_key),
             )
         await self._heartbeat_and_require_preference(lease_token, preference_version)
         await asyncio.to_thread(snapshot.promote)
@@ -254,7 +297,77 @@ class WikipediaExternalSourceSynchronizer:
             lease_token,
             preference_version,
             snapshot.checkpoint,
+            fingerprint,
         )
+
+    async def _publish_targeted_snapshot(
+        self,
+        snapshot: PreparedWikipediaSnapshot,
+        stale_documents: dict[str, int],
+        *,
+        fingerprint: str,
+        chunking_config: ExternalSourceChunkingConfig,
+        lease_token: UUID,
+        preference_version: int,
+    ) -> None:
+        async with self.session_factory() as session:
+            catalog = await stored_reference_catalog(session)
+            stored_documents = await _stored_wikipedia_documents(session)
+        for source_key, generation in stale_documents.items():
+            await self._heartbeat_and_require_preference(
+                lease_token, preference_version
+            )
+            article = await _run_archive_call(snapshot.reader.get_article, source_key)
+            document = resolve_document_links(
+                wikipedia_article_to_document(
+                    article.path, article.title, article.html
+                ),
+                catalog,
+            )
+            content_hash = external_source_content_hash(
+                article.html,
+                title=article.title,
+                parser_inputs={
+                    "resolved_projection": resolved_projection_fingerprint(document),
+                },
+            )
+            fresh = external_source_index_state_is_fresh(
+                stored_documents.get(source_key),
+                content_hash=content_hash,
+                index_fingerprint=fingerprint,
+            )
+            if fresh:
+                await publish_external_source_projection_metadata(
+                    self.session_factory,
+                    document,
+                    source=WIKIPEDIA_SOURCE.value,
+                    lease_token=lease_token,
+                    preference_version=preference_version,
+                    observed_stale_generation=generation,
+                )
+            else:
+                chunks = build_external_source_chunks(document, config=chunking_config)
+                prepared = await prepare_external_source_document(
+                    document,
+                    chunks,
+                    embedding_runtime=self.embedding_runtime,
+                    settings=self.settings,
+                    content_hash=content_hash,
+                    index_fingerprint=fingerprint,
+                    between_batches=lambda: self._heartbeat_and_require_preference(
+                        lease_token, preference_version
+                    ),
+                )
+                await publish_prepared_external_source_document(
+                    self.session_factory,
+                    prepared,
+                    source=WIKIPEDIA_SOURCE.value,
+                    lease_token=lease_token,
+                    preference_version=preference_version,
+                    observed_stale_generation=generation,
+                )
+            if self.after_document is not None:
+                self.after_document(source_key)
 
     async def _heartbeat_and_require_preference(
         self, lease_token: UUID, preference_version: int
@@ -274,6 +387,7 @@ class WikipediaExternalSourceSynchronizer:
         *,
         lease_token: UUID,
         preference_version: int,
+        observed_stale_generation: int | None = None,
     ) -> None:
         async with self.session_factory() as session:
             async with session.begin():
@@ -283,12 +397,21 @@ class WikipediaExternalSourceSynchronizer:
                 await ExternalSourceSyncStateService(session).heartbeat(
                     WIKIPEDIA_SOURCE.value, lease_token
                 )
-                await ExternalSourceRepository(session).delete_document(
-                    WIKIPEDIA_SOURCE, source_key
-                )
+                repository = ExternalSourceRepository(session)
+                await repository.delete_document(WIKIPEDIA_SOURCE, source_key)
+                if observed_stale_generation is not None:
+                    await repository.clear_projection_stale(
+                        WIKIPEDIA_SOURCE,
+                        source_key,
+                        observed_stale_generation,
+                    )
 
     async def _record_success(
-        self, lease_token: UUID, preference_version: int, checkpoint: str
+        self,
+        lease_token: UUID,
+        preference_version: int,
+        checkpoint: str,
+        index_fingerprint: str,
     ) -> None:
         async with self.session_factory() as session:
             async with session.begin():
@@ -296,8 +419,23 @@ class WikipediaExternalSourceSynchronizer:
                     session, WIKIPEDIA_SOURCE.value, preference_version
                 )
                 await ExternalSourceSyncStateService(session).record_success(
-                    WIKIPEDIA_SOURCE.value, lease_token, checkpoint
+                    WIKIPEDIA_SOURCE.value,
+                    lease_token,
+                    checkpoint,
+                    index_fingerprint=index_fingerprint,
                 )
+
+    async def _mark_reconciliation_started(
+        self, lease_token: UUID, preference_version: int
+    ) -> None:
+        async with self.session_factory() as session:
+            async with session.begin():
+                await require_current_preference(
+                    session, WIKIPEDIA_SOURCE.value, preference_version
+                )
+                await ExternalSourceSyncStateService(
+                    session
+                ).mark_reconciliation_started(WIKIPEDIA_SOURCE.value, lease_token)
 
     async def _record_failure(self, lease_token: UUID, error_code: str) -> None:
         async with self.session_factory() as session:

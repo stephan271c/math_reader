@@ -5,8 +5,9 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
 from app.core.config import EXTERNAL_SOURCE_QUEUE_NAME
@@ -23,8 +24,12 @@ from app.external_sources.models import (
     ExternalSource,
     ExternalSourcePreferenceSource,
     ExternalSourceSetting,
+    ExternalSourceSearchChunk,
     ExternalSourceSyncState,
 )
+from app.external_sources.repository import ExternalSourceRepository
+from app.external_sources.chunking import build_external_source_chunks
+from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 from app.external_sources.indexing import external_source_content_hash
 from app.external_sources.indexing import (
     ExternalSourceIndexState,
@@ -120,6 +125,8 @@ def test_sync_state_persists_only_scheduler_and_lease_facts() -> None:
     assert set(ExternalSourceSyncState.__table__.columns.keys()) == {
         "source",
         "upstream_commit",
+        "completed_index_fingerprint",
+        "reconciliation_incomplete",
         "next_run_at",
         "lease_token",
         "lease_expires_at",
@@ -580,3 +587,166 @@ async def test_full_manifest_reconciliation_restores_content_after_partial_run(
         assert restored is not None
         state = await session.get(ExternalSourceSyncState, "nlab")
         assert state is not None and state.upstream_commit == "c" * 40
+
+
+async def test_same_checkpoint_reconciles_only_cross_corpus_projection_stale_document(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _initialize_preferences(session_factory)
+    settings = Settings(
+        _env_file=None,
+        pgvector_dimensions=3,
+        external_source_corpora_dir=tmp_path,
+    )
+    target = wikipedia_article_to_document(
+        "Target", "Target title", "<p>Target text.</p>"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            target, build_external_source_chunks(target)
+        )
+
+    commit = "d" * 40
+    pages = {
+        "pages/dependent/content.md": (
+            "See [target](https://en.wikipedia.org/wiki/Synthetic_fixture_target).\n"
+        ),
+        "pages/unrelated/content.md": "No references.\n",
+    }
+
+    class TargetedWorkspace(_SnapshotWorkspace):
+        def __init__(self) -> None:
+            super().__init__(commit, pages)
+            self.enumerations = 0
+            self.reads: list[str] = []
+
+        def prepare_checkpoint(
+            self, previous_commit: str | None, *, rebuild: bool = False
+        ) -> ExternalSourceUpdatePlan:
+            return ExternalSourceUpdatePlan(
+                source=ExternalSource.NLAB,
+                previous_commit=previous_commit,
+                current_commit=self.commit,
+                changed_source_keys=(),
+                rebuild=rebuild,
+            )
+
+        def enumerate(
+            self, checkpoint: ExternalSourceUpdatePlan
+        ) -> ExternalSourceUpdatePlan:
+            self.enumerations += 1
+            return ExternalSourceUpdatePlan(
+                source=ExternalSource.NLAB,
+                previous_commit=checkpoint.previous_commit,
+                current_commit=checkpoint.current_commit,
+                changed_source_keys=tuple(sorted(self.pages)),
+                rebuild=checkpoint.rebuild,
+            )
+
+        def read_blob(self, commit: str, source_key: str) -> str:
+            self.reads.append(source_key)
+            return super().read_blob(commit, source_key)
+
+    workspace = TargetedWorkspace()
+
+    async def run(runtime: _EmbeddingRuntime) -> ExternalSourceSyncResult:
+        synchronizer = ExternalSourceSynchronizer(
+            session_factory, settings=settings, embedding_runtime=runtime
+        )
+        monkeypatch.setattr(synchronizer, "_workspace", lambda _source: workspace)
+        token, version = await _admit_nlab(session_factory)
+        return await synchronizer.synchronize_admitted(
+            "nlab", lease_token=token, preference_version=version
+        )
+
+    await run(_EmbeddingRuntime(3))
+    assert workspace.enumerations == 1
+    async with session_factory() as session:
+        unrelated = await session.scalar(
+            select(ExternalSourceDocument).where(
+                ExternalSourceDocument.source_key == "pages/unrelated/content.md"
+            )
+        )
+        assert unrelated is not None
+        unrelated_id = unrelated.id
+
+    renamed = wikipedia_article_to_document(
+        "Target", "Renamed target", "<p>Target text.</p>"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            renamed, build_external_source_chunks(renamed)
+        )
+
+    workspace.reads.clear()
+    parsed: list[str] = []
+    parse = sync_module.parse_external_source_file
+
+    def record_parse(source: str, source_key: str, raw_source: str, **kwargs):
+        parsed.append(source_key)
+        return parse(source, source_key, raw_source, **kwargs)
+
+    monkeypatch.setattr(sync_module, "parse_external_source_file", record_parse)
+    runtime = _EmbeddingRuntime(3)
+    result = await run(runtime)
+    assert result.changed_documents == 1
+    assert runtime.calls == 1
+    assert workspace.enumerations == 1
+    assert parsed == ["pages/dependent/content.md"]
+    assert set(workspace.reads) == {
+        "pages/dependent/content.md",
+        "pages/dependent/name",
+    }
+    async with session_factory() as session:
+        dependent = await session.scalar(
+            select(ExternalSourceDocument)
+            .where(ExternalSourceDocument.source_key == "pages/dependent/content.md")
+            .options(selectinload(ExternalSourceDocument.chunks))
+        )
+        unrelated = await session.scalar(
+            select(ExternalSourceDocument).where(
+                ExternalSourceDocument.source_key == "pages/unrelated/content.md"
+            )
+        )
+        assert dependent is not None and unrelated is not None
+        assert "reference: Renamed target" in dependent.chunks[0].model_text
+        assert unrelated.id == unrelated_id
+
+    workspace.reads.clear()
+    parsed.clear()
+    no_change_runtime = _EmbeddingRuntime(3)
+    current = await run(no_change_runtime)
+    assert current.was_current
+    assert workspace.enumerations == 1
+    assert workspace.reads == []
+    assert parsed == []
+    assert no_change_runtime.calls == 0
+
+    async with session_factory() as session, session.begin():
+        dependent_id = await session.scalar(
+            select(ExternalSourceDocument.id).where(
+                ExternalSourceDocument.source_key == "pages/dependent/content.md"
+            )
+        )
+        assert dependent_id is not None
+        await session.execute(
+            delete(ExternalSourceSearchChunk).where(
+                ExternalSourceSearchChunk.document_id == dependent_id
+            )
+        )
+        await ExternalSourceRepository(session).replace_document(
+            wikipedia_article_to_document(
+                "Target", "Renamed target again", "<p>Target text.</p>"
+            ),
+            build_external_source_chunks(
+                wikipedia_article_to_document(
+                    "Target", "Renamed target again", "<p>Target text.</p>"
+                )
+            ),
+        )
+    missing_chunk_runtime = _EmbeddingRuntime(3)
+    repaired = await run(missing_chunk_runtime)
+    assert repaired.changed_documents == 1
+    assert missing_chunk_runtime.calls == 1

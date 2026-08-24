@@ -5,7 +5,6 @@ import logging
 from uuid import uuid4
 
 from app.arxiv.observability import ArxivAcquisitionDiagnosticAdapter
-from app.core.config import Settings
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.diagnostics import DiagnosticRecorder
 
@@ -13,7 +12,7 @@ from app.observability.diagnostics import DiagnosticRecorder
 async def test_arxiv_adapter_emits_correlated_structured_diagnostic(caplog) -> None:
     document_id = uuid4()
     project_id = uuid4()
-    recorder = DiagnosticRecorder(None, Settings(_env_file=None))
+    recorder = DiagnosticRecorder()
     observer = ArxivAcquisitionDiagnosticAdapter(
         recorder,
         correlation=CorrelationSnapshot(
@@ -27,12 +26,14 @@ async def test_arxiv_adapter_emits_correlated_structured_diagnostic(caplog) -> N
         await observer.record(
             stage="arxiv_pdf",
             status="downloaded",
-            message="arXiv PDF acquired.",
             duration_ms=17,
-            fields={"remote_pdf_byte_count": 1234},
         )
 
-    diagnostic_json = caplog.records[-1].getMessage().split(" diagnostic=", 1)[1]
+    diagnostic_json = next(
+        record.getMessage().removeprefix("diagnostic=")
+        for record in caplog.records
+        if record.name == "app.observability.diagnostics"
+    )
     diagnostic = json.loads(diagnostic_json)
     assert diagnostic == {
         "correlation": {
@@ -43,15 +44,14 @@ async def test_arxiv_adapter_emits_correlated_structured_diagnostic(caplog) -> N
         },
         "duration_ms": 17,
         "event": "document_pipeline.arxiv_import.arxiv_pdf.downloaded",
-        "fields": {"remote_pdf_byte_count": 1234},
-        "status": "downloaded",
+        "outcome": "downloaded",
     }
 
 
 async def test_arxiv_adapter_keeps_remote_exception_message_out_of_diagnostic(
     caplog,
 ) -> None:
-    recorder = DiagnosticRecorder(None, Settings(_env_file=None))
+    recorder = DiagnosticRecorder()
     observer = ArxivAcquisitionDiagnosticAdapter(
         recorder,
         correlation=CorrelationSnapshot(document_id=uuid4()),
@@ -62,12 +62,10 @@ async def test_arxiv_adapter_keeps_remote_exception_message_out_of_diagnostic(
         await observer.record(
             stage="arxiv_metadata",
             status="failed",
-            message="arXiv metadata resolution failed.",
             level="error",
             error_type=type(error).__name__,
-            exception=error,
         )
 
     rendered = caplog.records[-1].getMessage()
     assert "remote response included a secret" not in rendered
-    assert '"error_type":"RuntimeError"' in rendered
+    assert '"error_code":"RuntimeError"' in rendered

@@ -1,4 +1,4 @@
-"""Small, deployment-neutral metric interface for application telemetry."""
+"""Validated metric samples emitted as structured application logs."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import json
 import logging
 from math import isfinite
 import re
-from typing import Literal, Protocol
+from typing import Literal
 
 logger = logging.getLogger(__name__)
 
@@ -55,26 +55,16 @@ class MetricSample:
         object.__setattr__(self, "labels", labels)
 
 
-class MetricSink(Protocol):
-    """Minimal sink implemented by log collectors or deployment adapters."""
+def emit_metric(sample: MetricSample) -> None:
+    """Emit one sample through the process log collector."""
 
-    def emit(self, sample: MetricSample) -> None: ...
-
-
-class StructuredLogMetricSink:
-    """Emit metric samples as structured logs for the deployment collector."""
-
-    def emit(self, sample: MetricSample) -> None:
-        payload = {
-            "metric": sample.name,
-            "kind": sample.kind,
-            "value": str(sample.value),
-            "labels": dict(sample.labels),
-        }
-        logger.info(
-            "metric=%s",
-            json.dumps(payload, sort_keys=True, separators=(",", ":")),
-        )
-
-
-DEFAULT_METRIC_SINK: MetricSink = StructuredLogMetricSink()
+    payload = {
+        "metric": sample.name,
+        "kind": sample.kind,
+        "value": str(sample.value),
+        "labels": dict(sample.labels),
+    }
+    logger.info(
+        "metric=%s",
+        json.dumps(payload, sort_keys=True, separators=(",", ":")),
+    )

@@ -32,15 +32,9 @@ class StatementPipelineTelemetryAdapter:
         await self.recorder.record(
             stage=record.stage.value,
             status=record.status.value,
-            message=_statement_telemetry_message(
-                stage=record.stage.value,
-                status=record.status.value,
-            ),
             level=record.level,
             duration_ms=record.duration_ms,
             error_type=record.error_type,
-            error_message=record.error_message,
-            fields=record.fields,
         )
 
 
@@ -80,33 +74,6 @@ class StatementLlmUsageRecorder:
                 success=telemetry.success,
                 correlation=correlation,
                 metrics=telemetry.metrics,
-                provider=telemetry.provider,
-                model=telemetry.model,
-                cost_source=telemetry.cost_source,
                 error_type=telemetry.error_type,
-                error_message=telemetry.error_message,
             )
         )
-
-
-def _statement_telemetry_message(*, stage: str, status: str) -> str:
-    messages = {
-        ("chunks_planned", "completed"): "Statement extraction chunks planned.",
-        ("chunks_planned", "failed"): "Statement extraction chunk planning failed.",
-        ("chunk_completed", "completed"): (
-            "Statement extraction chunk completed and checkpointed."
-        ),
-        ("output_attempt", "completed"): (
-            "Statement extraction output attempt accepted."
-        ),
-        ("output_attempt", "failed"): ("Statement extraction output attempt rejected."),
-        ("checkpoint_summary", "completed"): (
-            "Statement extraction checkpoint hit summary recorded."
-        ),
-        ("extraction_pipeline", "failed"): "Statement extraction pipeline failed.",
-        ("progress", "failed"): "Statement extraction progress callback failed.",
-    }
-    return messages.get(
-        (stage, status),
-        f"Statement extraction {stage.replace('_', ' ')} {status}.",
-    )

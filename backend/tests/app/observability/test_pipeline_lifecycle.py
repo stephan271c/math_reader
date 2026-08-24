@@ -18,15 +18,10 @@ from tests.app.observability.pipeline_helpers import _request
 
 
 def test_celery_request_metadata_is_bounded_and_typed() -> None:
-    request = SimpleNamespace(id="task-id", retries=2)
+    request = SimpleNamespace(id="task-id")
     assert pipeline.celery_task_id(request) == "task-id"
-    assert pipeline.celery_retry_attempt(request) == 2
     with pytest.raises(TypeError, match="Celery task id"):
         pipeline.celery_task_id(SimpleNamespace(id=123))
-    with pytest.raises(TypeError, match="retry attempt"):
-        pipeline.celery_retry_attempt(SimpleNamespace(retries=True))
-    with pytest.raises(TypeError, match="retry attempt"):
-        pipeline.celery_retry_attempt(SimpleNamespace(retries="2"))
 
 
 def test_parent_request_id_is_best_effort() -> None:
@@ -87,7 +82,6 @@ async def test_standard_lifecycle_emits_only_terminal_outcome(monkeypatch) -> No
 
     assert outcome is PipelineTaskOutcome.COMPLETED
     assert [call["status"] for call in calls] == ["completed"]
-    assert calls[0]["retry_attempt"] == 2
     assert captured == [
         CorrelationSnapshot(
             document_id=document_id,
@@ -151,7 +145,7 @@ async def test_lifecycle_failure_is_observed_and_original_exception_propagates(
     assert raised.value is expected
     assert [call["status"] for call in calls] == ["failed"]
     assert calls[0]["error_type"] == "RuntimeError"
-    assert calls[0]["exception"] is expected
+    assert "exception" not in calls[0]
 
 
 @pytest.mark.parametrize(
@@ -285,7 +279,6 @@ async def test_enqueue_event_uses_task_correlation(monkeypatch) -> None:
             celery_task_id="task-id",
             parent_request_id="req-parent",
         ),
-        retry_attempt=3,
         settings=Settings(_env_file=None),
     )
 
@@ -293,7 +286,7 @@ async def test_enqueue_event_uses_task_correlation(monkeypatch) -> None:
     assert records[0].event_name == "document_pipeline.ocr.enqueued"
     assert records[0].correlation.document_id == document_id
     assert records[0].correlation.celery_task_id == "task-id"
-    assert records[0].fields == {"retry_attempt": 3}
+    assert not hasattr(records[0], "fields")
 
 
 async def test_lifecycle_requires_task_id_before_domain_operation() -> None:

@@ -142,16 +142,11 @@ class RAGIndexingService:
         return await run_observed_stage(
             recorder=recorder,
             stage="input_load",
-            started_message="RAG input load started.",
-            completed_message="RAG input load completed.",
             operation=load_indexing_input,
-            failed_message="RAG input load failed.",
             exception_statuses=(
                 ObservedStageExceptionStatus(
                     exception_type=DocumentPipelineDocumentMissing,
                     status="skipped",
-                    message="RAG input load skipped because the document is missing.",
-                    fields={"missing_document": True},
                 ),
             ),
         )
@@ -189,11 +184,7 @@ class RAGIndexingService:
         return await run_observed_stage(
             recorder=recorder,
             stage=stage,
-            started_message="RAG chunking started.",
-            completed_message="RAG chunking completed.",
             operation=build_rag_result,
-            completed_fields=_chunk_fields,
-            failed_message="RAG chunking failed.",
         )
 
     async def _embed_chunks_observed(
@@ -206,40 +197,14 @@ class RAGIndexingService:
         """Embed every draft chunk with the configured embedding model."""
 
         stage = "embedding"
-        chunk_count = len(result.chunks)
         embedding_model = self.settings.embedding_model_name
         embedding_device = self.settings.embedding_device
         embedding_backend = self.settings.embedding_backend
         embedding_batch_size = self.settings.embedding_batch_size
         collect_diagnostics = recorder.detail is PipelineDiagnosticDetail.VERBOSE
-        detail_fields = (
-            {
-                "embedding_model": embedding_model,
-                "embedding_device": embedding_device,
-                "embedding_backend": embedding_backend,
-                "embedding_batch_size": embedding_batch_size,
-            }
-            if collect_diagnostics
-            else {}
-        )
-        started_fields = (
-            {"chunk_count": chunk_count, **detail_fields}
-            if recorder.event_enabled(status="started")
-            else None
-        )
-        terminal_fields = (
-            {
-                "chunk_count": chunk_count,
-                **detail_fields,
-            }
-            if recorder.event_enabled(status="completed")
-            else None
-        )
         return await run_observed_stage(
             recorder=recorder,
             stage=stage,
-            started_message="RAG embedding started.",
-            completed_message="RAG embedding completed.",
             operation=lambda: self._embed_chunks(
                 result,
                 embedding_model=embedding_model,
@@ -247,16 +212,8 @@ class RAGIndexingService:
                 embedding_backend=embedding_backend,
                 embedding_batch_size=embedding_batch_size,
                 collect_diagnostics=collect_diagnostics,
-                recorder=recorder,
                 checkpoint_fence=checkpoint_fence,
             ),
-            started_fields=started_fields,
-            completed_fields=lambda embedded_result: {
-                **(terminal_fields or {}),
-                "embedding_count": len(embedded_result.chunks),
-            },
-            failed_message="RAG embedding failed.",
-            failed_fields=terminal_fields,
         )
 
     async def _publish_index_observed(
@@ -269,46 +226,21 @@ class RAGIndexingService:
         """Write vectors and mark the document indexed in one observed commit."""
 
         stage = "vector_write"
-        fields = (
-            {
-                **_chunk_fields(result),
-                "embedding_count": len(result.chunks),
-                "vector_write_count": len(result.chunks),
-                "upsert_count": len(result.chunks),
-            }
-            if recorder.event_enabled(status="completed")
-            else None
-        )
         await run_observed_stage(
             recorder=recorder,
             stage=stage,
-            started_message="RAG vector write started.",
-            completed_message="RAG vector write completed.",
             operation=lambda: self._publish_index(
                 result=result,
                 checkpoint_fence=checkpoint_fence,
             ),
-            started_fields=fields,
-            completed_fields=fields,
-            failed_message="RAG vector write failed.",
-            failed_fields=fields,
             exception_statuses=(
                 ObservedStageExceptionStatus(
                     exception_type=DocumentPipelineDocumentMissing,
                     status="skipped",
-                    message="RAG vector write skipped because the document is missing.",
-                    fields=lambda _exc: {
-                        **(fields or {}),
-                        "missing_document": True,
-                    },
                 ),
                 ObservedStageExceptionStatus(
                     exception_type=RAGIndexingSourceStaleError,
                     status="skipped",
-                    message=(
-                        "RAG vector write skipped because its OCR source is stale."
-                    ),
-                    fields=lambda _exc: {**(fields or {}), "stale_source": True},
                 ),
             ),
         )
@@ -323,7 +255,6 @@ class RAGIndexingService:
         embedding_batch_size: int,
         collect_diagnostics: bool,
         checkpoint_fence: RAGCheckpointFence,
-        recorder: PipelineStageRecorder | None = None,
     ) -> RagEmbeddedIndexingResult:
         """Attach embeddings without changing chunk ordering or metadata."""
 
@@ -339,8 +270,6 @@ class RAGIndexingService:
             stored_embeddings[chunk.chunk_id] for chunk in result.chunks
         ]
         completed = sum(embedding is not None for embedding in embeddings)
-        if recorder is not None:
-            await recorder.record_progress(completed=completed, total=total)
         pending_indices = [
             index for index, embedding in enumerate(embeddings) if embedding is None
         ]
@@ -390,8 +319,6 @@ class RAGIndexingService:
                     result.chunks[index].chunk_id
                 ]
             completed += len(batch_embeddings)
-            if recorder is not None:
-                await recorder.record_progress(completed=completed, total=total)
         if any(embedding is None for embedding in embeddings):
             raise RuntimeError("RAG embedding completed with missing chunk embeddings.")
         completed_embeddings = [
@@ -417,7 +344,3 @@ class RAGIndexingService:
             )
             await RAGWorkRepository(session).complete(fence=checkpoint_fence.execution)
             await session.commit()
-
-
-def _chunk_fields(result: RagIndexingResult) -> dict[str, int]:
-    return {"chunk_count": result.chunk_count}

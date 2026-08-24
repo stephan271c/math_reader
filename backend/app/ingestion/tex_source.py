@@ -288,6 +288,7 @@ async def load_document_tex_result(
             document_id=document_id,
             expected_generation_id=generation_id,
             expected_task_id=expected_task_id,
+            lock=True,
         )
         source_archive = await session.scalar(
             select(DocumentTexSourceCheckpoint.source_archive).where(

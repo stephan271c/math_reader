@@ -8,11 +8,15 @@ import logging
 from typing import Protocol
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import EXTERNAL_SOURCE_LEASE_DURATION_SECONDS
-from app.external_sources.models import ExternalSourceSetting, ExternalSourceSyncState
+from app.external_sources.models import (
+    ExternalSourceProjectionStale,
+    ExternalSourceSetting,
+    ExternalSourceSyncState,
+)
 from app.settings.external_sources import ExternalSourceSettingsService
 
 
@@ -113,14 +117,30 @@ class ExternalSourceSyncStateService:
         token: UUID,
         checkpoint: str,
         *,
+        index_fingerprint: str | None = None,
         now: datetime | None = None,
     ) -> None:
         timestamp = now or datetime.now(UTC)
         state = await self._require_lease(source, token, timestamp)
         state.upstream_commit = checkpoint
-        state.next_run_at = timestamp + SYNC_INTERVAL
+        if index_fingerprint is not None:
+            state.completed_index_fingerprint = index_fingerprint
+        state.reconciliation_incomplete = False
+        pending = await self.session.scalar(
+            select(exists().where(ExternalSourceProjectionStale.owner_source == source))
+        )
+        state.next_run_at = timestamp if pending else timestamp + SYNC_INTERVAL
         state.last_error_code = None
         self._release(state)
+        await self.session.flush()
+
+    async def mark_reconciliation_started(
+        self, source: str, token: UUID, *, now: datetime | None = None
+    ) -> None:
+        """Durably distinguish a full attempt from its last complete checkpoint."""
+
+        state = await self._require_lease(source, token, now or datetime.now(UTC))
+        state.reconciliation_incomplete = True
         await self.session.flush()
 
     async def record_failure(

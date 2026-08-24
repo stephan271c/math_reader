@@ -17,7 +17,9 @@ from app.observability.contracts import (
     LlmUsageTelemetry,
 )
 from app.observability.diagnostics import DiagnosticRecorder
+import app.observability.diagnostics as diagnostics
 from app.observability.llm_usage import NormalizedLlmUsageRecorder
+import app.observability.llm_usage as llm_usage
 from app.observability.metrics import MetricSample
 from app.observability.stage_recorder import PipelineStageRecorder
 from doc_processing.extraction.observability import (
@@ -28,24 +30,15 @@ from doc_processing.extraction.observability import (
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
-class _RecordingMetrics:
-    def __init__(self) -> None:
-        self.samples: list[MetricSample] = []
-
-    def emit(self, sample: MetricSample) -> None:
-        self.samples.append(sample)
-
-
 async def test_statement_pipeline_adapter_keeps_metrics_best_effort(
-    caplog,
+    caplog, monkeypatch
 ) -> None:
-    class BrokenMetrics:
-        def emit(self, sample: MetricSample) -> None:
-            del sample
-            raise RuntimeError("metrics unavailable")
+    def broken_metric(_sample: MetricSample) -> None:
+        raise RuntimeError("metrics unavailable")
 
+    monkeypatch.setattr(diagnostics, "emit_metric", broken_metric)
     recorder = PipelineStageRecorder(
-        DiagnosticRecorder(BrokenMetrics()),
+        DiagnosticRecorder(),
         detail=PipelineDiagnosticDetail.STANDARD,
         document_id=uuid4(),
         correlation=CorrelationSnapshot(pipeline_phase="statement_extraction"),
@@ -58,11 +51,10 @@ async def test_statement_pipeline_adapter_keeps_metrics_best_effort(
             StatementPipelineTelemetryRecord(
                 stage=StatementTelemetryStage.CHUNKS_PLANNED,
                 status=StatementTelemetryStatus.COMPLETED,
-                fields={"chunk_count": 1},
             )
         )
 
-    assert "Failed to emit diagnostic metrics" in caplog.text
+    assert "Failed to emit diagnostic for" in caplog.text
 
 
 async def test_statement_pipeline_adapter_translates_records_directly(
@@ -87,17 +79,14 @@ async def test_statement_pipeline_adapter_translates_records_directly(
         StatementPipelineTelemetryRecord(
             stage=StatementTelemetryStage.OUTPUT_ATTEMPT,
             status=StatementTelemetryStatus.COMPLETED,
-            fields={"chunk_id": "chunk_001", "output_attempt": 1},
         ),
         StatementPipelineTelemetryRecord(
             stage=StatementTelemetryStage.CHUNK_COMPLETED,
             status=StatementTelemetryStatus.COMPLETED,
-            fields={"chunk_id": "chunk_001"},
         ),
         StatementPipelineTelemetryRecord(
             stage=StatementTelemetryStage.CHECKPOINT_SUMMARY,
             status=StatementTelemetryStatus.COMPLETED,
-            fields={"checkpointed_chunk_count": 1},
         ),
     ]
 
@@ -109,13 +98,12 @@ async def test_statement_pipeline_adapter_translates_records_directly(
         StatementTelemetryStage.CHUNK_COMPLETED.value,
         StatementTelemetryStage.CHECKPOINT_SUMMARY.value,
     ]
-    assert recorded[0]["fields"] == {
-        "chunk_id": "chunk_001",
-        "output_attempt": 1,
-    }
+    assert all("fields" not in record for record in recorded)
 
 
-async def test_statement_recorder_emits_llm_metrics_with_statement_context() -> None:
+async def test_statement_recorder_emits_llm_metrics_with_statement_context(
+    monkeypatch,
+) -> None:
     document_id = uuid4()
     recorder = StatementLlmUsageRecorder(
         document_id=document_id,
@@ -127,8 +115,9 @@ async def test_statement_recorder_emits_llm_metrics_with_statement_context() -> 
             pipeline_phase="statement_extraction",
         ),
     )
-    metrics = _RecordingMetrics()
-    recorder._usage_recorder = NormalizedLlmUsageRecorder(metrics)
+    samples: list[MetricSample] = []
+    monkeypatch.setattr(llm_usage, "emit_metric", samples.append)
+    recorder._usage_recorder = NormalizedLlmUsageRecorder()
 
     await recorder.record_llm_usage(
         LlmUsageTelemetry(
@@ -143,21 +132,16 @@ async def test_statement_recorder_emits_llm_metrics_with_statement_context() -> 
                 total_tokens=16,
                 cost=Decimal("0.0012"),
             ),
-            provider="openrouter",
-            model="provider/model",
-            cost_source="litellm_response",
         )
     )
 
-    samples = {sample.name: sample for sample in metrics.samples}
-    assert samples["math_reader_llm_input_tokens_total"].value == 10
-    assert samples["math_reader_llm_cached_input_tokens_total"].value == 4
-    assert samples["math_reader_llm_output_tokens_total"].value == 6
-    assert samples["math_reader_llm_reasoning_tokens_total"].value == 2
-    assert samples["math_reader_llm_cost_total"].value == Decimal("0.0012")
-    assert all(
-        tuple(sample.labels) == ("operation", "outcome") for sample in metrics.samples
-    )
+    by_name = {sample.name: sample for sample in samples}
+    assert by_name["math_reader_llm_input_tokens_total"].value == 10
+    assert by_name["math_reader_llm_cached_input_tokens_total"].value == 4
+    assert by_name["math_reader_llm_output_tokens_total"].value == 6
+    assert by_name["math_reader_llm_reasoning_tokens_total"].value == 2
+    assert by_name["math_reader_llm_cost_total"].value == Decimal("0.0012")
+    assert all(tuple(sample.labels) == ("operation", "outcome") for sample in samples)
 
 
 @pytest.mark.parametrize(

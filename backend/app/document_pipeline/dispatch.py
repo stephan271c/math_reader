@@ -179,17 +179,10 @@ class CeleryDocumentPipelinePublisher:
     ) -> None:
         """Observe an already-published task without changing publication truth."""
 
-        try:
-            await pipeline_observability.async_record_pipeline_enqueue_event(
-                enqueued_task=dispatch,
-                settings=self.settings,
-            )
-        except Exception:
-            logger.warning(
-                "Failed to observe published %s task %s enqueue.",
-                dispatch.pipeline_phase,
-                dispatch.celery_task_id,
-            )
+        await pipeline_observability.async_record_pipeline_enqueue_event(
+            enqueued_task=dispatch,
+            settings=self.settings,
+        )
 
 
 def _extraction_config_reference_arg(

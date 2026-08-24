@@ -15,6 +15,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    BigInteger,
     text,
     Uuid,
     UniqueConstraint,
@@ -106,6 +107,12 @@ class ExternalSourceSyncState(Base):
     upstream_commit: Mapped[str | None] = mapped_column(
         NulStrippingString(256), nullable=True
     )
+    completed_index_fingerprint: Mapped[str | None] = mapped_column(
+        NulStrippingString(256), nullable=True
+    )
+    reconciliation_incomplete: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
     next_run_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -163,6 +170,16 @@ class ExternalSourceDocument(UUIDPrimaryKeyMixin, Base):
     )
     nlab_aliases: Mapped[list["ExternalSourceNlabAlias"]] = relationship(
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True
+    )
+    catalog_identities: Mapped[list["ExternalSourceCatalogIdentity"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", passive_deletes=True
+    )
+    resolution_dependencies: Mapped[list["ExternalSourceResolutionDependency"]] = (
+        relationship(
+            back_populates="document",
+            cascade="all, delete-orphan",
+            passive_deletes=True,
+        )
     )
 
 
@@ -331,6 +348,115 @@ class ExternalSourceNlabAlias(UUIDPrimaryKeyMixin, Base):
     document: Mapped[ExternalSourceDocument] = relationship(
         back_populates="nlab_aliases"
     )
+
+
+class ExternalSourceCatalogIdentity(UUIDPrimaryKeyMixin, Base):
+    """Compact resolver candidate contributed by one admitted document."""
+
+    __tablename__ = "external_source_catalog_identities"
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id",
+            "target_source",
+            "lookup_kind",
+            "scope_source_key",
+            "lookup_hash",
+            "target_source_key",
+            "target_section_key",
+            name="uq_external_source_catalog_identity",
+        ),
+        Index(
+            "ix_external_source_catalog_identity_lookup",
+            "target_source",
+            "lookup_kind",
+            "scope_source_key",
+            "lookup_hash",
+        ),
+    )
+
+    document_id: Mapped[UUID] = mapped_column(
+        ForeignKey("external_source_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    target_source: Mapped[str] = mapped_column(NulStrippingString(32), nullable=False)
+    lookup_kind: Mapped[str] = mapped_column(NulStrippingString(16), nullable=False)
+    lookup_identity: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    lookup_hash: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
+    scope_source_key: Mapped[str] = mapped_column(
+        NulStrippingString(1024), default="", nullable=False
+    )
+    target_source_key: Mapped[str] = mapped_column(
+        NulStrippingString(1024), nullable=False
+    )
+    target_title: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    target_section_key: Mapped[str] = mapped_column(
+        NulStrippingString(1024), default="", nullable=False
+    )
+
+    document: Mapped[ExternalSourceDocument] = relationship(
+        back_populates="catalog_identities"
+    )
+
+
+class ExternalSourceResolutionDependency(UUIDPrimaryKeyMixin, Base):
+    """One catalog lookup whose candidates can change a document projection."""
+
+    __tablename__ = "external_source_resolution_dependencies"
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id",
+            "target_source",
+            "lookup_kind",
+            "scope_source_key",
+            "lookup_hash",
+            name="uq_external_source_resolution_dependency",
+        ),
+        Index(
+            "ix_external_source_resolution_dependency_lookup",
+            "target_source",
+            "lookup_kind",
+            "scope_source_key",
+            "lookup_hash",
+        ),
+    )
+
+    document_id: Mapped[UUID] = mapped_column(
+        ForeignKey("external_source_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    target_source: Mapped[str] = mapped_column(NulStrippingString(32), nullable=False)
+    lookup_kind: Mapped[str] = mapped_column(NulStrippingString(16), nullable=False)
+    lookup_identity: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    lookup_hash: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
+    scope_source_key: Mapped[str] = mapped_column(
+        NulStrippingString(1024), default="", nullable=False
+    )
+
+    document: Mapped[ExternalSourceDocument] = relationship(
+        back_populates="resolution_dependencies"
+    )
+
+
+class ExternalSourceProjectionStale(Base):
+    """Coalesced logical-key invalidation independent of replace cascades."""
+
+    __tablename__ = "external_source_projection_stale"
+
+    owner_source: Mapped[str] = mapped_column(NulStrippingString(32), primary_key=True)
+    owner_source_key: Mapped[str] = mapped_column(
+        NulStrippingString(1024), primary_key=True
+    )
+    generation: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class ExternalSourceProjectionGeneration(Base):
+    """Singleton allocator for race-safe projection invalidation generations."""
+
+    __tablename__ = "external_source_projection_generations"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_external_source_projection_generation_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    generation: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 def normalize_external_sources(

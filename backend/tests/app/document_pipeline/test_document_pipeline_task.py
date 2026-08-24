@@ -30,7 +30,11 @@ from app.document_pipeline.state import (
     DocumentPipelineStateService,
     StatementPublicationSourceStaleError,
 )
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import (
+    Document,
+    DocumentArtifact,
+    DocumentTexSourceCheckpoint,
+)
 from app.documents.enums import DocumentStatus, RAGIndexingState
 import app.document_pipeline.tasks as pipeline_tasks
 from app.document_pipeline.flow import DocumentPipelineFlow, PipelinePhase
@@ -43,6 +47,7 @@ from app.document_pipeline.tasks import (
     build_celery_document_pipeline_publisher,
 )
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
+from app.ingestion.tex_source import stage_document_tex_source_checkpoint
 from app.observability.contracts import CorrelationSnapshot
 import app.observability.pipeline as pipeline
 from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
@@ -58,6 +63,7 @@ from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.app.extraction_reference_fixtures import emergency_extraction_reference
 from tests.ocr_fixtures import canonical_ocr_payload
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
 
 
 def _rag_phase_dispatcher(session_factory):
@@ -1024,6 +1030,58 @@ async def test_replaced_statement_worker_cannot_mark_current_owner_failed(
         assert document is not None
         assert document.status == DocumentStatus.statements_pending
         assert document.statement_extraction_task_id == "replacement-owner"
+
+
+async def test_admitted_statement_worker_failure_preserves_tex_checkpoint(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id,
+        status=DocumentStatus.statements_pending,
+    )
+    generation_id = await _generation_for_document(session_factory, document_id)
+    task_id = "current-statement-owner"
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.statement_extraction_task_id = task_id
+        document.statement_extraction_lease_expires_at = datetime.now(UTC) + timedelta(
+            minutes=1
+        )
+        await session.flush()
+        await stage_document_tex_source_checkpoint(
+            session,
+            document_id=document_id,
+            expected_generation_id=generation_id,
+            expected_task_id=task_id,
+            source=ArxivSourceFetch.downloaded(
+                rb"\documentclass{article}",
+                magic_type=ArxivSourceMagicType.tex,
+            ),
+        )
+        await session.commit()
+
+    assert await pipeline_tasks._mark_current_statement_phase_failed(
+        session_factory,
+        document_id,
+        generation_id,
+        task_id,
+    )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        checkpoint = await session.get(
+            DocumentTexSourceCheckpoint,
+            {
+                "document_id": document_id,
+                "pipeline_generation_id": generation_id,
+            },
+        )
+    assert document is not None
+    assert document.status == DocumentStatus.statement_failed
+    assert checkpoint is not None
 
 
 async def test_cancelled_statement_task_stops_heartbeat_and_releases_lease(

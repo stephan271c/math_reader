@@ -36,8 +36,9 @@ submitted identifier + project import options
     -> required PDF and optional source fetched concurrently
     -> PDF validated as a normal source document
     -> document graph + exact identity staged atomically
-    -> automatic processing admission stages the already acquired TeX input
-    -> route commits, then optionally dispatches OCR
+    -> route commits durable import state
+    -> configured statement processing stages the already acquired TeX input
+    -> OCR is dispatched; failed admission removes the temporary input
 ```
 
 `ArxivClient.acquire()` resolves metadata before starting artifact tasks. It
@@ -47,9 +48,11 @@ instead of failing an otherwise valid PDF import.
 
 `ArxivImportService.create_record()` hands the validated PDF to
 `DocumentIngestService` and inserts provenance through
-`ArxivDocumentSourceRepository`. The caller commits them together. After commit,
-the project route dispatches OCR when configured; queue failure preserves the
-import and records the document’s enqueue failure state.
+`ArxivDocumentSourceRepository`. The caller commits them together and retains the
+optional source outcome only in its request-owned result. After commit, the project
+route stages that result only when automatic processing includes configured statement
+extraction and dispatches OCR; OCR or statement-handoff queue failure preserves the
+import, removes the temporary source input, and records the document’s failure state.
 
 Downloaded source archives are stored only in a generation-fenced processing
 checkpoint when automatic processing is admitted. An idle import retains only its

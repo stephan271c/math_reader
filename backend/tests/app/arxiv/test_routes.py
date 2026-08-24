@@ -29,6 +29,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact, DocumentTexSourceCheckpoint
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
+from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 from app.projects.models import ProjectDocument
 
 
@@ -48,23 +49,14 @@ class _FakeArxivClient:
             await observer.record(
                 stage="arxiv_metadata",
                 status="resolved",
-                message="arXiv metadata resolved to an exact version.",
-                fields={"canonical_arxiv_id": "2012.34567v2"},
             )
             await observer.record(
                 stage="arxiv_pdf",
                 status="downloaded",
-                message="arXiv PDF acquired.",
-                fields={
-                    "remote_pdf_byte_count": self.acquired.pdf_byte_count,
-                    "remote_pdf_sha256": self.acquired.pdf_sha256,
-                },
             )
             await observer.record(
                 stage="tex_source",
                 status=self.acquired.source.status.value,
-                message="arXiv TeX source outcome recorded.",
-                fields={"tex_source_status": self.acquired.source.status.value},
             )
         return self.acquired
 
@@ -135,10 +127,27 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     captured_document_tasks,
     pdf_bytes: bytes,
     caplog,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id = await _create_project(client)
     fake = _FakeArxivClient(_acquired(pdf_bytes))
     app.state.arxiv_client = fake
+
+    async def configured_statement_extraction(*_args, **_kwargs):
+        return ResolvedExtractionPipelineConfig(
+            api_key="test-key",
+            model="gpt-test",
+            provider="openai",
+            base_url="https://api.openai.com/v1",
+            chunk_limit=30_000,
+            source="environment",
+            adapter_family="openai",
+        )
+
+    monkeypatch.setattr(
+        "app.projects.routes.resolve_request_extraction_config",
+        configured_statement_extraction,
+    )
 
     caplog.set_level(logging.INFO, logger="app.observability.diagnostics")
     with _capture_diagnostic_logger(caplog):
@@ -157,12 +166,15 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     assert set(body) == {
         "id",
         "title",
-        "status",
-        "processing_progress",
-        "rag_indexing_state",
+        "processing_status",
     }
     assert body["title"] == "Resolved arXiv title"
-    assert body["status"] == DocumentStatus.ocr_pending.value
+    assert body["processing_status"] == {
+        "phase": "ocr",
+        "completed": 0,
+        "total": None,
+        "failure": None,
+    }
     assert fake.requests == [ArxivIdentifier("2012.34567", None)]
     assert len(captured_document_tasks.ocr_calls) == 1
     task_call = captured_document_tasks.ocr_calls[0]
@@ -229,6 +241,43 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     assert submitted_url not in str(arxiv_diagnostics)
 
 
+async def test_auto_ocr_without_statement_config_leaves_no_tex_checkpoint(
+    app,
+    client,
+    session_factory,
+    captured_document_tasks,
+    pdf_bytes: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id = await _create_project(client, name="OCR-only arXiv import")
+    app.state.arxiv_client = _FakeArxivClient(_acquired(pdf_bytes))
+
+    async def no_statement_config(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(
+        "app.projects.routes.resolve_request_extraction_config",
+        no_statement_config,
+    )
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/documents/arxiv",
+        json={"arxiv_identifier": "2012.34567"},
+    )
+
+    assert response.status_code == 201
+    assert len(captured_document_tasks.ocr_calls) == 1
+    document_id = UUID(response.json()["id"])
+    async with session_factory() as session:
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(DocumentTexSourceCheckpoint)
+                .where(DocumentTexSourceCheckpoint.document_id == document_id)
+            )
+            == 0
+        )
+
+
 async def test_arxiv_import_without_auto_processing_keeps_only_exact_identity(
     session_factory,
     app_factory,
@@ -239,7 +288,7 @@ async def test_arxiv_import_without_auto_processing_keeps_only_exact_identity(
     fake = _FakeArxivClient(_acquired(pdf_bytes))
 
     async with session_factory() as session:
-        document = await ArxivImportService(
+        imported = await ArxivImportService(
             session,
             fake,
             _ingest(session, session_factory),
@@ -252,6 +301,7 @@ async def test_arxiv_import_without_auto_processing_keeps_only_exact_identity(
         )
         await session.commit()
 
+    document = imported.document
     assert document.status == DocumentStatus.uploaded
     assert fake.requests == [ArxivIdentifier("2012.34567", None)]
     async with session_factory() as session:
@@ -266,7 +316,7 @@ async def test_arxiv_import_without_auto_processing_keeps_only_exact_identity(
         )
 
 
-async def test_arxiv_import_with_auto_processing_stages_acquired_source_once(
+async def test_import_service_leaves_source_request_owned_until_processing_admission(
     session_factory,
     app_factory,
     pdf_bytes: bytes,
@@ -276,7 +326,7 @@ async def test_arxiv_import_with_auto_processing_stages_acquired_source_once(
     fake = _FakeArxivClient(_acquired(pdf_bytes))
 
     async with session_factory() as session:
-        document = await ArxivImportService(
+        imported = await ArxivImportService(
             session,
             fake,
             _ingest(session, session_factory),
@@ -289,7 +339,9 @@ async def test_arxiv_import_with_auto_processing_stages_acquired_source_once(
         )
         await session.commit()
 
+    document = imported.document
     assert fake.requests == [ArxivIdentifier("2012.34567", None)]
+    assert imported.source.payload == b"\\documentclass{article}"
     async with session_factory() as session:
         checkpoint = await session.get(
             DocumentTexSourceCheckpoint,
@@ -298,8 +350,7 @@ async def test_arxiv_import_with_auto_processing_stages_acquired_source_once(
                 "pipeline_generation_id": document.pipeline_generation_id,
             },
         )
-        assert checkpoint is not None
-        assert checkpoint.source_archive == b"\\documentclass{article}"
+        assert checkpoint is None
 
 
 async def test_arxiv_import_rejects_removed_title_override(
@@ -556,8 +607,6 @@ async def test_pdf_validation_failure_survives_observer_failure(
     observer.record = AsyncMock(side_effect=RuntimeError("diagnostics unavailable"))
     arxiv_client = Mock()
     arxiv_client.acquire = AsyncMock(return_value=_acquired(pdf_bytes))
-    warning = Mock()
-    monkeypatch.setattr("app.arxiv.observability.logger.warning", warning)
 
     async with session_factory() as session:
         service = ArxivImportService(
@@ -577,12 +626,16 @@ async def test_pdf_validation_failure_survives_observer_failure(
             )
 
     assert exc_info.value is validation_error
-    warning.assert_called_once_with(
-        "Failed to record arXiv acquisition diagnostic.",
+    observer.record.assert_awaited_once_with(
+        stage="arxiv_pdf",
+        status="failed",
+        level="error",
+        duration_ms=None,
+        error_type="ValueError",
     )
 
 
-async def test_pdf_validation_without_observer_skips_diagnostic_fields(
+async def test_pdf_validation_without_observer_skips_observability(
     session_factory,
     pdf_bytes: bytes,
     monkeypatch: pytest.MonkeyPatch,
@@ -593,10 +646,6 @@ async def test_pdf_validation_without_observer_skips_diagnostic_fields(
         "from_bytes",
         Mock(side_effect=validation_error),
     )
-    payload_factory = Mock(
-        side_effect=AssertionError("off mode must not construct diagnostic fields")
-    )
-    monkeypatch.setattr("app.arxiv.service.pdf_download_fields", payload_factory)
     arxiv_client = Mock()
     arxiv_client.acquire = AsyncMock(return_value=_acquired(pdf_bytes))
 
@@ -617,7 +666,6 @@ async def test_pdf_validation_without_observer_skips_diagnostic_fields(
             )
 
     assert exc_info.value is validation_error
-    payload_factory.assert_not_called()
 
 
 async def test_arxiv_import_network_retries_persist_and_dispatch_once(
@@ -820,11 +868,24 @@ async def test_arxiv_queue_failure_preserves_document_as_failed(
 
     assert response.status_code == 201
     document_id = UUID(response.json()["id"])
-    assert response.json()["status"] == DocumentStatus.failed.value
+    assert response.json()["processing_status"] == {
+        "phase": "ocr",
+        "completed": 0,
+        "total": None,
+        "failure": "failed",
+    }
     async with session_factory() as session:
         assert await session.get(Document, document_id) is not None
         assert await session.get(DocumentArtifact, document_id) is not None
         assert await session.get(ArxivDocumentSource, document_id) is not None
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(DocumentTexSourceCheckpoint)
+                .where(DocumentTexSourceCheckpoint.document_id == document_id)
+            )
+            == 0
+        )
 
 
 async def test_duplicate_arxiv_imports_create_distinct_documents(

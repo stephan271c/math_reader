@@ -19,8 +19,6 @@ from app.arxiv.exceptions import (
 from app.arxiv.observability import (
     ArxivAcquisitionObserver,
     observe_arxiv_acquisition_best_effort,
-    pdf_download_fields,
-    source_fetch_fields,
 )
 from app.core.config import Settings
 from app.observability.timing import duration_ms
@@ -128,21 +126,16 @@ class ArxivClient:
                 observer,
                 stage="arxiv_metadata",
                 status="failed",
-                message="arXiv metadata resolution failed.",
                 level="error",
                 duration_ms=duration_ms(metadata_started_at, perf_counter()),
                 error_type=type(exc).__name__,
-                exception=exc,
             )
             raise
-        exact_identifier = metadata.identifier
         await observe_arxiv_acquisition_best_effort(
             observer,
             stage="arxiv_metadata",
             status="resolved",
-            message="arXiv metadata resolved to an exact version.",
             duration_ms=duration_ms(metadata_started_at, perf_counter()),
-            fields={"canonical_arxiv_id": exact_identifier.requested_id},
         )
         return metadata
 
@@ -166,12 +159,9 @@ class ArxivClient:
                 observer,
                 stage="arxiv_pdf",
                 status="failed",
-                message="arXiv PDF acquisition failed.",
                 level="error",
                 duration_ms=duration_ms(pdf_started_at, perf_counter()),
                 error_type=type(exc).__name__,
-                fields={"canonical_arxiv_id": exact_identifier.requested_id},
-                exception=exc,
             )
             raise
         pdf_byte_count = len(pdf_bytes)
@@ -180,15 +170,7 @@ class ArxivClient:
             observer,
             stage="arxiv_pdf",
             status="downloaded",
-            message="arXiv PDF acquired.",
             duration_ms=duration_ms(pdf_started_at, perf_counter()),
-            fields={
-                "canonical_arxiv_id": exact_identifier.requested_id,
-                **pdf_download_fields(
-                    byte_count=pdf_byte_count,
-                    sha256=pdf_sha256,
-                ),
-            },
         )
         return pdf_bytes, pdf_byte_count, pdf_sha256
 
@@ -211,12 +193,9 @@ class ArxivClient:
                 observer,
                 stage="tex_source",
                 status="failed",
-                message="arXiv TeX source acquisition failed.",
                 level="error",
                 duration_ms=duration_ms(source_started_at, perf_counter()),
                 error_type=type(exc).__name__,
-                fields={"canonical_arxiv_id": exact_identifier.requested_id},
-                exception=exc,
             )
             raise
         source_status = source.status.value
@@ -224,13 +203,8 @@ class ArxivClient:
             observer,
             stage="tex_source",
             status=source_status,
-            message=f"arXiv TeX source {source_status.replace('_', ' ')}.",
             level="info" if source_status == "downloaded" else "warning",
             duration_ms=duration_ms(source_started_at, perf_counter()),
-            fields={
-                "canonical_arxiv_id": exact_identifier.requested_id,
-                **source_fetch_fields(source),
-            },
         )
         return source
 

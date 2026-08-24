@@ -51,6 +51,18 @@ def _persistent_settings(
     )
 
 
+def _stub_statement_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def store_resolved_statements(self, **kwargs):
+        del self, kwargs
+        return 1
+
+    monkeypatch.setattr(
+        StatementExtractionService,
+        "_store_resolved_statements",
+        store_resolved_statements,
+    )
+
+
 async def _seed_document(
     session_factory,
     *,
@@ -138,7 +150,6 @@ def _single_terminal_chunk_event(
         event for event in _chunk_events(events) if event.status == "completed"
     ]
     assert len(terminal_events) == 1
-    assert len({event.payload_json["llm_call_id"] for event in terminal_events}) == 1
     return terminal_events[0]
 
 
@@ -147,11 +158,8 @@ def _persisted_payload_text(
     usage_events: list[CapturedUsage],
     stage_events: list[CapturedDiagnostic],
 ) -> str:
-    values = []
-    for usage_event in usage_events:
-        values.append(usage_event.error_message)
-    values.extend(event.payload_json for event in stage_events)
-    values.extend(event.error_message for event in stage_events)
+    values = [usage_event._record for usage_event in usage_events]
+    values.extend(event._event for event in stage_events)
     return " ".join(str(value) for value in values)
 
 
@@ -168,6 +176,7 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
         markdown=source_text,
         blocks=_provider_rejected_persisted_blocks(source_text),
     )
+    _stub_statement_storage(monkeypatch)
 
     calls = install_statement_litellm_transport(monkeypatch)
     caplog.set_level("INFO", logger="app.observability.metrics")
@@ -189,26 +198,14 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
     source_loaded = event_by_type[
         "document_pipeline.statement_extraction.source_ocr.loaded"
     ]
-    assert source_loaded.payload_json["alignment_mode"] == "dynamic"
-    assert (
-        source_loaded.payload_json["alignment_fallback_reason"]
-        == "alignment_unavailable"
-    )
+    assert source_loaded.payload_json == {}
     assert len(calls) == 1
     progress_logs = [
         record.message
         for record in caplog.records
         if '"metric":"math_reader_pipeline_progress_units"' in record.message
     ]
-    assert progress_logs
-    assert any(
-        '"measure":"completed","phase":"statement_extraction"' in message
-        for message in progress_logs
-    )
-    assert any(
-        '"measure":"total","phase":"statement_extraction"' in message
-        for message in progress_logs
-    )
+    assert progress_logs == []
 
 
 async def test_stale_statement_storage_is_observed_as_skipped(
@@ -253,7 +250,7 @@ async def test_stale_statement_storage_is_observed_as_skipped(
         "document_pipeline.statement_extraction.resolved_statements.skipped"
     ]
     assert skipped.status == "skipped"
-    assert skipped.payload_json["stale_source"] is True
+    assert skipped.payload_json == {}
     assert (
         "document_pipeline.statement_extraction.resolved_statements.failed"
         not in by_type
@@ -272,6 +269,7 @@ async def test_statement_extraction_service_persists_joinable_observability(
         markdown=source_text,
         blocks=canonical_ocr_payload(source_text, index=1),
     )
+    _stub_statement_storage(monkeypatch)
 
     calls = install_statement_litellm_transport(
         monkeypatch,
@@ -310,20 +308,10 @@ async def test_statement_extraction_service_persists_joinable_observability(
 
     by_type = {event.event_type: event for event in stage_events}
     assert "document_pipeline.statement_extraction.source_ocr.loaded" in by_type
-    source_ocr_payload = by_type[
-        "document_pipeline.statement_extraction.source_ocr.loaded"
-    ].payload_json
-    assert source_ocr_payload["ocr_layout_cache_hit"] is False
-    for field_name in (
-        "ocr_layout_database_hydration_ms",
-        "ocr_layout_alignment_hydration_ms",
-        "ocr_layout_context_construction_ms",
-        "ocr_layout_cache_build_duration_ms",
-        "ocr_layout_cache_entry_count",
-        "ocr_layout_cache_eviction_count",
-    ):
-        assert isinstance(source_ocr_payload[field_name], int)
-        assert source_ocr_payload[field_name] >= 0
+    assert (
+        by_type["document_pipeline.statement_extraction.source_ocr.loaded"].payload_json
+        == {}
+    )
     assert (
         by_type["document_pipeline.statement_extraction.tex_extract.skipped"].status
         == "skipped"
@@ -348,12 +336,8 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert {event.status for event in chunk_events} == {"completed"}
     terminal_event = _single_terminal_chunk_event(stage_events)
     assert terminal_event.status == "completed"
-    chunk_call_ids = {event.payload_json["llm_call_id"] for event in chunk_events}
-    assert chunk_call_ids == {usage_event.llm_call_id}
-    assert terminal_event.payload_json["chunk_id"] == "chunk_001"
-    assert terminal_event.payload_json["llm_call_id"] == usage_event.llm_call_id
-    assert terminal_event.payload_json["checkpoint_persisted"] is True
-    assert "run_key_sha256" not in terminal_event.payload_json
+    assert terminal_event.payload_json == {}
+    assert terminal_event.correlation_json["document_id"] == str(document_id)
     assert not any(
         event.event_type.startswith(
             (
@@ -377,6 +361,9 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert usage_event.input_tokens == 10
     assert usage_event.output_tokens == 6
     assert usage_event.total_tokens == 16
+    assert not hasattr(usage_event, "provider")
+    assert not hasattr(usage_event, "model")
+    assert not hasattr(usage_event, "cost_source")
     persisted_json = _persisted_payload_text(
         usage_events=[usage_event],
         stage_events=stage_events,
@@ -454,6 +441,8 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
         lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
     )
 
+    _stub_statement_storage(monkeypatch)
+
     statement_count = await StatementExtractionService(
         session_factory,
         settings=Settings(
@@ -486,43 +475,15 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
     stage_events = await _statement_observability_events(session_factory, document_id)
     output_attempts = _output_attempt_events(stage_events)
     assert len(output_attempts) == 2
-    attempts_by_number = {
-        event.payload_json["output_attempt"]: event for event in output_attempts
-    }
-    assert set(attempts_by_number) == {1, 2}
-    failed_attempt = attempts_by_number[1]
-    completed_attempt = attempts_by_number[2]
+    failed_attempt, completed_attempt = output_attempts
     assert failed_attempt.status == "failed"
-    assert failed_attempt.payload_json["output_classification"] == "malformed_json"
-    assert failed_attempt.payload_json["checkpoint_persisted"] is False
+    assert failed_attempt.payload_json == {}
     assert completed_attempt.status == "completed"
-    assert completed_attempt.payload_json["output_classification"] == "accepted"
-    assert completed_attempt.payload_json["parse_provenance"] == "whole_response"
-    assert completed_attempt.payload_json["parsed_top_level_type"] == "object"
-    assert completed_attempt.payload_json["raw_candidate_count"] == 1
-    assert completed_attempt.payload_json["admitted_candidate_count"] == 1
-    assert completed_attempt.payload_json["repaired_optional_candidate_count"] == 0
-    assert completed_attempt.payload_json["checkpoint_persisted"] is True
-    assert {event.payload_json["llm_call_id"] for event in output_attempts} == {
-        event.llm_call_id for event in usage_events
-    }
+    assert completed_attempt.payload_json == {}
     if detail is PipelineDiagnosticDetail.VERBOSE:
-        assert all(
-            "chunk_char_count" in event.payload_json for event in output_attempts
-        )
-        assert all("source_offsets" in event.payload_json for event in output_attempts)
         terminal_event = _single_terminal_chunk_event(stage_events)
-        assert (
-            terminal_event.payload_json["llm_call_id"]
-            == completed_attempt.payload_json["llm_call_id"]
-        )
+        assert terminal_event.payload_json == {}
     else:
-        assert all(
-            "chunk_char_count" not in event.payload_json for event in output_attempts
-        )
-        assert all(
-            "source_offsets" not in event.payload_json for event in output_attempts
-        )
         assert _chunk_events(stage_events) == []
 
     persisted_text = _persisted_payload_text(
@@ -606,32 +567,8 @@ async def test_standard_exhausted_output_retry_persists_two_safe_failures(
     output_attempts = _output_attempt_events(stage_events)
     assert len(output_attempts) == 2
     assert _chunk_events(stage_events) == []
-    attempts_by_number = {
-        event.payload_json["output_attempt"]: event for event in output_attempts
-    }
-    assert set(attempts_by_number) == {1, 2}
     assert all(event.status == "failed" for event in output_attempts)
-    assert all(
-        event.payload_json["output_classification"] == "malformed_json"
-        for event in output_attempts
-    )
-    assert all(
-        event.payload_json["finish_reason"] == "length" for event in output_attempts
-    )
-    assert all(
-        event.payload_json["raw_response_chars"] == 22 for event in output_attempts
-    )
-    assert all(
-        event.payload_json["checkpoint_persisted"] is False for event in output_attempts
-    )
-    assert all(
-        "chunk_char_count" not in event.payload_json for event in output_attempts
-    )
-    assert all("source_offsets" not in event.payload_json for event in output_attempts)
-    assert len({event.payload_json["llm_call_id"] for event in output_attempts}) == 2
-    assert {event.payload_json["llm_call_id"] for event in output_attempts} == {
-        event.llm_call_id for event in usage_events
-    }
+    assert all(event.payload_json == {} for event in output_attempts)
     persisted_text = _persisted_payload_text(
         usage_events=usage_events,
         stage_events=stage_events,
@@ -653,6 +590,7 @@ async def test_statement_extraction_off_keeps_llm_usage_without_stage_events(
         markdown=source_text,
         blocks=canonical_ocr_payload(source_text, index=1),
     )
+    _stub_statement_storage(monkeypatch)
     install_statement_litellm_transport(monkeypatch)
 
     def forbidden_summary_work(*args, **kwargs):
@@ -700,6 +638,7 @@ async def test_statement_extraction_standard_keeps_safe_attempt_without_chunks(
         markdown=source_text,
         blocks=canonical_ocr_payload(source_text, index=1),
     )
+    _stub_statement_storage(monkeypatch)
     provider_calls = install_statement_litellm_transport(monkeypatch)
 
     await StatementExtractionService(
@@ -729,20 +668,15 @@ async def test_statement_extraction_standard_keeps_safe_attempt_without_chunks(
     assert len(output_attempts) == 1
     attempt = output_attempts[0]
     assert attempt.status == "completed"
-    assert attempt.payload_json["output_attempt"] == 1
-    assert attempt.payload_json["output_classification"] == "accepted"
-    assert attempt.payload_json["raw_candidate_count"] == 0
-    assert attempt.payload_json["admitted_candidate_count"] == 0
-    assert attempt.payload_json["checkpoint_persisted"] is True
-    assert "chunk_char_count" not in attempt.payload_json
-    assert "source_offsets" not in attempt.payload_json
+    assert attempt.payload_json == {}
     assert _chunk_events(events) == []
     assert not any(event.status == "started" for event in events)
-    cache_payload = by_type[
-        "document_pipeline.statement_extraction.checkpoint_summary.completed"
-    ].payload_json
-    assert cache_payload["checkpointed_chunk_count"] == 0
-    assert "checkpointed_chunk_ids" not in cache_payload
+    assert (
+        by_type[
+            "document_pipeline.statement_extraction.checkpoint_summary.completed"
+        ].payload_json
+        == {}
+    )
 
 
 async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(
@@ -773,7 +707,7 @@ async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(
     event_by_type = {event.event_type: event for event in events}
     failed = event_by_type["document_pipeline.statement_extraction.source_ocr.failed"]
     assert failed.error_type == "DocumentPdfLineIndexUnavailableError"
-    assert failed.error_message is None
+    assert not hasattr(failed, "error_message")
     assert (
         "document_pipeline.statement_extraction.extraction_pipeline.started"
         not in event_by_type

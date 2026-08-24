@@ -18,7 +18,6 @@ from app.document_pipeline.state import (
     DocumentPipelineGenerationStaleError,
     DocumentPipelineStateService,
 )
-from app.documents.enums import DocumentStatus
 from app.ingestion.extraction_config_handoff import ExtractionConfigReferencePayload
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
@@ -120,9 +119,10 @@ class DocumentPipelineFlow:
 
         async with self.session_factory() as session:
             try:
-                await DocumentPipelineStateService(session).update_status(
-                    document_id,
-                    DocumentStatus.statement_failed,
+                await DocumentPipelineStateService(
+                    session
+                ).mark_statement_handoff_failed(
+                    document_id=document_id,
                     expected_generation_id=expected_generation_id,
                 )
             except (

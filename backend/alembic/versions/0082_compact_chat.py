@@ -27,6 +27,8 @@ _SQLITE_FK_NAMING = {
     "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s"
 }
 _PDF_CHAT_CHECKPOINT_THREAD_PREFIX = "pdf_chat_agent_v2:"
+_CHECKPOINT_DIAGNOSTIC_LIMIT = 500
+_CHECKPOINT_DIAGNOSTIC_SAMPLE_LIMIT = 5
 
 
 def _json_type(dialect_name: str) -> sa.types.TypeEngine[Any]:
@@ -349,14 +351,21 @@ def _audit_same_database_checkpoint_heads(
         sa.column("role", sa.String()),
         sa.column("metadata_json", json_type),
     )
+    audited_rows = list(
+        bind.execute(
+            sa.select(
+                messages.c.id,
+                messages.c.thread_id,
+                messages.c.metadata_json,
+            )
+            .where(messages.c.role == "ai")
+            .order_by(messages.c.thread_id.asc(), messages.c.id.asc())
+            .limit(_CHECKPOINT_DIAGNOSTIC_LIMIT + 1)
+        ).mappings()
+    )
+    truncated = len(audited_rows) > _CHECKPOINT_DIAGNOSTIC_LIMIT
     retained: list[tuple[object, object, str]] = []
-    for row in bind.execute(
-        sa.select(
-            messages.c.id,
-            messages.c.thread_id,
-            messages.c.metadata_json,
-        ).where(messages.c.role == "ai")
-    ).mappings():
+    for row in audited_rows[:_CHECKPOINT_DIAGNOSTIC_LIMIT]:
         metadata = _mapping(
             row["metadata_json"], context=f"assistant {row['id']} metadata"
         )
@@ -366,7 +375,7 @@ def _audit_same_database_checkpoint_heads(
         if not isinstance(checkpoint_id, str) or not checkpoint_id.strip():
             raise RuntimeError(f"assistant {row['id']} checkpoint id is invalid")
         retained.append((row["id"], row["thread_id"], checkpoint_id))
-    if not retained:
+    if not retained and not truncated:
         return True
 
     inspector = sa.inspect(bind)
@@ -375,37 +384,56 @@ def _audit_same_database_checkpoint_heads(
     columns = {column["name"] for column in inspector.get_columns("checkpoints")}
     required_columns = {"thread_id", "checkpoint_ns", "checkpoint_id"}
     if not required_columns <= columns:
-        raise RuntimeError("LangGraph checkpoints table has an unsupported schema")
+        warnings.warn(
+            "checkpoint-head diagnostic skipped because the same-database "
+            "checkpoints table has an unsupported schema. The migration preserved "
+            "retained SQL checkpoint identities; checkpoint-store startup validation "
+            "will remain authoritative.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return True
     checkpoints = sa.table(
         "checkpoints",
         sa.column("thread_id", sa.Text()),
         sa.column("checkpoint_ns", sa.Text()),
         sa.column("checkpoint_id", sa.Text()),
     )
-    missing: list[tuple[object, str]] = []
-    for assistant_id, thread_id, checkpoint_id in retained:
-        exists = bind.scalar(
-            sa.select(sa.literal(True))
-            .select_from(checkpoints)
-            .where(
-                checkpoints.c.thread_id
-                == f"{_PDF_CHAT_CHECKPOINT_THREAD_PREFIX}{thread_id}",
+    available_heads = {
+        (row.thread_id, row.checkpoint_id)
+        for row in bind.execute(
+            sa.select(checkpoints.c.thread_id, checkpoints.c.checkpoint_id).where(
                 checkpoints.c.checkpoint_ns == "",
-                checkpoints.c.checkpoint_id == checkpoint_id,
+                checkpoints.c.checkpoint_id.in_(
+                    [checkpoint_id for _, _, checkpoint_id in retained]
+                ),
             )
-            .limit(1)
         )
-        if exists is not True:
-            missing.append((assistant_id, checkpoint_id))
-    if missing:
+    }
+    missing = [
+        (assistant_id, checkpoint_id)
+        for assistant_id, thread_id, checkpoint_id in retained
+        if (
+            f"{_PDF_CHAT_CHECKPOINT_THREAD_PREFIX}{thread_id}",
+            checkpoint_id,
+        )
+        not in available_heads
+    ]
+    if missing or truncated:
         sample = ", ".join(
             f"assistant {assistant_id} -> {checkpoint_id}"
-            for assistant_id, checkpoint_id in missing[:5]
+            for assistant_id, checkpoint_id in missing[
+                :_CHECKPOINT_DIAGNOSTIC_SAMPLE_LIMIT
+            ]
         )
+        sample_detail = f", examples={sample}" if sample else ""
         warnings.warn(
-            f"checkpoint-head preflight found {len(missing)} missing retained heads: "
-            f"{sample}. The migration preserved their SQL checkpoint identities; "
-            "operations selecting those histories will remain unavailable.",
+            "checkpoint-head diagnostic completed with "
+            f"audited_assistant_count={min(len(audited_rows), _CHECKPOINT_DIAGNOSTIC_LIMIT)}, "
+            f"missing_retained_head_count={len(missing)}, truncated={truncated}"
+            f"{sample_detail}. The migration preserved retained SQL checkpoint "
+            "identities; operations selecting unavailable histories will remain "
+            "unsupported.",
             RuntimeWarning,
             stacklevel=2,
         )

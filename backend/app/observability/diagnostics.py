@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import Request
 
 from app.observability.contracts import DiagnosticEvent, JsonScalar
-from app.observability.metrics import DEFAULT_METRIC_SINK, MetricSample, MetricSink
+from app.observability.metrics import MetricSample, emit_metric
 
 logger = logging.getLogger(__name__)
 _LOG_LEVELS = {
@@ -23,58 +23,14 @@ _LOG_LEVELS = {
 class DiagnosticRecorder:
     """Project one diagnostic intent into a safe log and aggregate metrics."""
 
-    def __init__(self, metrics: MetricSink = DEFAULT_METRIC_SINK) -> None:
-        self.metrics = metrics
+    async def record(self, event: DiagnosticEvent) -> None:
+        """Emit telemetry at the one non-throwing observability boundary."""
 
-    async def record(
-        self,
-        event: DiagnosticEvent,
-        *,
-        exception: BaseException | None = None,
-    ) -> None:
-        """Emit telemetry without exposing exception text or changing outcomes."""
-
-        del exception
         try:
             _log_event(event, correlation=_json_correlation(event))
+            _emit_metrics(event)
         except Exception:  # noqa: BLE001
-            _log_telemetry_failure("structured log", event.event_name)
-        try:
-            _emit_metrics(self.metrics, event)
-        except Exception:  # noqa: BLE001
-            _log_telemetry_failure("metrics", event.event_name)
-
-    async def record_pipeline_progress(
-        self,
-        *,
-        phase: str,
-        completed: int,
-        total: int,
-    ) -> None:
-        """Observe one aggregate-safe completed/total progress milestone."""
-
-        try:
-            if (
-                isinstance(completed, bool)
-                or isinstance(total, bool)
-                or not isinstance(completed, int)
-                or not isinstance(total, int)
-                or not 0 <= completed <= total
-            ):
-                raise ValueError(
-                    "pipeline progress must satisfy 0 <= completed <= total"
-                )
-            for measure, value in (("completed", completed), ("total", total)):
-                self.metrics.emit(
-                    MetricSample(
-                        name="math_reader_pipeline_progress_units",
-                        kind="histogram",
-                        value=value,
-                        labels={"phase": phase, "measure": measure},
-                    )
-                )
-        except Exception:  # noqa: BLE001
-            _log_telemetry_failure("progress metrics", "document_pipeline")
+            _log_telemetry_failure(event.event_name)
 
 
 def require_diagnostic_recorder(request: Request) -> DiagnosticRecorder:
@@ -114,12 +70,12 @@ def _json_correlation(event: DiagnosticEvent) -> dict[str, JsonScalar]:
     }
 
 
-def _emit_metrics(metrics: MetricSink, event: DiagnosticEvent) -> None:
+def _emit_metrics(event: DiagnosticEvent) -> None:
     labels = {
         "operation": event.event_name,
         "outcome": event.status or "observed",
     }
-    metrics.emit(
+    emit_metric(
         MetricSample(
             name="math_reader_operations_total",
             kind="counter",
@@ -128,7 +84,7 @@ def _emit_metrics(metrics: MetricSink, event: DiagnosticEvent) -> None:
         )
     )
     if event.duration_ms is not None:
-        metrics.emit(
+        emit_metric(
             MetricSample(
                 name="math_reader_operation_duration_ms",
                 kind="histogram",
@@ -138,9 +94,8 @@ def _emit_metrics(metrics: MetricSink, event: DiagnosticEvent) -> None:
         )
 
 
-def _log_telemetry_failure(sink: str, event_name: str) -> None:
+def _log_telemetry_failure(event_name: str) -> None:
     logger.warning(
-        "Failed to emit diagnostic %s for %s.",
-        sink,
+        "Failed to emit diagnostic for %s.",
         event_name,
     )

@@ -405,7 +405,6 @@ class RecordPdfChatModelCallMiddleware(
         ],
     ) -> ModelResponse[Any]:
         context = _require_model_call_context(request.runtime.context)
-        model = request.model
         llm_call_id = new_llm_call_id()
         started_at = perf_counter()
         recorder = ChatObservabilityRecorder(
@@ -415,14 +414,12 @@ class RecordPdfChatModelCallMiddleware(
             response = await handler(request)
         except Exception as exc:
             await recorder.record_model_failure(
-                model=model,
                 llm_call_id=llm_call_id,
                 duration_ms=duration_ms(started_at, perf_counter()),
                 exc=exc,
             )
             raise
         await recorder.record_model_success(
-            model=model,
             response=response,
             llm_call_id=llm_call_id,
             duration_ms=duration_ms(started_at, perf_counter()),

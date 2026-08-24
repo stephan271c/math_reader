@@ -265,9 +265,8 @@ class DocumentIngestService:
         # This does not create a diagnostic database row.
         # The accepted pending-republish race can close the publication gate for
         # another same-source attempt; see app/document_pipeline/README.md.
-        document = await self.document_state.update_status(
-            document_id,
-            DocumentStatus.statement_failed,
+        document = await self.document_state.mark_statement_handoff_failed(
+            document_id=document_id,
             expected_generation_id=expected_generation_id,
         )
         logger.error(
@@ -294,7 +293,6 @@ async def record_rag_admission(
     await DiagnosticRecorder().record(
         DiagnosticEvent(
             event_name=f"document_pipeline.rag.admission.{outcome}",
-            message=f"RAG retry admission {outcome}.",
             status=outcome,
             correlation=CorrelationSnapshot(
                 request_id=request_id,
@@ -302,10 +300,5 @@ async def record_rag_admission(
                 celery_task_id=celery_task_id,
                 pipeline_phase="rag",
             ),
-            fields={
-                "admission_outcome": outcome,
-                "run_token": str(admission.run_token),
-                "celery_task_id": celery_task_id,
-            },
         )
     )

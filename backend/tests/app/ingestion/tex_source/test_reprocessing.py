@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
+import app.ingestion.tex_source as tex_source_module
 import doc_processing.tex_source.extraction as tex_extraction_module
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.document_pipeline.state import (
@@ -18,6 +19,44 @@ from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex
 from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
 from tests.app.ingestion.tex_source.scenarios import _seed_arxiv_source
 from tests.ocr_fixtures import canonical_ocr_payload
+
+
+async def test_checkpoint_read_holds_statement_owner_lock(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="True.",
+        ocr_blocks_json=canonical_ocr_payload("True.", index=1),
+    )
+    await _seed_arxiv_source(
+        session_factory,
+        document_id,
+        payload=(
+            rb"\documentclass{article}\begin{document}"
+            rb"\begin{theorem}True.\end{theorem}\end{document}"
+        ),
+    )
+    original_require_authority = tex_source_module._require_checkpoint_authority
+    observed_locks: list[bool] = []
+
+    async def require_authority(*args, **kwargs):
+        observed_locks.append(kwargs.get("lock", False))
+        return await original_require_authority(*args, **kwargs)
+
+    monkeypatch.setattr(
+        tex_source_module,
+        "_require_checkpoint_authority",
+        require_authority,
+    )
+
+    assert await load_document_tex_result(
+        session_factory,
+        document_id=document_id,
+        aux_compilation_enabled=False,
+    )
+    assert observed_locks == [True]
 
 
 async def test_deliberate_second_load_reprocesses_the_document(

@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
 from dataclasses import replace
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import ExternalSourceChunkingConfig
 from app.external_sources.models import (
+    ExternalSourceProjectionStale,
+    ExternalSourceResolutionDependency,
     ExternalSourceDocument,
     ExternalSourceNlabAlias,
     ExternalSourceReferenceEdge,
@@ -22,6 +26,8 @@ from app.external_sources.references import (
     ExternalSourceReferenceCatalog,
     resolve_document_links,
 )
+from app.external_sources.catalog import stored_reference_catalog
+from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 from app.external_sources.repository import ExternalSourceRepository
 
 
@@ -350,3 +356,266 @@ async def test_exact_tag_resolution_covers_heading_equation_and_item(
         assert resolved["zd01"][1].kind == "section"  # type: ignore[index]
         assert resolved["zd02"][1].kind == "tagged_equation"  # type: ignore[index]
         assert resolved["zd03"][1].kind == "tagged_item"  # type: ignore[index]
+
+
+async def test_target_identity_change_invalidates_only_dependent_documents(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    target = wikipedia_article_to_document(
+        "Synthetic_fixture_target", "Target title", "<p>Target text.</p>"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            target, build_external_source_chunks(target)
+        )
+    async with session_factory() as session:
+        catalog = await stored_reference_catalog(session)
+    dependent = resolve_document_links(
+        parse_nlab_document(
+            "pages/dependent/content.md",
+            "See [target](https://en.wikipedia.org/wiki/Synthetic_fixture_target).\n",
+            title="Dependent",
+        ),
+        catalog,
+    )
+    unrelated = parse_nlab_document(
+        "pages/unrelated/content.md", "No references.\n", title="Unrelated"
+    )
+    async with session_factory() as session, session.begin():
+        repository = ExternalSourceRepository(session)
+        await repository.replace_document(
+            dependent, build_external_source_chunks(dependent)
+        )
+        await repository.replace_document(
+            unrelated, build_external_source_chunks(unrelated)
+        )
+    renamed = wikipedia_article_to_document(
+        "Synthetic_fixture_target", "Renamed target", "<p>Target text.</p>"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            renamed, build_external_source_chunks(renamed)
+        )
+    async with session_factory() as session:
+        stale = list(await session.scalars(select(ExternalSourceProjectionStale)))
+        dependencies = list(
+            await session.scalars(select(ExternalSourceResolutionDependency))
+        )
+    assert [(row.owner_source, row.owner_source_key) for row in stale] == [
+        ("nlab", dependent.source_key)
+    ]
+    assert dependencies
+
+
+async def test_new_target_invalidates_unresolved_lookup_and_generation_clear_is_cas(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    unresolved = resolve_document_links(
+        parse_nlab_document(
+            "pages/source/content.md",
+            "See [missing](https://en.wikipedia.org/wiki/Synthetic_missing_entry).\n",
+            title="Source",
+        ),
+        ExternalSourceReferenceCatalog(),
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            unresolved, build_external_source_chunks(unresolved)
+        )
+    target = wikipedia_article_to_document("Synthetic_missing_entry", "Synthetic_missing_entry", "<p>Now admitted.</p>")
+    async with session_factory() as session, session.begin():
+        repository = ExternalSourceRepository(session)
+        await repository.replace_document(target, build_external_source_chunks(target))
+    async with session_factory() as session:
+        first = await session.get(
+            ExternalSourceProjectionStale, ("nlab", unresolved.source_key)
+        )
+        assert first is not None
+        first_generation = first.generation
+
+    renamed = wikipedia_article_to_document(
+        "Synthetic_missing_entry", "Missing renamed", "<p>Now admitted.</p>"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            renamed, build_external_source_chunks(renamed)
+        )
+    async with session_factory() as session, session.begin():
+        repository = ExternalSourceRepository(session)
+        assert not await repository.clear_projection_stale(
+            "nlab", unresolved.source_key, first_generation
+        )
+        current = await session.get(
+            ExternalSourceProjectionStale, ("nlab", unresolved.source_key)
+        )
+        assert current is not None and current.generation > first_generation
+
+
+async def test_newer_projection_invalidation_survives_concurrent_generation_clear(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    owner_source = "nlab"
+    owner_source_key = "pages/racing/content.md"
+    observed_generation = 7
+    newer_generation = 8
+    async with session_factory() as session, session.begin():
+        session.add(
+            ExternalSourceProjectionStale(
+                owner_source=owner_source,
+                owner_source_key=owner_source_key,
+                generation=observed_generation,
+            )
+        )
+
+    insert_started = asyncio.Event()
+    event_loop = asyncio.get_running_loop()
+
+    def record_stale_upsert(
+        _connection: object,
+        _cursor: object,
+        statement: str,
+        _parameters: object,
+        _context: object,
+        _executemany: bool,
+    ) -> None:
+        if (
+            statement.lstrip()
+            .upper()
+            .startswith("INSERT INTO EXTERNAL_SOURCE_PROJECTION_STALE")
+        ):
+            event_loop.call_soon_threadsafe(insert_started.set)
+
+    async with session_factory() as clearing_session:
+        bind = clearing_session.get_bind()
+        event.listen(bind, "before_cursor_execute", record_stale_upsert)
+        mark_task: asyncio.Task[None] | None = None
+        try:
+            await clearing_session.begin()
+            assert await ExternalSourceRepository(
+                clearing_session
+            ).clear_projection_stale(
+                owner_source,
+                owner_source_key,
+                observed_generation,
+            )
+
+            async def mark_newer_generation() -> None:
+                async with session_factory() as invalidating_session:
+                    async with invalidating_session.begin():
+                        await ExternalSourceRepository(
+                            invalidating_session
+                        )._upsert_projection_stale(
+                            owner_source,
+                            owner_source_key,
+                            newer_generation,
+                        )
+
+            mark_task = asyncio.create_task(mark_newer_generation())
+            await asyncio.wait_for(insert_started.wait(), timeout=1)
+            await asyncio.sleep(0)
+            assert not mark_task.done()
+            await clearing_session.commit()
+            await asyncio.wait_for(mark_task, timeout=5)
+        finally:
+            event.remove(bind, "before_cursor_execute", record_stale_upsert)
+            if mark_task is not None and not mark_task.done():
+                mark_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await mark_task
+
+    async with session_factory() as session:
+        current = await session.get(
+            ExternalSourceProjectionStale,
+            (owner_source, owner_source_key),
+        )
+    assert current is not None
+    assert current.generation == newer_generation
+
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session)._upsert_projection_stale(
+            owner_source,
+            owner_source_key,
+            observed_generation,
+        )
+    async with session_factory() as session:
+        current = await session.get(
+            ExternalSourceProjectionStale,
+            (owner_source, owner_source_key),
+        )
+    assert current is not None
+    assert current.generation == newer_generation
+
+
+async def test_removing_one_ambiguous_candidate_invalidates_the_lookup(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    targets = (
+        parse_nlab_document("pages/first/content.md", "First.\n", title="Duplicate"),
+        parse_nlab_document("pages/second/content.md", "Second.\n", title="Duplicate"),
+    )
+    async with session_factory() as session, session.begin():
+        repository = ExternalSourceRepository(session)
+        for target in targets:
+            await repository.replace_document(
+                target, build_external_source_chunks(target)
+            )
+    async with session_factory() as session:
+        catalog = await stored_reference_catalog(session)
+    source = resolve_document_links(
+        parse_nlab_document(
+            "pages/source/content.md", "See [[Duplicate]].\n", title="Source"
+        ),
+        catalog,
+    )
+    assert source.link_occurrences[0].resolution_status == "ambiguous"
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            source, build_external_source_chunks(source)
+        )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).delete_document(
+            "nlab", targets[1].source_key
+        )
+    async with session_factory() as session:
+        stale = await session.get(
+            ExternalSourceProjectionStale, ("nlab", source.source_key)
+        )
+        assert stale is not None
+
+
+async def test_deleting_projection_stale_owner_retires_its_logical_work_key(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    source = resolve_document_links(
+        parse_nlab_document(
+            "pages/removed/content.md",
+            "See [missing](https://en.wikipedia.org/wiki/Synthetic_missing_entry).\n",
+            title="Removed",
+        ),
+        ExternalSourceReferenceCatalog(),
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            source, build_external_source_chunks(source)
+        )
+        target = wikipedia_article_to_document(
+            "Synthetic_missing_entry", "Synthetic_missing_entry", "<p>Now admitted.</p>"
+        )
+        await ExternalSourceRepository(session).replace_document(
+            target, build_external_source_chunks(target)
+        )
+    async with session_factory() as session, session.begin():
+        stale = await session.get(
+            ExternalSourceProjectionStale, ("nlab", source.source_key)
+        )
+        assert stale is not None
+        await ExternalSourceRepository(session).delete_document(
+            "nlab", source.source_key
+        )
+    async with session_factory() as session:
+        assert (
+            await session.get(
+                ExternalSourceProjectionStale, ("nlab", source.source_key)
+            )
+            is None
+        )

@@ -13,7 +13,6 @@ import inspect
 from time import perf_counter
 from typing import Protocol, TypeVar, cast, overload
 
-from app.observability.contracts import DiagnosticFields
 from app.observability.timing import duration_ms as calculate_duration_ms
 
 
@@ -50,8 +49,6 @@ class StatementPipelineTelemetryRecord:
     level: str = "info"
     duration_ms: int | None = None
     error_type: str | None = None
-    error_message: str | None = None
-    fields: DiagnosticFields | None = None
 
 
 class StatementPipelineObserver(Protocol):
@@ -68,7 +65,6 @@ def statement_telemetry_record(
     level: str = "info",
     duration_ms: int | None = None,
     error: BaseException | None = None,
-    fields: DiagnosticFields | None = None,
 ) -> StatementPipelineTelemetryRecord:
     return StatementPipelineTelemetryRecord(
         stage=stage,
@@ -76,10 +72,6 @@ def statement_telemetry_record(
         level=level,
         duration_ms=duration_ms,
         error_type=type(error).__name__ if error is not None else None,
-        # Framework-neutral callbacks do not own exception text well enough to
-        # declare it safe for persisted diagnostics. Ordinary logs retain it.
-        error_message=None,
-        fields=fields,
     )
 
 
@@ -89,7 +81,10 @@ async def notify_statement_observer(
 ) -> None:
     if observer is None:
         return
-    await observer.record(record)
+    try:
+        await observer.record(record)
+    except Exception:  # noqa: BLE001
+        return
 
 
 async def notify_statement_event(
@@ -100,7 +95,6 @@ async def notify_statement_event(
     level: str = "info",
     duration_ms: int | None = None,
     error: BaseException | None = None,
-    fields: DiagnosticFields | None = None,
 ) -> None:
     if observer is None:
         return
@@ -112,7 +106,6 @@ async def notify_statement_event(
             level=level,
             duration_ms=duration_ms,
             error=error,
-            fields=fields,
         ),
     )
 
@@ -122,12 +115,10 @@ async def observe_statement_stage(
     observer: StatementPipelineObserver | None,
     *,
     stage: StatementTelemetryStage,
-    fields: DiagnosticFields | None,
     operation: Callable[[], Awaitable[T]],
     emit_started: bool = True,
     emit_completed: bool = True,
     failed_level: str = "error",
-    completed_fields: Callable[[T], DiagnosticFields | None] | None = None,
 ) -> T: ...
 
 
@@ -136,12 +127,10 @@ async def observe_statement_stage(
     observer: StatementPipelineObserver | None,
     *,
     stage: StatementTelemetryStage,
-    fields: DiagnosticFields | None,
     operation: Callable[[], T],
     emit_started: bool = True,
     emit_completed: bool = True,
     failed_level: str = "error",
-    completed_fields: Callable[[T], DiagnosticFields | None] | None = None,
 ) -> T: ...
 
 
@@ -149,12 +138,10 @@ async def observe_statement_stage(
     observer: StatementPipelineObserver | None,
     *,
     stage: StatementTelemetryStage,
-    fields: DiagnosticFields | None,
     operation: Callable[[], T | Awaitable[T]],
     emit_started: bool = True,
     emit_completed: bool = True,
     failed_level: str = "error",
-    completed_fields: Callable[[T], DiagnosticFields | None] | None = None,
 ) -> T:
     """Emit started/completed/failed records around a sync or async operation."""
 
@@ -169,7 +156,6 @@ async def observe_statement_stage(
             observer,
             stage=stage,
             status=StatementTelemetryStatus.STARTED,
-            fields=fields,
         )
 
     start = perf_counter()
@@ -182,21 +168,14 @@ async def observe_statement_stage(
             result = cast(T, maybe_result)
     except Exception as exc:
         elapsed_ms = duration_ms(start)
-        try:
-            await notify_statement_event(
-                observer,
-                stage=stage,
-                status=StatementTelemetryStatus.FAILED,
-                level=failed_level,
-                duration_ms=elapsed_ms,
-                error=exc,
-                fields=fields,
-            )
-        except Exception as observer_exc:
-            exc.add_note(
-                "Statement telemetry failed while recording failed stage: "
-                f"{type(observer_exc).__name__}: {observer_exc}"
-            )
+        await notify_statement_event(
+            observer,
+            stage=stage,
+            status=StatementTelemetryStatus.FAILED,
+            level=failed_level,
+            duration_ms=elapsed_ms,
+            error=exc,
+        )
         raise
 
     if emit_completed:
@@ -205,9 +184,6 @@ async def observe_statement_stage(
             stage=stage,
             status=StatementTelemetryStatus.COMPLETED,
             duration_ms=duration_ms(start),
-            fields=(
-                completed_fields(result) if completed_fields is not None else fields
-            ),
         )
     return result
 

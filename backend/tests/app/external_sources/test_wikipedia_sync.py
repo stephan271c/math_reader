@@ -20,6 +20,7 @@ from app.external_sources.models import (
     ExternalSourceSyncState,
 )
 from app.external_sources.repository import ExternalSourceRepository
+from app.external_sources.parsing import parse_nlab_document
 from app.external_sources.service import (
     fetch_external_source,
     search_external_sources,
@@ -624,6 +625,70 @@ async def test_target_section_identity_change_rebuilds_only_affected_documents(
         (edge.target_source_key, edge.target_section_key)
         for edge in changed["Z_Source"].reference_edges
     ] != initial_references
+
+
+async def test_same_snapshot_reads_only_projection_stale_wikipedia_article(
+    session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> None:
+    settings = _settings(tmp_path)
+    target = parse_nlab_document(
+        "pages/target/content.md", "Target text.\n", title="Target"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            target, build_external_source_chunks(target)
+        )
+    articles = {
+        "Source": (
+            "Source",
+            '<p>See <a href="https://ncatlab.org/nlab/show/Target">target</a>.</p>',
+        ),
+        "Unrelated": ("Unrelated", "<p>Unrelated.</p>"),
+    }
+    token, version = await _admit(session_factory)
+    await WikipediaExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(3),
+        snapshot_provider=_Provider(
+            "checkpoint-targeted", _Reader(articles), tmp_path / "cache"
+        ),
+    ).synchronize_admitted(lease_token=token, preference_version=version)
+    initial = await _documents(session_factory)
+    unrelated_id = initial["Unrelated"].id
+
+    renamed = parse_nlab_document(
+        "pages/target/content.md", "Target text.\n", title="Renamed target"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            renamed, build_external_source_chunks(renamed)
+        )
+
+    reader = _BrokenEnumerationReader(articles)
+    runtime = _EmbeddingRuntime(3)
+    token, version = await _admit(session_factory)
+    await WikipediaExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=runtime,
+        snapshot_provider=_Provider("checkpoint-targeted", reader, tmp_path / "cache"),
+    ).synchronize_admitted(lease_token=token, preference_version=version)
+    assert reader.loads == ["Source"]
+    assert runtime.calls == 1
+    changed = await _documents(session_factory)
+    assert changed["Unrelated"].id == unrelated_id
+    assert "reference: Target" not in changed["Source"].chunks[0].model_text
+
+    reader.loads.clear()
+    token, version = await _admit(session_factory)
+    await WikipediaExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(3),
+        snapshot_provider=_Provider("checkpoint-targeted", reader, tmp_path / "cache"),
+    ).synchronize_admitted(lease_token=token, preference_version=version)
+    assert reader.loads == []
 
 
 async def test_enumeration_failure_keeps_existing_rows_and_checkpoint(

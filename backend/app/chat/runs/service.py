@@ -294,14 +294,20 @@ class ChatRunService:
                 document_loader=document_loader,
             )
             is_initial_turn = latest_visible is None
-            prior_checkpoint_context = (
-                CheckpointContextResult.new_thread()
-                if canonical_base.checkpoint_ref is None
-                else await self.checkpoint_history.context_facts_for_checkpoint(
-                    thread_id=thread_id,
-                    ref=canonical_base.checkpoint_ref,
+            try:
+                prior_checkpoint_context = (
+                    CheckpointContextResult.new_thread()
+                    if canonical_base.checkpoint_ref is None
+                    else await self.checkpoint_history.context_facts_for_checkpoint(
+                        thread_id=thread_id,
+                        ref=canonical_base.checkpoint_ref,
+                    )
                 )
-            )
+            except CanonicalCheckpointError as exc:
+                raise ChatCheckpointUnavailableError(
+                    "Cannot start a new turn because canonical checkpoint context "
+                    "is unavailable."
+                ) from exc
             resolved_context = await _resolve_new_turn_context(
                 session=self.session,
                 repository=self.repository,

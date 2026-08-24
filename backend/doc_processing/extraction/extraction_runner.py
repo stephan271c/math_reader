@@ -16,7 +16,7 @@ from time import perf_counter
 from typing import Any, Protocol
 from uuid import uuid4
 
-from app.observability.contracts import JsonValue, LlmUsageObserver
+from app.observability.contracts import LlmUsageObserver
 from core.digests import canonical_json_sha256, sha256_hex
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
@@ -165,55 +165,6 @@ def _extraction_part_from_payload(
     )
 
 
-def _chunk_identity_diagnostic_fields(
-    *,
-    chunk: MarkdownChunk,
-    idx: int,
-    total: int,
-) -> dict[str, JsonValue]:
-    return {
-        "chunk_id": chunk.chunk_id,
-        "chunk_index": idx,
-        "chunk_total": total,
-    }
-
-
-def _chunk_diagnostic_fields(
-    *,
-    chunk: MarkdownChunk,
-    idx: int,
-    total: int,
-) -> dict[str, JsonValue]:
-    """Verbose chunk fields that avoid recording chunk text."""
-
-    return {
-        **_chunk_identity_diagnostic_fields(chunk=chunk, idx=idx, total=total),
-        "chunk_char_count": len(chunk.source_text),
-        "source_offsets": {"start": chunk.start, "end": chunk.end},
-    }
-
-
-def _llm_post_provider_diagnostic_fields(
-    *,
-    chunk: MarkdownChunk,
-    idx: int,
-    total: int,
-    llm_call_id: str,
-    model: str,
-    provider: str,
-    response_char_count: int | None = None,
-) -> dict[str, JsonValue]:
-    fields: dict[str, JsonValue] = {
-        **_chunk_diagnostic_fields(chunk=chunk, idx=idx, total=total),
-        "llm_call_id": llm_call_id,
-        "model": model,
-        "provider": provider,
-    }
-    if response_char_count is not None:
-        fields["raw_response_chars"] = response_char_count
-    return fields
-
-
 def _corrective_system_prompt(
     system_prompt: str,
     reason: ExtractionOutputFailureReason,
@@ -221,69 +172,17 @@ def _corrective_system_prompt(
     return f"{system_prompt}\n\nOutput correction: {_OUTPUT_CORRECTIONS[reason]}"
 
 
-def _output_attempt_diagnostic_fields(
-    *,
-    chunk: MarkdownChunk,
-    idx: int,
-    total: int,
-    output_attempt: int,
-    llm_call_id: str,
-    model: str,
-    provider: str,
-    classification: str,
-    finish_reason: str | None,
-    raw_response_chars: int | None,
-    parse_provenance: str | None,
-    parsed_top_level_type: str | None,
-    raw_candidate_count: int | None,
-    admitted_candidate_count: int | None,
-    repaired_optional_candidate_count: int | None,
-    checkpoint_persisted: bool,
-    include_verbose_details: bool,
-) -> dict[str, JsonValue]:
-    chunk_fields = (
-        _chunk_diagnostic_fields(chunk=chunk, idx=idx, total=total)
-        if include_verbose_details
-        else _chunk_identity_diagnostic_fields(chunk=chunk, idx=idx, total=total)
-    )
-    fields: dict[str, JsonValue] = {
-        **chunk_fields,
-        "output_attempt": output_attempt,
-        "output_attempt_max": OUTPUT_ATTEMPT_MAX,
-        "llm_call_id": llm_call_id,
-        "model": model,
-        "provider": provider,
-        "output_classification": classification,
-        "finish_reason": finish_reason,
-        "raw_response_chars": raw_response_chars,
-        "parse_provenance": parse_provenance or "none",
-        "parsed_top_level_type": parsed_top_level_type,
-        "raw_candidate_count": raw_candidate_count,
-        "admitted_candidate_count": admitted_candidate_count,
-        "repaired_optional_candidate_count": repaired_optional_candidate_count,
-        "checkpoint_persisted": checkpoint_persisted,
-    }
-    return fields
-
-
 async def _notify_output_attempt(
     observer: StatementPipelineObserver | None,
     *,
     status: StatementTelemetryStatus,
-    fields: dict[str, JsonValue],
 ) -> None:
-    try:
-        await notify_statement_event(
-            observer,
-            stage=StatementTelemetryStage.OUTPUT_ATTEMPT,
-            status=status,
-            level=("warning" if status is StatementTelemetryStatus.FAILED else "info"),
-            fields=fields,
-        )
-    except Exception:
-        logger.warning(
-            "Failed to record statement extraction output-attempt telemetry."
-        )
+    await notify_statement_event(
+        observer,
+        stage=StatementTelemetryStage.OUTPUT_ATTEMPT,
+        status=status,
+        level=("warning" if status is StatementTelemetryStatus.FAILED else "info"),
+    )
 
 
 async def _extract_markdown_chunk(
@@ -294,7 +193,6 @@ async def _extract_markdown_chunk(
     model: str,
     idx: int,
     total: int,
-    provider: str,
     checkpoint_context: ExtractionCheckpointContext | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
@@ -303,16 +201,9 @@ async def _extract_markdown_chunk(
     diagnostics_enabled = observer is not None
     verbose_diagnostics = diagnostics_enabled and include_diagnostic_details
     if verbose_diagnostics:
-        logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
         started_at = perf_counter()
-        chunk_fields = _chunk_diagnostic_fields(
-            chunk=chunk,
-            idx=idx,
-            total=total,
-        )
     else:
         started_at = None
-        chunk_fields = None
     llm_call_id: str | None = None
     normalized_attempt: NormalizedExtractionAttempt | None = None
     output_attempt = 0
@@ -344,31 +235,6 @@ async def _extract_markdown_chunk(
                     await _notify_output_attempt(
                         observer,
                         status=StatementTelemetryStatus.FAILED,
-                        fields=_output_attempt_diagnostic_fields(
-                            chunk=chunk,
-                            idx=idx,
-                            total=total,
-                            output_attempt=output_attempt,
-                            llm_call_id=llm_call_id,
-                            model=model,
-                            provider=provider,
-                            classification=exc.reason.value,
-                            finish_reason=exc.finish_reason,
-                            raw_response_chars=exc.raw_response_chars,
-                            parse_provenance=(
-                                exc.parse_provenance.value
-                                if exc.parse_provenance is not None
-                                else None
-                            ),
-                            parsed_top_level_type=exc.parsed_top_level_type,
-                            raw_candidate_count=exc.raw_candidate_count,
-                            admitted_candidate_count=(exc.admitted_candidate_count),
-                            repaired_optional_candidate_count=(
-                                exc.repaired_optional_candidate_count
-                            ),
-                            checkpoint_persisted=False,
-                            include_verbose_details=include_diagnostic_details,
-                        ),
                     )
                 if output_attempt == OUTPUT_ATTEMPT_MAX:
                     raise
@@ -383,49 +249,19 @@ async def _extract_markdown_chunk(
 
         payload = normalized_attempt.payload
         payload["source_file"] = f"{chunk.chunk_id}.md"
-        checkpoint_persisted = False
-        try:
-            if checkpoint_context is not None:
-                # This commit is the per-chunk recovery boundary. It precedes
-                # enrichment, reference resolution, final storage, and diagnostics.
-                await checkpoint_context.checkpoint.store_part(
-                    run_key=checkpoint_context.run_key,
-                    chunk=chunk,
-                    payload=payload,
-                )
-                checkpoint_persisted = True
-        finally:
-            if diagnostics_enabled:
-                assert llm_call_id is not None
-                await _notify_output_attempt(
-                    observer,
-                    status=StatementTelemetryStatus.COMPLETED,
-                    fields=_output_attempt_diagnostic_fields(
-                        chunk=chunk,
-                        idx=idx,
-                        total=total,
-                        output_attempt=output_attempt,
-                        llm_call_id=llm_call_id,
-                        model=model,
-                        provider=provider,
-                        classification="accepted",
-                        finish_reason=payload["finish_reason"],
-                        raw_response_chars=payload["raw_response_chars"],
-                        parse_provenance=(normalized_attempt.parse_provenance.value),
-                        parsed_top_level_type=(
-                            normalized_attempt.parsed_top_level_type
-                        ),
-                        raw_candidate_count=(normalized_attempt.raw_candidate_count),
-                        admitted_candidate_count=(
-                            normalized_attempt.admitted_candidate_count
-                        ),
-                        repaired_optional_candidate_count=(
-                            normalized_attempt.repaired_optional_candidate_count
-                        ),
-                        checkpoint_persisted=checkpoint_persisted,
-                        include_verbose_details=include_diagnostic_details,
-                    ),
-                )
+        if checkpoint_context is not None:
+            # This commit is the per-chunk recovery boundary. It precedes
+            # enrichment, reference resolution, final storage, and diagnostics.
+            await checkpoint_context.checkpoint.store_part(
+                run_key=checkpoint_context.run_key,
+                chunk=chunk,
+                payload=payload,
+            )
+        if diagnostics_enabled:
+            await _notify_output_attempt(
+                observer,
+                status=StatementTelemetryStatus.COMPLETED,
+            )
     except Exception as exc:
         logger.error(
             "Statement extraction chunk failed.",
@@ -441,36 +277,12 @@ async def _extract_markdown_chunk(
         return payload
 
     assert started_at is not None
-    assert chunk_fields is not None
-    assert llm_call_id is not None
-    completed_fields = {
-        **_llm_post_provider_diagnostic_fields(
-            chunk=chunk,
-            idx=idx,
-            total=total,
-            llm_call_id=llm_call_id,
-            model=model,
-            provider=provider,
-            response_char_count=payload["raw_response_chars"],
-        ),
-        "output_attempt": output_attempt,
-        "output_attempt_max": OUTPUT_ATTEMPT_MAX,
-        "checkpoint_persisted": checkpoint_persisted,
-    }
-    try:
-        await notify_statement_event(
-            observer,
-            stage=StatementTelemetryStage.CHUNK_COMPLETED,
-            status=StatementTelemetryStatus.COMPLETED,
-            duration_ms=duration_ms(started_at),
-            fields=completed_fields,
-        )
-    except Exception:
-        # Diagnostics are best effort after the paid call and durable checkpoint
-        # write; a telemetry failure must not force that chunk to run again.
-        logger.warning(
-            "Failed to record completed statement extraction chunk telemetry."
-        )
+    await notify_statement_event(
+        observer,
+        stage=StatementTelemetryStage.CHUNK_COMPLETED,
+        status=StatementTelemetryStatus.COMPLETED,
+        duration_ms=duration_ms(started_at),
+    )
     return payload
 
 
@@ -499,20 +311,10 @@ async def _run_llm_extraction(
 ) -> list[ExtractionPart]:
     checkpointed_count = len(checkpointed_payloads)
     if observer is not None:
-        checkpoint_fields: dict[str, JsonValue] = {
-            "chunk_count": len(chunks),
-            "checkpointed_chunk_count": checkpointed_count,
-            "uncheckpointed_chunk_count": max(0, len(chunks) - checkpointed_count),
-        }
-        if include_diagnostic_details:
-            checkpointed_chunk_ids: list[JsonValue] = []
-            checkpointed_chunk_ids.extend(sorted(checkpointed_payloads))
-            checkpoint_fields["checkpointed_chunk_ids"] = checkpointed_chunk_ids
         await notify_statement_event(
             observer,
             stage=StatementTelemetryStage.CHECKPOINT_SUMMARY,
             status=StatementTelemetryStatus.COMPLETED,
-            fields=checkpoint_fields,
         )
 
     completed = checkpointed_count
@@ -591,7 +393,6 @@ async def _run_llm_extraction(
                 model=config.model,
                 idx=planned_chunk_indices[chunk.chunk_id],
                 total=len(chunks),
-                provider=config.custom_llm_provider,
                 checkpoint_context=checkpoint_context,
                 observer=observer,
                 usage_observer=usage_observer,

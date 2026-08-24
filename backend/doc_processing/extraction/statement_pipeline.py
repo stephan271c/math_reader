@@ -16,7 +16,7 @@ from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
 )
 from doc_processing.tex_source.contracts import TexExtractionResult
-from app.observability.contracts import JsonValue, LlmUsageObserver
+from app.observability.contracts import LlmUsageObserver
 
 from .chunks import build_markdown_chunks
 from .contracts import ExtractionStageResult, StatementPipelineConfig
@@ -166,25 +166,13 @@ async def run_statement_pipeline_async(
                 level="error",
                 duration_ms=duration_ms(chunk_planning_start),
                 error=exc,
-                fields={"chunk_limit": config.extraction_chunk_limit},
             )
             raise
     if observer is not None:
-        chunk_char_counts = [len(chunk.source_text) for chunk in chunks]
-        chunk_planning_fields: dict[str, JsonValue] = {
-            "chunk_count": len(chunks),
-            "chunk_limit": config.extraction_chunk_limit,
-            "total_chunk_chars": sum(chunk_char_counts),
-            "min_chunk_chars": min(chunk_char_counts) if chunk_char_counts else 0,
-            "max_chunk_chars": max(chunk_char_counts) if chunk_char_counts else 0,
-        }
-        if include_diagnostic_details:
-            chunk_planning_fields["chunk_ids"] = [chunk.chunk_id for chunk in chunks]
         await notify_statement_event(
             observer,
             stage=StatementTelemetryStage.CHUNKS_PLANNED,
             status=StatementTelemetryStatus.COMPLETED,
-            fields=chunk_planning_fields,
         )
     if progress_callback is not None:
         await report_required_progress(
@@ -223,7 +211,6 @@ async def run_statement_pipeline_async(
     return await observe_statement_stage(
         observer,
         stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
-        fields={"chunk_count": len(chunks)},
         operation=extract_and_process,
         emit_started=False,
         emit_completed=False,
@@ -250,7 +237,6 @@ async def run_post_extraction_pipeline_async(
     structural = await observe_statement_stage(
         observer,
         stage=StatementTelemetryStage.STRUCTURAL_RECONCILIATION,
-        fields={"part_count": len(extraction.parts)},
         operation=lambda: run_structural_reconciliation_stage(
             extraction,
             markdown_text=markdown_text,
@@ -267,7 +253,6 @@ async def run_post_extraction_pipeline_async(
     geometry = await observe_statement_stage(
         observer,
         stage=StatementTelemetryStage.GEOMETRY_ENRICHMENT,
-        fields={"statement_count": len(structural.statements)},
         operation=lambda: run_geometry_enrichment_stage(
             structural,
             markdown_text=markdown_text,
@@ -278,7 +263,6 @@ async def run_post_extraction_pipeline_async(
     base = await observe_statement_stage(
         observer,
         stage=StatementTelemetryStage.BASE_REFERENCE_GRAPH,
-        fields={"statement_count": len(geometry.statements)},
         operation=lambda: run_base_reference_graph_stage(
             geometry,
             layout_context=layout_context,
@@ -289,11 +273,6 @@ async def run_post_extraction_pipeline_async(
     projection = await observe_statement_stage(
         observer,
         stage=StatementTelemetryStage.TEX_REFERENCE_PROJECTION,
-        fields={
-            "tex_available": (
-                tex_result is not None and tex_result.status in {"available", "partial"}
-            )
-        },
         operation=lambda: run_tex_reference_projection_stage(
             base,
             tex_result=tex_result,
@@ -303,7 +282,6 @@ async def run_post_extraction_pipeline_async(
     publication = await observe_statement_stage(
         observer,
         stage=StatementTelemetryStage.STATEMENT_PUBLICATION,
-        fields={"publication_outcome": projection.outcome},
         operation=lambda: run_statement_publication_stage(
             projection,
             document_id=document_id,

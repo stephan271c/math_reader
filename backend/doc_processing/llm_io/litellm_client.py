@@ -119,8 +119,6 @@ async def send_llm_request(
                 llm_call_id=llm_call_id,
                 usage_observer=usage_observer,
                 duration_ms=_duration_ms(request_start),
-                provider=client.custom_llm_provider,
-                model=model,
                 exc=exc,
             )
             raise
@@ -137,8 +135,6 @@ async def send_llm_request(
             llm_call_id=llm_call_id,
             usage_observer=usage_observer,
             duration_ms=_duration_ms(request_start),
-            provider=client.custom_llm_provider,
-            model=model,
             exc=exc,
         )
         raise
@@ -148,8 +144,6 @@ async def send_llm_request(
         usage_observer=usage_observer,
         success=True,
         duration_ms=_duration_ms(request_start),
-        provider=client.custom_llm_provider,
-        model=model,
         completion=completion,
         completion_dump=completion_dump,
     )
@@ -162,8 +156,6 @@ async def _record_litellm_usage(
     usage_observer: LlmUsageObserver | None,
     success: bool,
     duration_ms: int,
-    provider: str | None,
-    model: str | None,
     completion: Any,
     completion_dump: dict[str, Any],
 ) -> None:
@@ -174,7 +166,7 @@ async def _record_litellm_usage(
 
     def build_telemetry() -> LlmUsageTelemetry:
         normalized_usage = normalize_llm_usage(completion_dump.get("usage"))
-        cost, cost_source = litellm_completion_cost(
+        cost = litellm_completion_cost(
             completion,
             completion_dump,
             normalized_usage=normalized_usage,
@@ -192,9 +184,6 @@ async def _record_litellm_usage(
                 duration_ms=duration_ms,
                 cost=cost,
             ),
-            provider=provider,
-            model=model,
-            cost_source=cost_source,
         )
 
     await _attempt_litellm_accounting(usage_observer, build_telemetry)
@@ -205,8 +194,6 @@ async def _record_litellm_failure(
     llm_call_id: str,
     usage_observer: LlmUsageObserver | None,
     duration_ms: int,
-    provider: str | None,
-    model: str | None,
     exc: BaseException,
 ) -> None:
     """Attempt failure accounting without replacing the provider exception."""
@@ -221,9 +208,6 @@ async def _record_litellm_failure(
             llm_call_id=llm_call_id,
             success=False,
             metrics=LlmUsageMetrics(duration_ms=duration_ms),
-            provider=provider,
-            model=model,
-            cost_source="unavailable",
             error_type=type(exc).__name__,
         ),
     )

@@ -3,18 +3,14 @@ from __future__ import annotations
 from decimal import Decimal
 import sys
 from types import SimpleNamespace
-from uuid import uuid4
 
 from doc_processing.llm_io.usage import (
     NormalizedLlmUsage,
-    dict_or_none,
-    json_safe,
     langchain_usage_metadata_from_raw_usage,
     litellm_completion_cost,
     normalize_llm_usage,
+    response_cost_metadata,
     response_metadata_cost,
-    safe_chat_response_metadata,
-    safe_zai_response_metadata,
 )
 
 
@@ -103,43 +99,7 @@ def test_normalize_llm_usage_tolerates_missing_and_partial_usage() -> None:
     }
 
 
-def test_dict_or_none_and_json_safe_preserve_public_safe_payloads() -> None:
-    identifier = uuid4()
-    value = SimpleNamespace(
-        prompt_tokens=3,
-        cost=Decimal("0.12"),
-        uuid=identifier,
-        _private="hidden",
-    )
-
-    assert dict_or_none(value) == {
-        "prompt_tokens": 3,
-        "cost": "0.12",
-        "uuid": str(identifier),
-    }
-    assert json_safe({"items": (Decimal("1.2"), identifier)}) == {
-        "items": ["1.2", str(identifier)]
-    }
-
-
-def test_safe_chat_response_metadata_uses_chat_allowlist() -> None:
-    metadata = safe_chat_response_metadata(
-        {
-            "model_name": "usage-model",
-            "token_usage": {"prompt_tokens": 10},
-            "hidden_params": {"custom_llm_provider": "zai", "api_key": "secret"},
-            "messages": ["do not persist"],
-        }
-    )
-
-    assert metadata == {
-        "model_name": "usage-model",
-        "token_usage": {"prompt_tokens": 10},
-        "hidden_params": {"custom_llm_provider": "zai"},
-    }
-
-
-def test_safe_zai_response_metadata_uses_zai_allowlist() -> None:
+def test_response_cost_metadata_excludes_wide_provider_payload() -> None:
     response = SimpleNamespace(
         id="response-id",
         model="glm-5.1",
@@ -147,10 +107,7 @@ def test_safe_zai_response_metadata_uses_zai_allowlist() -> None:
         _hidden_params={"response_cost": "0.0025", "api_key": "secret"},
     )
 
-    assert safe_zai_response_metadata(response, usage=response.usage) == {
-        "id": "response-id",
-        "model": "glm-5.1",
-        "token_usage": {"prompt_tokens": 10},
+    assert response_cost_metadata(response) == {
         "hidden_params": {"response_cost": "0.0025"},
     }
 
@@ -159,11 +116,14 @@ def test_litellm_completion_cost_sources(monkeypatch) -> None:
     assert litellm_completion_cost(
         {"choices": []},
         {"_hidden_params": {"response_cost": 0.0012}},
-    ) == (Decimal("0.0012"), "litellm_response")
-    assert litellm_completion_cost(
-        {"id": "completion-id", "model": "gpt-4o-mini", "choices": []},
-        {"choices": [], "usage": None},
-    ) == (None, "unavailable")
+    ) == Decimal("0.0012")
+    assert (
+        litellm_completion_cost(
+            {"id": "completion-id", "model": "gpt-4o-mini", "choices": []},
+            {"choices": [], "usage": None},
+        )
+        is None
+    )
 
     monkeypatch.setitem(
         sys.modules,
@@ -182,15 +142,14 @@ def test_litellm_completion_cost_sources(monkeypatch) -> None:
         {"id": "completion-id"},
         {"usage": {"prompt_tokens": 10, "completion_tokens": 5}},
         normalized_usage=normalized,
-    ) == (Decimal("0.0042"), "litellm_calculated")
+    ) == Decimal("0.0042")
 
 
 def test_response_metadata_cost_sources() -> None:
-    assert response_metadata_cost({"hidden_params": {"response_cost": "0.0012"}}) == (
-        Decimal("0.0012"),
-        "response_metadata",
-    )
-    assert response_metadata_cost(None) == (None, "unavailable")
+    assert response_metadata_cost(
+        {"hidden_params": {"response_cost": "0.0012"}}
+    ) == Decimal("0.0012")
+    assert response_metadata_cost(None) is None
 
 
 def test_langchain_usage_metadata_from_raw_usage_requires_core_counts() -> None:

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from langchain_core.messages import HumanMessage, SystemMessage
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat.checkpoints import CanonicalCheckpointError, CanonicalCheckpointRef
 from app.chat.context.checkpoint_context import (
     CHECKPOINT_CONTEXT_FACTS_KEY,
     CheckpointContextFacts,
     CheckpointContextResult,
 )
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ChatCheckpointUnavailableError
 from app.chat.runs.service import ChatRunService
 from app.documents.models import Document
 from tests.app.chat_message_test_support import (
@@ -24,6 +27,17 @@ from tests.app.chat_request_helpers import (
 )
 from tests.app.chat_run_service_helpers import _FakeCheckpointHistory
 from tests.app.factories import AppTestFactory
+
+
+class _InvalidCheckpointContextHistory(_FakeCheckpointHistory):
+    async def context_facts_for_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        ref: CanonicalCheckpointRef,
+    ) -> CheckpointContextResult:
+        del thread_id, ref
+        raise CanonicalCheckpointError("Checkpoint context facts are invalid.")
 
 
 async def test_pre_sidecar_checkpoint_resyncs_once_then_uses_current_facts(
@@ -129,4 +143,60 @@ async def test_pre_sidecar_checkpoint_resyncs_once_then_uses_current_facts(
         ChatMessageRole.human,
         ChatMessageRole.ai,
         ChatMessageRole.human,
+    ]
+
+
+async def test_invalid_selected_checkpoint_context_is_an_operation_local_conflict(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id = await app_factory.create_project()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    existing_human_id = uuid4()
+    existing_assistant_id = uuid4()
+    async with session_factory() as session:
+        turn_id = uuid4()
+        stage_synthetic_chat_message(
+            session,
+            message_id=existing_human_id,
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="Retained question",
+            turn_id=turn_id,
+            canonical_index=0,
+        )
+        stage_synthetic_chat_message(
+            session,
+            message_id=existing_assistant_id,
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="Retained answer",
+            turn_id=turn_id,
+            canonical_index=1,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(
+            ChatCheckpointUnavailableError,
+            match="canonical checkpoint context is unavailable",
+        ):
+            await ChatRunService(
+                session,
+                checkpoint_history_dependency(
+                    checkpoint_history=_InvalidCheckpointContextHistory()
+                ),
+                settings=chat_run_settings(),
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=chat_submit_command(message="Unavailable continuation"),
+            )
+        await session.rollback()
+
+    async with session_factory() as session:
+        messages = await list_persisted_chat_messages(session, thread_id)
+
+    assert [message.id for message in messages] == [
+        existing_human_id,
+        existing_assistant_id,
     ]

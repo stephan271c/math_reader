@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field, fields
 
-from app.observability.contracts import JsonValue, snapshot_diagnostic_fields
 from doc_processing.references.tex_overlay import (
     TexReferenceProjectionConflictExample,
     TexReferenceProjectionOutcome,
@@ -193,17 +192,6 @@ class SearchBoundCounts:
         }
 
 
-def _projection_conflict_payload(
-    row: TexReferenceProjectionConflictExample,
-) -> dict[str, JsonValue]:
-    return {
-        "reason_code": row.reason_code,
-        "conflict_fields": list(row.conflict_fields),
-        "source_final_index": row.source_final_index,
-        "target_final_index": row.target_final_index,
-    }
-
-
 @dataclass(frozen=True, slots=True)
 class ReconciliationObservabilitySummary:
     policy_version: str
@@ -354,80 +342,6 @@ class ReconciliationObservabilitySummary:
                 self.reference_projection_totals.to_payload()
             )
         return payload
-
-    def reconciliation_diagnostic_fields(
-        self, *, include_details: bool = True
-    ) -> dict[str, JsonValue]:
-        del include_details
-        payload: dict[str, JsonValue] = {
-            "reconciliation_policy_version": self.policy_version,
-            "tex_statement_count": self.admission_counts.total,
-            "tex_render_usable_count": self.admission_counts.usable,
-            "tex_render_ignored_count": self.admission_counts.ignored,
-            "tex_admission_reason_counts": dict(self.admission_counts.by_reason),
-            "tex_number_known_count": self.author_number_counts.known,
-            "tex_number_unnumbered_count": self.author_number_counts.unnumbered,
-            "tex_number_unknown_count": self.author_number_counts.unknown,
-            "statement_pair_count": self.pair_counts.paired,
-            "standalone_tex_count": self.pair_counts.unpaired,
-            "statement_fragment_count": self.fragment_counts.total,
-            "statement_fragment_located_count": self.fragment_counts.located,
-            "statement_fragment_unlocated_count": self.fragment_counts.unlocated,
-            "statement_fragment_kind_counts": dict(self.fragment_counts.by_kind),
-            "tex_proof_usable_count": self.proof_admission_counts.usable,
-            "tex_proof_ignored_count": self.proof_admission_counts.ignored,
-            "tex_proof_admission_reason_counts": dict(
-                self.proof_admission_counts.by_reason
-            ),
-            "canonical_proof_origin_counts": dict(
-                self.canonical_proof_counts.by_origin
-            ),
-            "search_bound_kind_counts": dict(self.search_bound_counts.by_kind),
-            "bounded_search_failure_count": self.search_bound_counts.bounded_failures,
-            "order_conflicting_anchor_count": self.search_bound_counts.order_conflicts,
-            "synctex_hinted_search_count": (
-                self.page_hint_search_counts.hinted_searches
-            ),
-            "synctex_page_window_match_count": (
-                self.page_hint_search_counts.page_window_matches
-            ),
-            "synctex_widened_window_match_count": (
-                self.page_hint_search_counts.widened_window_matches
-            ),
-            "synctex_monotonic_fallback_count": (
-                self.page_hint_search_counts.monotonic_fallbacks
-            ),
-            "synctex_bound_conflict_count": (
-                self.page_hint_search_counts.bound_conflicts
-            ),
-            "residual_geometry_abstention_count": (
-                self.residual_geometry_abstention_count
-            ),
-        }
-        return snapshot_diagnostic_fields(payload)
-
-    def reference_projection_diagnostic_fields(
-        self, *, include_details: bool = True
-    ) -> dict[str, JsonValue]:
-        totals = self.reference_projection_totals
-        if totals is None:
-            raise ValueError(
-                "reconciliation summary has no reference projection totals"
-            )
-        payload: dict[str, JsonValue] = {
-            "projection_outcome": self.reference_projection_outcome,
-            **{
-                f"reference_{name}_count": value
-                for name, value in totals.to_payload().items()
-                if isinstance(value, int)
-            },
-        }
-        if include_details:
-            payload["reference_conflict_examples"] = [
-                _projection_conflict_payload(row)
-                for row in self.reference_projection_conflict_examples
-            ]
-        return snapshot_diagnostic_fields(payload)
 
 
 __all__ = [

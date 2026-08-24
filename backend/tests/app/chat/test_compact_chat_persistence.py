@@ -1,6 +1,6 @@
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from alembic import command
 import pytest
@@ -465,6 +465,111 @@ def test_migration_reports_missing_retained_heads_without_blocking_upgrade() -> 
         ) == {"checkpoint_id": "checkpoint-present"}
         checkpoints.drop(bind)
         assert migration._audit_same_database_checkpoint_heads(bind) is False
+
+
+def test_migration_diagnostic_does_not_gate_on_unsupported_checkpoint_schema() -> None:
+    metadata = sa.MetaData()
+    messages = sa.Table(
+        "chat_messages",
+        metadata,
+        sa.Column("id", sa.Uuid(), primary_key=True),
+        sa.Column("thread_id", sa.Uuid(), nullable=False),
+        sa.Column("role", sa.String(), nullable=False),
+        sa.Column("metadata_json", sa.JSON()),
+    )
+    sa.Table(
+        "checkpoints",
+        metadata,
+        sa.Column("unsupported_identity", sa.Text(), nullable=False),
+    )
+    engine = sa.create_engine("sqlite://")
+    metadata.create_all(engine)
+    assistant_id = uuid4()
+    with engine.begin() as bind:
+        bind.execute(
+            messages.insert().values(
+                id=assistant_id,
+                thread_id=uuid4(),
+                role="ai",
+                metadata_json={"checkpoint_id": "preserved-head"},
+            )
+        )
+
+        with pytest.warns(RuntimeWarning, match="unsupported schema"):
+            assert migration._audit_same_database_checkpoint_heads(bind) is True
+
+        assert bind.scalar(
+            sa.select(messages.c.metadata_json).where(messages.c.id == assistant_id)
+        ) == {"checkpoint_id": "preserved-head"}
+
+
+def test_migration_checkpoint_diagnostic_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metadata = sa.MetaData()
+    messages = sa.Table(
+        "chat_messages",
+        metadata,
+        sa.Column("id", sa.Uuid(), primary_key=True),
+        sa.Column("thread_id", sa.Uuid(), nullable=False),
+        sa.Column("role", sa.String(), nullable=False),
+        sa.Column("metadata_json", sa.JSON()),
+    )
+    sa.Table(
+        "checkpoints",
+        metadata,
+        sa.Column("thread_id", sa.Text(), nullable=False),
+        sa.Column("checkpoint_ns", sa.Text(), nullable=False),
+        sa.Column("checkpoint_id", sa.Text(), nullable=False),
+    )
+    engine = sa.create_engine("sqlite://")
+    metadata.create_all(engine)
+    monkeypatch.setattr(migration, "_CHECKPOINT_DIAGNOSTIC_LIMIT", 2)
+    checkpoint_selects: list[str] = []
+
+    def record_checkpoint_select(
+        _connection: object,
+        _cursor: object,
+        statement: str,
+        _parameters: object,
+        _context: object,
+        _executemany: bool,
+    ) -> None:
+        if (
+            statement.lstrip().upper().startswith("SELECT")
+            and "checkpoints" in statement
+        ):
+            checkpoint_selects.append(statement)
+
+    sa.event.listen(engine, "before_cursor_execute", record_checkpoint_select)
+    thread_id = uuid4()
+    assistant_ids = [UUID(int=index) for index in range(1, 4)]
+    with engine.begin() as bind:
+        bind.execute(
+            messages.insert(),
+            [
+                {
+                    "id": assistant_id,
+                    "thread_id": thread_id,
+                    "role": "ai",
+                    "metadata_json": {"checkpoint_id": f"head-{index}"},
+                }
+                for index, assistant_id in enumerate(assistant_ids, start=1)
+            ],
+        )
+
+        with pytest.warns(RuntimeWarning) as warning_records:
+            assert migration._audit_same_database_checkpoint_heads(bind) is True
+
+    [warning_record] = warning_records
+    message = str(warning_record.message)
+    assert "audited_assistant_count=2" in message
+    assert "missing_retained_head_count=2" in message
+    assert "truncated=True" in message
+    assert str(assistant_ids[0]) in message
+    assert str(assistant_ids[1]) in message
+    assert str(assistant_ids[2]) not in message
+    assert len(checkpoint_selects) == 1
 
 
 def test_same_database_upgrade_keeps_missing_checkpoint_identity(

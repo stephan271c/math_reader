@@ -174,7 +174,7 @@ async def test_stop_route_is_idempotent_and_targets_active_run_at_handling_time(
     }
     assert timing.status == "cancelled"
     assert timing.error_type == "CancelledError"
-    assert timing.error_message is None
+    assert not hasattr(timing, "error_message")
     assert [message["role"] for message in await _messages(client, thread["id"])] == [
         ChatMessageRole.human
     ]
@@ -338,7 +338,7 @@ async def test_stop_during_canonical_persistence_commits_one_complete_assistant(
     assert timing.correlation_json["request_id"] != "req-stop-during-persist"
     assert timing.status == "completed"
     assert timing.error_type is None
-    assert timing.error_message is None
+    assert not hasattr(timing, "error_message")
     messages = await _messages(client, thread["id"])
     assert messages[0]["text"] == "Commit despite Stop"
     assert messages[1]["parts"] == [

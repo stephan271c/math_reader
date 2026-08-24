@@ -144,6 +144,12 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
         "source synchronization replace",
         "until next source snapshot",
     ),
+    "external_source_catalog_identities": TableAuthority(
+        "Compact resolver candidate projection",
+        "external-source catalog and invalidation",
+        "source synchronization replace",
+        "parent snapshot lifetime",
+    ),
     "external_source_nlab_aliases": TableAuthority(
         "Derived nLab alias lookup",
         "external-source catalog",
@@ -155,6 +161,24 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
         "external-source reader",
         "source synchronization replace",
         "parent snapshot lifetime",
+    ),
+    "external_source_resolution_dependencies": TableAuthority(
+        "Resolver lookup dependencies for targeted invalidation",
+        "external-source publication",
+        "source synchronization replace",
+        "parent snapshot lifetime",
+    ),
+    "external_source_projection_generations": TableAuthority(
+        "Monotonic invalidation generation allocator",
+        "external-source publication",
+        "external-source repository",
+        "durable singleton",
+    ),
+    "external_source_projection_stale": TableAuthority(
+        "Coalesced logical-key projection repair work",
+        "external-source synchronizers",
+        "identity publication and generation-fenced repair",
+        "until observed repair publication",
     ),
     "external_source_search_chunks": TableAuthority(
         "Derived external-source search passages/vectors",

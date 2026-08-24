@@ -21,7 +21,7 @@ class CapturedDiagnostic:
         if name == "event_type":
             return self._event.event_name
         if name == "payload_json":
-            return self._event.fields or {}
+            return {}
         if name == "correlation_json":
             return {
                 key: str(value)
@@ -48,9 +48,9 @@ def install_telemetry_capture(monkeypatch: Any) -> None:
     original_diagnostic_record = DiagnosticRecorder.record
     original_usage_record = NormalizedLlmUsageRecorder.record
 
-    async def capture_diagnostic(self, event, *, exception=None) -> None:
+    async def capture_diagnostic(self, event) -> None:
         diagnostic_events.append(event)
-        await original_diagnostic_record(self, event, exception=exception)
+        await original_diagnostic_record(self, event)
 
     async def capture_usage(self, record) -> None:
         llm_usage_records.append(record)

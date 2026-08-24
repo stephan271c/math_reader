@@ -18,11 +18,7 @@ from app.document_pipeline.state import (
     StatementPublicationSourceStaleError,
     statement_extraction_progress,
 )
-from app.documents.ocr_source import (
-    PdfBackedOcrLayoutSource,
-    alignment_diagnostic_fields,
-    load_pdf_backed_ocr_layout_source,
-)
+from app.documents.ocr_source import load_pdf_backed_ocr_layout_source
 from app.ingestion.extraction_checkpoint import (
     DocumentStatementExtractionCheckpointStore,
 )
@@ -107,16 +103,12 @@ class StatementExtractionService:
         source_ocr = await run_observed_stage(
             recorder=stage_recorder,
             stage="source_ocr",
-            started_message="Statement extraction source OCR load started.",
             completed_status="loaded",
-            completed_message="Statement extraction source OCR loaded.",
             operation=lambda: load_pdf_backed_ocr_layout_source(
                 self.session_factory,
                 document_id=document_id,
                 collect_diagnostics=verbose,
             ),
-            completed_fields=_source_ocr_loaded_fields,
-            failed_message="Statement extraction source OCR load failed.",
         )
         optional_tex_failure = False
         try:
@@ -147,9 +139,6 @@ class StatementExtractionService:
                 await stage_recorder.record(
                     stage="tex_aux",
                     status="skipped",
-                    message=(
-                        "TeX AUX enrichment skipped after source extraction failure."
-                    ),
                     level="warning",
                 )
             tex_result = None
@@ -164,9 +153,6 @@ class StatementExtractionService:
                 await stage_recorder.record(
                     stage="tex_aux",
                     status="skipped",
-                    message=(
-                        "TeX AUX enrichment skipped after source extraction failure."
-                    ),
                     level="warning",
                 )
             raise
@@ -174,7 +160,6 @@ class StatementExtractionService:
             await record_tex_source_outcomes(
                 stage_recorder,
                 tex_result=tex_result,
-                verbose=verbose,
             )
 
         async def report_progress(completed: int, total: int) -> None:
@@ -186,7 +171,6 @@ class StatementExtractionService:
                 completed=completed,
                 total=total,
             )
-            await stage_recorder.record_progress(completed=completed, total=total)
             try:
                 async with self.session_factory() as progress_session:
                     await DocumentPipelineStateService(
@@ -249,14 +233,11 @@ class StatementExtractionService:
                 stage_recorder,
                 tex_result=tex_result,
                 reconciliation=result.reconciliation_summary,
-                verbose=verbose,
             )
         statement_count = await run_observed_stage(
             recorder=stage_recorder,
             stage="resolved_statements",
-            started_message="Statement extraction resolved statement storage started.",
             completed_status="stored",
-            completed_message="Statement extraction resolved statements stored.",
             operation=lambda: self._store_resolved_statements(
                 document_id=document_id,
                 expected_generation_id=expected_generation_id,
@@ -265,24 +246,14 @@ class StatementExtractionService:
                 expected_ocr_revision=source_ocr.ocr_source.ocr_revision,
                 expected_task_id=expected_task_id,
             ),
-            completed_fields=lambda value: {"statement_count": value},
-            failed_message="Statement extraction resolved statement storage failed.",
             exception_statuses=(
                 ObservedStageExceptionStatus(
                     exception_type=StatementPublicationStateStaleError,
                     status="skipped",
-                    message=(
-                        "Statement storage skipped because its pending phase closed."
-                    ),
-                    fields={"stale_state": True},
                 ),
                 ObservedStageExceptionStatus(
                     exception_type=StatementPublicationSourceStaleError,
                     status="skipped",
-                    message=(
-                        "Statement storage skipped because its OCR source is stale."
-                    ),
-                    fields={"stale_source": True},
                 ),
             ),
         )
@@ -312,16 +283,3 @@ class StatementExtractionService:
             )
             await session.commit()
             return len(app_resolved_statements.statement_rows())
-
-
-def _source_ocr_loaded_fields(
-    source_ocr: PdfBackedOcrLayoutSource,
-) -> dict[str, int | str | None]:
-    ocr_source = source_ocr.ocr_source
-    return {
-        **alignment_diagnostic_fields(source_ocr),
-        "markdown_char_count": len(ocr_source.content.markdown),
-        "page_count": ocr_source.content.page_count,
-        "block_count": ocr_source.content.block_count,
-        "source_pdf_byte_count": ocr_source.source_pdf_byte_count,
-    }

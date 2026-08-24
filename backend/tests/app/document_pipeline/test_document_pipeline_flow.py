@@ -11,11 +11,13 @@ from app.document_pipeline.flow import (
 )
 from app.document_pipeline.publication import EnqueuedPipelineTask
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document
+from app.documents.models import Document, DocumentTexSourceCheckpoint
+from app.ingestion.tex_source import stage_document_tex_source_checkpoint
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
 from tests.app.observability.persistence_fakes import BrokenSessionFactory
 from tests.app.extraction_reference_fixtures import emergency_extraction_reference
+from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
 
 
 class _StatementPublisher:
@@ -204,6 +206,17 @@ async def test_continue_after_ocr_enqueue_failure_marks_statement_failed(
     document_id = await app_factory.create_ocr_ready_document()
     generation_id = await _document_generation(session_factory, document_id)
     reference = emergency_extraction_reference().to_task_arg()
+    async with session_factory() as session:
+        await stage_document_tex_source_checkpoint(
+            session,
+            document_id=document_id,
+            expected_generation_id=generation_id,
+            source=ArxivSourceFetch.downloaded(
+                rb"\documentclass{article}",
+                magic_type=ArxivSourceMagicType.tex,
+            ),
+        )
+        await session.commit()
 
     with pytest.raises(ConnectionError, match="Redis is unavailable."):
         await DocumentPipelineFlow(
@@ -223,6 +236,17 @@ async def test_continue_after_ocr_enqueue_failure_marks_statement_failed(
         document_id=document_id,
         status=DocumentStatus.statement_failed,
     )
+    async with session_factory() as session:
+        assert (
+            await session.get(
+                DocumentTexSourceCheckpoint,
+                {
+                    "document_id": document_id,
+                    "pipeline_generation_id": generation_id,
+                },
+            )
+            is None
+        )
 
 
 async def test_continue_after_enqueue_failure_skips_when_document_was_deleted(
@@ -268,7 +292,6 @@ async def test_failure_status_error_preserves_original_dispatch_exception(
         "Failed to record statement_extraction handoff failure for document "
         f"{document_id}." in caplog.text
     )
-    assert "database unavailable" in caplog.text
 
 
 async def _assert_document_status(

@@ -1,21 +1,15 @@
-"""Typed diagnostic and LLM-accounting contracts shared by telemetry emitters."""
+"""Bounded diagnostic and LLM-accounting contracts shared by emitters."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from math import isfinite
 import re
 from typing import Any, Protocol
 from uuid import UUID
 
 
 type JsonScalar = str | int | float | bool | None
-type JsonValue = JsonScalar | list[JsonValue] | Mapping[str, JsonValue]
-type DiagnosticFields = Mapping[str, JsonValue]
-
-
 # Correlation fields are the bounded shared vocabulary copied into logs.
 CORRELATION_FIELDS = (
     "request_id",
@@ -28,12 +22,6 @@ CORRELATION_FIELDS = (
     "chat_turn_id",
     "pipeline_phase",
     "llm_call_id",
-)
-
-# Stage diagnostics own these keys so callers cannot desynchronize event identity
-# from the fields used for manual diagnostics.
-STAGE_EVENT_RESERVED_FIELD_KEYS = frozenset(
-    ("stage", "status", "duration_ms", "error_type", "error_message")
 )
 
 _DIAGNOSTIC_EVENT_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$")
@@ -121,22 +109,17 @@ class CorrelationSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class DiagnosticEvent:
-    """One generic diagnostic intent shared by structured logs and metrics."""
+    """One bounded diagnostic intent shared by structured logs and metrics."""
 
     event_name: str
-    message: str
     correlation: CorrelationSnapshot
     level: str = "info"
     status: str | None = None
     duration_ms: int | None = None
     error_type: str | None = None
-    error_message: str | None = None
-    fields: DiagnosticFields | None = None
 
     def __post_init__(self) -> None:
         validate_diagnostic_event_token("event_name", self.event_name)
-        if not isinstance(self.message, str):
-            raise TypeError("diagnostic event message must be a string.")
         if self.level not in _DIAGNOSTIC_LEVELS:
             supported = ", ".join(sorted(_DIAGNOSTIC_LEVELS))
             raise ValueError(f"diagnostic event level must be one of: {supported}.")
@@ -145,52 +128,6 @@ class DiagnosticEvent:
         _validate_optional_non_negative_int("duration_ms", self.duration_ms)
         if self.error_type is not None:
             validate_diagnostic_event_token("error_type", self.error_type)
-        if self.error_message is not None and not isinstance(self.error_message, str):
-            raise TypeError("error_message must be str or None.")
-        if self.fields is not None:
-            if not isinstance(self.fields, Mapping):
-                raise TypeError("diagnostic event fields must be a mapping or None.")
-            object.__setattr__(
-                self,
-                "fields",
-                snapshot_diagnostic_fields(self.fields),
-            )
-
-
-def snapshot_diagnostic_fields(fields: DiagnosticFields) -> dict[str, JsonValue]:
-    """Validate and detach the JSON-compatible diagnostic field tree."""
-
-    return _snapshot_json_mapping(fields, path="diagnostic event fields")
-
-
-def _snapshot_json_mapping(
-    value: Mapping[str, JsonValue],
-    *,
-    path: str,
-) -> dict[str, JsonValue]:
-    copied: dict[str, JsonValue] = {}
-    for key, item in value.items():
-        if not isinstance(key, str):
-            raise TypeError(f"{path} keys must be strings.")
-        copied[key] = _snapshot_json_value(item, path=f"{path}.{key}")
-    return copied
-
-
-def _snapshot_json_value(value: JsonValue, *, path: str) -> JsonValue:
-    if value is None or type(value) is str or type(value) is bool or type(value) is int:
-        return value
-    if type(value) is float:
-        if not isfinite(value):
-            raise ValueError(f"{path} must contain a finite JSON number.")
-        return value
-    if isinstance(value, list):
-        return [
-            _snapshot_json_value(item, path=f"{path}[{index}]")
-            for index, item in enumerate(value)
-        ]
-    if isinstance(value, Mapping):
-        return _snapshot_json_mapping(value, path=path)
-    raise TypeError(f"{path} must contain only JSON-compatible diagnostic values.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,11 +186,7 @@ class LlmUsageRecord:
     success: bool
     correlation: CorrelationSnapshot
     metrics: LlmUsageMetrics
-    provider: str | None = None
-    model: str | None = None
-    cost_source: str | None = None
     error_type: str | None = None
-    error_message: str | None = None
 
     def __post_init__(self) -> None:
         validate_diagnostic_event_token("operation", self.operation)
@@ -269,11 +202,7 @@ class LlmUsageTelemetry:
     success: bool
     llm_call_id: str
     metrics: LlmUsageMetrics
-    provider: str | None = None
-    model: str | None = None
-    cost_source: str | None = None
     error_type: str | None = None
-    error_message: str | None = None
 
 
 class LlmUsageObserver(Protocol):

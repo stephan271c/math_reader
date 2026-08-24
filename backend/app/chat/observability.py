@@ -12,7 +12,6 @@ from collections.abc import Callable, Mapping
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from app.observability.contracts import (
     CorrelationSnapshot,
@@ -24,7 +23,6 @@ from app.observability.llm_usage import NormalizedLlmUsageRecorder
 from doc_processing.llm_io.usage import (
     normalize_llm_usage,
     response_metadata_cost,
-    safe_chat_response_metadata,
 )
 
 
@@ -58,7 +56,6 @@ class ChatObservabilityRecorder:
     async def record_model_success(
         self,
         *,
-        model: BaseChatModel,
         response: Any,
         llm_call_id: str,
         duration_ms: int,
@@ -67,10 +64,10 @@ class ChatObservabilityRecorder:
             message = _response_ai_message(response)
             raw_usage = _message_raw_usage(message)
             normalized_usage = normalize_llm_usage(raw_usage)
-            raw_response_metadata = safe_chat_response_metadata(
-                getattr(message, "response_metadata", None)
+            response_metadata = getattr(message, "response_metadata", None)
+            cost = response_metadata_cost(
+                response_metadata if isinstance(response_metadata, Mapping) else None
             )
-            cost, cost_source = response_metadata_cost(raw_response_metadata)
             return LlmUsageRecord(
                 operation=CHAT_LLM_OPERATION,
                 success=True,
@@ -80,9 +77,6 @@ class ChatObservabilityRecorder:
                     cost=cost,
                     **normalized_usage.as_record_kwargs(),
                 ),
-                provider=_model_provider(model, raw_response_metadata),
-                model=_model_name(model, raw_response_metadata),
-                cost_source=cost_source,
             )
 
         await self._attempt_usage_accounting(build_record)
@@ -90,7 +84,6 @@ class ChatObservabilityRecorder:
     async def record_model_failure(
         self,
         *,
-        model: BaseChatModel,
         llm_call_id: str,
         duration_ms: int,
         exc: BaseException,
@@ -101,9 +94,6 @@ class ChatObservabilityRecorder:
                 success=False,
                 correlation=self._llm_correlation(llm_call_id),
                 metrics=LlmUsageMetrics(duration_ms=duration_ms),
-                provider=_model_provider(model, None),
-                model=_model_name(model, None),
-                cost_source="unavailable",
                 error_type=type(exc).__name__,
             )
         )
@@ -139,7 +129,6 @@ async def record_chat_stream_timing(
     await service.record(
         DiagnosticEvent(
             event_name=CHAT_STREAM_EVENT_TYPE,
-            message=f"PDF chat stream delivery {status}.",
             level=level,
             correlation=correlation,
             status=status,
@@ -186,47 +175,4 @@ def _message_raw_usage(message: AIMessage | None) -> Any | None:
     usage_metadata = getattr(message, "usage_metadata", None)
     if usage_metadata:
         return usage_metadata
-    return None
-
-
-def _model_provider(
-    model: BaseChatModel,
-    metadata: Mapping[str, Any] | None,
-) -> str | None:
-    provider = getattr(model, "custom_llm_provider", None)
-    if isinstance(provider, str) and provider:
-        return provider
-    if isinstance(metadata, Mapping):
-        provider = metadata.get("model_provider") or metadata.get("provider")
-        if isinstance(provider, str) and provider:
-            return provider
-        hidden_params = metadata.get("hidden_params")
-        if isinstance(hidden_params, Mapping):
-            provider = hidden_params.get("custom_llm_provider")
-            if isinstance(provider, str) and provider:
-                return provider
-    llm_type = getattr(model, "_llm_type", None)
-    if llm_type == "zai-chat-model":
-        return "zai"
-    if isinstance(llm_type, str) and llm_type:
-        return llm_type
-    return None
-
-
-def _model_name(
-    model: BaseChatModel,
-    metadata: Mapping[str, Any] | None,
-) -> str | None:
-    for value in (
-        getattr(model, "model_name", None),
-        getattr(model, "model", None),
-        getattr(model, "base_model", None),
-    ):
-        if isinstance(value, str) and value:
-            return value
-    if isinstance(metadata, Mapping):
-        for key in ("model_name", "model"):
-            value = metadata.get(key)
-            if isinstance(value, str) and value:
-                return value
     return None

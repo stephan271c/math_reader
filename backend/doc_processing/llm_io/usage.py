@@ -11,7 +11,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, TypedDict
-from uuid import UUID
 
 from langchain_core.messages.ai import UsageMetadata
 
@@ -95,109 +94,33 @@ def normalize_llm_usage(usage: Any | None) -> NormalizedLlmUsage:
     )
 
 
-def dict_or_none(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, Mapping):
-        return {str(key): json_safe(item) for key, item in value.items()}
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        dumped = model_dump()
-        if isinstance(dumped, Mapping):
-            return {str(key): json_safe(item) for key, item in dumped.items()}
-    if hasattr(value, "__dict__"):
-        return {
-            str(key): json_safe(item)
-            for key, item in vars(value).items()
-            if not key.startswith("_")
-        }
-    return None
+def response_cost_metadata(response: Any) -> dict[str, dict[str, str]]:
+    """Project only validated cost into provider response metadata."""
 
-
-def json_safe(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(key): json_safe(item) for key, item in value.items()}
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        dumped = model_dump()
-        if isinstance(dumped, Mapping):
-            return {str(key): json_safe(item) for key, item in dumped.items()}
-    if hasattr(value, "__dict__"):
-        return {
-            str(key): json_safe(item)
-            for key, item in vars(value).items()
-            if not key.startswith("_")
-        }
-    if isinstance(value, list):
-        return [json_safe(item) for item in value]
-    if isinstance(value, tuple):
-        return [json_safe(item) for item in value]
-    if isinstance(value, UUID | Decimal):
-        return str(value)
-    if isinstance(value, str | int | float | bool) or value is None:
-        return value
-    return str(value)
-
-
-def safe_chat_response_metadata(metadata: Any) -> dict[str, Any] | None:
-    """Keep LangChain chat metadata in the normalized accounting shape."""
-
-    if not isinstance(metadata, Mapping):
-        return None
-    safe: dict[str, Any] = {}
-    for key in (
-        "id",
-        "object",
-        "created",
-        "model",
-        "model_name",
-        "model_provider",
-        "provider",
-        "system_fingerprint",
-        "finish_reason",
-        "response_cost",
-        "cost",
-    ):
-        if key in metadata:
-            safe[key] = json_safe(metadata[key])
-
-    for usage_key in ("token_usage", "usage"):
-        usage = dict_or_none(metadata.get(usage_key))
-        if usage is not None:
-            safe[usage_key] = usage
-
-    hidden_params = dict_or_none(
-        metadata.get("_hidden_params") or metadata.get("hidden_params")
+    cost = _decimal_value(
+        _first_present(
+            response,
+            (
+                ("_hidden_params", "response_cost"),
+                ("hidden_params", "response_cost"),
+                ("response_cost",),
+                ("cost",),
+            ),
+        ),
+        field_name="response cost",
     )
-    _add_safe_hidden_params(safe, hidden_params)
-    return safe or None
-
-
-def safe_zai_response_metadata(response: Any, *, usage: Any) -> dict[str, Any]:
-    """Serialize Z.AI response metadata without depending on a specific SDK type."""
-
-    metadata: dict[str, Any] = {}
-    for key in ("id", "object", "created", "model", "system_fingerprint"):
-        value = _attr(response, key)
-        if value is not None:
-            metadata[key] = json_safe(value)
-
-    raw_usage = dict_or_none(usage)
-    if raw_usage is not None:
-        metadata["token_usage"] = raw_usage
-
-    hidden_params = dict_or_none(
-        _attr(response, "_hidden_params") or _attr(response, "hidden_params")
-    )
-    _add_safe_hidden_params(metadata, hidden_params)
-    return metadata
+    if cost is None:
+        return {}
+    return {"hidden_params": {"response_cost": str(cost)}}
 
 
 def response_metadata_cost(
     metadata: Mapping[str, Any] | None,
-) -> tuple[Decimal | None, str]:
+) -> Decimal | None:
     """Return an explicit provider-reported cost when response metadata has one."""
 
     if metadata is None:
-        return None, "unavailable"
+        return None
     for path in (
         ("hidden_params", "response_cost"),
         ("response_cost",),
@@ -214,8 +137,8 @@ def response_metadata_cost(
         if found:
             cost = _decimal_value(value, field_name="response cost")
             if cost is not None:
-                return cost, "response_metadata"
-    return None, "unavailable"
+                return cost
+    return None
 
 
 def litellm_completion_cost(
@@ -223,7 +146,7 @@ def litellm_completion_cost(
     completion_dump: Mapping[str, Any],
     *,
     normalized_usage: NormalizedLlmUsage | None = None,
-) -> tuple[Decimal | None, str]:
+) -> Decimal | None:
     """Prefer provider-reported LiteLLM cost, then fall back to LiteLLM calculation."""
 
     response_cost = _decimal_value(
@@ -239,26 +162,26 @@ def litellm_completion_cost(
         field_name="LiteLLM response cost",
     )
     if response_cost is not None:
-        return response_cost, "litellm_response"
+        return response_cost
 
     if normalized_usage is None:
         normalized_usage = normalize_llm_usage(
             _first_present(completion_dump, ("usage",))
         )
     if normalized_usage.input_tokens is None or normalized_usage.output_tokens is None:
-        return None, "unavailable"
+        return None
 
     try:
         from litellm import completion_cost
 
         calculated = completion_cost(completion_response=completion)
     except Exception:  # noqa: BLE001
-        return None, "unavailable"
+        return None
 
     calculated_cost = _decimal_value(calculated, field_name="calculated LiteLLM cost")
     if calculated_cost is None:
-        return None, "unavailable"
-    return calculated_cost, "litellm_calculated"
+        return None
+    return calculated_cost
 
 
 def langchain_usage_metadata_from_raw_usage(usage: Any) -> UsageMetadata | None:
@@ -289,26 +212,6 @@ def langchain_usage_metadata_from_raw_usage(usage: Any) -> UsageMetadata | None:
             "reasoning": normalized.reasoning_tokens
         }
     return usage_metadata
-
-
-def _add_safe_hidden_params(
-    metadata: dict[str, Any],
-    hidden_params: dict[str, Any] | None,
-) -> None:
-    if hidden_params is None:
-        return
-    safe_hidden = {
-        key: hidden_params[key]
-        for key in (
-            "response_cost",
-            "cache_hit",
-            "custom_llm_provider",
-            "model_id",
-        )
-        if key in hidden_params
-    }
-    if safe_hidden:
-        metadata["hidden_params"] = safe_hidden
 
 
 _MISSING = object()

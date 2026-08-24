@@ -5,11 +5,14 @@ from __future__ import annotations
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete, select
+from datetime import UTC, datetime
+from sqlalchemy import case, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.db.upsert import dialect_upsert_insert
 from app.external_sources.models import (
+    ExternalSourceCatalogIdentity,
     ExternalSourceSyncState,
     ExternalSourceDocument,
     ExternalSourceNlabAlias,
@@ -17,11 +20,17 @@ from app.external_sources.models import (
     ExternalSourceSearchChunk,
     ExternalSourceSection,
     ExternalSource,
+    ExternalSourceProjectionGeneration,
+    ExternalSourceProjectionStale,
+    ExternalSourceResolutionDependency,
 )
+from app.external_sources.catalog import reference_identity_projection
 from doc_processing.retrieval.search_normalization import normalize_search_query
 
 if TYPE_CHECKING:
     from app.external_sources.contracts import (
+        ExternalSourceCatalogIdentity as CatalogIdentityDraft,
+        ExternalSourceCatalogLookup,
         ParsedExternalSourceDocument,
         ExternalSourceSearchChunk as ChunkDraft,
     )
@@ -36,6 +45,35 @@ class ExternalSourceRepository:
     async def current_commit(self, source: ExternalSource | str) -> str | None:
         state = await self.session.get(ExternalSourceSyncState, str(source))
         return state.upstream_commit if state is not None else None
+
+    async def projection_stale_documents(
+        self, source: ExternalSource | str
+    ) -> tuple[tuple[str, int], ...]:
+        rows = await self.session.execute(
+            select(
+                ExternalSourceProjectionStale.owner_source_key,
+                ExternalSourceProjectionStale.generation,
+            )
+            .where(
+                ExternalSourceProjectionStale.owner_source
+                == ExternalSource(source).value
+            )
+            .order_by(ExternalSourceProjectionStale.owner_source_key)
+        )
+        return tuple((source_key, generation) for source_key, generation in rows)
+
+    async def clear_projection_stale(
+        self, source: ExternalSource | str, source_key: str, generation: int
+    ) -> bool:
+        result = await self.session.execute(
+            delete(ExternalSourceProjectionStale).where(
+                ExternalSourceProjectionStale.owner_source
+                == ExternalSource(source).value,
+                ExternalSourceProjectionStale.owner_source_key == source_key,
+                ExternalSourceProjectionStale.generation == generation,
+            )
+        )
+        return bool(getattr(result, "rowcount", 0))
 
     async def replace_document(
         self,
@@ -67,7 +105,26 @@ class ExternalSourceRepository:
                     f"External-source chunk {chunk.chunk_key!r} canonical text does "
                     "not match its parent Markdown slice."
                 )
-        await self.delete_document(source, document.source_key)
+        existing = await self.session.scalar(
+            select(ExternalSourceDocument)
+            .where(
+                ExternalSourceDocument.source == source,
+                ExternalSourceDocument.source_key == document.source_key,
+            )
+            .options(selectinload(ExternalSourceDocument.catalog_identities))
+        )
+        old_identities = tuple(existing.catalog_identities) if existing else ()
+        identity_projection = reference_identity_projection(document)
+        await self._invalidate_changed_identities(
+            old_identities,
+            identity_projection,
+            replacing_document_id=existing.id if existing is not None else None,
+            replacing_source=source,
+            replacing_source_key=document.source_key,
+        )
+        if existing is not None:
+            await self.session.delete(existing)
+            await self.session.flush()
         record = ExternalSourceDocument(
             source=source,
             source_key=document.source_key,
@@ -139,6 +196,13 @@ class ExternalSourceRepository:
                     and occurrence.raw_target.strip()
                 )
             ]
+        record.catalog_identities = [
+            _catalog_identity_record(identity) for identity in identity_projection
+        ]
+        record.resolution_dependencies = [
+            _dependency_record(dependency)
+            for dependency in document.resolution_dependencies
+        ]
         self.session.add(record)
         await self.session.flush()
         return record
@@ -146,13 +210,208 @@ class ExternalSourceRepository:
     async def delete_document(
         self, source: ExternalSource | str, source_key: str
     ) -> bool:
-        result = await self.session.execute(
-            delete(ExternalSourceDocument).where(
+        existing = await self.session.scalar(
+            select(ExternalSourceDocument)
+            .where(
                 ExternalSourceDocument.source == ExternalSource(source).value,
                 ExternalSourceDocument.source_key == source_key,
             )
+            .options(selectinload(ExternalSourceDocument.catalog_identities))
         )
-        return bool(getattr(result, "rowcount", 0))
+        if existing is None:
+            return False
+        await self._invalidate_changed_identities(
+            tuple(existing.catalog_identities),
+            (),
+            replacing_document_id=existing.id,
+            replacing_source=ExternalSource(source).value,
+            replacing_source_key=source_key,
+        )
+        await self.session.delete(existing)
+        await self.session.execute(
+            delete(ExternalSourceProjectionStale).where(
+                ExternalSourceProjectionStale.owner_source
+                == ExternalSource(source).value,
+                ExternalSourceProjectionStale.owner_source_key == source_key,
+            )
+        )
+        await self.session.flush()
+        return True
+
+    async def refresh_projection_metadata(
+        self,
+        document: "ParsedExternalSourceDocument",
+        *,
+        observed_stale_generation: int | None = None,
+    ) -> None:
+        """Refresh compact invalidation state without rebuilding unchanged output."""
+
+        record = await self.session.scalar(
+            select(ExternalSourceDocument)
+            .where(
+                ExternalSourceDocument.source == document.source,
+                ExternalSourceDocument.source_key == document.source_key,
+            )
+            .options(
+                selectinload(ExternalSourceDocument.catalog_identities),
+                selectinload(ExternalSourceDocument.resolution_dependencies),
+            )
+        )
+        if record is None:
+            raise LookupError(
+                "Cannot refresh metadata for a missing external document."
+            )
+        projection = reference_identity_projection(document)
+        await self._invalidate_changed_identities(
+            tuple(record.catalog_identities),
+            projection,
+            replacing_document_id=record.id,
+            replacing_source=document.source,
+            replacing_source_key=document.source_key,
+        )
+        record.catalog_identities.clear()
+        record.resolution_dependencies.clear()
+        await self.session.flush()
+        record.catalog_identities = [
+            _catalog_identity_record(identity) for identity in projection
+        ]
+        record.resolution_dependencies = [
+            _dependency_record(dependency)
+            for dependency in document.resolution_dependencies
+        ]
+        if observed_stale_generation is not None:
+            await self.clear_projection_stale(
+                document.source,
+                document.source_key,
+                observed_stale_generation,
+            )
+        await self.session.flush()
+
+    async def _invalidate_changed_identities(
+        self,
+        old_rows: tuple[ExternalSourceCatalogIdentity, ...],
+        new_identities: tuple["CatalogIdentityDraft", ...],
+        *,
+        replacing_document_id: object | None,
+        replacing_source: str,
+        replacing_source_key: str,
+    ) -> None:
+        old_by_key = _stored_identity_targets(old_rows)
+        new_by_key = _draft_identity_targets(new_identities)
+        candidate_changed: list[tuple[str, str, str, str, str]] = []
+        for key in sorted(set(old_by_key) | set(new_by_key)):
+            source, kind, scope, lookup_hash, identity = key
+            statement = select(
+                ExternalSourceCatalogIdentity.target_source_key,
+                ExternalSourceCatalogIdentity.target_title,
+                ExternalSourceCatalogIdentity.target_section_key,
+            ).where(
+                ExternalSourceCatalogIdentity.target_source == source,
+                ExternalSourceCatalogIdentity.lookup_kind == kind,
+                ExternalSourceCatalogIdentity.scope_source_key == scope,
+                ExternalSourceCatalogIdentity.lookup_hash == lookup_hash,
+                ExternalSourceCatalogIdentity.lookup_identity == identity,
+            )
+            if replacing_document_id is not None:
+                statement = statement.where(
+                    ExternalSourceCatalogIdentity.document_id != replacing_document_id
+                )
+            others = {
+                (row.target_source_key, row.target_title, row.target_section_key)
+                for row in (await self.session.execute(statement))
+            }
+            if others | old_by_key.get(key, set()) != others | new_by_key.get(
+                key, set()
+            ):
+                candidate_changed.append(key)
+        if not candidate_changed:
+            return
+        affected: set[tuple[str, str]] = set()
+        for source, kind, scope, lookup_hash, identity in candidate_changed:
+            rows = await self.session.execute(
+                select(
+                    ExternalSourceDocument.source,
+                    ExternalSourceDocument.source_key,
+                )
+                .join(ExternalSourceResolutionDependency)
+                .where(
+                    ExternalSourceResolutionDependency.target_source == source,
+                    ExternalSourceResolutionDependency.lookup_kind == kind,
+                    ExternalSourceResolutionDependency.scope_source_key == scope,
+                    ExternalSourceResolutionDependency.lookup_hash == lookup_hash,
+                    ExternalSourceResolutionDependency.lookup_identity == identity,
+                )
+                .with_for_update(of=ExternalSourceDocument)
+            )
+            affected.update(
+                (owner_source, owner_key) for owner_source, owner_key in rows
+            )
+        affected.discard((replacing_source, replacing_source_key))
+        if not affected:
+            return
+        generation = await self._next_projection_generation()
+        now = datetime.now(UTC)
+        for owner_source, owner_source_key in affected:
+            await self._upsert_projection_stale(
+                owner_source,
+                owner_source_key,
+                generation,
+            )
+            state = await self.session.get(ExternalSourceSyncState, owner_source)
+            if state is None:
+                state = ExternalSourceSyncState(source=owner_source)
+                self.session.add(state)
+            state.next_run_at = now
+
+    async def _upsert_projection_stale(
+        self,
+        owner_source: str,
+        owner_source_key: str,
+        generation: int,
+    ) -> None:
+        """Atomically retain the newest invalidation for one logical work key."""
+
+        statement = dialect_upsert_insert(
+            self.session, ExternalSourceProjectionStale
+        ).values(
+            owner_source=owner_source,
+            owner_source_key=owner_source_key,
+            generation=generation,
+        )
+        excluded_generation = statement.excluded.generation
+        await self.session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[
+                    ExternalSourceProjectionStale.__table__.c.owner_source,
+                    ExternalSourceProjectionStale.__table__.c.owner_source_key,
+                ],
+                set_={
+                    "generation": case(
+                        (
+                            ExternalSourceProjectionStale.generation
+                            < excluded_generation,
+                            excluded_generation,
+                        ),
+                        else_=ExternalSourceProjectionStale.generation,
+                    )
+                },
+            )
+        )
+
+    async def _next_projection_generation(self) -> int:
+        state = await self.session.scalar(
+            select(ExternalSourceProjectionGeneration)
+            .where(ExternalSourceProjectionGeneration.id == 1)
+            .with_for_update()
+        )
+        if state is None:
+            state = ExternalSourceProjectionGeneration(id=1, generation=1)
+            self.session.add(state)
+            await self.session.flush()
+            return 1
+        state.generation += 1
+        await self.session.flush()
+        return state.generation
 
     async def get_document(
         self,
@@ -284,3 +543,76 @@ def normalize_external_source_identity(value: object) -> str:
     """Normalize an exact page/title identity without changing BM25 content."""
 
     return " ".join(normalize_search_query(str(value or "").replace("_", " ")).split())
+
+
+def _lookup_hash(value: str) -> str:
+    return sha256(value.encode("utf-8")).hexdigest()
+
+
+def _catalog_identity_record(
+    identity: "CatalogIdentityDraft",
+) -> ExternalSourceCatalogIdentity:
+    lookup = identity.lookup
+    return ExternalSourceCatalogIdentity(
+        target_source=lookup.target_source,
+        lookup_kind=lookup.lookup_kind,
+        lookup_identity=lookup.lookup_identity,
+        lookup_hash=_lookup_hash(lookup.lookup_identity),
+        scope_source_key=lookup.scope_source_key or "",
+        target_source_key=identity.target_source_key,
+        target_title=identity.target_title,
+        target_section_key=identity.target_section_key or "",
+    )
+
+
+def _dependency_record(
+    dependency: "ExternalSourceCatalogLookup",
+) -> ExternalSourceResolutionDependency:
+    return ExternalSourceResolutionDependency(
+        target_source=dependency.target_source,
+        lookup_kind=dependency.lookup_kind,
+        lookup_identity=dependency.lookup_identity,
+        lookup_hash=_lookup_hash(dependency.lookup_identity),
+        scope_source_key=dependency.scope_source_key or "",
+    )
+
+
+def _stored_identity_targets(
+    rows: tuple[ExternalSourceCatalogIdentity, ...],
+) -> dict[tuple[str, str, str, str, str], set[tuple[str, str, str]]]:
+    result: dict[tuple[str, str, str, str, str], set[tuple[str, str, str]]] = {}
+    for row in rows:
+        key = (
+            row.target_source,
+            row.lookup_kind,
+            row.scope_source_key,
+            row.lookup_hash,
+            row.lookup_identity,
+        )
+        result.setdefault(key, set()).add(
+            (row.target_source_key, row.target_title, row.target_section_key)
+        )
+    return result
+
+
+def _draft_identity_targets(
+    identities: tuple["CatalogIdentityDraft", ...],
+) -> dict[tuple[str, str, str, str, str], set[tuple[str, str, str]]]:
+    result: dict[tuple[str, str, str, str, str], set[tuple[str, str, str]]] = {}
+    for identity in identities:
+        lookup = identity.lookup
+        key = (
+            lookup.target_source,
+            lookup.lookup_kind,
+            lookup.scope_source_key or "",
+            _lookup_hash(lookup.lookup_identity),
+            lookup.lookup_identity,
+        )
+        result.setdefault(key, set()).add(
+            (
+                identity.target_source_key,
+                identity.target_title,
+                identity.target_section_key or "",
+            )
+        )
+    return result

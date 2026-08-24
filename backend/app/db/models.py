@@ -24,6 +24,7 @@ from app.llm_registry.models import (
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
 from app.external_sources.models import (
+    ExternalSourceCatalogIdentity,
     ExternalSourceSetting,
     ExternalSourceSyncState,
     ExternalSourceDocument,
@@ -31,6 +32,9 @@ from app.external_sources.models import (
     ExternalSourceReferenceEdge,
     ExternalSourceSearchChunk,
     ExternalSourceSection,
+    ExternalSourceResolutionDependency,
+    ExternalSourceProjectionGeneration,
+    ExternalSourceProjectionStale,
 )
 from app.statement_index.models import (
     DocumentStatement,
@@ -66,4 +70,8 @@ __all__ = [
     "ExternalSourceReferenceEdge",
     "ExternalSourceSearchChunk",
     "ExternalSourceSection",
+    "ExternalSourceCatalogIdentity",
+    "ExternalSourceResolutionDependency",
+    "ExternalSourceProjectionGeneration",
+    "ExternalSourceProjectionStale",
 ]
