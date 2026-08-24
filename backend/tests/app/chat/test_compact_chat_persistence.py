@@ -561,7 +561,11 @@ def test_migration_checkpoint_diagnostic_is_bounded(
         with pytest.warns(RuntimeWarning) as warning_records:
             assert migration._audit_same_database_checkpoint_heads(bind) is True
 
-    [warning_record] = warning_records
+    [warning_record] = [
+        record
+        for record in warning_records
+        if "checkpoint-head diagnostic completed" in str(record.message)
+    ]
     message = str(warning_record.message)
     assert "audited_assistant_count=2" in message
     assert "missing_retained_head_count=2" in message

@@ -29,7 +29,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact, DocumentTexSourceCheckpoint
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
-from app.ingestion.schemas import ResolvedExtractionPipelineConfig
+from app.ingestion.schemas import AdmittedExtractionPipelineConfig
 from app.projects.models import ProjectDocument
 
 
@@ -134,14 +134,10 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     app.state.arxiv_client = fake
 
     async def configured_statement_extraction(*_args, **_kwargs):
-        return ResolvedExtractionPipelineConfig(
-            api_key="test-key",
-            model="gpt-test",
-            provider="openai",
-            base_url="https://api.openai.com/v1",
+        return AdmittedExtractionPipelineConfig(
+            provider_slug="openai",
+            remote_model_id="gpt-test",
             chunk_limit=30_000,
-            source="environment",
-            adapter_family="openai",
         )
 
     monkeypatch.setattr(

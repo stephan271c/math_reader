@@ -29,6 +29,16 @@ TEST_EXPECTED_SHARED_TABLES = frozenset(
         "checkpoints",
     }
 )
+EXPECTED_PRODUCTION_EXTENSIONS = frozenset({"pg_textsearch", "plpgsql", "vector"})
+
+_RELATION_KIND_LABELS = {
+    "r": "ordinary_table",
+    "p": "partitioned_table",
+    "v": "view",
+    "m": "materialized_view",
+    "S": "sequence",
+    "f": "foreign_table",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,7 +386,12 @@ def with_unexpected_object(
     """Inject one app-owned catalog row without mutating the authority."""
 
     if section not in {
+        "extensions",
         "tables",
+        "views",
+        "materialized_views",
+        "sequences",
+        "foreign_tables",
         "constraints",
         "indexes",
         "functions",
@@ -394,13 +409,21 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
 
     schema = connection.scalar(sa.text("SELECT current_schema()"))
     parameters = {"schema": schema}
-    table_rows = connection.execute(
+    extensions = [
+        {"name": name}
+        for (name,) in connection.execute(
+            sa.text("SELECT extname FROM pg_extension ORDER BY extname")
+        ).all()
+    ]
+    relation_rows = connection.execute(
         sa.text(
             """
-            SELECT c.relname, COALESCE(c.reloptions, ARRAY[]::text[])
+            SELECT c.relname, c.relkind,
+                   COALESCE(c.reloptions, ARRAY[]::text[])
             FROM pg_class AS c
             JOIN pg_namespace AS n ON n.oid = c.relnamespace
-            WHERE n.nspname = :schema AND c.relkind IN ('r', 'p')
+            WHERE n.nspname = :schema
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
               AND NOT EXISTS (
                 SELECT 1 FROM pg_depend AS d
                 JOIN pg_extension AS e ON e.oid = d.refobjid
@@ -413,15 +436,100 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
         ),
         parameters,
     ).all()
-    all_tables = {row[0] for row in table_rows}
+    all_tables = {name for name, kind, _options in relation_rows if kind in {"r", "p"}}
     # This test-owned oracle is intentionally independent of Alembic's production
     # ownership constant; a separate test proves the two exact sets agree.
     app_tables = all_tables - TEST_EXPECTED_SHARED_TABLES
+    app_column_relations = {
+        name
+        for name, kind, _options in relation_rows
+        if kind in {"r", "p", "v", "m", "f"}
+        and (kind not in {"r", "p"} or name in app_tables)
+    }
 
     tables = [
+        {
+            "name": name,
+            "kind": _RELATION_KIND_LABELS[kind],
+            "reloptions": sorted(options or []),
+        }
+        for name, kind, options in relation_rows
+        if kind in {"r", "p"} and name in app_tables
+    ]
+    views = [
         {"name": name, "reloptions": sorted(options or [])}
-        for name, options in table_rows
-        if name in app_tables
+        for name, kind, options in relation_rows
+        if kind == "v"
+    ]
+    materialized_views = [
+        {"name": name, "reloptions": sorted(options or [])}
+        for name, kind, options in relation_rows
+        if kind == "m"
+    ]
+    app_sequence_names = {name for name, kind, _options in relation_rows if kind == "S"}
+    sequences = [
+        {
+            "name": name,
+            "type": type_name,
+            "start": start,
+            "increment": increment,
+            "minimum": minimum,
+            "maximum": maximum,
+            "cache": cache,
+            "cycle": cycle,
+            "reloptions": sorted(options or []),
+            "owned_by": (
+                None
+                if owner_table is None
+                else {
+                    "schema": ("current" if owner_schema == schema else owner_schema),
+                    "table": owner_table,
+                    "column": owner_column,
+                    "dependency": ownership_dependency,
+                }
+            ),
+        }
+        for name, type_name, start, increment, maximum, minimum, cache, cycle, options, owner_schema, owner_table, owner_column, ownership_dependency in connection.execute(
+            sa.text(
+                """
+                SELECT sequence.relname,
+                       pg_catalog.format_type(definition.seqtypid, NULL),
+                       definition.seqstart, definition.seqincrement,
+                       definition.seqmax, definition.seqmin,
+                       definition.seqcache, definition.seqcycle,
+                       COALESCE(sequence.reloptions, ARRAY[]::text[]),
+                       owner_namespace.nspname, owner.relname,
+                       attribute.attname, dependency.deptype
+                FROM pg_class AS sequence
+                JOIN pg_namespace AS namespace
+                  ON namespace.oid = sequence.relnamespace
+                JOIN pg_sequence AS definition
+                  ON definition.seqrelid = sequence.oid
+                LEFT JOIN pg_depend AS dependency
+                  ON dependency.classid = 'pg_class'::regclass
+                 AND dependency.objid = sequence.oid
+                 AND dependency.refclassid = 'pg_class'::regclass
+                 AND dependency.deptype IN ('a', 'i')
+                LEFT JOIN pg_class AS owner
+                  ON owner.oid = dependency.refobjid
+                LEFT JOIN pg_namespace AS owner_namespace
+                  ON owner_namespace.oid = owner.relnamespace
+                LEFT JOIN pg_attribute AS attribute
+                  ON attribute.attrelid = dependency.refobjid
+                 AND attribute.attnum = dependency.refobjsubid
+                WHERE namespace.nspname = :schema
+                  AND sequence.relkind = 'S'
+                ORDER BY sequence.relname
+                """
+            ),
+            parameters,
+        ).all()
+        if name in app_sequence_names
+    ]
+    foreign_tables = [
+        {"name": name, "reloptions": sorted(options or [])}
+        for name, kind, options in relation_rows
+        if kind == "f"
     ]
     columns = [
         {
@@ -445,14 +553,15 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
                 JOIN pg_namespace AS n ON n.oid = c.relnamespace
                 LEFT JOIN pg_attrdef AS ad
                   ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
-                WHERE n.nspname = :schema AND c.relkind IN ('r', 'p')
+                WHERE n.nspname = :schema
+                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
                   AND a.attnum > 0 AND NOT a.attisdropped
                 ORDER BY c.relname, a.attnum
                 """
             ),
             parameters,
         ).all()
-        if table in app_tables
+        if table in app_column_relations
     ]
     constraints = [
         {
@@ -503,7 +612,7 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
         parameters,
     ).all():
         table = row[0]
-        if table not in app_tables:
+        if table not in app_tables | {view["name"] for view in materialized_views}:
             continue
         elements: list[dict[str, Any]] = []
         for position in range(row[10]):
@@ -615,10 +724,15 @@ def capture_postgres_catalog(connection: Connection) -> dict[str, Any]:
             ),
             parameters,
         ).all()
-        if table in app_tables
+        if table in app_column_relations
     ]
     return {
+        "extensions": extensions,
         "tables": tables,
+        "views": views,
+        "materialized_views": materialized_views,
+        "sequences": sequences,
+        "foreign_tables": foreign_tables,
         "columns": columns,
         "constraints": constraints,
         "indexes": indexes,
@@ -644,6 +758,23 @@ def render_report(manifest: Mapping[str, Any]) -> str:
         "This report is generated from the exact PostgreSQL catalog manifest and its exact-cover ownership annotations. Edit the manifest/annotations, then regenerate; do not hand-edit this file.",
         "",
         "Shared ownership is limited to `alembic_version` and LangGraph checkpoint tables (`checkpoint_migrations`, `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`). PostgreSQL extension-owned objects are compared through their installed extension boundary, not claimed by the application.",
+        "",
+        "Installed extensions: "
+        + ", ".join(f"`{row['name']}`" for row in manifest["extensions"])
+        + ".",
+        "",
+        "Application-owned non-table relations: "
+        + ", ".join(
+            f"{kind.replace('_', ' ')} `{row['name']}`"
+            for section, kind in (
+                ("views", "view"),
+                ("materialized_views", "materialized_view"),
+                ("sequences", "sequence"),
+                ("foreign_tables", "foreign_table"),
+            )
+            for row in manifest[section]
+        )
+        + ".",
         "",
     ]
     for table in manifest["tables"]:
@@ -732,6 +863,7 @@ def _regclass_name(connection: Connection, catalog: str, oid: int) -> str | None
 __all__ = [
     "CatalogMismatch",
     "DROPPED_INDEX_RATIONALE",
+    "EXPECTED_PRODUCTION_EXTENSIONS",
     "JSON_CONTRACTS",
     "MANIFEST_PATH",
     "REPORT_PATH",

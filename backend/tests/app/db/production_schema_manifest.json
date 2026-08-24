@@ -2614,6 +2614,18 @@
     }
   ],
   "enums": [],
+  "extensions": [
+    {
+      "name": "pg_textsearch"
+    },
+    {
+      "name": "plpgsql"
+    },
+    {
+      "name": "vector"
+    }
+  ],
+  "foreign_tables": [],
   "functions": [],
   "indexes": [
     {
@@ -4523,131 +4535,183 @@
       "valid": true
     }
   ],
+  "materialized_views": [],
+  "sequences": [
+    {
+      "cache": 1,
+      "cycle": false,
+      "increment": 1,
+      "maximum": 2147483647,
+      "minimum": 1,
+      "name": "external_source_projection_generations_id_seq",
+      "owned_by": {
+        "column": "id",
+        "dependency": "a",
+        "schema": "current",
+        "table": "external_source_projection_generations"
+      },
+      "reloptions": [],
+      "start": 1,
+      "type": "integer"
+    }
+  ],
   "tables": [
     {
+      "kind": "ordinary_table",
       "name": "arxiv_document_sources",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "chat_messages",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "chat_thread_creation_requests",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "chat_threads",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "document_alignment_pages",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "document_artifacts",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "document_chat_anchors",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "document_chunks",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "document_statement_edges",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "document_statement_extraction_parts",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "document_statement_labels",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "document_statements",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "document_tex_source_checkpoints",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "documents",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "external_source_catalog_identities",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "external_source_documents",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "external_source_nlab_aliases",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "external_source_projection_generations",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "external_source_projection_stale",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "external_source_reference_edges",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "external_source_resolution_dependencies",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "external_source_search_chunks",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "external_source_sections",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "external_source_settings",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "external_source_sync_states",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "llm_provider_connections",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "llm_provider_models",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "llm_providers",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "llm_task_selections",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "project_documents",
       "reloptions": []
     },
     {
+      "kind": "ordinary_table",
       "name": "projects",
       "reloptions": []
     }
   ],
-  "triggers": []
+  "triggers": [],
+  "views": []
 }
