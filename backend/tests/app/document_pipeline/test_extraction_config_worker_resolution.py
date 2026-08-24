@@ -21,9 +21,12 @@ from app.documents.models import (
     DocumentArtifact,
     DocumentStatementExtractionCheckpoint,
 )
-from app.ingestion.extraction_config_handoff import ModelExtractionConfigReference
+from app.ingestion.extraction_config_handoff import (
+    ExtractionConfigReference,
+    ExtractionConfigResolver,
+)
 from app.core.config import get_settings
-from app.llm_registry.contracts import ApiKeySecret
+from app.llm_registry.contracts import ApiKeySecret, ProviderModelRef
 from app.llm_registry.models import (
     LlmProvider,
     LlmProviderConnection,
@@ -65,10 +68,10 @@ async def _model_reference(
         )
         assert provider_row is not None
         secrets = LlmApiKeySecretStore(get_settings().llm_secret_encryption_key)
-        connection = await session.get(LlmProviderConnection, provider_row.id)
+        connection = await session.get(LlmProviderConnection, provider_row.slug)
         if connection is None:
             connection = LlmProviderConnection(
-                provider_id=provider_row.id,
+                provider_slug=provider_row.slug,
                 base_url_override=base_url,
                 api_key_ciphertext=secrets.seal(ApiKeySecret(api_key)).storage_value(),
                 enabled=True,
@@ -82,18 +85,14 @@ async def _model_reference(
             connection.enabled = True
         model_row = await session.scalar(
             select(LlmProviderModel).where(
-                LlmProviderModel.provider_id == provider_row.id,
+                LlmProviderModel.provider_slug == provider_row.slug,
                 LlmProviderModel.remote_model_id == model,
             )
         )
         if model_row is None:
             model_row = LlmProviderModel(
-                id=uuid4(),
-                provider_id=provider_row.id,
-                remote_model_id=model,
                 provider_slug=provider_row.slug,
-                adapter_family=provider_row.adapter_family,
-                base_url=base_url,
+                remote_model_id=model,
                 display_name=model,
                 capability_hints={"schema_version": 1, "reasoning_control": None},
                 context_limit=None,
@@ -103,10 +102,35 @@ async def _model_reference(
             )
             session.add(model_row)
         await session.commit()
-        return ModelExtractionConfigReference(
-            model_id=model_row.id,
+        return ExtractionConfigReference(
+            model_ref=ProviderModelRef(
+                provider_slug=provider_row.slug,
+                remote_model_id=model_row.remote_model_id,
+            ),
             chunk_limit=chunk_limit,
         ).to_task_arg()
+
+
+async def test_manual_openai_compatible_reference_lowers_to_litellm_provider(
+    session_factory,
+) -> None:
+    reference = await _model_reference(
+        session_factory,
+        api_key="manual-key",
+        model="private/model",
+        provider="openai-compatible",
+        base_url="https://llm.example.test/v1",
+        chunk_limit=10_000,
+    )
+
+    resolved = await ExtractionConfigResolver(
+        session_factory,
+        settings=get_settings(),
+    ).resolve_task_reference(reference, document_id=uuid4())
+
+    assert resolved.provider == "custom_openai"
+    assert resolved.adapter_family == "openai_compatible"
+    assert resolved.model == "private/model"
 
 
 async def test_run_document_statements_task_uses_task_scoped_session_factory(
@@ -191,7 +215,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
 
     monkeypatch.setattr("app.document_pipeline.tasks.DocumentPipelineFlow", _FakeFlow)
 
-    extraction_config_id = await _model_reference(
+    extraction_model_ref = await _model_reference(
         session_factory,
         document_id=document_id,
         api_key="frontend-key",
@@ -206,7 +230,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
 
     outcome = await pipeline_tasks._run_document_statements_task(
         document_id,
-        extraction_config_id,
+        extraction_model_ref,
         expected_generation_id=document.pipeline_generation_id,
         correlation=CorrelationSnapshot(
             document_id=document_id,
@@ -322,7 +346,7 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
 
     monkeypatch.setattr("app.document_pipeline.tasks.DocumentPipelineFlow", _FakeFlow)
 
-    extraction_config_id = await _model_reference(
+    extraction_model_ref = await _model_reference(
         session_factory,
         document_id=document_id,
         api_key="frontend-key",
@@ -333,7 +357,7 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
     )
     outcome = await process_document_statements(
         document_id,
-        extraction_config_id,
+        extraction_model_ref,
         expected_generation_id=await _generation(session_factory, document_id),
         settings=pipeline_tasks.settings,
         session_factory=session_factory,
@@ -397,7 +421,7 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
         _UnexpectedFlow,
     )
 
-    extraction_config_id = await _model_reference(
+    extraction_model_ref = await _model_reference(
         session_factory,
         document_id=document_id,
         api_key="frontend-key",
@@ -409,7 +433,7 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
     with pytest.raises(RuntimeError, match="statement extraction failed"):
         await process_document_statements(
             document_id,
-            extraction_config_id,
+            extraction_model_ref,
             expected_generation_id=await _generation(session_factory, document_id),
             settings=pipeline_tasks.settings,
             session_factory=session_factory,
@@ -456,7 +480,7 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
         "app.document_pipeline.tasks.StatementExtractionService", _FailingService
     )
 
-    extraction_config_id = await _model_reference(
+    extraction_model_ref = await _model_reference(
         session_factory,
         document_id=document_id,
         api_key="frontend-key",
@@ -468,7 +492,7 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
     with pytest.raises(RuntimeError, match="statement extraction failed"):
         await process_document_statements(
             document_id,
-            extraction_config_id,
+            extraction_model_ref,
             expected_generation_id=await _generation(session_factory, document_id),
             settings=pipeline_tasks.settings,
             session_factory=session_factory,
@@ -756,7 +780,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
         fail_rag_publication,
     )
 
-    extraction_config_id = await _model_reference(
+    extraction_model_ref = await _model_reference(
         session_factory,
         document_id=document_id,
         api_key="frontend-key",
@@ -768,7 +792,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
     try:
         await process_document_statements(
             document_id,
-            extraction_config_id,
+            extraction_model_ref,
             expected_generation_id=await _generation(session_factory, document_id),
             settings=pipeline_tasks.settings,
             session_factory=session_factory,

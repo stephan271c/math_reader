@@ -63,7 +63,6 @@ from app.chat.runs.turn_context import (
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.core.config import Settings
-from app.core.exceptions import ConflictError
 from app.llm_registry.service import LlmRegistryService
 from app.llm_registry.task_routing import LlmTaskKind
 
@@ -544,32 +543,12 @@ class ChatRunService:
     ) -> _ChatCommand:
         requested = payload.agent_runtime_override
         registry = LlmRegistryService(self.session)
-        if requested.route_ref is not None:
-            route = await registry.resolve_route(
-                LlmTaskKind.AGENT_CHAT,
-                settings=self.settings,
-                route_ref=requested.route_ref,
-                reasoning_effort=requested.reasoning_effort,
-            )
-        else:
-            selection = await registry.get_task_selection(
-                LlmTaskKind.AGENT_CHAT,
-                settings=self.settings,
-            )
-            if selection.source == "environment":
-                route = registry.resolve_environment_route(
-                    LlmTaskKind.AGENT_CHAT,
-                    settings=self.settings,
-                    reasoning_effort=requested.reasoning_effort,
-                )
-            elif selection.source == "registry":
-                route = await registry.resolve_route(
-                    LlmTaskKind.AGENT_CHAT,
-                    settings=self.settings,
-                    reasoning_effort=requested.reasoning_effort,
-                )
-            else:
-                raise ConflictError("No LLM authority is configured for agent_chat.")
+        route = await registry.resolve_route(
+            LlmTaskKind.AGENT_CHAT,
+            settings=self.settings,
+            route_ref=requested.route_ref,
+            reasoning_effort=requested.reasoning_effort,
+        )
         return cast(
             _ChatCommand,
             replace(

@@ -37,7 +37,6 @@ def _resolved_route(
     adapter_family: str | None = None,
 ) -> ResolvedLlmRoute:
     return ResolvedLlmRoute(
-        model_id=None,
         provider_slug=provider,
         adapter_family=adapter_family or provider,
         remote_model_id=model,
@@ -45,7 +44,6 @@ def _resolved_route(
         api_key_secret=ApiKeySecret(api_key or ""),
         reasoning_effort=reasoning_effort,
         reasoning_control_kind=reasoning_control_kind,
-        source="environment",
     )
 
 

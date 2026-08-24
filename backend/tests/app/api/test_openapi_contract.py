@@ -118,39 +118,39 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ("get", "/api/v1/llm/providers"): "listLlmProviders",
         (
             "get",
-            "/api/v1/llm/providers/{provider_id}/connection",
+            "/api/v1/llm/providers/{provider_slug}/connection",
         ): "getLlmProviderConnection",
         (
             "put",
-            "/api/v1/llm/providers/{provider_id}/connection",
+            "/api/v1/llm/providers/{provider_slug}/connection",
         ): "putLlmProviderConnection",
         (
             "patch",
-            "/api/v1/llm/providers/{provider_id}/connection",
+            "/api/v1/llm/providers/{provider_slug}/connection",
         ): "updateLlmProviderConnection",
         (
             "delete",
-            "/api/v1/llm/providers/{provider_id}/connection",
+            "/api/v1/llm/providers/{provider_slug}/connection",
         ): "deleteLlmProviderConnection",
         (
             "get",
-            "/api/v1/llm/providers/{provider_id}/models",
+            "/api/v1/llm/providers/{provider_slug}/models",
         ): "listLlmModels",
         (
             "post",
-            "/api/v1/llm/providers/{provider_id}/models",
+            "/api/v1/llm/providers/{provider_slug}/models",
         ): "createManualLlmModel",
         (
             "patch",
-            "/api/v1/llm/providers/{provider_id}/models/{model_id}",
+            "/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}",
         ): "updateManualLlmModel",
         (
             "post",
-            "/api/v1/llm/providers/{provider_id}/models/refresh",
+            "/api/v1/llm/providers/{provider_slug}/models/refresh",
         ): "refreshLlmModels",
         (
             "post",
-            "/api/v1/llm/providers/{provider_id}/models/try-discovery",
+            "/api/v1/llm/providers/{provider_slug}/models/try-discovery",
         ): "tryDiscoverLlmModels",
         ("get", "/api/v1/llm/task-selections"): "listLlmTaskSelections",
         (

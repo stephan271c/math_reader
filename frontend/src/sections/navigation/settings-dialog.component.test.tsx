@@ -125,29 +125,38 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
     if (request.url.endsWith("/llm/providers")) {
       return Response.json([
         {
-          id: "64e45779-c1f7-5c6a-a2c0-124576870002",
           slug: "openai",
           display_name: "OpenAI",
           default_base_url: "https://api.openai.com/v1",
-          discovery_capability: "remote",
+          supports_manual_models: false,
         },
       ]);
     }
     if (request.url.endsWith("/llm/task-selections")) {
       return Response.json(
         ["agent_chat", "statement_extraction", "subagent_default"].map(
-          (taskKind) => ({
-            taskKind,
-            source: "unconfigured",
-            configured: false,
-            available: false,
-            registrySelectionPresent: false,
-            modelId: null,
-            providerDisplayName: null,
-            modelDisplayName: null,
-            remoteModelId: null,
-            reasoningEffort: null,
-          }),
+          (taskKind) =>
+            taskKind === "statement_extraction"
+              ? {
+                  taskKind,
+                  configured: true,
+                  available: true,
+                  providerSlug: "openai",
+                  providerDisplayName: "OpenAI",
+                  modelDisplayName: "Environment extraction model",
+                  remoteModelId: "environment-extraction-model",
+                  reasoningEffort: null,
+                }
+              : {
+                  taskKind,
+                  configured: false,
+                  available: false,
+                  providerSlug: null,
+                  providerDisplayName: null,
+                  modelDisplayName: null,
+                  remoteModelId: null,
+                  reasoningEffort: null,
+                },
         ),
       );
     }
@@ -183,6 +192,14 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
   await waitFor(() => {
     assert.ok(within(languagePanel).getByLabelText("Statement extraction"));
   });
+  assert.equal(
+    (
+      within(languagePanel).getByLabelText(
+        "Statement extraction",
+      ) as HTMLSelectElement
+    ).selectedOptions[0]?.textContent,
+    "OpenAI / Environment extraction model (current default)",
+  );
   assert.equal(within(languagePanel).queryByLabelText("Chat agent"), null);
   assert.equal(within(languagePanel).queryByText("Task defaults"), null);
   const chunkLimit = within(languagePanel).getByLabelText(
@@ -241,7 +258,141 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
   await user.click(view.getByRole("button", { name: "Close" }));
 });
 
-test("manual connections use manual models without remote refresh", async (t) => {
+test("task routes expose only statement extraction and its reasoning control", async (t) => {
+  const client = createQueryClient();
+  const originalFetch = globalThis.fetch;
+  const updates: unknown[] = [];
+  const provider = {
+    slug: "zai",
+    display_name: "Z.ai",
+    default_base_url: "https://api.z.ai/api/paas/v4",
+    supports_manual_models: false,
+  };
+  const models = [
+    {
+      remote_model_id: "glm-5.3",
+      display_name: "GLM-5.3",
+      editable: false,
+      available: true,
+      reasoning_control: {
+        kind: "effort",
+        options: ["low", "high", "max"],
+        default: "max",
+      },
+    },
+    {
+      remote_model_id: "glm-5-turbo",
+      display_name: "GLM-5-Turbo",
+      editable: false,
+      available: true,
+      reasoning_control: {
+        kind: "toggle",
+        options: ["none", "default"],
+        default: "default",
+      },
+    },
+  ];
+  const taskSelections = [
+    {
+      taskKind: "agent_chat",
+      configured: true,
+      available: true,
+      providerSlug: provider.slug,
+      remoteModelId: "glm-5.3",
+      providerDisplayName: "Z.ai",
+      modelDisplayName: "GLM-5.3",
+      reasoningEffort: null,
+    },
+    {
+      taskKind: "statement_extraction",
+      configured: true,
+      available: true,
+      providerSlug: provider.slug,
+      remoteModelId: "glm-5.3",
+      providerDisplayName: "Z.ai",
+      modelDisplayName: "GLM-5.3",
+      reasoningEffort: null,
+    },
+    {
+      taskKind: "subagent_default",
+      configured: false,
+      available: false,
+      providerSlug: null,
+      remoteModelId: null,
+      providerDisplayName: null,
+      modelDisplayName: null,
+      reasoningEffort: null,
+    },
+  ];
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.url.endsWith("/settings/extraction"))
+      return Response.json(extractionSettings());
+    if (request.url.endsWith("/settings/ocr"))
+      return Response.json(glmStatus());
+    if (request.url.endsWith("/settings/vector-embeddings"))
+      return Response.json(vectorEmbeddingStatus());
+    if (request.url.endsWith("/settings/external-sources")) {
+      return Response.json(externalSourceSettings());
+    }
+    if (request.url.endsWith("/llm/providers"))
+      return Response.json([provider]);
+    if (request.url.endsWith("/llm/task-selections")) {
+      return Response.json(taskSelections);
+    }
+    if (request.url.endsWith(`/llm/providers/${provider.slug}/connection`)) {
+      return Response.json({
+        base_url_override: "https://api.z.ai/api/coding/paas/v4",
+        enabled: true,
+        configured: true,
+      });
+    }
+    if (request.url.endsWith(`/llm/providers/${provider.slug}/models`)) {
+      return Response.json({ models });
+    }
+    if (
+      request.method === "PUT" &&
+      request.url.endsWith("/llm/task-selections/statement_extraction")
+    ) {
+      updates.push(JSON.parse(await request.clone().text()) as unknown);
+      return Response.json({ ...taskSelections[1], reasoningEffort: "high" });
+    }
+    throw new Error(
+      `Unexpected settings request: ${request.method} ${request.url}`,
+    );
+  };
+  t.after(() => {
+    client.clear();
+    globalThis.fetch = originalFetch;
+  });
+
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  await user.click(view.getByRole("button", { name: "Settings" }));
+
+  const extractionReasoning = await view.findByLabelText(
+    "Statement extraction reasoning effort",
+  );
+  assert.equal(view.queryByLabelText("Chat agent"), null);
+  assert.equal((extractionReasoning as HTMLSelectElement).value, "max");
+  assert.deepEqual(
+    within(extractionReasoning)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+    ["Low", "High", "Max"],
+  );
+  await user.selectOptions(extractionReasoning, "high");
+  await waitFor(() => {
+    assert.deepEqual(updates[0], {
+      providerSlug: provider.slug,
+      remoteModelId: "glm-5.3",
+      reasoningEffort: "high",
+    });
+  });
+});
+
+test("manual connections use manual models without manual remote refresh", async (t) => {
   const client = createQueryClient();
   const composerCatalogKey = queryKeys.llmChatModelCatalog(apiUrl);
   client.setQueryData(composerCatalogKey, {
@@ -255,45 +406,38 @@ test("manual connections use manual models without remote refresh", async (t) =>
   let openaiPatchCount = 0;
   const providers = [
     {
-      id: "provider-compatible",
       slug: "openai-compatible",
       display_name: "Compatible server",
       default_base_url: null,
-      discovery_capability: "manual",
+      supports_manual_models: true,
     },
     {
-      id: "provider-openai",
       slug: "openai",
       display_name: "OpenAI",
       default_base_url: "https://api.openai.com/v1",
-      discovery_capability: "remote",
+      supports_manual_models: false,
     },
   ];
   const connections: Record<
     string,
     {
-      provider_id: string;
       base_url_override: string | null;
       enabled: boolean;
       configured: boolean;
     }
   > = {
-    "provider-compatible": {
-      provider_id: "provider-compatible",
+    "openai-compatible": {
       base_url_override: "http://localhost:8000/v1",
       enabled: true,
       configured: true,
     },
-    "provider-openai": {
-      provider_id: "provider-openai",
+    openai: {
       base_url_override: "https://openai-existing.example/v1",
       enabled: true,
       configured: true,
     },
   };
   const manualModel = {
-    id: "model-compatible",
-    provider_id: "provider-compatible",
     remote_model_id: "local/model-v1",
     display_name: "Local model",
     reasoning_control: null,
@@ -302,7 +446,6 @@ test("manual connections use manual models without remote refresh", async (t) =>
   };
   const discoveredModel = {
     ...manualModel,
-    id: "model-discovered",
     remote_model_id: "discovered/model-v2",
     display_name: "Discovered model",
     editable: false,
@@ -340,11 +483,9 @@ test("manual connections use manual models without remote refresh", async (t) =>
         ["agent_chat", "statement_extraction", "subagent_default"].map(
           (taskKind) => ({
             taskKind,
-            source: "unconfigured",
             configured: false,
             available: false,
-            registrySelectionPresent: false,
-            modelId: null,
+            providerSlug: null,
             providerDisplayName: null,
             modelDisplayName: null,
             remoteModelId: null,
@@ -355,13 +496,12 @@ test("manual connections use manual models without remote refresh", async (t) =>
     }
     if (request.url.endsWith("/models/refresh")) {
       return Response.json({
-        provider_id: "provider-compatible",
         models: [manualModel],
       });
     }
     if (
       request.method === "PATCH" &&
-      request.url.endsWith("/models/model-compatible")
+      request.url.endsWith("/models/local%2Fmodel-v1")
     ) {
       return Response.json({
         ...manualModel,
@@ -373,25 +513,23 @@ test("manual connections use manual models without remote refresh", async (t) =>
         return Response.json(
           {
             ...manualModel,
-            id: "model-added",
             remote_model_id: "local/new-model",
             display_name: "New local model",
           },
           { status: 201 },
         );
       }
-      const compatible = request.url.includes("provider-compatible");
+      const compatible = request.url.includes("openai-compatible");
       return Response.json({
-        provider_id: compatible ? "provider-compatible" : "provider-openai",
         models: compatible ? [manualModel, discoveredModel] : [],
       });
     }
     if (request.url.endsWith("/connection")) {
-      const providerId = request.url.includes("provider-compatible")
-        ? "provider-compatible"
-        : "provider-openai";
+      const providerSlug = request.url.includes("openai-compatible")
+        ? "openai-compatible"
+        : "openai";
       if (request.method === "PUT") {
-        return Response.json(connections[providerId]);
+        return Response.json(connections[providerSlug]);
       }
       if (request.method === "PATCH") {
         const pending = [customUrlSave, defaultUrlSave][openaiPatchCount];
@@ -399,7 +537,7 @@ test("manual connections use manual models without remote refresh", async (t) =>
         if (!pending) throw new Error("Unexpected extra OpenAI URL update");
         return pending.promise;
       }
-      return Response.json(connections[providerId]);
+      return Response.json(connections[providerSlug]);
     }
     throw new Error(
       `Unexpected settings request: ${request.method} ${request.url}`,
@@ -408,8 +546,8 @@ test("manual connections use manual models without remote refresh", async (t) =>
   t.after(async () => {
     try {
       await act(async () => {
-        customUrlSave.resolve(Response.json(connections["provider-openai"]));
-        defaultUrlSave.resolve(Response.json(connections["provider-openai"]));
+        customUrlSave.resolve(Response.json(connections.openai));
+        defaultUrlSave.resolve(Response.json(connections.openai));
         await Promise.all([customUrlSave.promise, defaultUrlSave.promise]);
         client.clear();
       });
@@ -432,7 +570,7 @@ test("manual connections use manual models without remote refresh", async (t) =>
   assert.equal(view.queryByRole("button", { name: "Try /models" }), null);
   assert.equal(view.queryByRole("button", { name: "Disable" }), null);
   assert.ok(
-    view.getByText(/does not expose \/models, add its exact model ID here/),
+    view.getByText("Add the exact model ID accepted by this provider."),
   );
   assert.equal(view.queryByLabelText("API URL"), null);
   await user.click(
@@ -453,7 +591,7 @@ test("manual connections use manual models without remote refresh", async (t) =>
     assert.ok(
       requests.some(
         ({ method, url }) =>
-          method === "PUT" && url.endsWith("provider-compatible/connection"),
+          method === "PUT" && url.endsWith("openai-compatible/connection"),
       ),
     );
     assert.equal(client.getQueryState(composerCatalogKey)?.isInvalidated, true);
@@ -476,7 +614,7 @@ test("manual connections use manual models without remote refresh", async (t) =>
       requests.some(
         ({ method, url, body }) =>
           method === "POST" &&
-          url.endsWith("provider-compatible/models") &&
+          url.endsWith("openai-compatible/models") &&
           JSON.stringify(body) ===
             JSON.stringify({
               remote_model_id: "local/new-model",
@@ -495,15 +633,15 @@ test("manual connections use manual models without remote refresh", async (t) =>
       requests.some(
         ({ method, url, body }) =>
           method === "PATCH" &&
-          url.endsWith("models/model-compatible") &&
+          url.endsWith("models/local%2Fmodel-v1") &&
           JSON.stringify(body) ===
             JSON.stringify({ display_name: "Readable local model" }),
       ),
     );
   });
 
-  await user.selectOptions(view.getByLabelText("Provider"), "provider-openai");
-  assert.equal(view.queryByRole("button", { name: "Refresh" }), null);
+  await user.selectOptions(view.getByLabelText("Provider"), "openai");
+  assert.ok(view.getByRole("button", { name: "Refresh OpenAI models" }));
   assert.equal(view.queryByLabelText("Remote model ID"), null);
   await user.click(
     await view.findByRole("button", { name: "Edit OpenAI connection" }),
@@ -525,7 +663,7 @@ test("manual connections use manual models without remote refresh", async (t) =>
   await waitFor(() => {
     const openaiPatches = requests.filter(
       ({ method, url }) =>
-        method === "PATCH" && url.endsWith("provider-openai/connection"),
+        method === "PATCH" && url.endsWith("openai/connection"),
     );
     assert.deepEqual(
       openaiPatches.map(({ body }) => body),
@@ -537,12 +675,12 @@ test("manual connections use manual models without remote refresh", async (t) =>
       ],
     );
   });
-  connections["provider-openai"] = {
-    ...connections["provider-openai"],
+  connections.openai = {
+    ...connections.openai,
     base_url_override: "https://openai-proxy.example/v1",
   };
   await act(async () => {
-    customUrlSave.resolve(Response.json(connections["provider-openai"]));
+    customUrlSave.resolve(Response.json(connections.openai));
     await customUrlSave.promise;
   });
   await waitFor(() => {
@@ -563,7 +701,7 @@ test("manual connections use manual models without remote refresh", async (t) =>
   await waitFor(() => {
     const openaiPatches = requests.filter(
       ({ method, url }) =>
-        method === "PATCH" && url.endsWith("provider-openai/connection"),
+        method === "PATCH" && url.endsWith("openai/connection"),
     );
     assert.deepEqual(
       openaiPatches.map(({ body }) => body),
@@ -576,12 +714,12 @@ test("manual connections use manual models without remote refresh", async (t) =>
       ],
     );
   });
-  connections["provider-openai"] = {
-    ...connections["provider-openai"],
+  connections.openai = {
+    ...connections.openai,
     base_url_override: null,
   };
   await act(async () => {
-    defaultUrlSave.resolve(Response.json(connections["provider-openai"]));
+    defaultUrlSave.resolve(Response.json(connections.openai));
     await defaultUrlSave.promise;
   });
   await waitFor(() => {
@@ -591,7 +729,7 @@ test("manual connections use manual models without remote refresh", async (t) =>
     requests.some(
       ({ method, url }) => method === "POST" && url.endsWith("models/refresh"),
     ),
-    false,
+    true,
   );
 });
 
@@ -601,11 +739,10 @@ test("deleting a provider connection requires confirmation", async (t) => {
   let deleted = false;
   let deleteRequests = 0;
   const provider = {
-    id: "provider-zai",
     slug: "zai",
     display_name: "Z.ai",
     default_base_url: "https://api.z.ai/api/paas/v4",
-    discovery_capability: "remote",
+    supports_manual_models: false,
   };
 
   globalThis.fetch = async (input, init) => {
@@ -629,7 +766,7 @@ test("deleting a provider connection requires confirmation", async (t) => {
       return Response.json([]);
     }
     if (request.url.endsWith("/models")) {
-      return Response.json({ provider_id: provider.id, models: [] });
+      return Response.json({ models: [] });
     }
     if (request.url.endsWith("/connection")) {
       if (request.method === "DELETE") {
@@ -641,7 +778,6 @@ test("deleting a provider connection requires confirmation", async (t) => {
         deleted
           ? null
           : {
-              provider_id: provider.id,
               base_url_override: null,
               enabled: true,
               configured: true,
@@ -698,6 +834,9 @@ test("pending OCR save rejects every dialog dismissal and keeps a failure visibl
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     if (request.method === "GET") {
+      if (request.url.endsWith("/settings/extraction")) {
+        return Response.json(extractionSettings());
+      }
       if (request.url.endsWith("/settings/external-sources")) {
         return Response.json(externalSourceSettings());
       }
@@ -984,9 +1123,13 @@ test("external source mutation stays pending across settings tab navigation", as
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     if (request.method === "GET") {
-      return request.url.endsWith("/settings/external-sources")
-        ? Response.json(externalSourceSettings())
-        : Response.json(glmStatus());
+      if (request.url.endsWith("/settings/extraction")) {
+        return Response.json(extractionSettings());
+      }
+      if (request.url.endsWith("/settings/external-sources")) {
+        return Response.json(externalSourceSettings());
+      }
+      return Response.json(glmStatus());
     }
     if (request.url.endsWith("/settings/external-sources/nlab")) {
       putCount += 1;

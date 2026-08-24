@@ -218,7 +218,7 @@ export function ChatModelPicker({
       const searchable =
         `${option.modelName} ${option.providerName}`.toLocaleLowerCase();
       if (query && !searchable.includes(query)) continue;
-      const groupKey = option.providerId ?? option.providerName;
+      const groupKey = option.providerSlug ?? option.providerName;
       groups.set(groupKey, [...(groups.get(groupKey) ?? []), option]);
     }
     return [...groups.entries()];

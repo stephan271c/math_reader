@@ -2085,31 +2085,39 @@ def test_llm_registry_migrations_create_only_two_part_provider_routes(
         assert "llm_credentials" not in tables
         assert "llm_credential_model_availability" not in tables
 
-        assert "catalog_refreshed_at" in {
+        assert {
             column["name"] for column in inspector.get_columns("llm_providers")
+        } == {
+            "slug",
+            "display_name",
+            "adapter_family",
+            "default_base_url",
+            "discovery_capability",
         }
 
         assert {
             column["name"]
             for column in inspector.get_columns("llm_provider_connections")
         } == {
-            "provider_id",
+            "provider_slug",
             "base_url_override",
-            "authentication_kind",
-            "secret_json",
+            "api_key_ciphertext",
             "enabled",
-            "created_at",
-            "updated_at",
         }
         model_columns = {
             column["name"] for column in inspector.get_columns("llm_provider_models")
         }
         assert {
             "available",
-            "last_seen_at",
             "discovery_source",
-            "discovered_at",
+            "provider_slug",
+            "remote_model_id",
+            "display_name",
+            "capability_hints",
+            "context_limit",
+            "output_limit",
         } <= model_columns
+        assert "id" not in model_columns
         assert "credential_id" not in model_columns
 
         selection_columns = {
@@ -2117,25 +2125,27 @@ def test_llm_registry_migrations_create_only_two_part_provider_routes(
         }
         assert selection_columns == {
             "task_kind",
-            "provider_id",
-            "model_id",
-            "options_json",
-            "created_at",
-            "updated_at",
+            "provider_slug",
+            "remote_model_id",
+            "reasoning_effort",
         }
         extraction_columns = {
             column["name"]
             for column in inspector.get_columns("extraction_pipeline_configs")
         }
-        assert {"provider_id", "model_id"} <= extraction_columns
+        assert "provider_id" not in extraction_columns
+        assert "model_id" not in extraction_columns
         assert "credential_id" not in extraction_columns
+        document_columns = {
+            column["name"] for column in inspector.get_columns("documents")
+        }
+        assert "statement_extraction_config_reference_json" in document_columns
 
         command.downgrade(config, "0068_statement_extraction_lease")
         downgraded = inspect(engine)
         assert "llm_provider_connections" not in downgraded.get_table_names()
-        assert "provider_id" not in {
-            column["name"]
-            for column in downgraded.get_columns("extraction_pipeline_configs")
+        assert "statement_extraction_config_reference_json" not in {
+            column["name"] for column in downgraded.get_columns("documents")
         }
 
 

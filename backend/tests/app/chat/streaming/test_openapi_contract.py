@@ -146,7 +146,7 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
         assert set(request_schema["properties"]) == properties
         assert set(request_schema["required"]) == required
         assert request_schema["properties"]["modelRoute"]["anyOf"] == [
-            {"$ref": "#/components/schemas/LlmModelRefSchema"},
+            {"$ref": "#/components/schemas/ProviderModelRefSchema"},
             {"type": "null"},
         ]
         assert request_schema["properties"]["reasoningEffort"]["anyOf"][0]["enum"] == [

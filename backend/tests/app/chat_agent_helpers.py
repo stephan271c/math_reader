@@ -155,7 +155,6 @@ def _pdf_chat_context(
         raise ValueError("Test agent route overrides must be complete.")
     else:
         route = ResolvedLlmRoute(
-            model_id=UUID(int=3),
             provider_slug=agent_provider,
             adapter_family=agent_provider,
             remote_model_id=agent_model,

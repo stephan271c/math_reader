@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Pencil, Trash2 } from "lucide-react";
+import { LoaderCircle, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -27,6 +27,7 @@ import {
   listLlmModels,
   listLlmProviders,
   putLlmProviderConnection,
+  refreshLlmModels,
   updateLlmProviderConnection,
   updateManualLlmModel,
   type ConnectionStatusRead,
@@ -35,7 +36,6 @@ import {
 } from "@/lib/api/llm-registry";
 import {
   listLlmTaskSelections,
-  updateLlmTaskAuthority,
   updateLlmTaskSelection,
   type LlmTaskKind,
 } from "@/lib/api/llm-task-selections";
@@ -53,9 +53,10 @@ const SELECT_CLASS_NAME =
 type RouteOption = Readonly<{
   enabled: boolean;
   label: string;
-  modelId: string;
-  providerId: string;
+  remoteModelId: string;
+  providerSlug: string;
   reasoningControl: ModelRead["reasoning_control"];
+  selectable: boolean;
 }>;
 
 async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
@@ -63,14 +64,14 @@ async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
   const connections = await Promise.all(
     providers.map(async (provider) => ({
       provider,
-      connection: await getLlmProviderConnection(apiUrl, provider.id),
+      connection: await getLlmProviderConnection(apiUrl, provider.slug),
     })),
   );
   const catalogs = await Promise.all(
     connections.flatMap(({ provider, connection }) =>
       connection
         ? [
-            listLlmModels(apiUrl, provider.id).then((catalog) => ({
+            listLlmModels(apiUrl, provider.slug).then((catalog) => ({
               catalog,
               connection,
               provider,
@@ -86,9 +87,10 @@ async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
         connection.configured &&
         model.available,
       label: `${provider.display_name} / ${model.display_name}`,
-      modelId: model.id,
-      providerId: provider.id,
+      remoteModelId: model.remote_model_id,
+      providerSlug: provider.slug,
       reasoningControl: model.reasoning_control,
+      selectable: true,
     })),
   );
 }
@@ -115,7 +117,8 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
       reasoningEffort?: ReasoningEffort;
     }) =>
       updateLlmTaskSelection(apiUrl, taskKind, {
-        modelId: route.modelId,
+        providerSlug: route.providerSlug,
+        remoteModelId: route.remoteModelId,
         ...(reasoningEffort ? { reasoningEffort } : {}),
       }),
     onSuccess: async () => {
@@ -125,23 +128,6 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
     },
     onError: () => toast.error("Unable to update the model selection."),
   });
-  const updateAuthority = useMutation({
-    mutationKey: mutationKeys.llmTaskSelection(apiUrl),
-    mutationFn: ({
-      taskKind,
-      mode,
-    }: {
-      taskKind: LlmTaskKind;
-      mode: "environment" | "registry";
-    }) => updateLlmTaskAuthority(apiUrl, taskKind, { mode }),
-    onSuccess: async () => {
-      await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmTaskSelections(apiUrl),
-      ]);
-    },
-    onError: () => toast.error("Unable to update the model authority."),
-  });
-
   if (selections.isPending || routes.isPending) {
     return (
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -160,13 +146,36 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
 
   const taskKind: LlmTaskKind = "statement_extraction";
   const label = "Statement extraction";
-  const routeOptions = routes.data;
   const selection = selections.data.find(
     (candidate) => candidate.taskKind === taskKind,
   );
-  const selected = selection?.modelId ?? "";
+  const selected =
+    selection?.providerSlug && selection.remoteModelId
+      ? JSON.stringify([selection.providerSlug, selection.remoteModelId])
+      : "";
+  const hasSelectedRoute = routes.data.some(
+    (candidate) =>
+      JSON.stringify([candidate.providerSlug, candidate.remoteModelId]) ===
+      selected,
+  );
+  const routeOptions =
+    selected && selection && !hasSelectedRoute
+      ? [
+          {
+            enabled: selection.available,
+            label: `${selection.providerDisplayName ?? selection.providerSlug} / ${selection.modelDisplayName ?? selection.remoteModelId} (current default)`,
+            providerSlug: selection.providerSlug!,
+            remoteModelId: selection.remoteModelId!,
+            reasoningControl: null,
+            selectable: false,
+          },
+          ...routes.data,
+        ]
+      : routes.data;
   const selectedRoute = routeOptions.find(
-    (candidate) => candidate.modelId === selected,
+    (candidate) =>
+      JSON.stringify([candidate.providerSlug, candidate.remoteModelId]) ===
+      selected,
   );
   const reasoningControl = selectedRoute?.reasoningControl;
   const storedReasoning = selection?.reasoningEffort;
@@ -186,9 +195,13 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
         disabled={updateSelection.isPending || routeOptions.length === 0}
         onChange={(event) => {
           const route = routeOptions.find(
-            (candidate) => candidate.modelId === event.currentTarget.value,
+            (candidate) =>
+              JSON.stringify([
+                candidate.providerSlug,
+                candidate.remoteModelId,
+              ]) === event.currentTarget.value,
           );
-          if (route) {
+          if (route?.selectable) {
             updateSelection.mutate({
               taskKind,
               route,
@@ -198,43 +211,22 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
         }}
       >
         <option value="" disabled>
-          {selection?.source === "environment"
-            ? `${selection.modelDisplayName} (explicit environment mode)`
-            : "Choose a connected model"}
+          Choose a connected model
         </option>
         {routeOptions.map((route) => (
           <option
-            key={`${taskKind}:${route.providerId}:${route.modelId}`}
-            value={route.modelId}
-            disabled={!route.enabled}
+            key={`${taskKind}:${JSON.stringify([
+              route.providerSlug,
+              route.remoteModelId,
+            ])}`}
+            value={JSON.stringify([route.providerSlug, route.remoteModelId])}
+            disabled={!route.enabled || !route.selectable}
           >
             {route.label}
             {route.enabled ? "" : " (unavailable)"}
           </option>
         ))}
       </select>
-      {selection?.source !== "environment" ||
-      selection.registrySelectionPresent ? (
-        <Button
-          type="button"
-          variant="outline"
-          className="justify-self-start"
-          disabled={updateAuthority.isPending || updateSelection.isPending}
-          onClick={() =>
-            updateAuthority.mutate({
-              taskKind,
-              mode:
-                selection?.source === "environment"
-                  ? "registry"
-                  : "environment",
-            })
-          }
-        >
-          {selection?.source === "environment"
-            ? "Leave environment mode"
-            : "Use environment mode"}
-        </Button>
-      ) : null}
       {selection?.configured && !selection.available ? (
         <p className="text-xs text-destructive">
           The selected route is unavailable. Choose another connected model.
@@ -293,18 +285,19 @@ function ConnectionRow({
   const queryClient = useQueryClient();
   const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false);
   const catalog = useQuery({
-    queryKey: queryKeys.llmModels(apiUrl, provider.id),
-    queryFn: () => listLlmModels(apiUrl, provider.id),
+    queryKey: queryKeys.llmModels(apiUrl, provider.slug),
+    queryFn: () => listLlmModels(apiUrl, provider.slug),
   });
   const invalidate = async () => {
     await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-      queryKeys.llmConnection(apiUrl, provider.id),
+      queryKeys.llmConnection(apiUrl, provider.slug),
+      queryKeys.llmModels(apiUrl, provider.slug),
       queryKeys.llmTaskSelections(apiUrl),
     ]);
   };
   const remove = useMutation({
     mutationKey: mutationKeys.llmConnection(apiUrl),
-    mutationFn: () => deleteLlmProviderConnection(apiUrl, provider.id),
+    mutationFn: () => deleteLlmProviderConnection(apiUrl, provider.slug),
     onSuccess: async () => {
       setDeleteConfirmationOpen(false);
       onDeleted();
@@ -313,6 +306,15 @@ function ConnectionRow({
     onError: () =>
       toast.error("Unable to delete the connection.", {
         description: "Try again. Your saved connection was not changed.",
+      }),
+  });
+  const refresh = useMutation({
+    mutationKey: mutationKeys.llmModelCatalog(apiUrl),
+    mutationFn: () => refreshLlmModels(apiUrl, provider.slug),
+    onSuccess: invalidate,
+    onError: () =>
+      toast.error("Unable to refresh the model list.", {
+        description: "The saved connection was not changed.",
       }),
   });
 
@@ -332,6 +334,24 @@ function ConnectionRow({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1">
+            {!provider.supports_manual_models ? (
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                aria-label={`Refresh ${provider.display_name} models`}
+                title={`Refresh ${provider.display_name} models`}
+                disabled={remove.isPending || refresh.isPending}
+                onClick={() => refresh.mutate()}
+              >
+                <RefreshCw
+                  aria-hidden="true"
+                  className={
+                    refresh.isPending ? "h-4 w-4 animate-spin" : "h-4 w-4"
+                  }
+                />
+              </Button>
+            ) : null}
             <Button
               type="button"
               size="icon"
@@ -425,18 +445,18 @@ function ManualModelNameEditor({
   const update = useMutation({
     mutationKey: mutationKeys.llmModelCatalog(apiUrl),
     mutationFn: () =>
-      updateManualLlmModel(apiUrl, provider.id, model.id, {
+      updateManualLlmModel(apiUrl, provider.slug, model.remote_model_id, {
         display_name: displayName.trim(),
       }),
     onSuccess: async () => {
       await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmModels(apiUrl, provider.id),
+        queryKeys.llmModels(apiUrl, provider.slug),
         queryKeys.llmTaskSelections(apiUrl),
       ]);
     },
     onError: () => toast.error("Unable to update the model name."),
   });
-  const inputId = `llm-model-name-${provider.id}-${model.id}`;
+  const inputId = `llm-model-name-${provider.slug}-${model.remote_model_id}`;
 
   return (
     <form
@@ -499,7 +519,7 @@ function ManualModelManager({
   const create = useMutation({
     mutationKey: mutationKeys.llmModelCatalog(apiUrl),
     mutationFn: () =>
-      createManualLlmModel(apiUrl, provider.id, {
+      createManualLlmModel(apiUrl, provider.slug, {
         remote_model_id: remoteModelId.trim(),
         ...(displayName.trim() ? { display_name: displayName.trim() } : {}),
       }),
@@ -507,14 +527,14 @@ function ManualModelManager({
       setRemoteModelId("");
       setDisplayName("");
       await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmModels(apiUrl, provider.id),
+        queryKeys.llmModels(apiUrl, provider.slug),
         queryKeys.llmTaskSelections(apiUrl),
       ]);
     },
     onError: () => toast.error("Unable to add the model."),
   });
-  const remoteModelIdInput = `llm-model-id-${provider.id}`;
-  const displayNameInput = `llm-model-display-name-${provider.id}`;
+  const remoteModelIdInput = `llm-model-id-${provider.slug}`;
+  const displayNameInput = `llm-model-display-name-${provider.slug}`;
   const manualModels = models.filter((model) => model.editable);
 
   return (
@@ -575,7 +595,7 @@ function ManualModelManager({
             <ManualModelNameEditor
               apiUrl={apiUrl}
               connection={connection}
-              key={`${model.id}:${model.display_name}`}
+              key={`${model.remote_model_id}:${model.display_name}`}
               model={model}
               provider={provider}
             />
@@ -596,25 +616,25 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
     () => providers.data ?? [],
     [providers.data],
   );
-  const [providerId, setProviderId] = useState("");
+  const [providerSlug, setProviderSlug] = useState("");
   const selectedProvider =
-    enabledProviders.find((provider) => provider.id === providerId) ??
+    enabledProviders.find((provider) => provider.slug === providerSlug) ??
     enabledProviders[0];
+  const selectedProviderSlug = selectedProvider?.slug ?? "";
   const connection = useQuery({
-    queryKey: queryKeys.llmConnection(apiUrl, selectedProvider?.id ?? "none"),
-    queryFn: () => getLlmProviderConnection(apiUrl, selectedProvider!.id),
+    queryKey: queryKeys.llmConnection(apiUrl, selectedProviderSlug || "none"),
+    queryFn: () => getLlmProviderConnection(apiUrl, selectedProviderSlug),
     enabled: selectedProvider !== undefined,
   });
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
   const [baseUrls, setBaseUrls] = useState<Record<string, string>>({});
-  const [editingProviderId, setEditingProviderId] = useState<string | null>(
+  const [editingProviderSlug, setEditingProviderSlug] = useState<string | null>(
     null,
   );
   const [isSaving, setIsSaving] = useState(false);
-  const selectedProviderId = selectedProvider?.id ?? "";
-  const apiKey = apiKeys[selectedProviderId] ?? "";
+  const apiKey = apiKeys[selectedProviderSlug] ?? "";
   const baseUrl =
-    baseUrls[selectedProviderId] ??
+    baseUrls[selectedProviderSlug] ??
     connection.data?.base_url_override ??
     selectedProvider?.default_base_url ??
     "";
@@ -624,17 +644,17 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
     "";
   const baseUrlChanged = baseUrl.trim() !== savedBaseUrl;
   const isEditing =
-    connection.data === null || editingProviderId === selectedProviderId;
+    connection.data === null || editingProviderSlug === selectedProviderSlug;
 
-  function clearDraft(providerIdToClear: string) {
+  function clearDraft(providerSlugToClear: string) {
     setApiKeys((current) => {
       const next = { ...current };
-      delete next[providerIdToClear];
+      delete next[providerSlugToClear];
       return next;
     });
     setBaseUrls((current) => {
       const next = { ...current };
-      delete next[providerIdToClear];
+      delete next[providerSlugToClear];
       return next;
     });
   }
@@ -659,21 +679,34 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
           ? null
           : normalizedBaseUrl;
       if (connection.data && !apiKey.trim()) {
-        await updateLlmProviderConnection(apiUrl, selectedProvider.id, {
+        await updateLlmProviderConnection(apiUrl, selectedProvider.slug, {
           base_url_override: baseUrlOverride,
           enabled: true,
         });
       } else {
-        await putLlmProviderConnection(apiUrl, selectedProvider.id, {
+        await putLlmProviderConnection(apiUrl, selectedProvider.slug, {
           api_key: apiKey,
           enabled: true,
           base_url_override: baseUrlOverride,
         });
       }
-      clearDraft(selectedProvider.id);
-      setEditingProviderId(null);
+      if (!selectedProvider.supports_manual_models) {
+        try {
+          await refreshLlmModels(apiUrl, selectedProvider.slug);
+        } catch {
+          toast.warning(
+            "Connection saved, but models could not be refreshed.",
+            {
+              description: "Use Refresh models to try again.",
+            },
+          );
+        }
+      }
+      clearDraft(selectedProvider.slug);
+      setEditingProviderSlug(null);
       await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmConnection(apiUrl, selectedProvider.id),
+        queryKeys.llmConnection(apiUrl, selectedProvider.slug),
+        queryKeys.llmModels(apiUrl, selectedProvider.slug),
         queryKeys.llmTaskSelections(apiUrl),
       ]);
     } catch {
@@ -700,7 +733,8 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
         <h4 className="text-sm font-medium">Provider connections</h4>
         <p className="text-sm text-muted-foreground">
           Select a model in Task routes to use its provider&apos;s saved API
-          key. Model lists sync automatically at startup and periodically.
+          key. Model lists show the current discovery cache; manual providers
+          use the models you add below.
         </p>
         <p className="text-sm text-muted-foreground">
           Secrets are stored by the backend and are never returned to this
@@ -712,15 +746,15 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
         <select
           id="llm-provider"
           className={SELECT_CLASS_NAME}
-          value={selectedProvider.id}
+          value={selectedProvider.slug}
           onChange={(event) => {
-            clearDraft(selectedProvider.id);
-            setEditingProviderId(null);
-            setProviderId(event.currentTarget.value);
+            clearDraft(selectedProvider.slug);
+            setEditingProviderSlug(null);
+            setProviderSlug(event.currentTarget.value);
           }}
         >
           {enabledProviders.map((provider) => (
-            <option value={provider.id} key={provider.id}>
+            <option value={provider.slug} key={provider.slug}>
               {provider.display_name}
             </option>
           ))}
@@ -737,10 +771,10 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
           <ConnectionRow
             apiUrl={apiUrl}
             connection={connection.data}
-            onDeleted={() => clearDraft(selectedProvider.id)}
+            onDeleted={() => clearDraft(selectedProvider.slug)}
             onEdit={() => {
-              clearDraft(selectedProvider.id);
-              setEditingProviderId(selectedProvider.id);
+              clearDraft(selectedProvider.slug);
+              setEditingProviderSlug(selectedProvider.slug);
             }}
             provider={selectedProvider}
           />
@@ -776,7 +810,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
                 const value = event.currentTarget.value;
                 setApiKeys((current) => ({
                   ...current,
-                  [selectedProvider.id]: value,
+                  [selectedProvider.slug]: value,
                 }));
               }}
             />
@@ -801,7 +835,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
                 const value = event.currentTarget.value;
                 setBaseUrls((current) => ({
                   ...current,
-                  [selectedProvider.id]: value,
+                  [selectedProvider.slug]: value,
                 }));
               }}
             />
@@ -813,8 +847,8 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
                 variant="outline"
                 disabled={isSaving}
                 onClick={() => {
-                  clearDraft(selectedProvider.id);
-                  setEditingProviderId(null);
+                  clearDraft(selectedProvider.slug);
+                  setEditingProviderSlug(null);
                 }}
               >
                 Cancel

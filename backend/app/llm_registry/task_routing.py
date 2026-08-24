@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Literal
-from uuid import UUID
 
-from app.llm_registry.contracts import ApiKeySecret, LlmModelIdentity
+from app.llm_registry.contracts import ApiKeySecret, ProviderModelRef
 from doc_processing.llm_io.reasoning import ReasoningControlKind, ReasoningEffort
 
 
@@ -19,7 +17,6 @@ class LlmTaskKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ResolvedLlmRoute:
-    model_id: UUID | None
     provider_slug: str
     adapter_family: str
     remote_model_id: str
@@ -27,13 +24,14 @@ class ResolvedLlmRoute:
     api_key_secret: ApiKeySecret = field(repr=False)
     reasoning_effort: ReasoningEffort | None = None
     reasoning_control_kind: ReasoningControlKind | None = None
-    source: Literal["registry", "environment"] = "registry"
 
     @property
     def api_key(self) -> str:
         return self.api_key_secret.get_secret_value()
 
-
-# Public boundary names share one model-identity value rather than wrapping it.
-LlmModelRef = LlmModelIdentity
-LlmRouteRef = LlmModelRef
+    @property
+    def model_ref(self) -> ProviderModelRef:
+        return ProviderModelRef(
+            provider_slug=self.provider_slug,
+            remote_model_id=self.remote_model_id,
+        )

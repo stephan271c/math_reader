@@ -48,6 +48,7 @@ from app.document_pipeline.tasks import (
 )
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 from app.ingestion.tex_source import stage_document_tex_source_checkpoint
+from app.llm_registry.contracts import ProviderModelRef
 from app.observability.contracts import CorrelationSnapshot
 import app.observability.pipeline as pipeline
 from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
@@ -226,6 +227,17 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
     extraction_config_reference = emergency_extraction_reference().to_task_arg()
     run_token = uuid4()
     pipeline_generation_id = uuid4()
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Publisher payload test",
+                original_filename="publisher.pdf",
+                status=DocumentStatus.ocr_ready,
+                pipeline_generation_id=pipeline_generation_id,
+            )
+        )
+        await session.commit()
     publisher = build_celery_document_pipeline_publisher(
         session_factory, pipeline_tasks.settings
     )
@@ -888,8 +900,10 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
 
     document_id = uuid4()
     extraction_config_reference = {
-        "kind": "database",
-        "config_id": str(uuid4()),
+        "provider_slug": "openai",
+        "remote_model_id": "gpt-test",
+        "reasoning_effort": None,
+        "chunk_limit": 10_000,
     }
     resolved_extra_args = tuple(
         extraction_config_reference if arg == "reference" else arg for arg in extra_args
@@ -1302,7 +1316,10 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
 
     await process_document_statements(
         uuid4(),
-        ExtractionConfigReference.model(uuid4(), chunk_limit=10_000).to_task_arg(),
+        ExtractionConfigReference(
+            model_ref=ProviderModelRef("openai", "gpt-test"),
+            chunk_limit=10_000,
+        ).to_task_arg(),
         expected_generation_id=uuid4(),
         settings=pipeline_tasks.settings,
         session_factory=session_factory,

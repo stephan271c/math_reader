@@ -3,10 +3,10 @@ import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 export const queryKeys = {
   llmProviders: (apiUrl: string) =>
     ["backend", apiUrl, "llm", "providers"] as const,
-  llmConnection: (apiUrl: string, providerId: string) =>
-    [...queryKeys.llmProviders(apiUrl), providerId, "connection"] as const,
-  llmModels: (apiUrl: string, providerId: string) =>
-    [...queryKeys.llmProviders(apiUrl), providerId, "models"] as const,
+  llmConnection: (apiUrl: string, providerSlug: string) =>
+    [...queryKeys.llmProviders(apiUrl), providerSlug, "connection"] as const,
+  llmModels: (apiUrl: string, providerSlug: string) =>
+    [...queryKeys.llmProviders(apiUrl), providerSlug, "models"] as const,
   llmTaskSelections: (apiUrl: string) =>
     ["backend", apiUrl, "llm", "task-selections"] as const,
   llmChatModelCatalog: (apiUrl: string) =>
@@ -150,7 +150,7 @@ export const mutationKeys = {
   llmConnection: (apiUrl: string) =>
     ["backend", apiUrl, "llm", "connection-mutation"] as const,
   llmModelCatalog: (apiUrl: string) =>
-    ["backend", apiUrl, "llm", "model-catalog-refresh"] as const,
+    ["backend", apiUrl, "llm", "model-catalog-mutation"] as const,
   llmTaskSelection: (apiUrl: string) =>
     ["backend", apiUrl, "llm", "task-selection-update"] as const,
   ocrSettings: (apiUrl: string) =>

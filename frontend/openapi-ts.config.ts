@@ -16,7 +16,23 @@ export default defineConfig({
       throwOnError: true,
     },
     "@hey-api/typescript",
-    "zod",
+    {
+      name: "zod",
+      $resolvers: {
+        object(ctx) {
+          const { additionalProperties } = ctx.schema;
+          // The parser normalizes OpenAPI `additionalProperties: false` to
+          // `never`; preserve that closure in the generated runtime schema.
+          if (additionalProperties && additionalProperties.type === "never") {
+            return ctx
+              .$(ctx.symbols.z)
+              .attr("strictObject")
+              .call(ctx.nodes.shape(ctx));
+          }
+          return ctx.nodes.base(ctx);
+        },
+      },
+    },
     {
       name: "@hey-api/sdk",
       responseStyle: "data",

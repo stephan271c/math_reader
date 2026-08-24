@@ -57,8 +57,8 @@ async def test_resume_document_statements_enqueues_without_ocr(
     assert response.content == b""
     assert captured_document_tasks.ocr_calls == []
     assert len(captured_document_tasks.statement_calls) == 1
-    config_id = captured_document_tasks.statement_calls[0].extraction_config_id
-    assert config_id is None
+    model_ref = captured_document_tasks.statement_calls[0].extraction_model_ref
+    assert model_ref == "openai:route-test-model"
     assert (
         captured_document_tasks.statement_calls[0].parent_request_id
         == "req_statement_parent"
@@ -70,7 +70,7 @@ async def test_resume_document_statements_enqueues_without_ocr(
             document.pipeline_generation_id
         )
     assert captured_document_tasks.statement_payloads() == [
-        (str(document_id), config_id)
+        (str(document_id), model_ref)
     ]
 
 
@@ -152,6 +152,7 @@ async def test_resume_document_statements_starts_from_ocr_ready(
 
 
 async def test_repeated_resume_document_statements_republishes_without_dispatch_lease(
+    app,
     client,
     app_factory: AppTestFactory,
     pdf_bytes: bytes,
@@ -164,6 +165,9 @@ async def test_repeated_resume_document_statements_republishes_without_dispatch_
         url,
         json=_request_extraction_config("resume-key"),
     )
+    app.state.settings = app.state.settings.model_copy(
+        update={"app_extraction_llm_model": "new-default-must-not-retarget"}
+    )
     second_response = await client.post(
         url,
         json=_request_extraction_config("resume-key"),
@@ -172,6 +176,9 @@ async def test_repeated_resume_document_statements_republishes_without_dispatch_
     assert first_response.status_code == 202
     assert second_response.status_code == 202
     assert len(captured_document_tasks.statement_calls) == 2
+    assert [
+        call.extraction_model_ref for call in captured_document_tasks.statement_calls
+    ] == ["openai:route-test-model", "openai:route-test-model"]
 
 
 async def test_resume_document_statements_does_not_republish_live_work(
@@ -186,6 +193,12 @@ async def test_resume_document_statements_does_not_republish_live_work(
         document = await session.get(Document, document_id)
         assert document is not None
         document.status = DocumentStatus.statements_pending
+        document.statement_extraction_config_reference_json = {
+            "provider_slug": "openai",
+            "remote_model_id": "admitted-model",
+            "reasoning_effort": None,
+            "chunk_limit": 30_000,
+        }
         document.statement_extraction_task_id = "live-task"
         document.statement_extraction_lease_expires_at = datetime.now(UTC) + timedelta(
             seconds=90
@@ -213,6 +226,12 @@ async def test_resume_document_statements_republishes_pending_work_without_clear
         document = await session.get(Document, document_id)
         assert document is not None
         document.status = DocumentStatus.statements_pending
+        document.statement_extraction_config_reference_json = {
+            "provider_slug": "openai",
+            "remote_model_id": "admitted-model",
+            "reasoning_effort": None,
+            "chunk_limit": 30_000,
+        }
         session.add(
             DocumentStatementExtractionCheckpoint(
                 document_id=document_id,
@@ -233,6 +252,10 @@ async def test_resume_document_statements_republishes_pending_work_without_clear
     assert response.status_code == 202
     assert response.content == b""
     assert len(captured_document_tasks.statement_calls) == 1
+    assert (
+        captured_document_tasks.statement_calls[0].extraction_model_ref
+        == "openai:admitted-model"
+    )
     async with session_factory() as session:
         remaining = await session.scalar(
             select(func.count())

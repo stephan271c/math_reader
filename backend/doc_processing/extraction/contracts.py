@@ -109,7 +109,7 @@ class ExtractionConfig:
 
     provider: str = "llm"
     model: str = _DEFAULT_MODEL
-    api_key: str | None = None
+    api_key: str | None = field(default=None, repr=False)
     base_url: str | None = None
     custom_llm_provider: str = "openai"
     reasoning_effort: str | None = None

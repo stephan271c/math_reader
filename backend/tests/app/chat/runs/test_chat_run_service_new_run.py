@@ -39,7 +39,7 @@ from app.chat.schemas import (
 )
 from app.documents.models import Document, DocumentChatAnchor
 from app.core.exceptions import ConflictError
-from app.llm_registry.models import LlmTaskAuthority
+from app.llm_registry.models import LlmTaskSelection
 from tests.app.chat_message_test_support import (
     list_persisted_chat_messages,
     stage_synthetic_chat_message,
@@ -442,31 +442,22 @@ async def test_later_submit_selects_canonical_rich_head_not_raw_latest(
     assert prepared.canonical_base.checkpoint_ref != rogue_ref
 
 
-@pytest.mark.parametrize(
-    ("authority_mode", "diagnostic"),
-    [
-        (None, "No LLM authority is configured"),
-        ("registry", "No registry model is selected"),
-    ],
-    ids=("missing-authority", "broken-registry-authority"),
-)
-async def test_prepare_new_run_never_falls_back_from_explicit_authority_state(
+async def test_prepare_new_run_never_falls_back_from_broken_task_selection(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    authority_mode: str | None,
-    diagnostic: str,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     async with session_factory() as session:
-        authority = await session.get(LlmTaskAuthority, "agent_chat")
-        assert authority is not None
-        if authority_mode is None:
-            await session.delete(authority)
-        else:
-            authority.mode = authority_mode
+        selection = await session.get(LlmTaskSelection, "agent_chat")
+        if selection is None:
+            selection = LlmTaskSelection(task_kind="agent_chat")
+            session.add(selection)
+        selection.provider_slug = "openai"
+        selection.remote_model_id = "missing-selected-model"
+        selection.reasoning_effort = None
         await session.commit()
 
-        with pytest.raises(ConflictError, match=diagnostic):
+        with pytest.raises(ConflictError, match="unavailable"):
             await ChatRunService(
                 session,
                 checkpoint_history_dependency(),
@@ -519,7 +510,6 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     runtime_override = prepared.context.agent_runtime_override
     assert runtime_override.route_ref is None
     assert runtime_override.resolved_route is not None
-    assert runtime_override.resolved_route.source == "environment"
     assert runtime_override.resolved_route.remote_model_id == "test-chat-model"
     assert runtime_override.resolved_route.base_url == "https://api.openai.com/v1"
     assert runtime_override.execution_ref is not None

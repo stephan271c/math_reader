@@ -8,7 +8,8 @@ from app.llm_registry.provenance import (
     ModelExecutionRef,
     model_execution_ref_from_route,
 )
-from app.llm_registry.task_routing import LlmRouteRef, ResolvedLlmRoute
+from app.llm_registry.contracts import ProviderModelRef
+from app.llm_registry.task_routing import ResolvedLlmRoute
 from doc_processing.llm_io.reasoning import ReasoningEffort
 
 
@@ -16,7 +17,7 @@ from doc_processing.llm_io.reasoning import ReasoningEffort
 class AgentRuntimeOverride:
     """Secret-free requested route plus its backend-resolved execution route."""
 
-    route_ref: LlmRouteRef | None = None
+    route_ref: ProviderModelRef | None = None
     reasoning_effort: ReasoningEffort | None = None
     resolved_route: ResolvedLlmRoute | None = field(default=None, repr=False)
     execution_ref: ModelExecutionRef | None = None

@@ -231,7 +231,7 @@ export type ChatStreamEditRequest = {
      * Command
      */
     command: 'edit';
-    modelRoute?: LlmModelRefSchema | null;
+    modelRoute?: ProviderModelRefSchema | null;
     /**
      * Reasoningeffort
      */
@@ -257,7 +257,7 @@ export type ChatStreamRegenerateRequest = {
      * Command
      */
     command: 'regenerate';
-    modelRoute?: LlmModelRefSchema | null;
+    modelRoute?: ProviderModelRefSchema | null;
     /**
      * Reasoningeffort
      */
@@ -291,7 +291,7 @@ export type ChatStreamSubmitRequest = {
      * Command
      */
     command: 'submit';
-    modelRoute?: LlmModelRefSchema | null;
+    modelRoute?: ProviderModelRefSchema | null;
     /**
      * Reasoningeffort
      */
@@ -696,16 +696,6 @@ export type GlmOcrPreference = {
 };
 
 /**
- * LlmModelRefSchema
- */
-export type LlmModelRefSchema = {
-    /**
-     * Modelid
-     */
-    modelId: string;
-};
-
-/**
  * LlmTaskKind
  */
 export type LlmTaskKind = 'agent_chat' | 'statement_extraction' | 'subagent_default';
@@ -766,10 +756,6 @@ export type ModelRead = {
      * Editable
      */
     editable: boolean;
-    /**
-     * Id
-     */
-    id: string;
     reasoning_control: ReasoningControlRead | null;
     /**
      * Remote Model Id
@@ -946,6 +932,20 @@ export type ProjectUpdate = {
 };
 
 /**
+ * ProviderModelRefSchema
+ */
+export type ProviderModelRefSchema = {
+    /**
+     * Providerslug
+     */
+    providerSlug: string;
+    /**
+     * Remotemodelid
+     */
+    remoteModelId: string;
+};
+
+/**
  * ProviderRead
  */
 export type ProviderRead = {
@@ -958,9 +958,9 @@ export type ProviderRead = {
      */
     display_name: string;
     /**
-     * Id
+     * Slug
      */
-    id: string;
+    slug: string;
     /**
      * Supports Manual Models
      */
@@ -1641,16 +1641,6 @@ export type StrictSelectionRect = {
 };
 
 /**
- * TaskAuthorityUpdate
- */
-export type TaskAuthorityUpdate = {
-    /**
-     * Mode
-     */
-    mode: 'registry' | 'environment';
-};
-
-/**
  * TaskSelectionRead
  */
 export type TaskSelectionRead = {
@@ -1667,25 +1657,21 @@ export type TaskSelectionRead = {
      */
     modelDisplayName: string | null;
     /**
-     * Modelid
-     */
-    modelId: string | null;
-    /**
      * Providerdisplayname
      */
     providerDisplayName: string | null;
+    /**
+     * Providerslug
+     */
+    providerSlug: string | null;
     /**
      * Reasoningeffort
      */
     reasoningEffort: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null;
     /**
-     * Registryselectionpresent
+     * Remotemodelid
      */
-    registrySelectionPresent: boolean;
-    /**
-     * Source
-     */
-    source: 'registry' | 'environment' | 'unconfigured';
+    remoteModelId: string | null;
     /**
      * Taskkind
      */
@@ -1697,13 +1683,17 @@ export type TaskSelectionRead = {
  */
 export type TaskSelectionUpdate = {
     /**
-     * Modelid
+     * Providerslug
      */
-    modelId: string;
+    providerSlug: string;
     /**
      * Reasoningeffort
      */
     reasoningEffort?: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null;
+    /**
+     * Remotemodelid
+     */
+    remoteModelId: string;
 };
 
 /**
@@ -2872,12 +2862,12 @@ export type DeleteLlmProviderConnectionData = {
     body?: never;
     path: {
         /**
-         * Provider Id
+         * Provider Slug
          */
-        provider_id: string;
+        provider_slug: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/connection';
+    url: '/api/v1/llm/providers/{provider_slug}/connection';
 };
 
 export type DeleteLlmProviderConnectionErrors = {
@@ -2926,12 +2916,12 @@ export type GetLlmProviderConnectionData = {
     body?: never;
     path: {
         /**
-         * Provider Id
+         * Provider Slug
          */
-        provider_id: string;
+        provider_slug: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/connection';
+    url: '/api/v1/llm/providers/{provider_slug}/connection';
 };
 
 export type GetLlmProviderConnectionErrors = {
@@ -2982,12 +2972,12 @@ export type UpdateLlmProviderConnectionData = {
     body: ConnectionUpdate;
     path: {
         /**
-         * Provider Id
+         * Provider Slug
          */
-        provider_id: string;
+        provider_slug: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/connection';
+    url: '/api/v1/llm/providers/{provider_slug}/connection';
 };
 
 export type UpdateLlmProviderConnectionErrors = {
@@ -3036,12 +3026,12 @@ export type PutLlmProviderConnectionData = {
     body: ConnectionUpsertWritable;
     path: {
         /**
-         * Provider Id
+         * Provider Slug
          */
-        provider_id: string;
+        provider_slug: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/connection';
+    url: '/api/v1/llm/providers/{provider_slug}/connection';
 };
 
 export type PutLlmProviderConnectionErrors = {
@@ -3090,12 +3080,12 @@ export type ListLlmModelsData = {
     body?: never;
     path: {
         /**
-         * Provider Id
+         * Provider Slug
          */
-        provider_id: string;
+        provider_slug: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/models';
+    url: '/api/v1/llm/providers/{provider_slug}/models';
 };
 
 export type ListLlmModelsErrors = {
@@ -3144,12 +3134,12 @@ export type CreateManualLlmModelData = {
     body: ManualModelCreate;
     path: {
         /**
-         * Provider Id
+         * Provider Slug
          */
-        provider_id: string;
+        provider_slug: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/models';
+    url: '/api/v1/llm/providers/{provider_slug}/models';
 };
 
 export type CreateManualLlmModelErrors = {
@@ -3198,12 +3188,12 @@ export type RefreshLlmModelsData = {
     body?: never;
     path: {
         /**
-         * Provider Id
+         * Provider Slug
          */
-        provider_id: string;
+        provider_slug: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/models/refresh';
+    url: '/api/v1/llm/providers/{provider_slug}/models/refresh';
 };
 
 export type RefreshLlmModelsErrors = {
@@ -3252,12 +3242,12 @@ export type TryDiscoverLlmModelsData = {
     body?: never;
     path: {
         /**
-         * Provider Id
+         * Provider Slug
          */
-        provider_id: string;
+        provider_slug: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/models/try-discovery';
+    url: '/api/v1/llm/providers/{provider_slug}/models/try-discovery';
 };
 
 export type TryDiscoverLlmModelsErrors = {
@@ -3306,16 +3296,16 @@ export type UpdateManualLlmModelData = {
     body: ManualModelUpdate;
     path: {
         /**
-         * Provider Id
+         * Provider Slug
          */
-        provider_id: string;
+        provider_slug: string;
         /**
-         * Model Id
+         * Remote Model Id
          */
-        model_id: string;
+        remote_model_id: string;
     };
     query?: never;
-    url: '/api/v1/llm/providers/{provider_id}/models/{model_id}';
+    url: '/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}';
 };
 
 export type UpdateManualLlmModelErrors = {
@@ -3359,57 +3349,6 @@ export type UpdateManualLlmModelResponses = {
 };
 
 export type UpdateManualLlmModelResponse = UpdateManualLlmModelResponses[keyof UpdateManualLlmModelResponses];
-
-export type UpdateLlmTaskAuthorityData = {
-    body: TaskAuthorityUpdate;
-    path: {
-        task_kind: LlmTaskKind;
-    };
-    query?: never;
-    url: '/api/v1/llm/task-authorities/{task_kind}';
-};
-
-export type UpdateLlmTaskAuthorityErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type UpdateLlmTaskAuthorityError = UpdateLlmTaskAuthorityErrors[keyof UpdateLlmTaskAuthorityErrors];
-
-export type UpdateLlmTaskAuthorityResponses = {
-    /**
-     * Successful Response
-     */
-    200: TaskSelectionRead;
-};
-
-export type UpdateLlmTaskAuthorityResponse = UpdateLlmTaskAuthorityResponses[keyof UpdateLlmTaskAuthorityResponses];
 
 export type ListLlmTaskSelectionsData = {
     body?: never;

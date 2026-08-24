@@ -87,7 +87,7 @@ def freeze_model_execution_facts(
 def reasoning_control_from_execution_facts(
     value: object,
 ) -> ModelReasoningControl | None:
-    """Strictly decode the immutable version-1 execution-fact contract."""
+    """Strictly decode the current version-1 catalog-hint contract."""
 
     if not isinstance(value, Mapping) or set(value) != {
         "schema_version",

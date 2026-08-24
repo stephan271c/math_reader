@@ -5,47 +5,49 @@ from uuid import uuid4
 import pytest
 
 from app.ingestion.extraction_config_handoff import (
+    ExtractionConfigReference,
     ExtractionConfigReferencePayload,
-    ExtractionTaskReference,
-    ModelExtractionConfigReference,
 )
+from app.llm_registry.contracts import ProviderModelRef
 from tests.app.extraction_reference_fixtures import emergency_extraction_reference
 from tests.app.task_captures import CapturedDocumentTasks
 
 
-_CONFIG_ID = uuid4()
 _GENERATION_ID = uuid4()
+_REFERENCE = ExtractionConfigReference(
+    model_ref=ProviderModelRef(
+        provider_slug="openai",
+        remote_model_id="gpt-test",
+    ),
+    chunk_limit=1000,
+)
+_REFERENCE_KEY = "openai:gpt-test"
 
 
 @pytest.mark.parametrize(
-    ("reference", "expected_config_id"),
+    ("reference", "expected_model_ref"),
     [
         pytest.param(
-            ModelExtractionConfigReference(_CONFIG_ID, chunk_limit=1000),
-            str(_CONFIG_ID),
-            id="typed database",
+            _REFERENCE,
+            _REFERENCE_KEY,
+            id="typed symbolic reference",
         ),
         pytest.param(
-            emergency_extraction_reference(),
-            None,
-            id="typed environment",
-        ),
-        pytest.param(
-            ModelExtractionConfigReference(_CONFIG_ID, chunk_limit=1000).to_task_arg(),
-            str(_CONFIG_ID),
-            id="serialized database",
+            _REFERENCE.to_task_arg(),
+            _REFERENCE_KEY,
+            id="serialized symbolic reference",
         ),
         pytest.param(
             emergency_extraction_reference().to_task_arg(),
-            None,
-            id="serialized environment",
+            _REFERENCE_KEY,
+            id="serialized fixture reference",
         ),
         pytest.param(None, None, id="null reference"),
     ],
 )
-def test_captured_tasks_report_database_config_ids_for_all_reference_variants(
-    reference: ExtractionConfigReferencePayload | ExtractionTaskReference | None,
-    expected_config_id: str | None,
+def test_captured_tasks_report_symbolic_model_for_typed_and_serialized_references(
+    reference: ExtractionConfigReferencePayload | ExtractionConfigReference | None,
+    expected_model_ref: str | None,
 ) -> None:
     captures = CapturedDocumentTasks()
 
@@ -64,13 +66,13 @@ def test_captured_tasks_report_database_config_ids_for_all_reference_variants(
         thread_id=12,
     )
 
-    assert captures.ocr_calls[0].extraction_config_id == expected_config_id
+    assert captures.ocr_calls[0].extraction_model_ref == expected_model_ref
     assert captures.ocr_calls[0].expected_generation_id == str(_GENERATION_ID)
     assert captures.ocr_calls[0].parent_request_id == "ocr-parent"
     assert captures.ocr_calls[0].thread_id == 11
-    assert captures.statement_calls[0].extraction_config_id == expected_config_id
+    assert captures.statement_calls[0].extraction_model_ref == expected_model_ref
     assert captures.statement_calls[0].expected_generation_id == str(_GENERATION_ID)
     assert captures.statement_calls[0].parent_request_id == "statement-parent"
     assert captures.statement_calls[0].thread_id == 12
-    assert captures.ocr_payloads() == [("ocr-document", expected_config_id)]
-    assert captures.statement_payloads() == [("statement-document", expected_config_id)]
+    assert captures.ocr_payloads() == [("ocr-document", expected_model_ref)]
+    assert captures.statement_payloads() == [("statement-document", expected_model_ref)]

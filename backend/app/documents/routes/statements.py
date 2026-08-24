@@ -35,6 +35,7 @@ from app.documents.schemas import (
 )
 from app.ingestion.exceptions import DocumentStatementExtractionEnqueueError
 from app.ingestion.ingest import DocumentIngestService
+from app.ingestion.extraction_config_handoff import reference_from_admitted_config
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
 from app.ingestion.schemas import ExtractionPipelineConfig
 from app.documents.serialization.statements import (
@@ -68,26 +69,37 @@ async def resume_document_statements(
     publication so workers can load it from another session. If the process dies
     in that gap, the same endpoint republishes the pending resumable work.
     """
-    resolved_extraction_config = require_request_extraction_config(
-        await resolve_request_extraction_config(
-            extraction_config,
-            session=session,
-            settings=request.app.state.settings,
-        ),
-        message="Statement extraction requires LLM extraction settings.",
-    )
-
     ingest = DocumentIngestService(session)
     admission = await ingest.mark_statement_extraction_pending_for_resume(
         document_id,
     )
+    if admission is None:
+        resolved_extraction_config = require_request_extraction_config(
+            await resolve_request_extraction_config(
+                extraction_config,
+                session=session,
+                settings=request.app.state.settings,
+            ),
+            message="Statement extraction requires LLM extraction settings.",
+        )
+        admission = await ingest.mark_statement_extraction_pending_for_resume(
+            document_id,
+            extraction_config_reference=reference_from_admitted_config(
+                resolved_extraction_config
+            ),
+        )
+        if admission is None:
+            raise RuntimeError("Statement extraction admission did not settle.")
     document = admission.document
     if admission.should_enqueue:
+        admitted_reference = admission.extraction_config_reference
+        if admitted_reference is None:
+            raise RuntimeError("Statement extraction admission has no reference.")
         await session.commit()
         try:
-            await handoff_dispatcher.dispatch_statements(
+            await handoff_dispatcher.dispatch_statement_reference(
                 document_id,
-                extraction_config=resolved_extraction_config,
+                extraction_config_reference=admitted_reference,
                 expected_generation_id=document.pipeline_generation_id,
                 parent_request_id=get_request_id(request),
             )

@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type ServerSentEventsResult, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { CreateManualLlmModelData, CreateManualLlmModelErrors, CreateManualLlmModelResponses, CreateProjectChatThreadData, CreateProjectChatThreadErrors, CreateProjectChatThreadResponses, CreateProjectData, CreateProjectErrors, CreateProjectResponses, DeleteLlmProviderConnectionData, DeleteLlmProviderConnectionErrors, DeleteLlmProviderConnectionResponses, DeleteProjectChatThreadData, DeleteProjectChatThreadErrors, DeleteProjectChatThreadResponses, DeleteProjectData, DeleteProjectErrors, DeleteProjectResponses, ForkChatThreadAtMessageData, ForkChatThreadAtMessageErrors, ForkChatThreadAtMessageResponses, GetChatThreadData, GetChatThreadErrors, GetChatThreadResponses, GetDocumentAnnotationsData, GetDocumentAnnotationsErrors, GetDocumentAnnotationsResponses, GetDocumentPdfData, GetDocumentPdfErrors, GetDocumentPdfResponses, GetDocumentStatementCitationTargetData, GetDocumentStatementCitationTargetErrors, GetDocumentStatementCitationTargetResponses, GetExtractionSettingsData, GetExtractionSettingsErrors, GetExtractionSettingsResponses, GetLlmProviderConnectionData, GetLlmProviderConnectionErrors, GetLlmProviderConnectionResponses, GetOcrSettingsData, GetOcrSettingsErrors, GetOcrSettingsResponses, GetProjectDocumentStatusesData, GetProjectDocumentStatusesErrors, GetProjectDocumentStatusesResponses, GetProjectDocumentSummariesData, GetProjectDocumentSummariesErrors, GetProjectDocumentSummariesResponses, GetVectorEmbeddingSettingsData, GetVectorEmbeddingSettingsErrors, GetVectorEmbeddingSettingsResponses, HealthData, HealthResponses, ImportArxivProjectDocumentData, ImportArxivProjectDocumentErrors, ImportArxivProjectDocumentResponses, ListChatThreadMessagesData, ListChatThreadMessagesErrors, ListChatThreadMessagesResponses, ListDocumentChatAnchorsData, ListDocumentChatAnchorsErrors, ListDocumentChatAnchorsResponses, ListDocumentChatThreadSelectionHighlightsData, ListDocumentChatThreadSelectionHighlightsErrors, ListDocumentChatThreadSelectionHighlightsResponses, ListExternalSourceSettingsData, ListExternalSourceSettingsErrors, ListExternalSourceSettingsResponses, ListLlmModelsData, ListLlmModelsErrors, ListLlmModelsResponses, ListLlmProvidersData, ListLlmProvidersErrors, ListLlmProvidersResponses, ListLlmTaskSelectionsData, ListLlmTaskSelectionsErrors, ListLlmTaskSelectionsResponses, ListProjectChatThreadsData, ListProjectChatThreadsErrors, ListProjectChatThreadsResponses, ListProjectDocumentsData, ListProjectDocumentsErrors, ListProjectDocumentsResponses, ListProjectsData, ListProjectsErrors, ListProjectsResponses, ObserveChatThreadData, ObserveChatThreadErrors, ObserveChatThreadResponse, ObserveChatThreadResponses, PutLlmProviderConnectionData, PutLlmProviderConnectionErrors, PutLlmProviderConnectionResponses, RefreshLlmModelsData, RefreshLlmModelsErrors, RefreshLlmModelsResponses, RemoveProjectDocumentData, RemoveProjectDocumentErrors, RemoveProjectDocumentResponses, ResolveDocumentSelectionData, ResolveDocumentSelectionErrors, ResolveDocumentSelectionResponses, ResumeChatResponseStreamData, ResumeChatResponseStreamErrors, ResumeChatResponseStreamResponse, ResumeChatResponseStreamResponses, ResumeDocumentStatementsData, ResumeDocumentStatementsErrors, ResumeDocumentStatementsResponses, RetryDocumentOcrData, RetryDocumentOcrErrors, RetryDocumentOcrResponses, RetryDocumentRagData, RetryDocumentRagErrors, RetryDocumentRagResponses, SaveDocumentAnnotationsData, SaveDocumentAnnotationsErrors, SaveDocumentAnnotationsResponses, StopActiveChatResponseStreamData, StopActiveChatResponseStreamErrors, StopActiveChatResponseStreamResponses, StreamChatResponseData, StreamChatResponseErrors, StreamChatResponseResponses, TryDiscoverLlmModelsData, TryDiscoverLlmModelsErrors, TryDiscoverLlmModelsResponses, UpdateChatThreadData, UpdateChatThreadErrors, UpdateChatThreadResponses, UpdateExternalSourceSettingData, UpdateExternalSourceSettingErrors, UpdateExternalSourceSettingResponses, UpdateLlmProviderConnectionData, UpdateLlmProviderConnectionErrors, UpdateLlmProviderConnectionResponses, UpdateLlmTaskAuthorityData, UpdateLlmTaskAuthorityErrors, UpdateLlmTaskAuthorityResponses, UpdateLlmTaskSelectionData, UpdateLlmTaskSelectionErrors, UpdateLlmTaskSelectionResponses, UpdateManualLlmModelData, UpdateManualLlmModelErrors, UpdateManualLlmModelResponses, UpdateOcrSettingsData, UpdateOcrSettingsErrors, UpdateOcrSettingsResponses, UpdateProjectData, UpdateProjectErrors, UpdateProjectResponses, UpdateVectorEmbeddingSettingsData, UpdateVectorEmbeddingSettingsErrors, UpdateVectorEmbeddingSettingsResponses, UploadProjectDocumentData, UploadProjectDocumentErrors, UploadProjectDocumentResponses } from './types.gen';
+import type { CreateManualLlmModelData, CreateManualLlmModelErrors, CreateManualLlmModelResponses, CreateProjectChatThreadData, CreateProjectChatThreadErrors, CreateProjectChatThreadResponses, CreateProjectData, CreateProjectErrors, CreateProjectResponses, DeleteLlmProviderConnectionData, DeleteLlmProviderConnectionErrors, DeleteLlmProviderConnectionResponses, DeleteProjectChatThreadData, DeleteProjectChatThreadErrors, DeleteProjectChatThreadResponses, DeleteProjectData, DeleteProjectErrors, DeleteProjectResponses, ForkChatThreadAtMessageData, ForkChatThreadAtMessageErrors, ForkChatThreadAtMessageResponses, GetChatThreadData, GetChatThreadErrors, GetChatThreadResponses, GetDocumentAnnotationsData, GetDocumentAnnotationsErrors, GetDocumentAnnotationsResponses, GetDocumentPdfData, GetDocumentPdfErrors, GetDocumentPdfResponses, GetDocumentStatementCitationTargetData, GetDocumentStatementCitationTargetErrors, GetDocumentStatementCitationTargetResponses, GetExtractionSettingsData, GetExtractionSettingsErrors, GetExtractionSettingsResponses, GetLlmProviderConnectionData, GetLlmProviderConnectionErrors, GetLlmProviderConnectionResponses, GetOcrSettingsData, GetOcrSettingsErrors, GetOcrSettingsResponses, GetProjectDocumentStatusesData, GetProjectDocumentStatusesErrors, GetProjectDocumentStatusesResponses, GetProjectDocumentSummariesData, GetProjectDocumentSummariesErrors, GetProjectDocumentSummariesResponses, GetVectorEmbeddingSettingsData, GetVectorEmbeddingSettingsErrors, GetVectorEmbeddingSettingsResponses, HealthData, HealthResponses, ImportArxivProjectDocumentData, ImportArxivProjectDocumentErrors, ImportArxivProjectDocumentResponses, ListChatThreadMessagesData, ListChatThreadMessagesErrors, ListChatThreadMessagesResponses, ListDocumentChatAnchorsData, ListDocumentChatAnchorsErrors, ListDocumentChatAnchorsResponses, ListDocumentChatThreadSelectionHighlightsData, ListDocumentChatThreadSelectionHighlightsErrors, ListDocumentChatThreadSelectionHighlightsResponses, ListExternalSourceSettingsData, ListExternalSourceSettingsErrors, ListExternalSourceSettingsResponses, ListLlmModelsData, ListLlmModelsErrors, ListLlmModelsResponses, ListLlmProvidersData, ListLlmProvidersErrors, ListLlmProvidersResponses, ListLlmTaskSelectionsData, ListLlmTaskSelectionsErrors, ListLlmTaskSelectionsResponses, ListProjectChatThreadsData, ListProjectChatThreadsErrors, ListProjectChatThreadsResponses, ListProjectDocumentsData, ListProjectDocumentsErrors, ListProjectDocumentsResponses, ListProjectsData, ListProjectsErrors, ListProjectsResponses, ObserveChatThreadData, ObserveChatThreadErrors, ObserveChatThreadResponse, ObserveChatThreadResponses, PutLlmProviderConnectionData, PutLlmProviderConnectionErrors, PutLlmProviderConnectionResponses, RefreshLlmModelsData, RefreshLlmModelsErrors, RefreshLlmModelsResponses, RemoveProjectDocumentData, RemoveProjectDocumentErrors, RemoveProjectDocumentResponses, ResolveDocumentSelectionData, ResolveDocumentSelectionErrors, ResolveDocumentSelectionResponses, ResumeChatResponseStreamData, ResumeChatResponseStreamErrors, ResumeChatResponseStreamResponse, ResumeChatResponseStreamResponses, ResumeDocumentStatementsData, ResumeDocumentStatementsErrors, ResumeDocumentStatementsResponses, RetryDocumentOcrData, RetryDocumentOcrErrors, RetryDocumentOcrResponses, RetryDocumentRagData, RetryDocumentRagErrors, RetryDocumentRagResponses, SaveDocumentAnnotationsData, SaveDocumentAnnotationsErrors, SaveDocumentAnnotationsResponses, StopActiveChatResponseStreamData, StopActiveChatResponseStreamErrors, StopActiveChatResponseStreamResponses, StreamChatResponseData, StreamChatResponseErrors, StreamChatResponseResponses, TryDiscoverLlmModelsData, TryDiscoverLlmModelsErrors, TryDiscoverLlmModelsResponses, UpdateChatThreadData, UpdateChatThreadErrors, UpdateChatThreadResponses, UpdateExternalSourceSettingData, UpdateExternalSourceSettingErrors, UpdateExternalSourceSettingResponses, UpdateLlmProviderConnectionData, UpdateLlmProviderConnectionErrors, UpdateLlmProviderConnectionResponses, UpdateLlmTaskSelectionData, UpdateLlmTaskSelectionErrors, UpdateLlmTaskSelectionResponses, UpdateManualLlmModelData, UpdateManualLlmModelErrors, UpdateManualLlmModelResponses, UpdateOcrSettingsData, UpdateOcrSettingsErrors, UpdateOcrSettingsResponses, UpdateProjectData, UpdateProjectErrors, UpdateProjectResponses, UpdateVectorEmbeddingSettingsData, UpdateVectorEmbeddingSettingsErrors, UpdateVectorEmbeddingSettingsResponses, UploadProjectDocumentData, UploadProjectDocumentErrors, UploadProjectDocumentResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -265,7 +265,7 @@ export const listLlmProviders = <ThrowOnError extends boolean = true>(options?: 
  */
 export const deleteLlmProviderConnection = <ThrowOnError extends boolean = true>(options: Options<DeleteLlmProviderConnectionData, ThrowOnError>): RequestResult<DeleteLlmProviderConnectionResponses, DeleteLlmProviderConnectionErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<DeleteLlmProviderConnectionResponses, DeleteLlmProviderConnectionErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
-    url: '/api/v1/llm/providers/{provider_id}/connection',
+    url: '/api/v1/llm/providers/{provider_slug}/connection',
     ...options
 });
 
@@ -274,7 +274,7 @@ export const deleteLlmProviderConnection = <ThrowOnError extends boolean = true>
  */
 export const getLlmProviderConnection = <ThrowOnError extends boolean = true>(options: Options<GetLlmProviderConnectionData, ThrowOnError>): RequestResult<GetLlmProviderConnectionResponses, GetLlmProviderConnectionErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetLlmProviderConnectionResponses, GetLlmProviderConnectionErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
-    url: '/api/v1/llm/providers/{provider_id}/connection',
+    url: '/api/v1/llm/providers/{provider_slug}/connection',
     ...options
 });
 
@@ -283,7 +283,7 @@ export const getLlmProviderConnection = <ThrowOnError extends boolean = true>(op
  */
 export const updateLlmProviderConnection = <ThrowOnError extends boolean = true>(options: Options<UpdateLlmProviderConnectionData, ThrowOnError>): RequestResult<UpdateLlmProviderConnectionResponses, UpdateLlmProviderConnectionErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateLlmProviderConnectionResponses, UpdateLlmProviderConnectionErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
-    url: '/api/v1/llm/providers/{provider_id}/connection',
+    url: '/api/v1/llm/providers/{provider_slug}/connection',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -296,7 +296,7 @@ export const updateLlmProviderConnection = <ThrowOnError extends boolean = true>
  */
 export const putLlmProviderConnection = <ThrowOnError extends boolean = true>(options: Options<PutLlmProviderConnectionData, ThrowOnError>): RequestResult<PutLlmProviderConnectionResponses, PutLlmProviderConnectionErrors, ThrowOnError, 'data'> => (options.client ?? client).put<PutLlmProviderConnectionResponses, PutLlmProviderConnectionErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
-    url: '/api/v1/llm/providers/{provider_id}/connection',
+    url: '/api/v1/llm/providers/{provider_slug}/connection',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -309,7 +309,7 @@ export const putLlmProviderConnection = <ThrowOnError extends boolean = true>(op
  */
 export const listLlmModels = <ThrowOnError extends boolean = true>(options: Options<ListLlmModelsData, ThrowOnError>): RequestResult<ListLlmModelsResponses, ListLlmModelsErrors, ThrowOnError, 'data'> => (options.client ?? client).get<ListLlmModelsResponses, ListLlmModelsErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
-    url: '/api/v1/llm/providers/{provider_id}/models',
+    url: '/api/v1/llm/providers/{provider_slug}/models',
     ...options
 });
 
@@ -318,7 +318,7 @@ export const listLlmModels = <ThrowOnError extends boolean = true>(options: Opti
  */
 export const createManualLlmModel = <ThrowOnError extends boolean = true>(options: Options<CreateManualLlmModelData, ThrowOnError>): RequestResult<CreateManualLlmModelResponses, CreateManualLlmModelErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateManualLlmModelResponses, CreateManualLlmModelErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
-    url: '/api/v1/llm/providers/{provider_id}/models',
+    url: '/api/v1/llm/providers/{provider_slug}/models',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -331,7 +331,7 @@ export const createManualLlmModel = <ThrowOnError extends boolean = true>(option
  */
 export const refreshLlmModels = <ThrowOnError extends boolean = true>(options: Options<RefreshLlmModelsData, ThrowOnError>): RequestResult<RefreshLlmModelsResponses, RefreshLlmModelsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<RefreshLlmModelsResponses, RefreshLlmModelsErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
-    url: '/api/v1/llm/providers/{provider_id}/models/refresh',
+    url: '/api/v1/llm/providers/{provider_slug}/models/refresh',
     ...options
 });
 
@@ -340,7 +340,7 @@ export const refreshLlmModels = <ThrowOnError extends boolean = true>(options: O
  */
 export const tryDiscoverLlmModels = <ThrowOnError extends boolean = true>(options: Options<TryDiscoverLlmModelsData, ThrowOnError>): RequestResult<TryDiscoverLlmModelsResponses, TryDiscoverLlmModelsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<TryDiscoverLlmModelsResponses, TryDiscoverLlmModelsErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
-    url: '/api/v1/llm/providers/{provider_id}/models/try-discovery',
+    url: '/api/v1/llm/providers/{provider_slug}/models/try-discovery',
     ...options
 });
 
@@ -349,20 +349,7 @@ export const tryDiscoverLlmModels = <ThrowOnError extends boolean = true>(option
  */
 export const updateManualLlmModel = <ThrowOnError extends boolean = true>(options: Options<UpdateManualLlmModelData, ThrowOnError>): RequestResult<UpdateManualLlmModelResponses, UpdateManualLlmModelErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateManualLlmModelResponses, UpdateManualLlmModelErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
-    url: '/api/v1/llm/providers/{provider_id}/models/{model_id}',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
-/**
- * Update Task Authority
- */
-export const updateLlmTaskAuthority = <ThrowOnError extends boolean = true>(options: Options<UpdateLlmTaskAuthorityData, ThrowOnError>): RequestResult<UpdateLlmTaskAuthorityResponses, UpdateLlmTaskAuthorityErrors, ThrowOnError, 'data'> => (options.client ?? client).put<UpdateLlmTaskAuthorityResponses, UpdateLlmTaskAuthorityErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/api/v1/llm/task-authorities/{task_kind}',
+    url: '/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}',
     ...options,
     headers: {
         'Content-Type': 'application/json',

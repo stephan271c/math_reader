@@ -1,32 +1,24 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import assert_never
-
 from app.ingestion.extraction_config_handoff import (
-    EnvironmentExtractionConfigReference,
     ExtractionConfigReferencePayload,
-    ExtractionTaskReference,
-    ModelExtractionConfigReference,
+    ExtractionConfigReference,
     parse_extraction_config_reference,
 )
 
 
-def _model_id(
-    reference: ExtractionConfigReferencePayload | ExtractionTaskReference | None,
+def _symbolic_model_ref(
+    reference: ExtractionConfigReferencePayload | ExtractionConfigReference | None,
 ) -> str | None:
-    if isinstance(reference, ModelExtractionConfigReference):
-        return str(reference.model_id)
-    if isinstance(reference, EnvironmentExtractionConfigReference):
-        return None
     if reference is None:
         return None
-    parsed = parse_extraction_config_reference(reference)
-    if isinstance(parsed, ModelExtractionConfigReference):
-        return str(parsed.model_id)
-    if isinstance(parsed, EnvironmentExtractionConfigReference):
-        return None
-    assert_never(parsed)
+    parsed = (
+        reference
+        if isinstance(reference, ExtractionConfigReference)
+        else parse_extraction_config_reference(reference)
+    )
+    return f"{parsed.provider_slug}:{parsed.remote_model_id}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,14 +26,14 @@ class OcrTaskCall:
     document_id: str
     expected_generation_id: str
     extraction_config_reference: (
-        ExtractionConfigReferencePayload | ExtractionTaskReference | None
+        ExtractionConfigReferencePayload | ExtractionConfigReference | None
     )
     parent_request_id: str | None
     thread_id: int
 
     @property
-    def extraction_config_id(self) -> str | None:
-        return _model_id(self.extraction_config_reference)
+    def extraction_model_ref(self) -> str | None:
+        return _symbolic_model_ref(self.extraction_config_reference)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,14 +41,14 @@ class StatementTaskCall:
     document_id: str
     expected_generation_id: str
     extraction_config_reference: (
-        ExtractionConfigReferencePayload | ExtractionTaskReference | None
+        ExtractionConfigReferencePayload | ExtractionConfigReference | None
     )
     parent_request_id: str | None
     thread_id: int
 
     @property
-    def extraction_config_id(self) -> str | None:
-        return _model_id(self.extraction_config_reference)
+    def extraction_model_ref(self) -> str | None:
+        return _symbolic_model_ref(self.extraction_config_reference)
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +73,7 @@ class CapturedDocumentTasks:
         self,
         document_id: object,
         extraction_config_reference: (
-            ExtractionConfigReferencePayload | ExtractionTaskReference | None
+            ExtractionConfigReferencePayload | ExtractionConfigReference | None
         ) = None,
         *,
         expected_generation_id: object,
@@ -104,7 +96,7 @@ class CapturedDocumentTasks:
         self,
         document_id: object,
         extraction_config_reference: (
-            ExtractionConfigReferencePayload | ExtractionTaskReference | None
+            ExtractionConfigReferencePayload | ExtractionConfigReference | None
         ) = None,
         *,
         expected_generation_id: object,
@@ -166,12 +158,12 @@ class CapturedDocumentTasks:
 
     def ocr_payloads(self) -> list[tuple[str, str | None]]:
         return [
-            (call.document_id, call.extraction_config_id) for call in self.ocr_calls
+            (call.document_id, call.extraction_model_ref) for call in self.ocr_calls
         ]
 
     def statement_payloads(self) -> list[tuple[str, str | None]]:
         return [
-            (call.document_id, call.extraction_config_id)
+            (call.document_id, call.extraction_model_ref)
             for call in self.statement_calls
         ]
 

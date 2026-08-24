@@ -23,9 +23,8 @@ from app.document_pipeline.publication import (
 )
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.ingestion.extraction_config_handoff import (
-    EnvironmentExtractionConfigReference,
+    ExtractionConfigReference,
     ExtractionConfigReferencePayload,
-    ModelExtractionConfigReference,
     parse_extraction_config_reference,
 )
 import app.observability.pipeline as pipeline_observability
@@ -72,9 +71,7 @@ class CeleryDocumentPipelinePublisher:
     async def dispatch_ocr(
         self,
         document_id: UUID,
-        extraction_config_reference: (
-            ModelExtractionConfigReference | EnvironmentExtractionConfigReference | None
-        ),
+        extraction_config_reference: ExtractionConfigReference | None,
         *,
         expected_generation_id: UUID,
         parent_request_id: str | None,
@@ -130,9 +127,7 @@ class CeleryDocumentPipelinePublisher:
         self,
         document_id: UUID,
         extraction_config_reference: (
-            ExtractionConfigReferencePayload
-            | ModelExtractionConfigReference
-            | EnvironmentExtractionConfigReference
+            ExtractionConfigReferencePayload | ExtractionConfigReference
         ),
         *,
         expected_generation_id: UUID,
@@ -143,6 +138,23 @@ class CeleryDocumentPipelinePublisher:
             raise ValueError(
                 "Statement extraction requires an extraction config reference."
             )
+        async with self.session_factory() as session:
+            document = await DocumentPipelineStateService(
+                session
+            ).mark_statement_extraction_pending_if_resumable(
+                document_id,
+                expected_generation_id=expected_generation_id,
+                extraction_config_reference=task_arg,
+            )
+            if document is None:
+                raise ValueError(
+                    "Statement extraction requires a resumable document state."
+                )
+            if document.statement_extraction_config_reference_json != task_arg:
+                raise ValueError(
+                    "Statement republish must reuse the admitted extraction reference."
+                )
+            await session.commit()
         dispatch = dispatch_pipeline_task(
             spec=self.statement_dispatch,
             document_id=document_id,
@@ -186,12 +198,7 @@ class CeleryDocumentPipelinePublisher:
 
 
 def _extraction_config_reference_arg(
-    reference: (
-        ExtractionConfigReferencePayload
-        | ModelExtractionConfigReference
-        | EnvironmentExtractionConfigReference
-        | None
-    ),
+    reference: ExtractionConfigReferencePayload | ExtractionConfigReference | None,
 ) -> ExtractionConfigReferencePayload | None:
     """Return the safe task payload for a config reference.
 
@@ -201,9 +208,6 @@ def _extraction_config_reference_arg(
 
     if reference is None:
         return None
-    if isinstance(
-        reference,
-        (ModelExtractionConfigReference, EnvironmentExtractionConfigReference),
-    ):
+    if isinstance(reference, ExtractionConfigReference):
         return reference.to_task_arg()
     return parse_extraction_config_reference(reference).to_task_arg()

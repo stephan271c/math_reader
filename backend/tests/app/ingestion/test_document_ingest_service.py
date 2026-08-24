@@ -23,6 +23,7 @@ from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.tex_source import stage_document_tex_source_checkpoint
 from app.projects.repository import ProjectsRepository
 from app.rag.ownership import RAGWorkRepository
+from tests.app.extraction_reference_fixtures import emergency_extraction_reference
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
 
@@ -327,6 +328,9 @@ async def test_record_ocr_enqueue_failure_marks_document_failed(
     async with session_factory() as session:
         stored = await session.get(Document, document_id)
         assert stored is not None
+        stored.statement_extraction_config_reference_json = (
+            emergency_extraction_reference().to_task_arg()
+        )
         document = await _ingest(session, session_factory).record_ocr_enqueue_failure(
             document_id,
             expected_generation_id=stored.pipeline_generation_id,
@@ -334,6 +338,7 @@ async def test_record_ocr_enqueue_failure_marks_document_failed(
         await session.commit()
 
     assert document.status == DocumentStatus.failed
+    assert document.statement_extraction_config_reference_json is None
 
 
 async def test_mark_statement_extraction_pending_for_resume_requires_existing_document(
@@ -410,7 +415,10 @@ async def test_mark_statement_extraction_pending_for_resume_updates_failed_docum
     async with session_factory() as session:
         preparation = await _ingest(
             session, session_factory
-        ).mark_statement_extraction_pending_for_resume(document_id)
+        ).mark_statement_extraction_pending_for_resume(
+            document_id,
+            extraction_config_reference=emergency_extraction_reference(),
+        )
         await session.commit()
 
     assert preparation.should_enqueue is True
@@ -433,7 +441,10 @@ async def test_mark_statement_extraction_pending_for_resume_starts_ocr_ready_doc
     async with session_factory() as session:
         preparation = await _ingest(
             session, session_factory
-        ).mark_statement_extraction_pending_for_resume(document_id)
+        ).mark_statement_extraction_pending_for_resume(
+            document_id,
+            extraction_config_reference=emergency_extraction_reference(),
+        )
         await session.commit()
 
     assert preparation.should_enqueue is True
@@ -497,6 +508,13 @@ async def test_mark_statement_extraction_pending_for_resume_republishes_when_pen
         ocr_markdown="# OCR\n\nStatement text.",
         ocr_blocks_json=[],
     )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.statement_extraction_config_reference_json = (
+            emergency_extraction_reference().to_task_arg()
+        )
+        await session.commit()
 
     async with session_factory() as session:
         preparation = await _ingest(
@@ -556,6 +574,9 @@ async def test_record_statement_extraction_enqueue_failure_marks_statement_faile
     async with session_factory() as session:
         stored = await session.get(Document, document_id)
         assert stored is not None
+        stored.statement_extraction_config_reference_json = (
+            emergency_extraction_reference().to_task_arg()
+        )
         await stage_document_tex_source_checkpoint(
             session,
             document_id=document_id,
@@ -574,6 +595,7 @@ async def test_record_statement_extraction_enqueue_failure_marks_statement_faile
         await session.commit()
 
     assert document.status == DocumentStatus.statement_failed
+    assert document.statement_extraction_config_reference_json is None
     async with session_factory() as session:
         assert (
             await session.get(

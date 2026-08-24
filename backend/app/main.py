@@ -37,7 +37,6 @@ from app.db.types import validate_production_embedding_dimensions
 from app.ingestion.maintenance import (
     run_daily_processing_checkpoint_prune,
 )
-from app.llm_registry.maintenance import LlmCatalogRefresher
 from app.observability.logging import configure_logging
 from app.observability.middleware import request_timing_middleware
 from app.observability.diagnostics import DiagnosticRecorder
@@ -114,16 +113,11 @@ async def _lifespan(app: FastAPI):
     startup_maintenance_task = asyncio.create_task(
         _run_startup_maintenance(app, run_at=datetime.now(UTC))
     )
-    catalog_refresh_task = asyncio.create_task(app.state.llm_catalog_refresher.run())
     try:
         await start_pdf_chat_agent(app)
         yield
     finally:
         try:
-            if not catalog_refresh_task.done():
-                catalog_refresh_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await catalog_refresh_task
             if not startup_maintenance_task.done():
                 startup_maintenance_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -157,7 +151,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_factory = session_factory
     app.state.embedding_runtime = EmbeddingModelCache(settings)
     app.state.processing_checkpoint_prune_gate = DailyRunGate()
-    app.state.llm_catalog_refresher = LlmCatalogRefresher(session_factory)
     # Chat mutation correctness deliberately assumes one trusted local user and
     # exactly one chat-serving API process. Celery workers do not mutate
     # ChatThread.metadata_json. Supporting shared users or multiple chat writers

@@ -26,6 +26,10 @@ from app.documents.repositories.artifacts import (
     require_ocr_source_artifact,
 )
 from app.documents.repositories.documents import DocumentsRepository
+from app.ingestion.extraction_config_handoff import (
+    ExtractionConfigReference,
+    parse_extraction_config_reference,
+)
 from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
 from app.observability.diagnostics import DiagnosticRecorder
 from app.projects.repository import ProjectsRepository
@@ -41,6 +45,7 @@ class DocumentWorkAdmission:
 
     document: Document
     should_enqueue: bool
+    extraction_config_reference: ExtractionConfigReference | None = None
 
 
 class DocumentIngestService:
@@ -150,7 +155,9 @@ class DocumentIngestService:
     async def mark_statement_extraction_pending_for_resume(
         self,
         document_id: UUID,
-    ) -> DocumentWorkAdmission:
+        *,
+        extraction_config_reference: ExtractionConfigReference | None = None,
+    ) -> DocumentWorkAdmission | None:
         """Admit statement work only from current OCR and line-index artifacts."""
 
         document = await self.documents.get(document_id)
@@ -190,11 +197,33 @@ class DocumentIngestService:
             # Pending without a live lease is interrupted work. Republishing
             # repairs the process-death gap between the pending commit and task
             # publication without duplicating healthy extraction.
-            return DocumentWorkAdmission(document=document, should_enqueue=True)
+            raw_reference = document.statement_extraction_config_reference_json
+            if raw_reference is None:
+                raise DocumentStatementExtractionNotResumableError(
+                    details={
+                        "document_id": str(document_id),
+                        "status": str(document.status),
+                        "reason": "missing_extraction_reference",
+                    }
+                )
+            return DocumentWorkAdmission(
+                document=document,
+                should_enqueue=True,
+                extraction_config_reference=parse_extraction_config_reference(
+                    raw_reference
+                ),
+            )
+
+        if extraction_config_reference is None:
+            # The route can resolve the current task default without doing so for
+            # interrupted pending work, whose symbolic choice is already durable.
+            return None
 
         document = (
             await self.document_state.mark_statement_extraction_pending_if_resumable(
-                document_id
+                document_id,
+                expected_generation_id=document.pipeline_generation_id,
+                extraction_config_reference=extraction_config_reference.to_task_arg(),
             )
         )
         if document is None:
@@ -210,9 +239,21 @@ class DocumentIngestService:
                         document=document,
                         should_enqueue=False,
                     )
+                raw_reference = document.statement_extraction_config_reference_json
+                if raw_reference is None:
+                    raise DocumentStatementExtractionNotResumableError(
+                        details={
+                            "document_id": str(document_id),
+                            "status": str(document.status),
+                            "reason": "missing_extraction_reference",
+                        }
+                    )
                 return DocumentWorkAdmission(
                     document=document,
                     should_enqueue=True,
+                    extraction_config_reference=parse_extraction_config_reference(
+                        raw_reference
+                    ),
                 )
             raise DocumentStatementExtractionNotResumableError(
                 details={
@@ -223,6 +264,9 @@ class DocumentIngestService:
         return DocumentWorkAdmission(
             document=document,
             should_enqueue=True,
+            extraction_config_reference=parse_extraction_config_reference(
+                document.statement_extraction_config_reference_json
+            ),
         )
 
     async def mark_rag_pending_for_retry(

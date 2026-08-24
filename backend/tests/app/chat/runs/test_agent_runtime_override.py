@@ -23,7 +23,7 @@ from app.chat.schemas import (
     ChatStreamRequest,
     ChatStreamSubmitRequest,
 )
-from app.llm_registry.task_routing import LlmRouteRef
+from app.llm_registry.contracts import ProviderModelRef
 
 
 RequestVariant = Literal["submit", "edit", "regenerate"]
@@ -75,19 +75,20 @@ def _command(variant: RequestVariant, runtime_fields: Mapping[str, object]) -> C
 
 @pytest.mark.parametrize("variant", _REQUEST_VARIANTS)
 def test_secret_free_model_route_reaches_every_command(variant: RequestVariant) -> None:
-    model_id = uuid4()
     command = _command(
         variant,
         {
             "modelRoute": {
-                "modelId": str(model_id),
+                "providerSlug": "openrouter",
+                "remoteModelId": "vendor/model-a",
             },
             "reasoningEffort": "max",
         },
     )
 
     assert command.agent_runtime_override == AgentRuntimeOverride(
-        route_ref=LlmRouteRef(model_id), reasoning_effort="max"
+        route_ref=ProviderModelRef("openrouter", "vendor/model-a"),
+        reasoning_effort="max",
     )
 
 

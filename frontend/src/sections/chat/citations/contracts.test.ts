@@ -29,6 +29,46 @@ test("citation data boundaries are composed from generated OpenAPI validators", 
   ]);
 });
 
+test("closed statement annotations reject removed transport and provenance fields", () => {
+  const currentOccurrence = {
+    text_part_index: 0,
+    start_utf16: 0,
+    end_utf16: 9,
+    overlap_group: null,
+    statement_index: 4,
+    statement_name: "Lemma 4.4",
+  };
+
+  assert.equal(
+    statementMentionAnnotationsDataSchema.safeParse({
+      occurrences: [currentOccurrence],
+    }).success,
+    true,
+  );
+  assert.equal(
+    statementMentionAnnotationsDataSchema.safeParse({
+      occurrences: [currentOccurrence],
+      storage_schema_version: 3,
+    }).success,
+    false,
+  );
+  assert.equal(
+    statementMentionAnnotationsDataSchema.safeParse({
+      occurrences: [
+        {
+          ...currentOccurrence,
+          resolution: {
+            ambiguous: false,
+            method: "exact",
+            matched_alias: "Lemma 4.4",
+          },
+        },
+      ],
+    }).success,
+    false,
+  );
+});
+
 test("generated statement citation validation rejects malformed geometry", () => {
   const result = statementSearchSourceDataSchema.safeParse({
     citationId: "doc-1:statement:1",

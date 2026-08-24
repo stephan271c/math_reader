@@ -4,7 +4,7 @@ import type {
   ActiveSelectionRequest,
   ChatStreamRequest,
   ChatThreadWorkspaceStateUpdate,
-  LlmModelRefSchema,
+  ProviderModelRefSchema,
 } from "@/lib/api-client/types.gen";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -30,7 +30,7 @@ export function isChatHumanMessageOverLimit(text: string): boolean {
 
 export type MathReaderRunContext = Readonly<{
   localSubmissionId?: string;
-  modelRoute?: LlmModelRefSchema | null;
+  modelRoute?: ProviderModelRefSchema | null;
   reasoningEffort?: ReasoningEffort;
   selections: ActiveSelectionRequest[];
   workspaceState: ChatThreadWorkspaceStateUpdate;
@@ -38,7 +38,7 @@ export type MathReaderRunContext = Readonly<{
 
 export type MathReaderRegenerationContext = Readonly<{
   targetMessageId: string;
-  modelRoute?: LlmModelRefSchema | null;
+  modelRoute?: ProviderModelRefSchema | null;
   reasoningEffort?: ReasoningEffort;
 }>;
 
@@ -46,7 +46,7 @@ export type MathReaderStreamAction =
   | Readonly<{
       kind: "submit";
       localSubmissionId?: string;
-      modelRoute?: LlmModelRefSchema | null;
+      modelRoute?: ProviderModelRefSchema | null;
       reasoningEffort?: ReasoningEffort;
       text: string;
       selections: ActiveSelectionRequest[];
@@ -54,7 +54,7 @@ export type MathReaderStreamAction =
     }>
   | Readonly<{
       kind: "edit";
-      modelRoute?: LlmModelRefSchema | null;
+      modelRoute?: ProviderModelRefSchema | null;
       reasoningEffort?: ReasoningEffort;
       text: string;
       targetMessageId: string;
@@ -62,7 +62,7 @@ export type MathReaderStreamAction =
     }>
   | Readonly<{
       kind: "regenerate";
-      modelRoute?: LlmModelRefSchema | null;
+      modelRoute?: ProviderModelRefSchema | null;
       reasoningEffort?: ReasoningEffort;
       targetMessageId: string;
     }>;
@@ -241,7 +241,7 @@ export function buildMathReaderStreamAction({
 
 export function regenerationRunConfig(
   targetMessageId: string,
-  modelRoute?: LlmModelRefSchema | null,
+  modelRoute?: ProviderModelRefSchema | null,
   reasoningEffort?: ReasoningEffort,
 ) {
   return {
@@ -274,7 +274,7 @@ function mathReaderRegenerationContext(
   const targetMessageId = (context as { targetMessageId?: unknown })
     .targetMessageId;
   if (typeof targetMessageId !== "string") return null;
-  const modelRoute = (context as { modelRoute?: LlmModelRefSchema | null })
+  const modelRoute = (context as { modelRoute?: ProviderModelRefSchema | null })
     .modelRoute;
   const reasoningEffort = (context as { reasoningEffort?: unknown })
     .reasoningEffort;

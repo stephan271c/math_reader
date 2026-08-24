@@ -211,25 +211,19 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
         "provider lifetime; rotated in place",
     ),
     "llm_provider_models": TableAuthority(
-        "Immutable execution route revisions",
-        "task resolution and history provenance",
-        "serialized registry admission",
-        "retained while referenced",
+        "Current replaceable model catalog cache and durable manual entries",
+        "model picker and task selection validation",
+        "explicit discovery/manual model commands",
+        "remote entries until replacement; manual entries for provider lifetime",
     ),
     "llm_providers": TableAuthority(
-        "Global provider product identity/catalog state",
+        "Global provider product identity and adapter definition",
         "LLM registry",
-        "provider maintenance",
+        "built-in provider seed maintenance",
         "application lifetime",
     ),
-    "llm_task_authorities": TableAuthority(
-        "Explicit registry/environment authority mode",
-        "LLM task resolution",
-        "task authority command",
-        "durable singleton per task",
-    ),
     "llm_task_selections": TableAuthority(
-        "Selected immutable registry route and reasoning",
+        "Selected symbolic provider/model pair and reasoning",
         "LLM task resolution",
         "task selection command",
         "durable singleton per configured task",
@@ -299,10 +293,15 @@ JSON_CONTRACTS: dict[str, JsonContract] = {
         "bounded current processing progress",
         "strict Pydantic contract; nullable state projection",
     ),
+    "documents.statement_extraction_config_reference_json": JsonContract(
+        "app.ingestion.extraction_config_handoff",
+        "secret-free symbolic provider/model, normalized reasoning effort, and chunk limit retained only for pending statement publication/repair",
+        "closed queue payload; cleared when pending statement work settles",
+    ),
     "llm_provider_models.capability_hints": JsonContract(
         "app.llm_registry.reasoning_capabilities.ModelExecutionFactsV1",
-        "exact {schema_version: 1, reasoning_control: null | {kind, options, default}} immutable execution facts",
-        "derived once at catalog/manual admission, strictly decoded at runtime, and frozen into the route fingerprint",
+        "current {schema_version: 1, reasoning_control: null | {kind, options, default}} catalog hints",
+        "validated before atomic cache replacement and strictly decoded at runtime",
     ),
 }
 
@@ -325,9 +324,6 @@ TIMESTAMP_BEHAVIORS: dict[str, TimestampBehavior] = {
     ),
     "external_source_sync_states.next_run_at": TimestampBehavior(
         "semantic next synchronization schedule", "sync scheduler"
-    ),
-    "llm_providers.catalog_refreshed_at": TimestampBehavior(
-        "last successful remote catalog observation", "registry refresh"
     ),
     "project_documents.created_at": TimestampBehavior(
         "stable project membership pagination order", "database default"

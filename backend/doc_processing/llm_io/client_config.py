@@ -7,7 +7,7 @@ to know which options belong in LiteLLM ``extra_body`` versus model kwargs.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
@@ -18,7 +18,7 @@ from doc_processing.llm_io.reasoning import validate_reasoning_effort
 class LiteLLMClientConfig:
     """Resolved LiteLLM request settings for one provider configuration."""
 
-    api_key: str
+    api_key: str = field(repr=False)
     base_url: str | None
     extra_headers: dict[str, str] | None
     custom_llm_provider: str = "openai"

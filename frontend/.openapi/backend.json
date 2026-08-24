@@ -408,7 +408,7 @@
           "modelRoute": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/LlmModelRefSchema"
+                "$ref": "#/components/schemas/ProviderModelRefSchema"
               },
               {
                 "type": "null"
@@ -472,7 +472,7 @@
           "modelRoute": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/LlmModelRefSchema"
+                "$ref": "#/components/schemas/ProviderModelRefSchema"
               },
               {
                 "type": "null"
@@ -548,7 +548,7 @@
           "modelRoute": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/LlmModelRefSchema"
+                "$ref": "#/components/schemas/ProviderModelRefSchema"
               },
               {
                 "type": "null"
@@ -1237,21 +1237,6 @@
         "title": "GlmOcrPreference",
         "type": "object"
       },
-      "LlmModelRefSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "modelId": {
-            "format": "uuid",
-            "title": "Modelid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "modelId"
-        ],
-        "title": "LlmModelRefSchema",
-        "type": "object"
-      },
       "LlmTaskKind": {
         "enum": [
           "agent_chat",
@@ -1349,11 +1334,6 @@
             "title": "Editable",
             "type": "boolean"
           },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
           "reasoning_control": {
             "anyOf": [
               {
@@ -1370,7 +1350,6 @@
           }
         },
         "required": [
-          "id",
           "remote_model_id",
           "display_name",
           "editable",
@@ -1684,6 +1663,29 @@
         "title": "ProjectUpdate",
         "type": "object"
       },
+      "ProviderModelRefSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "providerSlug": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Providerslug",
+            "type": "string"
+          },
+          "remoteModelId": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Remotemodelid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "providerSlug",
+          "remoteModelId"
+        ],
+        "title": "ProviderModelRefSchema",
+        "type": "object"
+      },
       "ProviderRead": {
         "additionalProperties": false,
         "properties": {
@@ -1702,9 +1704,8 @@
             "title": "Display Name",
             "type": "string"
           },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
+          "slug": {
+            "title": "Slug",
             "type": "string"
           },
           "supports_manual_models": {
@@ -1713,7 +1714,7 @@
           }
         },
         "required": [
-          "id",
+          "slug",
           "display_name",
           "default_base_url",
           "supports_manual_models"
@@ -2859,24 +2860,6 @@
         "title": "StrictSelectionRect",
         "type": "object"
       },
-      "TaskAuthorityUpdate": {
-        "additionalProperties": false,
-        "properties": {
-          "mode": {
-            "enum": [
-              "registry",
-              "environment"
-            ],
-            "title": "Mode",
-            "type": "string"
-          }
-        },
-        "required": [
-          "mode"
-        ],
-        "title": "TaskAuthorityUpdate",
-        "type": "object"
-      },
       "TaskSelectionRead": {
         "additionalProperties": false,
         "properties": {
@@ -2899,18 +2882,6 @@
             ],
             "title": "Modeldisplayname"
           },
-          "modelId": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Modelid"
-          },
           "providerDisplayName": {
             "anyOf": [
               {
@@ -2922,6 +2893,17 @@
             ],
             "title": "Providerdisplayname"
           },
+          "providerSlug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Providerslug"
+          },
           "reasoningEffort": {
             "anyOf": [
               {
@@ -2943,18 +2925,16 @@
             ],
             "title": "Reasoningeffort"
           },
-          "registrySelectionPresent": {
-            "title": "Registryselectionpresent",
-            "type": "boolean"
-          },
-          "source": {
-            "enum": [
-              "registry",
-              "environment",
-              "unconfigured"
+          "remoteModelId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Source",
-            "type": "string"
+            "title": "Remotemodelid"
           },
           "taskKind": {
             "title": "Taskkind",
@@ -2963,11 +2943,10 @@
         },
         "required": [
           "taskKind",
-          "source",
           "configured",
           "available",
-          "registrySelectionPresent",
-          "modelId",
+          "providerSlug",
+          "remoteModelId",
           "providerDisplayName",
           "modelDisplayName",
           "reasoningEffort"
@@ -2978,9 +2957,10 @@
       "TaskSelectionUpdate": {
         "additionalProperties": false,
         "properties": {
-          "modelId": {
-            "format": "uuid",
-            "title": "Modelid",
+          "providerSlug": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Providerslug",
             "type": "string"
           },
           "reasoningEffort": {
@@ -3003,10 +2983,17 @@
               }
             ],
             "title": "Reasoningeffort"
+          },
+          "remoteModelId": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Remotemodelid",
+            "type": "string"
           }
         },
         "required": [
-          "modelId"
+          "providerSlug",
+          "remoteModelId"
         ],
         "title": "TaskSelectionUpdate",
         "type": "object"
@@ -5329,17 +5316,16 @@
         ]
       }
     },
-    "/api/v1/llm/providers/{provider_id}/connection": {
+    "/api/v1/llm/providers/{provider_slug}/connection": {
       "delete": {
         "operationId": "deleteLlmProviderConnection",
         "parameters": [
           {
             "in": "path",
-            "name": "provider_id",
+            "name": "provider_slug",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Provider Id",
+              "title": "Provider Slug",
               "type": "string"
             }
           }
@@ -5429,11 +5415,10 @@
         "parameters": [
           {
             "in": "path",
-            "name": "provider_id",
+            "name": "provider_slug",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Provider Id",
+              "title": "Provider Slug",
               "type": "string"
             }
           }
@@ -5538,11 +5523,10 @@
         "parameters": [
           {
             "in": "path",
-            "name": "provider_id",
+            "name": "provider_slug",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Provider Id",
+              "title": "Provider Slug",
               "type": "string"
             }
           }
@@ -5649,11 +5633,10 @@
         "parameters": [
           {
             "in": "path",
-            "name": "provider_id",
+            "name": "provider_slug",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Provider Id",
+              "title": "Provider Slug",
               "type": "string"
             }
           }
@@ -5756,17 +5739,16 @@
         ]
       }
     },
-    "/api/v1/llm/providers/{provider_id}/models": {
+    "/api/v1/llm/providers/{provider_slug}/models": {
       "get": {
         "operationId": "listLlmModels",
         "parameters": [
           {
             "in": "path",
-            "name": "provider_id",
+            "name": "provider_slug",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Provider Id",
+              "title": "Provider Slug",
               "type": "string"
             }
           }
@@ -5863,11 +5845,10 @@
         "parameters": [
           {
             "in": "path",
-            "name": "provider_id",
+            "name": "provider_slug",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Provider Id",
+              "title": "Provider Slug",
               "type": "string"
             }
           }
@@ -5970,17 +5951,16 @@
         ]
       }
     },
-    "/api/v1/llm/providers/{provider_id}/models/refresh": {
+    "/api/v1/llm/providers/{provider_slug}/models/refresh": {
       "post": {
         "operationId": "refreshLlmModels",
         "parameters": [
           {
             "in": "path",
-            "name": "provider_id",
+            "name": "provider_slug",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Provider Id",
+              "title": "Provider Slug",
               "type": "string"
             }
           }
@@ -6073,17 +6053,16 @@
         ]
       }
     },
-    "/api/v1/llm/providers/{provider_id}/models/try-discovery": {
+    "/api/v1/llm/providers/{provider_slug}/models/try-discovery": {
       "post": {
         "operationId": "tryDiscoverLlmModels",
         "parameters": [
           {
             "in": "path",
-            "name": "provider_id",
+            "name": "provider_slug",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Provider Id",
+              "title": "Provider Slug",
               "type": "string"
             }
           }
@@ -6176,27 +6155,25 @@
         ]
       }
     },
-    "/api/v1/llm/providers/{provider_id}/models/{model_id}": {
+    "/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}": {
       "patch": {
         "operationId": "updateManualLlmModel",
         "parameters": [
           {
             "in": "path",
-            "name": "provider_id",
+            "name": "provider_slug",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Provider Id",
+              "title": "Provider Slug",
               "type": "string"
             }
           },
           {
             "in": "path",
-            "name": "model_id",
+            "name": "remote_model_id",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Model Id",
+              "title": "Remote Model Id",
               "type": "string"
             }
           }
@@ -6294,117 +6271,6 @@
           }
         },
         "summary": "Update Manual Model",
-        "tags": [
-          "llm-registry"
-        ]
-      }
-    },
-    "/api/v1/llm/task-authorities/{task_kind}": {
-      "put": {
-        "operationId": "updateLlmTaskAuthority",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "task_kind",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/LlmTaskKind"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TaskAuthorityUpdate"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskSelectionRead"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Update Task Authority",
         "tags": [
           "llm-registry"
         ]

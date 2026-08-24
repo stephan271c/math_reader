@@ -1,4 +1,4 @@
-"""Secret-free, versioned model-execution provenance contracts."""
+"""Secret-free, versioned symbolic model-execution provenance contracts."""
 
 from __future__ import annotations
 
@@ -33,59 +33,19 @@ class ModelExecutionRefDecodeError(ValueError):
     """Raised when present model-execution provenance is malformed."""
 
 
-class EmergencyModelExecutionConfig(BaseModel):
-    """Typed non-secret route facts unique to explicit environment execution."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    provider_slug: _BoundedIdentity
-    remote_model_id: _BoundedIdentity
-    base_url: Annotated[StrictStr, Field(min_length=1, max_length=2048)] | None = None
-
-
-class HistoricalEnvironmentModelIdentity(BaseModel):
-    """Durable legacy identity that can inform history but cannot execute."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    legacy_provider_id: UUID
-    remote_model_id: _BoundedIdentity
-
-
 class ModelExecutionRef(BaseModel):
     """Compact checkpoint identity plus irreducible lowering compatibility."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     schema_version: Literal[3] = 3
-    model_id: UUID | None = None
-    emergency: EmergencyModelExecutionConfig | None = None
-    historical_environment: HistoricalEnvironmentModelIdentity | None = None
+    provider_slug: _BoundedIdentity
+    remote_model_id: _BoundedIdentity
     compatibility: ModelAdapterCompatibility
-
-    @model_validator(mode="after")
-    def validate_versioned_compatibility(self) -> Self:
-        identities = (
-            self.model_id,
-            self.emergency,
-            self.historical_environment,
-        )
-        if sum(identity is not None for identity in identities) != 1:
-            raise ValueError(
-                "Execution ref requires exactly one registry, emergency, or "
-                "historical environment identity."
-            )
-        return self
-
-    @property
-    def executable(self) -> bool:
-        """Whether this reference contains a current route execution identity."""
-
-        return self.historical_environment is None
 
 
 class MigrationModelExecutionRef(BaseModel):
-    """Frozen wide route schema imported only by immutable migration 0079."""
+    """Decode-only legacy checkpoint identity used by pre-cutover migrations."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -122,7 +82,7 @@ class MigrationModelExecutionRef(BaseModel):
 
 
 class ModelRouteSummary(BaseModel):
-    """Decode-only route projection retained for immutable SQL migration 0079."""
+    """Decode-only SQL projection retained for migration-only legacy input."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -153,16 +113,8 @@ def model_execution_ref_from_route(
         thinking_enabled=thinking_enabled,
     ).compatibility
     return ModelExecutionRef(
-        model_id=route.model_id,
-        emergency=(
-            None
-            if route.model_id is not None
-            else EmergencyModelExecutionConfig(
-                provider_slug=route.provider_slug,
-                remote_model_id=route.remote_model_id,
-                base_url=route.base_url,
-            )
-        ),
+        provider_slug=route.provider_slug,
+        remote_model_id=route.remote_model_id,
         compatibility=compatibility,
     )
 
@@ -184,16 +136,13 @@ def environment_model_execution_ref(
         base_url=base_url,
         model=model,
     )
-    provider_slug = provider.strip().lower()
+    provider_slug = provider.strip()
     remote_model_id = model.strip()
     if not family or not provider_slug or not remote_model_id:
         raise ValueError("Environment model provenance identities must be nonblank.")
     return ModelExecutionRef(
-        emergency=EmergencyModelExecutionConfig(
-            provider_slug=provider_slug,
-            remote_model_id=remote_model_id,
-            base_url=base_url,
-        ),
+        provider_slug=provider_slug,
+        remote_model_id=remote_model_id,
         compatibility=normalize_model_adapter_request(
             adapter_family=family,
             reasoning_effort=reasoning_effort,
@@ -278,10 +227,10 @@ def model_execution_refs_from_checkpoint_messages(
 
 __all__ = [
     "MODEL_EXECUTION_REF_METADATA_KEY",
-    "HistoricalEnvironmentModelIdentity",
     "ModelExecutionRef",
     "ModelExecutionRefDecodeError",
     "ModelAdapterCompatibility",
+    "MigrationModelExecutionRef",
     "ModelRouteSummary",
     "annotate_model_response_message",
     "environment_model_execution_ref",

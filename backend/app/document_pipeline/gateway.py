@@ -7,7 +7,7 @@ from uuid import UUID
 
 from app.ingestion.extraction_config_handoff import (
     ExtractionConfigReferencePayload,
-    ExtractionTaskReference,
+    ExtractionConfigReference,
 )
 from app.document_pipeline.publication import EnqueuedPipelineTask
 
@@ -18,7 +18,7 @@ class ExtractionPhasePublisher(Protocol):
     async def dispatch_ocr(
         self,
         document_id: UUID,
-        extraction_config_reference: ExtractionTaskReference | None,
+        extraction_config_reference: ExtractionConfigReference | None,
         *,
         expected_generation_id: UUID,
         parent_request_id: str | None,
@@ -28,7 +28,7 @@ class ExtractionPhasePublisher(Protocol):
         self,
         document_id: UUID,
         extraction_config_reference: (
-            ExtractionConfigReferencePayload | ExtractionTaskReference
+            ExtractionConfigReferencePayload | ExtractionConfigReference
         ),
         *,
         expected_generation_id: UUID,
@@ -43,7 +43,7 @@ class StatementPhasePublisher(Protocol):
         self,
         document_id: UUID,
         extraction_config_reference: (
-            ExtractionConfigReferencePayload | ExtractionTaskReference
+            ExtractionConfigReferencePayload | ExtractionConfigReference
         ),
         *,
         expected_generation_id: UUID,

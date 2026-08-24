@@ -11,8 +11,6 @@ from langchain_core.messages import AIMessage, HumanMessage
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.model_history_lowering import (
-    lower_model_history,
-    ModelHistoryLoweringError,
     model_routes_are_compatible,
 )
 from app.chat.agent.runtime_config import pdf_chat_agent_config
@@ -21,11 +19,10 @@ from app.chat.context.assistant_metadata import (
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.llm_registry.provenance import (
-    HistoricalEnvironmentModelIdentity,
     MODEL_EXECUTION_REF_METADATA_KEY,
-    MigrationModelExecutionRef,
     ModelExecutionRef,
     ModelExecutionRefDecodeError,
+    MigrationModelExecutionRef,
     ModelRouteSummary,
     model_execution_ref_from_message,
     model_execution_ref_from_route,
@@ -43,14 +40,14 @@ from tests.app.chat_agent_helpers import (
 
 
 def _execution_ref(*, model: str = "model-a") -> ModelExecutionRef:
-    del model
     compatibility = normalize_model_adapter_request(
         adapter_family="openai_compatible",
         reasoning_effort="medium",
         thinking_enabled=False,
     ).compatibility
     return ModelExecutionRef(
-        model_id=uuid4(),
+        provider_slug="openai-compatible",
+        remote_model_id=model,
         compatibility=compatibility,
     )
 
@@ -75,7 +72,6 @@ def _migration_execution_ref(*, model: str) -> MigrationModelExecutionRef:
 def test_model_execution_ref_snapshots_registry_route_without_secrets() -> None:
     secret = "provenance-secret-sentinel"
     route = ResolvedLlmRoute(
-        model_id=uuid4(),
         provider_slug="openai-compatible",
         adapter_family="openai_compatible",
         remote_model_id="remote/model-a",
@@ -87,8 +83,8 @@ def test_model_execution_ref_snapshots_registry_route_without_secrets() -> None:
     ref = model_execution_ref_from_route(route)
     rendered = repr(ref) + ref.model_dump_json()
 
-    assert ref.model_id == route.model_id
-    assert ref.emergency is None
+    assert ref.provider_slug == route.provider_slug
+    assert ref.remote_model_id == route.remote_model_id
     assert ref.compatibility is not None
     assert ref.compatibility.reasoning_effort == "high"
     assert ref.compatibility.thinking_mode is None
@@ -98,7 +94,6 @@ def test_model_execution_ref_snapshots_registry_route_without_secrets() -> None:
 
 def test_compatibility_tracks_reasoning_and_thinking_independently() -> None:
     route = ResolvedLlmRoute(
-        model_id=uuid4(),
         provider_slug="openai",
         adapter_family="openai",
         remote_model_id="gpt-test",
@@ -121,7 +116,6 @@ def test_compatibility_tracks_reasoning_and_thinking_independently() -> None:
 
 def test_compatibility_distinguishes_toggle_modes_and_graded_none() -> None:
     route = ResolvedLlmRoute(
-        model_id=uuid4(),
         provider_slug="openrouter",
         adapter_family="openrouter",
         remote_model_id="thinking-model",
@@ -161,7 +155,8 @@ def test_current_normalization_rejects_buggy_version_one_native_reuse() -> None:
     ).compatibility
     historical = current.model_copy(update={"adapter_version": 1})
     current_ref = ModelExecutionRef(
-        model_id=uuid4(),
+        provider_slug="openrouter",
+        remote_model_id="model-a",
         compatibility=current,
     )
     historical_ref = current_ref.model_copy(update={"compatibility": historical})
@@ -172,7 +167,6 @@ def test_current_normalization_rejects_buggy_version_one_native_reuse() -> None:
 
 def test_environment_and_registry_routes_share_effective_adapter_semantics() -> None:
     route = ResolvedLlmRoute(
-        model_id=uuid4(),
         provider_slug="openai",
         adapter_family="openai",
         remote_model_id="glm-test",
@@ -189,35 +183,11 @@ def test_environment_and_registry_routes_share_effective_adapter_semantics() -> 
         base_url=route.base_url,
     )
 
-    assert environment_ref.emergency is not None
     assert environment_ref.compatibility.adapter_family == "zai"
-    assert "adapter_family" not in environment_ref.emergency.model_dump()
+    assert environment_ref.provider_slug == "openai"
+    assert environment_ref.remote_model_id == "glm-test"
     assert registry_ref.compatibility == environment_ref.compatibility
     assert model_routes_are_compatible(registry_ref, environment_ref)
-
-
-def test_historical_environment_identity_is_typed_and_non_executable() -> None:
-    legacy_provider_id = uuid4()
-    historical = ModelExecutionRef(
-        historical_environment=HistoricalEnvironmentModelIdentity(
-            legacy_provider_id=legacy_provider_id,
-            remote_model_id="legacy-model",
-        ),
-        compatibility=_execution_ref().compatibility,
-    )
-
-    assert historical.executable is False
-    assert historical.model_id is None
-    assert historical.emergency is None
-    assert historical.historical_environment is not None
-    rendered = historical.model_dump(mode="json")
-    assert rendered["historical_environment"] == {
-        "legacy_provider_id": str(legacy_provider_id),
-        "remote_model_id": "legacy-model",
-    }
-    assert "base_url" not in rendered["historical_environment"]
-    with pytest.raises(ModelHistoryLoweringError, match="cannot be used"):
-        lower_model_history([], target=historical)
 
 
 def test_legacy_ai_message_origin_is_unknown_but_malformed_present_ref_fails() -> None:

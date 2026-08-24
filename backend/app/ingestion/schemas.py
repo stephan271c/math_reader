@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 from typing import Any
-from typing import Literal
-from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from litellm.constants import LITELLM_CHAT_PROVIDERS
@@ -11,7 +9,6 @@ from doc_processing.llm_io.reasoning import validate_reasoning_effort
 
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
-ExtractionConfigSource = Literal["registry", "environment"]
 
 
 class ExtractionPipelineConfig(BaseModel):
@@ -22,17 +19,43 @@ class ExtractionPipelineConfig(BaseModel):
     chunk_limit: int | None = Field(default=None, ge=1)
 
 
-class ResolvedExtractionPipelineConfig(BaseModel):
-    """Resolved LLM settings plus internal provenance for async handoff."""
+class AdmittedExtractionPipelineConfig(BaseModel):
+    """Secret-free symbolic selection captured before pipeline dispatch."""
 
-    api_key: str = Field(min_length=1)
+    model_config = ConfigDict(extra="forbid")
+
+    provider_slug: str = Field(min_length=1, max_length=64)
+    remote_model_id: str = Field(min_length=1, max_length=512)
+    chunk_limit: int = Field(ge=1)
+    reasoning_effort: str | None = Field(default=None, min_length=1)
+
+    @field_validator(
+        "provider_slug", "remote_model_id", "reasoning_effort", mode="before"
+    )
+    @classmethod
+    def _strip_strings(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        stripped = value.strip()
+        return stripped or None
+
+    @field_validator("reasoning_effort")
+    @classmethod
+    def _validate_reasoning_effort(cls, value: str | None) -> str | None:
+        return _validate_reasoning_effort_value(value)
+
+
+class ResolvedExtractionPipelineConfig(BaseModel):
+    """Current executable LLM settings returned only at a resolution boundary."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    api_key: str = Field(min_length=1, repr=False)
     model: str = Field(min_length=1)
     provider: str = Field(min_length=1)
     base_url: str = Field(min_length=1)
     chunk_limit: int = Field(ge=1)
     reasoning_effort: str | None = Field(default=None, min_length=1)
-    source: ExtractionConfigSource = Field(default="registry", exclude=True)
-    model_id: UUID | None = Field(default=None, exclude=True)
     adapter_family: str | None = Field(default=None, min_length=1, exclude=True)
 
     @field_validator("api_key", "model", "base_url", "reasoning_effort", mode="before")

@@ -103,7 +103,8 @@ def _submit_context_payload() -> dict[str, object]:
             }
         ],
         "modelRoute": {
-            "modelId": str(uuid4()),
+            "providerSlug": "openai",
+            "remoteModelId": "gpt-test",
         },
         "reasoningEffort": "high",
         "workspaceState": _workspace_payload(),
@@ -125,7 +126,8 @@ def _edit_stream_payload() -> dict[str, object]:
         "text": "edited question",
         "workspaceState": _workspace_payload(),
         "modelRoute": {
-            "modelId": str(uuid4()),
+            "providerSlug": "openai",
+            "remoteModelId": "gpt-test",
         },
     }
 
@@ -135,9 +137,21 @@ def _regenerate_stream_payload() -> dict[str, object]:
         "command": "regenerate",
         "targetMessageId": str(uuid4()),
         "modelRoute": {
-            "modelId": str(uuid4()),
+            "providerSlug": "openai",
+            "remoteModelId": "gpt-test",
         },
     }
+
+
+def test_chat_model_route_rejects_nul_provider_at_request_admission() -> None:
+    payload = _submit_stream_payload()
+    payload["modelRoute"] = {
+        "providerSlug": "openai\x00shadow",
+        "remoteModelId": "gpt-test",
+    }
+
+    with pytest.raises(ValidationError, match="provider slug is invalid"):
+        _admit_stream_request(payload)
 
 
 def _selection_payload(*, text: str = "selected theorem") -> dict[str, object]:

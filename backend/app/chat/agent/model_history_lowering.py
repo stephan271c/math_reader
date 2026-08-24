@@ -65,11 +65,6 @@ def lower_model_history(
     Unknown legacy origins are always lowered conservatively.
     """
 
-    if not target.executable:
-        raise ModelHistoryLoweringError(
-            "Historical environment provenance cannot be used as an execution target."
-        )
-
     tool_result_origins = _validate_tool_call_sequences(messages)
     lowered: list[AnyMessage] = []
     for index, message in enumerate(messages):

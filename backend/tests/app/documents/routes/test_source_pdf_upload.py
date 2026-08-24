@@ -12,7 +12,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
 from app.ingestion.extraction_config_handoff import (
-    EnvironmentExtractionConfigReference,
+    ExtractionConfigReference,
 )
 from app.projects.models import Project, ProjectDocument
 
@@ -114,10 +114,10 @@ async def test_upload_persists_document_and_artifact(
         "failure": None,
     }
     assert len(captured_document_tasks.ocr_calls) == 1
-    config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
-    assert config_id is None
+    model_ref = captured_document_tasks.ocr_calls[0].extraction_model_ref
+    assert model_ref == f"openai:{_EXTRACTION_MODEL}"
     assert captured_document_tasks.ocr_calls[0].parent_request_id == "req_upload_parent"
-    assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
+    assert captured_document_tasks.ocr_payloads() == [(document["id"], model_ref)]
     assert _count_delta(
         before_counts, await _document_persistence_counts(session_factory)
     ) == (1, 1, 1)
@@ -221,10 +221,10 @@ async def test_upload_request_uses_app_owned_settings_and_session_factory(
 
     assert len(captured_document_tasks.ocr_calls) == 1
     ocr_call = captured_document_tasks.ocr_calls[0]
-    config_id = ocr_call.extraction_config_id
-    assert config_id is None
+    model_ref = ocr_call.extraction_model_ref
+    assert model_ref == f"openai:{_EXTRACTION_MODEL}"
     assert ocr_call.parent_request_id == "req_app_owned_composition"
-    assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
+    assert captured_document_tasks.ocr_payloads() == [(document["id"], model_ref)]
 
     document_id = UUID(document["id"])
     async with session_factory() as session:
@@ -339,7 +339,7 @@ async def test_untouched_upload_uses_environment_without_database_handoff(
     assert response.status_code == 201
     assert len(captured_document_tasks.ocr_calls) == 1
     reference = captured_document_tasks.ocr_calls[0].extraction_config_reference
-    assert isinstance(reference, EnvironmentExtractionConfigReference)
+    assert isinstance(reference, ExtractionConfigReference)
     assert "extraction_pipeline_configs" not in Base.metadata.tables
 
 

@@ -1,9 +1,8 @@
-"""Secret-redacted LLM registry HTTP API."""
+"""Secret-redacted current-state LLM registry HTTP API."""
 
 from __future__ import annotations
 
 from typing import Annotated
-from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +17,6 @@ from app.llm_registry.schemas import (
     ManualModelUpdate,
     ModelRead,
     ProviderRead,
-    TaskAuthorityUpdate,
     TaskSelectionRead,
     TaskSelectionUpdate,
 )
@@ -36,7 +34,7 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 async def list_providers(session: Session) -> list[ProviderRead]:
     return [
         ProviderRead(
-            id=row.id,
+            slug=row.slug,
             display_name=row.display_name,
             default_base_url=row.default_base_url,
             supports_manual_models=row.discovery_capability == "manual",
@@ -46,116 +44,101 @@ async def list_providers(session: Session) -> list[ProviderRead]:
 
 
 @router.get(
-    "/providers/{provider_id}/connection",
+    "/providers/{provider_slug}/connection",
     response_model=ConnectionStatusRead | None,
     operation_id="getLlmProviderConnection",
 )
 async def get_connection(
-    provider_id: UUID, session: Session
+    provider_slug: str, session: Session
 ) -> ConnectionStatusRead | None:
-    return await LlmRegistryService(session).get_connection_status(provider_id)
+    return await LlmRegistryService(session).get_connection_status(provider_slug)
 
 
 @router.put(
-    "/providers/{provider_id}/connection",
+    "/providers/{provider_slug}/connection",
     response_model=ConnectionStatusRead,
     operation_id="putLlmProviderConnection",
 )
 async def put_connection(
-    provider_id: UUID,
-    payload: ConnectionUpsert,
-    request: Request,
-    session: Session,
+    provider_slug: str, payload: ConnectionUpsert, session: Session
 ) -> ConnectionStatusRead:
-    connection = await LlmRegistryService(session).put_connection(provider_id, payload)
-    request.app.state.llm_catalog_refresher.request_refresh(provider_id)
-    return connection
+    return await LlmRegistryService(session).put_connection(provider_slug, payload)
 
 
 @router.patch(
-    "/providers/{provider_id}/connection",
+    "/providers/{provider_slug}/connection",
     response_model=ConnectionStatusRead,
     operation_id="updateLlmProviderConnection",
 )
 async def update_connection(
-    provider_id: UUID,
-    payload: ConnectionUpdate,
-    request: Request,
-    session: Session,
+    provider_slug: str, payload: ConnectionUpdate, session: Session
 ) -> ConnectionStatusRead:
-    connection = await LlmRegistryService(session).update_connection(
-        provider_id, payload
-    )
-    if "base_url_override" in payload.model_fields_set:
-        request.app.state.llm_catalog_refresher.request_refresh(provider_id)
-    return connection
+    return await LlmRegistryService(session).update_connection(provider_slug, payload)
 
 
 @router.delete(
-    "/providers/{provider_id}/connection",
+    "/providers/{provider_slug}/connection",
     status_code=status.HTTP_204_NO_CONTENT,
     operation_id="deleteLlmProviderConnection",
 )
-async def delete_connection(provider_id: UUID, session: Session) -> Response:
-    await LlmRegistryService(session).delete_connection(provider_id)
+async def delete_connection(provider_slug: str, session: Session) -> Response:
+    await LlmRegistryService(session).delete_connection(provider_slug)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get(
-    "/providers/{provider_id}/models",
+    "/providers/{provider_slug}/models",
     response_model=CatalogRead,
     operation_id="listLlmModels",
 )
-async def list_models(provider_id: UUID, session: Session) -> CatalogRead:
-    return await LlmRegistryService(session).list_models(provider_id)
+async def list_models(provider_slug: str, session: Session) -> CatalogRead:
+    return await LlmRegistryService(session).list_models(provider_slug)
 
 
 @router.post(
-    "/providers/{provider_id}/models",
+    "/providers/{provider_slug}/models",
     response_model=ModelRead,
     status_code=status.HTTP_201_CREATED,
     operation_id="createManualLlmModel",
 )
 async def create_manual_model(
-    provider_id: UUID,
-    payload: ManualModelCreate,
-    session: Session,
+    provider_slug: str, payload: ManualModelCreate, session: Session
 ) -> ModelRead:
-    return await LlmRegistryService(session).create_manual_model(provider_id, payload)
+    return await LlmRegistryService(session).create_manual_model(provider_slug, payload)
 
 
 @router.patch(
-    "/providers/{provider_id}/models/{model_id}",
+    "/providers/{provider_slug}/models/{remote_model_id:path}",
     response_model=ModelRead,
     operation_id="updateManualLlmModel",
 )
 async def update_manual_model(
-    provider_id: UUID,
-    model_id: UUID,
+    provider_slug: str,
+    remote_model_id: str,
     payload: ManualModelUpdate,
     session: Session,
 ) -> ModelRead:
     return await LlmRegistryService(session).update_manual_model(
-        provider_id, model_id, payload
+        provider_slug, remote_model_id, payload
     )
 
 
 @router.post(
-    "/providers/{provider_id}/models/refresh",
+    "/providers/{provider_slug}/models/refresh",
     response_model=CatalogRead,
     operation_id="refreshLlmModels",
 )
-async def refresh_models(provider_id: UUID, session: Session) -> CatalogRead:
-    return await LlmRegistryService(session).refresh_models(provider_id)
+async def refresh_models(provider_slug: str, session: Session) -> CatalogRead:
+    return await LlmRegistryService(session).refresh_models(provider_slug)
 
 
 @router.post(
-    "/providers/{provider_id}/models/try-discovery",
+    "/providers/{provider_slug}/models/try-discovery",
     response_model=CatalogRead,
     operation_id="tryDiscoverLlmModels",
 )
-async def try_models(provider_id: UUID, session: Session) -> CatalogRead:
-    return await LlmRegistryService(session).try_models(provider_id)
+async def try_models(provider_slug: str, session: Session) -> CatalogRead:
+    return await LlmRegistryService(session).try_models(provider_slug)
 
 
 @router.get(
@@ -184,22 +167,4 @@ async def update_task_selection(
 ) -> TaskSelectionRead:
     return await LlmRegistryService(session).update_task_selection(
         task_kind, payload, settings=request.app.state.settings
-    )
-
-
-@router.put(
-    "/task-authorities/{task_kind}",
-    response_model=TaskSelectionRead,
-    operation_id="updateLlmTaskAuthority",
-)
-async def update_task_authority(
-    task_kind: LlmTaskKind,
-    payload: TaskAuthorityUpdate,
-    request: Request,
-    session: Session,
-) -> TaskSelectionRead:
-    return await LlmRegistryService(session).update_task_authority(
-        task_kind,
-        mode=payload.mode,
-        settings=request.app.state.settings,
     )

@@ -293,8 +293,8 @@ async def test_enqueue_records_after_success_with_parent_request_header(
     )
 
     extraction_config_reference = {
-        "variant": "model",
-        "model_id": str(uuid4()),
+        "provider_slug": "openai",
+        "remote_model_id": "gpt-test",
         "chunk_limit": 10_000,
         "reasoning_effort": None,
     }

@@ -136,6 +136,7 @@ async def _mark_current_statement_phase_failed(
         document.status = DocumentStatus.statement_failed
         document.statement_extraction_task_id = None
         document.statement_extraction_lease_expires_at = None
+        document.statement_extraction_config_reference_json = None
         await session.commit()
         return True
 

@@ -39,99 +39,99 @@ export function listLlmProviders(apiUrl: string): Promise<ProviderRead[]> {
 
 export function getLlmProviderConnection(
   apiUrl: string,
-  providerId: string,
+  providerSlug: string,
 ): Promise<ConnectionStatusRead | null> {
   return getLlmProviderConnectionRequest({
     client: backendClient(apiUrl),
-    path: { provider_id: providerId },
+    path: { provider_slug: providerSlug },
   });
 }
 
 export function putLlmProviderConnection(
   apiUrl: string,
-  providerId: string,
+  providerSlug: string,
   body: ConnectionUpsertWritable,
 ): Promise<ConnectionStatusRead> {
   return putLlmProviderConnectionRequest({
     body,
     client: backendClient(apiUrl),
-    path: { provider_id: providerId },
+    path: { provider_slug: providerSlug },
   });
 }
 
 export function updateLlmProviderConnection(
   apiUrl: string,
-  providerId: string,
+  providerSlug: string,
   body: ConnectionUpdate,
 ): Promise<ConnectionStatusRead> {
   return updateLlmProviderConnectionRequest({
     body,
     client: backendClient(apiUrl),
-    path: { provider_id: providerId },
+    path: { provider_slug: providerSlug },
   });
 }
 
 export async function deleteLlmProviderConnection(
   apiUrl: string,
-  providerId: string,
+  providerSlug: string,
 ): Promise<void> {
   await deleteLlmProviderConnectionRequest({
     client: backendClient(apiUrl),
-    path: { provider_id: providerId },
+    path: { provider_slug: providerSlug },
   });
 }
 
 export function listLlmModels(
   apiUrl: string,
-  providerId: string,
+  providerSlug: string,
 ): Promise<CatalogRead> {
   return listLlmModelsRequest({
     client: backendClient(apiUrl),
-    path: { provider_id: providerId },
+    path: { provider_slug: providerSlug },
   });
 }
 
 export function refreshLlmModels(
   apiUrl: string,
-  providerId: string,
+  providerSlug: string,
 ): Promise<CatalogRead> {
   return refreshLlmModelsRequest({
     client: backendClient(apiUrl),
-    path: { provider_id: providerId },
+    path: { provider_slug: providerSlug },
   });
 }
 
 export function tryDiscoverLlmModels(
   apiUrl: string,
-  providerId: string,
+  providerSlug: string,
 ): Promise<CatalogRead> {
   return tryDiscoverLlmModelsRequest({
     client: backendClient(apiUrl),
-    path: { provider_id: providerId },
+    path: { provider_slug: providerSlug },
   });
 }
 
 export function createManualLlmModel(
   apiUrl: string,
-  providerId: string,
+  providerSlug: string,
   body: ManualModelCreate,
 ): Promise<ModelRead> {
   return createManualLlmModelRequest({
     body,
     client: backendClient(apiUrl),
-    path: { provider_id: providerId },
+    path: { provider_slug: providerSlug },
   });
 }
 
 export function updateManualLlmModel(
   apiUrl: string,
-  providerId: string,
-  modelId: string,
+  providerSlug: string,
+  remoteModelId: string,
   body: ManualModelUpdate,
 ): Promise<ModelRead> {
   return updateManualLlmModelRequest({
     body,
     client: backendClient(apiUrl),
-    path: { model_id: modelId, provider_id: providerId },
+    path: { remote_model_id: remoteModelId, provider_slug: providerSlug },
   });
 }

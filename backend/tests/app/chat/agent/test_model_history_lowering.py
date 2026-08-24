@@ -41,14 +41,14 @@ def _execution_ref(
     reasoning: str | None = "medium",
     model: str = "model-a",
 ) -> ModelExecutionRef:
-    del model
     compatibility = normalize_model_adapter_request(
         adapter_family=family,
         reasoning_effort=reasoning,
         thinking_enabled=False,
     ).compatibility.model_copy(update={"adapter_version": version})
     return ModelExecutionRef(
-        model_id=uuid4(),
+        provider_slug="test-provider",
+        remote_model_id=model,
         compatibility=compatibility,
     )
 

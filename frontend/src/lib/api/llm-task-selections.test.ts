@@ -1,38 +1,46 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { updateLlmTaskAuthority } from "@/lib/api/llm-task-selections";
+import { updateLlmTaskSelection } from "@/lib/api/llm-task-selections";
 import { captureFetchRequest, jsonResponse, withMockFetch } from "@/test/fetch";
 
-test("task authority command persists explicit environment mode", async () => {
+test("task selection persists a symbolic provider and remote model pair", async () => {
   await withMockFetch(
     async (input) => {
       const request = await captureFetchRequest(input);
       assert.equal(request.method, "PUT");
       assert.equal(
         request.url,
-        "http://api.test/api/v1/llm/task-authorities/statement_extraction",
+        "http://api.test/api/v1/llm/task-selections/statement_extraction",
       );
-      assert.deepEqual(request.jsonBody, { mode: "environment" });
+      assert.deepEqual(request.jsonBody, {
+        providerSlug: "openai",
+        remoteModelId: "gpt-5.2",
+        reasoningEffort: "high",
+      });
       return jsonResponse({
         taskKind: "statement_extraction",
-        source: "environment",
         configured: true,
         available: true,
-        registrySelectionPresent: false,
-        modelId: null,
-        providerDisplayName: "openai",
-        modelDisplayName: "extraction-model",
-        reasoningEffort: null,
+        providerSlug: "openai",
+        remoteModelId: "gpt-5.2",
+        providerDisplayName: "OpenAI",
+        modelDisplayName: "GPT-5.2",
+        reasoningEffort: "high",
       });
     },
     async () => {
-      const selection = await updateLlmTaskAuthority(
+      const selection = await updateLlmTaskSelection(
         "http://api.test",
         "statement_extraction",
-        { mode: "environment" },
+        {
+          providerSlug: "openai",
+          remoteModelId: "gpt-5.2",
+          reasoningEffort: "high",
+        },
       );
-      assert.equal(selection.source, "environment");
+      assert.equal(selection.providerSlug, "openai");
+      assert.equal(selection.remoteModelId, "gpt-5.2");
     },
   );
 });

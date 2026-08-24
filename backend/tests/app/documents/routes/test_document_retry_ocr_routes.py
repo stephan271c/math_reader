@@ -70,8 +70,8 @@ async def test_retry_document_ocr_requeues_failed_document(
     assert response.status_code == 202
     assert response.content == b""
     assert len(captured_document_tasks.ocr_calls) == 1
-    config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
-    assert config_id is None
+    model_ref = captured_document_tasks.ocr_calls[0].extraction_model_ref
+    assert model_ref == "openai:route-test-model"
     assert captured_document_tasks.ocr_calls[0].parent_request_id == "req_retry_parent"
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -79,7 +79,7 @@ async def test_retry_document_ocr_requeues_failed_document(
         assert captured_document_tasks.ocr_calls[0].expected_generation_id == str(
             document.pipeline_generation_id
         )
-    assert captured_document_tasks.ocr_payloads() == [(str(document_id), config_id)]
+    assert captured_document_tasks.ocr_payloads() == [(str(document_id), model_ref)]
 
 
 async def test_retry_document_ocr_commits_pending_state_before_dispatch(
@@ -211,10 +211,10 @@ async def test_retry_document_ocr_repairs_legacy_settled_document(
     assert response.content == b""
     assert len(captured_document_tasks.ocr_calls) == 1
     call = captured_document_tasks.ocr_calls[0]
-    assert call.extraction_config_id is None
+    assert call.extraction_model_ref == "openai:route-test-model"
     assert call.parent_request_id == "req_legacy_ocr_repair"
     assert captured_document_tasks.ocr_payloads() == [
-        (str(document_id), call.extraction_config_id)
+        (str(document_id), call.extraction_model_ref)
     ]
 
 

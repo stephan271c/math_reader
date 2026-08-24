@@ -213,6 +213,8 @@ class DocumentPipelineStateService:
             lock=True,
         )
         document.status = status
+        if status != DocumentStatus.statements_pending:
+            document.statement_extraction_config_reference_json = None
         if status == DocumentStatus.failed:
             # A failed OCR generation no longer owns an admitted path to
             # statement extraction. A later admission can re-fetch its exact
@@ -386,7 +388,11 @@ class DocumentPipelineStateService:
         )
 
     async def mark_statement_extraction_pending_if_resumable(
-        self, document_id: UUID
+        self,
+        document_id: UUID,
+        *,
+        expected_generation_id: UUID,
+        extraction_config_reference: dict[str, object],
     ) -> Document | None:
         """Atomically start or reopen statement extraction.
 
@@ -395,29 +401,29 @@ class DocumentPipelineStateService:
         fails.
         """
 
-        result = await self.session.execute(
-            update(Document)
-            .where(
-                Document.id == document_id,
-                Document.status.in_(
-                    (DocumentStatus.ocr_ready, DocumentStatus.statement_failed)
-                ),
-            )
-            .values(
-                status=DocumentStatus.statements_pending,
-                processing_progress_json=None,
-            )
+        document = await self.require_current_generation(
+            document_id=document_id,
+            expected_generation_id=expected_generation_id,
+            lock=True,
         )
-        rowcount = dml_rowcount(result)
-        if rowcount == 0:
+        if document.status == DocumentStatus.statements_pending:
+            admitted = document.statement_extraction_config_reference_json
+            if admitted is None:
+                raise DocumentPipelineStateInvariantError(
+                    "Pending statement work has no admitted extraction reference."
+                )
+            return document
+        if document.status not in {
+            DocumentStatus.ocr_ready,
+            DocumentStatus.statement_failed,
+        }:
             return None
-        document = await self.session.get(Document, document_id)
-        if document is None:
-            raise DocumentPipelineStateInvariantError(
-                f"Document {document_id} was updated from a statement-resumable "
-                "state to statements_pending but could not be reloaded."
-            )
-        await self.session.refresh(document)
+        document.status = DocumentStatus.statements_pending
+        document.processing_progress_json = None
+        document.statement_extraction_config_reference_json = dict(
+            extraction_config_reference
+        )
+        await self.session.flush()
         return document
 
     async def mark_ocr_pending_if_retryable(self, document_id: UUID) -> Document | None:
@@ -800,6 +806,7 @@ def _clear_rag_generation(document: Document) -> None:
 def _clear_statement_extraction_lease(document: Document) -> None:
     document.statement_extraction_task_id = None
     document.statement_extraction_lease_expires_at = None
+    document.statement_extraction_config_reference_json = None
 
 
 async def begin_fresh_pipeline_generation(

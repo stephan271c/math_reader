@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING
 
@@ -78,13 +77,11 @@ async def session_factory(
     from sqlalchemy import event
     from sqlalchemy.ext.asyncio import create_async_engine
     from sqlalchemy.pool import NullPool
-    from uuid import UUID
-
     import app.db.models  # noqa: F401
     from app.core.config import get_settings
     from app.db.base import Base
     from app.db.session import get_engine, get_session_factory
-    from app.llm_registry.models import LlmProvider, LlmTaskAuthority
+    from app.llm_registry.models import LlmProvider
     from tests.app.db.migration_test_support import load_migration_module
 
     database_path = tmp_path / "test.sqlite3"
@@ -111,16 +108,13 @@ async def session_factory(
             LlmProvider.__table__.insert(),
             [
                 {
-                    "id": UUID(id_),
                     "slug": slug,
                     "display_name": display_name,
                     "adapter_family": adapter_family,
                     "default_base_url": default_base_url,
                     "discovery_capability": discovery_capability,
-                    "enabled": True,
                 }
                 for (
-                    id_,
                     slug,
                     display_name,
                     adapter_family,
@@ -128,15 +122,6 @@ async def session_factory(
                     discovery_capability,
                 ) in provider_manifest.PROVIDERS
             ],
-        )
-        # Direct service tests provide a complete emergency chat route after
-        # schema creation. Persist the corresponding named authority explicitly,
-        # just as production migration 0089 does for configured environments.
-        await connection.execute(
-            LlmTaskAuthority.__table__.insert().values(
-                task_kind="agent_chat",
-                mode="environment",
-            )
         )
 
     factory = get_session_factory()
@@ -306,19 +291,6 @@ async def app(
     monkeypatch.setattr("app.main._run_startup_maintenance", no_startup_maintenance)
     test_app = create_app()
     test_app.state.session_factory = test_session_factory
-
-    class NoOpCatalogRefresher:
-        def request_refresh(self, provider_id) -> None:
-            del provider_id
-            return None
-
-        async def run(self) -> None:
-            await asyncio.Event().wait()
-
-    # Request tests must not start real provider HTTP discovery. The owned loop,
-    # freshness logic, and connection wakeup are covered by focused maintenance
-    # tests instead.
-    test_app.state.llm_catalog_refresher = NoOpCatalogRefresher()
 
     async def override_get_session() -> AsyncIterator[AsyncSession]:
         async with session_factory() as session:

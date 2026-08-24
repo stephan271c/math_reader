@@ -31,8 +31,8 @@ from app.chat.public_metadata import (
     PublicUiPart,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
-from app.llm_registry.schemas import LlmModelRefSchema
-from app.llm_registry.task_routing import LlmRouteRef
+from app.llm_registry.contracts import ProviderModelRef
+from app.llm_registry.schemas import ProviderModelRefSchema
 from app.core.schemas import ORMModel
 from doc_processing.llm_io.reasoning import ReasoningEffort
 
@@ -194,7 +194,7 @@ class _AgentRuntimeOverrideRequest(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    model_route: LlmModelRefSchema | None = Field(default=None, alias="modelRoute")
+    model_route: ProviderModelRefSchema | None = Field(default=None, alias="modelRoute")
     reasoning_effort: ReasoningEffort | None = Field(
         default=None, alias="reasoningEffort"
     )
@@ -208,8 +208,9 @@ class _AgentRuntimeOverrideRequest(BaseModel):
             route_ref=(
                 None
                 if route is None
-                else LlmRouteRef(
-                    model_id=route.model_id,
+                else ProviderModelRef(
+                    provider_slug=route.provider_slug,
+                    remote_model_id=route.remote_model_id,
                 )
             ),
             reasoning_effort=self.reasoning_effort,

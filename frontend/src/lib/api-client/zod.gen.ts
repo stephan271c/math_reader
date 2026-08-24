@@ -5,7 +5,7 @@ import * as z from 'zod';
 /**
  * ActiveSelectionRectRequest
  */
-export const zActiveSelectionRectRequest = z.object({
+export const zActiveSelectionRectRequest = z.strictObject({
     x0: z.number(),
     x1: z.number(),
     y0: z.number(),
@@ -17,7 +17,7 @@ export const zActiveSelectionRectRequest = z.object({
  *
  * Selection rectangles grouped by zero-based PDF page index.
  */
-export const zActiveSelectionPageRequest = z.object({
+export const zActiveSelectionPageRequest = z.strictObject({
     page_index: z.int().gte(0),
     rects: z.array(zActiveSelectionRectRequest).min(1)
 });
@@ -27,7 +27,7 @@ export const zActiveSelectionPageRequest = z.object({
  *
  * Compact resolved selection carried into chat context generation.
  */
-export const zActiveSelectionRequest = z.object({
+export const zActiveSelectionRequest = z.strictObject({
     document_id: z.uuid(),
     pages: z.array(zActiveSelectionPageRequest).min(1),
     text: z.string().min(1).max(50000)
@@ -49,7 +49,7 @@ export const zAssistantToolPartType = z.enum([
  *
  * Complete current canonical and process-local state for one thread.
  */
-export const zChatThreadObservation = z.object({
+export const zChatThreadObservation = z.strictObject({
     activity: z.enum(['idle', 'running']),
     canonical_revision: z.int().gte(0)
 });
@@ -83,7 +83,7 @@ export const zChatThreadUpdate = z.object({
 /**
  * ChatThreadWorkspaceStateRead
  */
-export const zChatThreadWorkspaceStateRead = z.object({
+export const zChatThreadWorkspaceStateRead = z.strictObject({
     activeDocumentId: z.uuid().nullable(),
     openDocumentIds: z.array(z.uuid()),
     pageByDocumentId: z.record(z.string(), z.int().gte(1))
@@ -103,7 +103,7 @@ export const zChatThreadDetailRead = z.object({
 /**
  * ChatThreadWorkspaceStateUpdate
  */
-export const zChatThreadWorkspaceStateUpdate = z.object({
+export const zChatThreadWorkspaceStateUpdate = z.strictObject({
     activeDocumentId: z.uuid().nullable(),
     openDocumentIds: z.array(z.uuid()),
     pageByDocumentId: z.record(z.string(), z.int().gte(1))
@@ -114,7 +114,7 @@ export const zChatThreadWorkspaceStateUpdate = z.object({
  *
  * Current reader snapshot installed on a conversation fork.
  */
-export const zChatForkRequest = z.object({
+export const zChatForkRequest = z.strictObject({
     workspaceState: zChatThreadWorkspaceStateUpdate
 });
 
@@ -123,7 +123,7 @@ export const zChatForkRequest = z.object({
  *
  * Create an empty thread with its initial workspace state.
  */
-export const zChatThreadCreate = z.object({
+export const zChatThreadCreate = z.strictObject({
     title: z.string().min(1).max(255),
     workspaceState: zChatThreadWorkspaceStateUpdate.nullish()
 });
@@ -131,7 +131,7 @@ export const zChatThreadCreate = z.object({
 /**
  * ConnectionStatusRead
  */
-export const zConnectionStatusRead = z.object({
+export const zConnectionStatusRead = z.strictObject({
     base_url_override: z.string().nullable(),
     configured: z.boolean(),
     enabled: z.boolean()
@@ -140,7 +140,7 @@ export const zConnectionStatusRead = z.object({
 /**
  * ConnectionUpdate
  */
-export const zConnectionUpdate = z.object({
+export const zConnectionUpdate = z.strictObject({
     base_url_override: z.string().max(2048).nullish(),
     enabled: z.boolean().nullish()
 });
@@ -148,7 +148,7 @@ export const zConnectionUpdate = z.object({
 /**
  * ConnectionUpsert
  */
-export const zConnectionUpsert = z.object({
+export const zConnectionUpsert = z.strictObject({
     base_url_override: z.string().max(2048).nullish(),
     enabled: z.boolean().optional().default(true)
 });
@@ -158,7 +158,7 @@ export const zConnectionUpsert = z.object({
  *
  * Bounded binary context needed to recreate one native stamp.
  */
-export const zDocumentAnnotationAppearance = z.object({
+export const zDocumentAnnotationAppearance = z.strictObject({
     data_base64: z.string().min(1),
     mime_type: z.enum([
         'application/pdf',
@@ -172,7 +172,7 @@ export const zDocumentAnnotationAppearance = z.object({
  *
  * JSON wire form of EmbedPDF's symmetric AnnotationTransferItem.
  */
-export const zDocumentAnnotationTransferItem = z.object({
+export const zDocumentAnnotationTransferItem = z.strictObject({
     annotation: z.record(z.string(), z.unknown()),
     appearance: zDocumentAnnotationAppearance.nullish()
 });
@@ -182,7 +182,7 @@ export const zDocumentAnnotationTransferItem = z.object({
  *
  * Complete bounded materialized overlay for one immutable source PDF.
  */
-export const zDocumentAnnotationSnapshot = z.object({
+export const zDocumentAnnotationSnapshot = z.strictObject({
     annotations: z.array(zDocumentAnnotationTransferItem).max(1000),
     deleted_annotation_ids: z.array(z.string()).max(1000),
     version: z.literal(1)
@@ -191,7 +191,7 @@ export const zDocumentAnnotationSnapshot = z.object({
 /**
  * DocumentAnnotationsRead
  */
-export const zDocumentAnnotationsRead = z.object({
+export const zDocumentAnnotationsRead = z.strictObject({
     revision: z.int().gte(0),
     snapshot: zDocumentAnnotationSnapshot
 });
@@ -234,7 +234,7 @@ export const zExternalSourcePreferenceSource = z.enum([
  *
  * Committed external-source preference returned to API clients.
  */
-export const zExternalSourceSettingResponse = z.object({
+export const zExternalSourceSettingResponse = z.strictObject({
     enabled: z.boolean(),
     source: zExternalSourcePreferenceSource
 });
@@ -244,7 +244,7 @@ export const zExternalSourceSettingResponse = z.object({
  *
  * The only mutable field in an external-source preference.
  */
-export const zExternalSourceSettingUpdate = z.object({
+export const zExternalSourceSettingUpdate = z.strictObject({
     enabled: z.boolean()
 });
 
@@ -253,14 +253,14 @@ export const zExternalSourceSettingUpdate = z.object({
  *
  * Browser-owned extraction options; routing is backend-owned.
  */
-export const zExtractionPipelineConfig = z.object({
+export const zExtractionPipelineConfig = z.strictObject({
     chunk_limit: z.int().gte(1).nullish()
 });
 
 /**
  * ArxivDocumentImportRequest
  */
-export const zArxivDocumentImportRequest = z.object({
+export const zArxivDocumentImportRequest = z.strictObject({
     arxiv_identifier: z.string().min(1).max(2048),
     extraction_config: zExtractionPipelineConfig.nullish()
 });
@@ -277,15 +277,165 @@ export const zExtractionSettingsRead = z.object({
  *
  * Select the application-owned GLM-OCR runtime.
  */
-export const zGlmOcrPreference = z.object({
+export const zGlmOcrPreference = z.strictObject({
     provider: z.literal('glmocr')
 });
 
 /**
- * LlmModelRefSchema
+ * LlmTaskKind
  */
-export const zLlmModelRefSchema = z.object({
-    modelId: z.uuid()
+export const zLlmTaskKind = z.enum([
+    'agent_chat',
+    'statement_extraction',
+    'subagent_default'
+]);
+
+/**
+ * ManualModelCreate
+ */
+export const zManualModelCreate = z.strictObject({
+    display_name: z.string().min(1).max(512).nullish(),
+    remote_model_id: z.string().min(1).max(512)
+});
+
+/**
+ * ManualModelUpdate
+ */
+export const zManualModelUpdate = z.strictObject({
+    display_name: z.string().min(1).max(512)
+});
+
+/**
+ * MineruOcrPreference
+ *
+ * Select MinerU, optionally through one explicit POSIX executable path.
+ */
+export const zMineruOcrPreference = z.strictObject({
+    mineru_executable: z.string().nullable(),
+    provider: z.literal('mineru')
+});
+
+/**
+ * OcrSettingsStatus
+ *
+ * Startup OCR state compared with the currently saved preference.
+ */
+export const zOcrSettingsStatus = z.strictObject({
+    active: z.discriminatedUnion('provider', [
+        zGlmOcrPreference,
+        zMineruOcrPreference
+    ]),
+    configured: z.discriminatedUnion('provider', [
+        zGlmOcrPreference,
+        zMineruOcrPreference
+    ])
+});
+
+/**
+ * ProjectCreate
+ */
+export const zProjectCreate = z.strictObject({
+    name: z.string().min(1).max(255)
+});
+
+/**
+ * ProjectDocumentProcessingStatusRead
+ *
+ * Bounded product presentation of one document's processing state.
+ */
+export const zProjectDocumentProcessingStatusRead = z.strictObject({
+    completed: z.int().gte(0),
+    failure: z.enum(['failed', 'interrupted']).nullable(),
+    phase: z.enum([
+        'uploaded',
+        'ocr',
+        'statement_extraction',
+        'embedding',
+        'ready'
+    ]),
+    total: z.int().gte(0).nullable()
+});
+
+/**
+ * ProjectDocumentStatusRead
+ *
+ * Mutable processing fields used to patch cached project summaries.
+ */
+export const zProjectDocumentStatusRead = z.strictObject({
+    id: z.uuid(),
+    processing_status: zProjectDocumentProcessingStatusRead
+});
+
+/**
+ * ProjectDocumentStatusRequest
+ *
+ * Bounded document identities whose mutable processing state is requested.
+ */
+export const zProjectDocumentStatusRequest = z.strictObject({
+    document_ids: z.array(z.uuid()).min(1).max(100)
+});
+
+/**
+ * ProjectDocumentSummaryRead
+ *
+ * Stable identity and display state for one project-owned document.
+ */
+export const zProjectDocumentSummaryRead = z.strictObject({
+    id: z.uuid(),
+    processing_status: zProjectDocumentProcessingStatusRead,
+    title: z.string()
+});
+
+/**
+ * ProjectDocumentSummaryPageRead
+ *
+ * One bounded keyset page of project document summaries.
+ */
+export const zProjectDocumentSummaryPageRead = z.object({
+    items: z.array(zProjectDocumentSummaryRead).max(100),
+    next_cursor: z.uuid().nullish()
+});
+
+/**
+ * ProjectDocumentSummaryRequest
+ *
+ * Bounded identities to hydrate with project-owned navigation summaries.
+ */
+export const zProjectDocumentSummaryRequest = z.strictObject({
+    document_ids: z.array(z.uuid()).min(1).max(100)
+});
+
+/**
+ * ProjectDocumentUploadRequest
+ *
+ * Closed multipart contract for one source PDF and optional overrides.
+ */
+export const zProjectDocumentUploadRequest = z.strictObject({
+    extraction_chunk_limit: z.int().nullish(),
+    file: z.string()
+});
+
+/**
+ * ProjectRead
+ */
+export const zProjectRead = z.object({
+    id: z.uuid(),
+    name: z.string()
+});
+
+/**
+ * ProjectUpdate
+ */
+export const zProjectUpdate = z.strictObject({
+    name: z.string().min(1).max(255).nullish()
+});
+
+/**
+ * ProviderModelRefSchema
+ */
+export const zProviderModelRefSchema = z.strictObject({
+    providerSlug: z.string().min(1).max(64),
+    remoteModelId: z.string().min(1).max(512)
 });
 
 /**
@@ -293,9 +443,9 @@ export const zLlmModelRefSchema = z.object({
  *
  * Minimal command for replacing the latest canonical human turn.
  */
-export const zChatStreamEditRequest = z.object({
+export const zChatStreamEditRequest = z.strictObject({
     command: z.literal('edit'),
-    modelRoute: zLlmModelRefSchema.nullish(),
+    modelRoute: zProviderModelRefSchema.nullish(),
     reasoningEffort: z.enum([
         'default',
         'none',
@@ -316,9 +466,9 @@ export const zChatStreamEditRequest = z.object({
  *
  * Reload or Retry request targeting one stable application message.
  */
-export const zChatStreamRegenerateRequest = z.object({
+export const zChatStreamRegenerateRequest = z.strictObject({
     command: z.literal('regenerate'),
-    modelRoute: zLlmModelRefSchema.nullish(),
+    modelRoute: zProviderModelRefSchema.nullish(),
     reasoningEffort: z.enum([
         'default',
         'none',
@@ -337,9 +487,9 @@ export const zChatStreamRegenerateRequest = z.object({
  *
  * Minimal command for one new human turn.
  */
-export const zChatStreamSubmitRequest = z.object({
+export const zChatStreamSubmitRequest = z.strictObject({
     command: z.literal('submit'),
-    modelRoute: zLlmModelRefSchema.nullish(),
+    modelRoute: zProviderModelRefSchema.nullish(),
     reasoningEffort: z.enum([
         'default',
         'none',
@@ -367,168 +517,19 @@ export const zChatStreamRequest = z.discriminatedUnion('command', [
 ]);
 
 /**
- * LlmTaskKind
- */
-export const zLlmTaskKind = z.enum([
-    'agent_chat',
-    'statement_extraction',
-    'subagent_default'
-]);
-
-/**
- * ManualModelCreate
- */
-export const zManualModelCreate = z.object({
-    display_name: z.string().min(1).max(512).nullish(),
-    remote_model_id: z.string().min(1).max(512)
-});
-
-/**
- * ManualModelUpdate
- */
-export const zManualModelUpdate = z.object({
-    display_name: z.string().min(1).max(512)
-});
-
-/**
- * MineruOcrPreference
- *
- * Select MinerU, optionally through one explicit POSIX executable path.
- */
-export const zMineruOcrPreference = z.object({
-    mineru_executable: z.string().nullable(),
-    provider: z.literal('mineru')
-});
-
-/**
- * OcrSettingsStatus
- *
- * Startup OCR state compared with the currently saved preference.
- */
-export const zOcrSettingsStatus = z.object({
-    active: z.discriminatedUnion('provider', [
-        zGlmOcrPreference,
-        zMineruOcrPreference
-    ]),
-    configured: z.discriminatedUnion('provider', [
-        zGlmOcrPreference,
-        zMineruOcrPreference
-    ])
-});
-
-/**
- * ProjectCreate
- */
-export const zProjectCreate = z.object({
-    name: z.string().min(1).max(255)
-});
-
-/**
- * ProjectDocumentProcessingStatusRead
- *
- * Bounded product presentation of one document's processing state.
- */
-export const zProjectDocumentProcessingStatusRead = z.object({
-    completed: z.int().gte(0),
-    failure: z.enum(['failed', 'interrupted']).nullable(),
-    phase: z.enum([
-        'uploaded',
-        'ocr',
-        'statement_extraction',
-        'embedding',
-        'ready'
-    ]),
-    total: z.int().gte(0).nullable()
-});
-
-/**
- * ProjectDocumentStatusRead
- *
- * Mutable processing fields used to patch cached project summaries.
- */
-export const zProjectDocumentStatusRead = z.object({
-    id: z.uuid(),
-    processing_status: zProjectDocumentProcessingStatusRead
-});
-
-/**
- * ProjectDocumentStatusRequest
- *
- * Bounded document identities whose mutable processing state is requested.
- */
-export const zProjectDocumentStatusRequest = z.object({
-    document_ids: z.array(z.uuid()).min(1).max(100)
-});
-
-/**
- * ProjectDocumentSummaryRead
- *
- * Stable identity and display state for one project-owned document.
- */
-export const zProjectDocumentSummaryRead = z.object({
-    id: z.uuid(),
-    processing_status: zProjectDocumentProcessingStatusRead,
-    title: z.string()
-});
-
-/**
- * ProjectDocumentSummaryPageRead
- *
- * One bounded keyset page of project document summaries.
- */
-export const zProjectDocumentSummaryPageRead = z.object({
-    items: z.array(zProjectDocumentSummaryRead).max(100),
-    next_cursor: z.uuid().nullish()
-});
-
-/**
- * ProjectDocumentSummaryRequest
- *
- * Bounded identities to hydrate with project-owned navigation summaries.
- */
-export const zProjectDocumentSummaryRequest = z.object({
-    document_ids: z.array(z.uuid()).min(1).max(100)
-});
-
-/**
- * ProjectDocumentUploadRequest
- *
- * Closed multipart contract for one source PDF and optional overrides.
- */
-export const zProjectDocumentUploadRequest = z.object({
-    extraction_chunk_limit: z.int().nullish(),
-    file: z.string()
-});
-
-/**
- * ProjectRead
- */
-export const zProjectRead = z.object({
-    id: z.uuid(),
-    name: z.string()
-});
-
-/**
- * ProjectUpdate
- */
-export const zProjectUpdate = z.object({
-    name: z.string().min(1).max(255).nullish()
-});
-
-/**
  * ProviderRead
  */
-export const zProviderRead = z.object({
+export const zProviderRead = z.strictObject({
     default_base_url: z.string().nullable(),
     display_name: z.string(),
-    id: z.uuid(),
+    slug: z.string(),
     supports_manual_models: z.boolean()
 });
 
 /**
  * PublicChatSelectionRect
  */
-export const zPublicChatSelectionRect = z.object({
+export const zPublicChatSelectionRect = z.strictObject({
     x0: z.number(),
     x1: z.number(),
     y0: z.number(),
@@ -538,7 +539,7 @@ export const zPublicChatSelectionRect = z.object({
 /**
  * PublicChatSelectionPage
  */
-export const zPublicChatSelectionPage = z.object({
+export const zPublicChatSelectionPage = z.strictObject({
     page_index: z.int().gte(0),
     rects: z.array(zPublicChatSelectionRect).min(1)
 });
@@ -548,7 +549,7 @@ export const zPublicChatSelectionPage = z.object({
  *
  * Selection fields used by sent cards and PDF navigation.
  */
-export const zPublicChatSelection = z.object({
+export const zPublicChatSelection = z.strictObject({
     document_id: z.string().min(1),
     document_title: z.string().nullable(),
     pages: z.array(zPublicChatSelectionPage).min(1),
@@ -560,7 +561,7 @@ export const zPublicChatSelection = z.object({
  *
  * Consumer-shaped human history row with one prose representation.
  */
-export const zChatHumanHistoryMessageRead = z.object({
+export const zChatHumanHistoryMessageRead = z.strictObject({
     id: z.uuid(),
     role: z.literal('human'),
     selections: z.array(zPublicChatSelection).optional(),
@@ -570,14 +571,14 @@ export const zChatHumanHistoryMessageRead = z.object({
 /**
  * PublicCitationContext
  */
-export const zPublicCitationContext = z.object({
+export const zPublicCitationContext = z.strictObject({
     current_pdf_document_id: z.string().nullable()
 });
 
 /**
  * PublicExternalSourceArtifactEntry
  */
-export const zPublicExternalSourceArtifactEntry = z.object({
+export const zPublicExternalSourceArtifactEntry = z.strictObject({
     canonical_url: z.string().min(1),
     content: z.string(),
     section: z.string().optional(),
@@ -594,7 +595,7 @@ export const zPublicExternalSourceArtifactEntry = z.object({
 /**
  * PublicExternalSourceStatus
  */
-export const zPublicExternalSourceStatus = z.object({
+export const zPublicExternalSourceStatus = z.strictObject({
     source: z.enum([
         'nlab',
         'stacks',
@@ -610,7 +611,7 @@ export const zPublicExternalSourceStatus = z.object({
 /**
  * PublicExternalSourceToolDisplayData
  */
-export const zPublicExternalSourceToolDisplayData = z.object({
+export const zPublicExternalSourceToolDisplayData = z.strictObject({
     entries: z.array(zPublicExternalSourceArtifactEntry).max(20),
     source_statuses: z.array(zPublicExternalSourceStatus).max(3)
 });
@@ -618,7 +619,7 @@ export const zPublicExternalSourceToolDisplayData = z.object({
 /**
  * PublicExternalSourceToolResultPart
  */
-export const zPublicExternalSourceToolResultPart = z.object({
+export const zPublicExternalSourceToolResultPart = z.strictObject({
     data: zPublicExternalSourceToolDisplayData,
     id: z.string().min(1),
     type: z.literal('data-external-source-tool-result')
@@ -627,7 +628,7 @@ export const zPublicExternalSourceToolResultPart = z.object({
 /**
  * PublicProjectDocumentDisplay
  */
-export const zPublicProjectDocumentDisplay = z.object({
+export const zPublicProjectDocumentDisplay = z.strictObject({
     status: z.enum([
         'no_ocr_markdown',
         'ocr_markdown_no_rag_chunks',
@@ -639,7 +640,7 @@ export const zPublicProjectDocumentDisplay = z.object({
 /**
  * PublicProjectDocumentsDisplayData
  */
-export const zPublicProjectDocumentsDisplayData = z.object({
+export const zPublicProjectDocumentsDisplayData = z.strictObject({
     document_count: z.int().gte(0),
     documents: z.array(zPublicProjectDocumentDisplay).max(5),
     omitted_count: z.int().gte(0),
@@ -649,7 +650,7 @@ export const zPublicProjectDocumentsDisplayData = z.object({
 /**
  * PublicProjectDocumentsResultPart
  */
-export const zPublicProjectDocumentsResultPart = z.object({
+export const zPublicProjectDocumentsResultPart = z.strictObject({
     data: zPublicProjectDocumentsDisplayData,
     id: z.string().min(1),
     type: z.literal('data-project-documents-result')
@@ -658,7 +659,7 @@ export const zPublicProjectDocumentsResultPart = z.object({
 /**
  * PublicReadFileDisplayData
  */
-export const zPublicReadFileDisplayData = z.object({
+export const zPublicReadFileDisplayData = z.strictObject({
     document_title: z.string().max(160),
     end_line: z.int().gte(1),
     preview: z.string().max(800),
@@ -672,7 +673,7 @@ export const zPublicReadFileDisplayData = z.object({
 /**
  * PublicReadFileResultPart
  */
-export const zPublicReadFileResultPart = z.object({
+export const zPublicReadFileResultPart = z.strictObject({
     data: zPublicReadFileDisplayData,
     id: z.string().min(1),
     type: z.literal('data-read-file-result')
@@ -681,7 +682,7 @@ export const zPublicReadFileResultPart = z.object({
 /**
  * PublicReasoningPart
  */
-export const zPublicReasoningPart = z.object({
+export const zPublicReasoningPart = z.strictObject({
     state: z.literal('done').default('done'),
     text: z.string(),
     type: z.literal('reasoning')
@@ -690,7 +691,7 @@ export const zPublicReasoningPart = z.object({
 /**
  * PublicStatementMentionOccurrence
  */
-export const zPublicStatementMentionOccurrence = z.object({
+export const zPublicStatementMentionOccurrence = z.strictObject({
     end_utf16: z.int().gte(1),
     overlap_group: z.string().nullable(),
     start_utf16: z.int().gte(0),
@@ -702,14 +703,14 @@ export const zPublicStatementMentionOccurrence = z.object({
 /**
  * PublicStatementMentionAnnotationsData
  */
-export const zPublicStatementMentionAnnotationsData = z.object({
+export const zPublicStatementMentionAnnotationsData = z.strictObject({
     occurrences: z.array(zPublicStatementMentionOccurrence)
 });
 
 /**
  * PublicStatementMentionAnnotationsPart
  */
-export const zPublicStatementMentionAnnotationsPart = z.object({
+export const zPublicStatementMentionAnnotationsPart = z.strictObject({
     data: zPublicStatementMentionAnnotationsData,
     type: z.literal('data-statement-mention-annotations')
 });
@@ -717,7 +718,7 @@ export const zPublicStatementMentionAnnotationsPart = z.object({
 /**
  * PublicTextPart
  */
-export const zPublicTextPart = z.object({
+export const zPublicTextPart = z.strictObject({
     state: z.literal('done').default('done'),
     text: z.string(),
     type: z.literal('text')
@@ -726,14 +727,14 @@ export const zPublicTextPart = z.object({
 /**
  * PublicToolInputSummary
  */
-export const zPublicToolInputSummary = z.object({
+export const zPublicToolInputSummary = z.strictObject({
     summary: z.string().min(1).max(200)
 });
 
 /**
  * PublicToolErrorPart
  */
-export const zPublicToolErrorPart = z.object({
+export const zPublicToolErrorPart = z.strictObject({
     errorText: z.string().min(1).max(200),
     input: zPublicToolInputSummary,
     state: z.literal('output-error'),
@@ -745,7 +746,7 @@ export const zPublicToolErrorPart = z.object({
 /**
  * PublicToolInputPart
  */
-export const zPublicToolInputPart = z.object({
+export const zPublicToolInputPart = z.strictObject({
     input: zPublicToolInputSummary,
     state: z.literal('input-available'),
     title: z.string().max(160),
@@ -756,7 +757,7 @@ export const zPublicToolInputPart = z.object({
 /**
  * PublicToolOutputPart
  */
-export const zPublicToolOutputPart = z.object({
+export const zPublicToolOutputPart = z.strictObject({
     input: zPublicToolInputSummary,
     state: z.literal('output-available'),
     title: z.string().max(160),
@@ -773,7 +774,7 @@ export const zPublicToolPart = z.discriminatedUnion('state', [
 /**
  * ReasoningControlRead
  */
-export const zReasoningControlRead = z.object({
+export const zReasoningControlRead = z.strictObject({
     default: z.enum([
         'default',
         'none',
@@ -800,11 +801,10 @@ export const zReasoningControlRead = z.object({
 /**
  * ModelRead
  */
-export const zModelRead = z.object({
+export const zModelRead = z.strictObject({
     available: z.boolean(),
     display_name: z.string(),
     editable: z.boolean(),
-    id: z.uuid(),
     reasoning_control: zReasoningControlRead.nullable(),
     remote_model_id: z.string()
 });
@@ -812,14 +812,14 @@ export const zModelRead = z.object({
 /**
  * CatalogRead
  */
-export const zCatalogRead = z.object({
+export const zCatalogRead = z.strictObject({
     models: z.array(zModelRead)
 });
 
 /**
  * SaveDocumentAnnotationsRequest
  */
-export const zSaveDocumentAnnotationsRequest = z.object({
+export const zSaveDocumentAnnotationsRequest = z.strictObject({
     expected_revision: z.int().gte(0).lte(2147483646),
     snapshot: zDocumentAnnotationSnapshot
 });
@@ -829,7 +829,7 @@ export const zSaveDocumentAnnotationsRequest = z.object({
  *
  * Client selection rectangle with finite, positive-area PDF coordinates.
  */
-export const zStrictSelectionRect = z.object({
+export const zStrictSelectionRect = z.strictObject({
     x0: z.number(),
     x1: z.number(),
     y0: z.number(),
@@ -841,7 +841,7 @@ export const zStrictSelectionRect = z.object({
  *
  * One page-local union rectangle used to position a chat overlay.
  */
-export const zChatAnchorOverlayTargetRead = z.object({
+export const zChatAnchorOverlayTargetRead = z.strictObject({
     page_index: z.int().gte(0),
     rect: zStrictSelectionRect
 });
@@ -851,7 +851,7 @@ export const zChatAnchorOverlayTargetRead = z.object({
  *
  * Compact public projection for one persisted chat selection anchor.
  */
-export const zChatAnchorOverlayRead = z.object({
+export const zChatAnchorOverlayRead = z.strictObject({
     id: z.uuid(),
     pages: z.tuple([zChatAnchorOverlayTargetRead]),
     preview: z.string().max(80),
@@ -863,7 +863,7 @@ export const zChatAnchorOverlayRead = z.object({
  *
  * One hard-bounded keyset page of visible chat-anchor overlays.
  */
-export const zChatAnchorOverlayPageRead = z.object({
+export const zChatAnchorOverlayPageRead = z.strictObject({
     items: z.array(zChatAnchorOverlayRead).max(100),
     next_cursor: z.string().nullish()
 });
@@ -873,7 +873,7 @@ export const zChatAnchorOverlayPageRead = z.object({
  *
  * One drawable citation rectangle on a zero-based PDF page.
  */
-export const zCitationRegionRead = z.object({
+export const zCitationRegionRead = z.strictObject({
     page_index: z.int().gte(0),
     rect: zStrictSelectionRect
 });
@@ -883,7 +883,7 @@ export const zCitationRegionRead = z.object({
  *
  * Minimal identity and navigation data for a statement citation.
  */
-export const zDocumentStatementCitationTargetRead = z.object({
+export const zDocumentStatementCitationTargetRead = z.strictObject({
     document_id: z.uuid(),
     name: z.string(),
     regions: z.array(zCitationRegionRead).max(64),
@@ -893,7 +893,7 @@ export const zDocumentStatementCitationTargetRead = z.object({
 /**
  * PublicRagCompanionTarget
  */
-export const zPublicRagCompanionTarget = z.object({
+export const zPublicRagCompanionTarget = z.strictObject({
     name: z.string().max(160),
     partKind: z.enum(['statement', 'proof']),
     regions: z.array(zCitationRegionRead),
@@ -903,7 +903,7 @@ export const zPublicRagCompanionTarget = z.object({
 /**
  * PublicRagCitationSource
  */
-export const zPublicRagCitationSource = z.object({
+export const zPublicRagCitationSource = z.strictObject({
     chunkId: z.string().min(1),
     citationId: z.string().min(1),
     companions: z.array(zPublicRagCompanionTarget),
@@ -917,14 +917,14 @@ export const zPublicRagCitationSource = z.object({
 /**
  * PublicRagSourcesData
  */
-export const zPublicRagSourcesData = z.object({
+export const zPublicRagSourcesData = z.strictObject({
     sources: z.array(zPublicRagCitationSource)
 });
 
 /**
  * PublicRagSourcesPart
  */
-export const zPublicRagSourcesPart = z.object({
+export const zPublicRagSourcesPart = z.strictObject({
     data: zPublicRagSourcesData,
     id: z.string().min(1),
     type: z.literal('data-rag-sources')
@@ -933,7 +933,7 @@ export const zPublicRagSourcesPart = z.object({
 /**
  * PublicStatementSearchSourceData
  */
-export const zPublicStatementSearchSourceData = z.object({
+export const zPublicStatementSearchSourceData = z.strictObject({
     citationId: z.string().min(1),
     documentId: z.string().min(1),
     name: z.string().max(160),
@@ -946,7 +946,7 @@ export const zPublicStatementSearchSourceData = z.object({
 /**
  * PublicStatementSearchSourcePart
  */
-export const zPublicStatementSearchSourcePart = z.object({
+export const zPublicStatementSearchSourcePart = z.strictObject({
     data: zPublicStatementSearchSourceData,
     id: z.string().min(1),
     type: z.literal('data-statement-search-source')
@@ -957,7 +957,7 @@ export const zPublicStatementSearchSourcePart = z.object({
  *
  * Consumer-shaped assistant history row with ordered UI parts only.
  */
-export const zChatAssistantHistoryMessageRead = z.object({
+export const zChatAssistantHistoryMessageRead = z.strictObject({
     citation_context: zPublicCitationContext.optional(),
     id: z.uuid(),
     parts: z.array(z.union([
@@ -977,7 +977,7 @@ export const zChatAssistantHistoryMessageRead = z.object({
 /**
  * ChatHistoryPageRead
  */
-export const zChatHistoryPageRead = z.object({
+export const zChatHistoryPageRead = z.strictObject({
     canonical_revision: z.int().gte(0),
     has_more: z.boolean(),
     messages: z.array(z.union([zChatHumanHistoryMessageRead, zChatAssistantHistoryMessageRead])),
@@ -989,7 +989,7 @@ export const zChatHistoryPageRead = z.object({
  *
  * Complete drawable geometry for one resolved-selection response page.
  */
-export const zResolvedSelectionPageRead = z.object({
+export const zResolvedSelectionPageRead = z.strictObject({
     page_index: z.int().gte(0),
     rects: z.array(zStrictSelectionRect).min(1)
 });
@@ -999,7 +999,7 @@ export const zResolvedSelectionPageRead = z.object({
  *
  * Compact browser contract for resolved text and durable selection anchors.
  */
-export const zResolvedSelectionResponse = z.object({
+export const zResolvedSelectionResponse = z.strictObject({
     document_id: z.uuid(),
     pages: z.array(zResolvedSelectionPageRead).min(1),
     text: z.string()
@@ -1010,7 +1010,7 @@ export const zResolvedSelectionResponse = z.object({
  *
  * Client selection rectangles for one zero-based PDF page.
  */
-export const zSelectionResolvePageRequest = z.object({
+export const zSelectionResolvePageRequest = z.strictObject({
     page_index: z.int().gte(0),
     rects: z.array(zStrictSelectionRect).min(1)
 });
@@ -1022,27 +1022,20 @@ export const zSelectionResolvePageRequest = z.object({
  *
  * ``document_id`` comes from the URL path.
  */
-export const zSelectionResolveRequest = z.object({
+export const zSelectionResolveRequest = z.strictObject({
     pages: z.array(zSelectionResolvePageRequest).min(1),
     text: z.string().min(1)
 });
 
 /**
- * TaskAuthorityUpdate
- */
-export const zTaskAuthorityUpdate = z.object({
-    mode: z.enum(['registry', 'environment'])
-});
-
-/**
  * TaskSelectionRead
  */
-export const zTaskSelectionRead = z.object({
+export const zTaskSelectionRead = z.strictObject({
     available: z.boolean(),
     configured: z.boolean(),
     modelDisplayName: z.string().nullable(),
-    modelId: z.uuid().nullable(),
     providerDisplayName: z.string().nullable(),
+    providerSlug: z.string().nullable(),
     reasoningEffort: z.enum([
         'default',
         'none',
@@ -1053,20 +1046,15 @@ export const zTaskSelectionRead = z.object({
         'xhigh',
         'max'
     ]).nullable(),
-    registrySelectionPresent: z.boolean(),
-    source: z.enum([
-        'registry',
-        'environment',
-        'unconfigured'
-    ]),
+    remoteModelId: z.string().nullable(),
     taskKind: z.string()
 });
 
 /**
  * TaskSelectionUpdate
  */
-export const zTaskSelectionUpdate = z.object({
-    modelId: z.uuid(),
+export const zTaskSelectionUpdate = z.strictObject({
+    providerSlug: z.string().min(1).max(64),
     reasoningEffort: z.enum([
         'default',
         'none',
@@ -1076,7 +1064,8 @@ export const zTaskSelectionUpdate = z.object({
         'high',
         'xhigh',
         'max'
-    ]).nullish()
+    ]).nullish(),
+    remoteModelId: z.string().min(1).max(512)
 });
 
 /**
@@ -1084,7 +1073,7 @@ export const zTaskSelectionUpdate = z.object({
  *
  * One exact submitted-selection rectangle in PDF coordinates.
  */
-export const zThreadSelectionHighlightRead = z.object({
+export const zThreadSelectionHighlightRead = z.strictObject({
     page_index: z.int().gte(0),
     rect: zStrictSelectionRect
 });
@@ -1094,7 +1083,7 @@ export const zThreadSelectionHighlightRead = z.object({
  *
  * One hard-bounded keyset page of selected-thread rectangles.
  */
-export const zThreadSelectionHighlightPageRead = z.object({
+export const zThreadSelectionHighlightPageRead = z.strictObject({
     items: z.array(zThreadSelectionHighlightRead).max(100),
     next_cursor: z.string().nullish()
 });
@@ -1104,7 +1093,7 @@ export const zThreadSelectionHighlightPageRead = z.object({
  *
  * Select the processor used for vector-embedding inference.
  */
-export const zVectorEmbeddingPreference = z.object({
+export const zVectorEmbeddingPreference = z.strictObject({
     device: z.enum(['cpu', 'gpu'])
 });
 
@@ -1113,7 +1102,7 @@ export const zVectorEmbeddingPreference = z.object({
  *
  * Startup embedding mode compared with the currently saved preference.
  */
-export const zVectorEmbeddingSettingsStatus = z.object({
+export const zVectorEmbeddingSettingsStatus = z.strictObject({
     active: zVectorEmbeddingPreference,
     configured: zVectorEmbeddingPreference
 });
@@ -1121,7 +1110,7 @@ export const zVectorEmbeddingSettingsStatus = z.object({
 /**
  * ConnectionUpsert
  */
-export const zConnectionUpsertWritable = z.object({
+export const zConnectionUpsertWritable = z.strictObject({
     api_key: z.string().min(1),
     base_url_override: z.string().max(2048).nullish(),
     enabled: z.boolean().optional().default(true)
@@ -1326,7 +1315,7 @@ export const zGetDocumentStatementCitationTargetResponse = zDocumentStatementCit
 export const zListLlmProvidersResponse = z.array(zProviderRead);
 
 export const zDeleteLlmProviderConnectionPath = z.object({
-    provider_id: z.uuid()
+    provider_slug: z.string()
 });
 
 /**
@@ -1335,7 +1324,7 @@ export const zDeleteLlmProviderConnectionPath = z.object({
 export const zDeleteLlmProviderConnectionResponse = z.void();
 
 export const zGetLlmProviderConnectionPath = z.object({
-    provider_id: z.uuid()
+    provider_slug: z.string()
 });
 
 /**
@@ -1348,7 +1337,7 @@ export const zGetLlmProviderConnectionResponse = zConnectionStatusRead.nullable(
 export const zUpdateLlmProviderConnectionBody = zConnectionUpdate;
 
 export const zUpdateLlmProviderConnectionPath = z.object({
-    provider_id: z.uuid()
+    provider_slug: z.string()
 });
 
 /**
@@ -1359,7 +1348,7 @@ export const zUpdateLlmProviderConnectionResponse = zConnectionStatusRead;
 export const zPutLlmProviderConnectionBody = zConnectionUpsertWritable;
 
 export const zPutLlmProviderConnectionPath = z.object({
-    provider_id: z.uuid()
+    provider_slug: z.string()
 });
 
 /**
@@ -1368,7 +1357,7 @@ export const zPutLlmProviderConnectionPath = z.object({
 export const zPutLlmProviderConnectionResponse = zConnectionStatusRead;
 
 export const zListLlmModelsPath = z.object({
-    provider_id: z.uuid()
+    provider_slug: z.string()
 });
 
 /**
@@ -1379,7 +1368,7 @@ export const zListLlmModelsResponse = zCatalogRead;
 export const zCreateManualLlmModelBody = zManualModelCreate;
 
 export const zCreateManualLlmModelPath = z.object({
-    provider_id: z.uuid()
+    provider_slug: z.string()
 });
 
 /**
@@ -1388,7 +1377,7 @@ export const zCreateManualLlmModelPath = z.object({
 export const zCreateManualLlmModelResponse = zModelRead;
 
 export const zRefreshLlmModelsPath = z.object({
-    provider_id: z.uuid()
+    provider_slug: z.string()
 });
 
 /**
@@ -1397,7 +1386,7 @@ export const zRefreshLlmModelsPath = z.object({
 export const zRefreshLlmModelsResponse = zCatalogRead;
 
 export const zTryDiscoverLlmModelsPath = z.object({
-    provider_id: z.uuid()
+    provider_slug: z.string()
 });
 
 /**
@@ -1408,25 +1397,14 @@ export const zTryDiscoverLlmModelsResponse = zCatalogRead;
 export const zUpdateManualLlmModelBody = zManualModelUpdate;
 
 export const zUpdateManualLlmModelPath = z.object({
-    provider_id: z.uuid(),
-    model_id: z.uuid()
+    provider_slug: z.string(),
+    remote_model_id: z.string()
 });
 
 /**
  * Successful Response
  */
 export const zUpdateManualLlmModelResponse = zModelRead;
-
-export const zUpdateLlmTaskAuthorityBody = zTaskAuthorityUpdate;
-
-export const zUpdateLlmTaskAuthorityPath = z.object({
-    task_kind: zLlmTaskKind
-});
-
-/**
- * Successful Response
- */
-export const zUpdateLlmTaskAuthorityResponse = zTaskSelectionRead;
 
 /**
  * Response Listllmtaskselections

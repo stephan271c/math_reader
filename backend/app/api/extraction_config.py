@@ -15,8 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.ingestion.schemas import (
+    AdmittedExtractionPipelineConfig,
     ExtractionPipelineConfig,
-    ResolvedExtractionPipelineConfig,
 )
 from app.llm_registry.service import LlmRegistryService
 from app.llm_registry.task_routing import LlmTaskKind
@@ -32,7 +32,7 @@ async def resolve_request_extraction_config(
     *,
     session: AsyncSession,
     settings: Settings,
-) -> ResolvedExtractionPipelineConfig | None:
+) -> AdmittedExtractionPipelineConfig | None:
     """Resolve the backend task route plus the browser-owned chunk option."""
     try:
         registry = LlmRegistryService(session)
@@ -42,34 +42,21 @@ async def resolve_request_extraction_config(
         )
         if not selection.configured:
             return None
-        route = (
-            registry.resolve_environment_route(
-                LlmTaskKind.STATEMENT_EXTRACTION,
-                settings=settings,
-            )
-            if selection.source == "environment"
-            else await registry.resolve_route(
-                LlmTaskKind.STATEMENT_EXTRACTION,
-                settings=settings,
-            )
+        route = await registry.resolve_route(
+            LlmTaskKind.STATEMENT_EXTRACTION,
+            settings=settings,
         )
-        api_key = route.api_key
         chunk_override = None if config is None else config.chunk_limit
         has_chunk_override = chunk_override is not None
-        return ResolvedExtractionPipelineConfig(
-            api_key=api_key,
-            model=route.remote_model_id,
-            provider=route.provider_slug,
-            base_url=route.base_url,
+        return AdmittedExtractionPipelineConfig(
+            remote_model_id=route.remote_model_id,
+            provider_slug=route.provider_slug,
             chunk_limit=(
                 chunk_override
                 if has_chunk_override
                 else settings.app_extraction_chunk_max_chars
             ),
             reasoning_effort=route.reasoning_effort,
-            source="registry" if route.source == "registry" else "environment",
-            model_id=route.model_id,
-            adapter_family=route.adapter_family,
         )
     except ValidationError as exc:
         raise _request_validation_error(exc) from exc
@@ -80,7 +67,7 @@ async def resolve_upload_extraction_config(
     chunk_limit: int | None,
     session: AsyncSession,
     settings: Settings,
-) -> ResolvedExtractionPipelineConfig | None:
+) -> AdmittedExtractionPipelineConfig | None:
     """Resolve multipart options against the backend extraction task route."""
     try:
         return await resolve_request_extraction_config(
@@ -98,10 +85,10 @@ async def resolve_upload_extraction_config(
 
 
 def require_request_extraction_config(
-    config: ResolvedExtractionPipelineConfig | None,
+    config: AdmittedExtractionPipelineConfig | None,
     *,
     message: str,
-) -> ResolvedExtractionPipelineConfig:
+) -> AdmittedExtractionPipelineConfig:
     """Report missing required extraction settings as a body validation error."""
     if config is None:
         raise RequestValidationError(

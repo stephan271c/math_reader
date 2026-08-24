@@ -190,6 +190,38 @@ test("citation projection consumes the history boundary output without parsing t
   assert.equal(transportReads, readsAfterIngestion);
 });
 
+test("UI projection receives the generated history validator's admitted value", () => {
+  const validated = ingestAssistant([
+    {
+      type: "data-statement-mention-annotations",
+      data: {
+        occurrences: [
+          {
+            text_part_index: 0,
+            start_utf16: 0,
+            end_utf16: 9,
+            overlap_group: null,
+            statement_index: 4,
+            statement_name: "Lemma 4.4",
+          },
+        ],
+      },
+    },
+  ]);
+  const validatedPart = validated.parts[0];
+  const projectedPart = validatedAssistantHistoryToPdfChatParts(validated)[0];
+
+  assert.equal(validatedPart?.type, "data-statement-mention-annotations");
+  assert.equal(projectedPart?.type, "data-statement-mention-annotations");
+  if (
+    validatedPart?.type !== "data-statement-mention-annotations" ||
+    projectedPart?.type !== "data-statement-mention-annotations"
+  ) {
+    return;
+  }
+  assert.equal(projectedPart.data, validatedPart.data);
+});
+
 test("malformed public content parts fail at the closed adapter boundary", () => {
   for (const uiParts of [
     [{ type: "text", text: "bad", state: "streaming" }],

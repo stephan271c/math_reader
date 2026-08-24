@@ -1,22 +1,15 @@
 import {
   listLlmTaskSelections as listLlmTaskSelectionsRequest,
-  updateLlmTaskAuthority as updateLlmTaskAuthorityRequest,
   updateLlmTaskSelection as updateLlmTaskSelectionRequest,
 } from "@/lib/api-client/sdk.gen";
 import type {
   LlmTaskKind,
   TaskSelectionRead,
-  TaskAuthorityUpdate,
   TaskSelectionUpdate,
 } from "@/lib/api-client/types.gen";
 import { backendClient } from "@/lib/api/client";
 
-export type {
-  LlmTaskKind,
-  TaskAuthorityUpdate,
-  TaskSelectionRead,
-  TaskSelectionUpdate,
-};
+export type { LlmTaskKind, TaskSelectionRead, TaskSelectionUpdate };
 
 export function listLlmTaskSelections(
   apiUrl: string,
@@ -30,18 +23,6 @@ export function updateLlmTaskSelection(
   body: TaskSelectionUpdate,
 ): Promise<TaskSelectionRead> {
   return updateLlmTaskSelectionRequest({
-    body,
-    client: backendClient(apiUrl),
-    path: { task_kind: taskKind },
-  });
-}
-
-export function updateLlmTaskAuthority(
-  apiUrl: string,
-  taskKind: LlmTaskKind,
-  body: TaskAuthorityUpdate,
-): Promise<TaskSelectionRead> {
-  return updateLlmTaskAuthorityRequest({
     body,
     client: backendClient(apiUrl),
     path: { task_kind: taskKind },

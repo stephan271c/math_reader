@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from typing import Literal
-from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -14,7 +13,11 @@ from pydantic import (
     model_validator,
 )
 
-from app.llm_registry.contracts import admit_http_base_url, admit_remote_model_id
+from app.llm_registry.contracts import (
+    admit_http_base_url,
+    admit_provider_slug,
+    admit_remote_model_id,
+)
 from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_effort
 
 
@@ -27,7 +30,7 @@ def _trimmed_non_blank(value: str) -> str:
 
 class ProviderRead(BaseModel):
     model_config = ConfigDict(extra="forbid", from_attributes=True)
-    id: UUID
+    slug: str
     display_name: str
     default_base_url: str | None
     supports_manual_models: bool
@@ -119,7 +122,6 @@ class ReasoningControlRead(BaseModel):
 class ModelRead(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    id: UUID
     remote_model_id: str
     display_name: str
     editable: bool
@@ -133,12 +135,23 @@ class CatalogRead(BaseModel):
     models: list[ModelRead]
 
 
-class LlmModelRefSchema(BaseModel):
+class ProviderModelRefSchema(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
-    model_id: UUID = Field(alias="modelId")
+    provider_slug: str = Field(alias="providerSlug", min_length=1, max_length=64)
+    remote_model_id: str = Field(alias="remoteModelId", min_length=1, max_length=512)
+
+    @field_validator("provider_slug", mode="before")
+    @classmethod
+    def validate_provider_slug(cls, value: object) -> str:
+        return admit_provider_slug(value)
+
+    @field_validator("remote_model_id", mode="before")
+    @classmethod
+    def validate_remote_model_id(cls, value: object) -> str:
+        return admit_remote_model_id(value)
 
 
-class TaskSelectionUpdate(LlmModelRefSchema):
+class TaskSelectionUpdate(ProviderModelRefSchema):
     reasoning_effort: ReasoningEffort | None = Field(
         default=None,
         alias="reasoningEffort",
@@ -155,17 +168,10 @@ class TaskSelectionUpdate(LlmModelRefSchema):
 class TaskSelectionRead(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     task_kind: str = Field(alias="taskKind")
-    source: Literal["registry", "environment", "unconfigured"]
     configured: bool
     available: bool
-    registry_selection_present: bool = Field(alias="registrySelectionPresent")
-    model_id: UUID | None = Field(alias="modelId")
+    provider_slug: str | None = Field(alias="providerSlug")
+    remote_model_id: str | None = Field(alias="remoteModelId")
     provider_display_name: str | None = Field(alias="providerDisplayName")
     model_display_name: str | None = Field(alias="modelDisplayName")
     reasoning_effort: ReasoningEffort | None = Field(alias="reasoningEffort")
-
-
-class TaskAuthorityUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    mode: Literal["registry", "environment"]

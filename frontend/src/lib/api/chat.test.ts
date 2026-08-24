@@ -353,3 +353,26 @@ test("history ingress rejects a malformed non-citation display part", async () =
     ),
   );
 });
+
+test("history API adapter rejects removed assistant routing metadata", async () => {
+  await assert.rejects(
+    withMockFetch(
+      async () =>
+        jsonResponse({
+          canonical_revision: 1,
+          has_more: false,
+          messages: [
+            {
+              id: assistantMessageId,
+              model_id: "00000000-0000-4000-8000-000000000104",
+              parts: [{ state: "done", text: "Answer", type: "text" }],
+              role: "ai",
+            },
+          ],
+          next_cursor: null,
+        }),
+      () => getChatThreadHistoryPageForApi(apiUrl, threadId),
+    ),
+    /unrecognized key/i,
+  );
+});

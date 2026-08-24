@@ -865,6 +865,15 @@
       "type": "timestamp with time zone"
     },
     {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "statement_extraction_config_reference_json",
+      "nullable": true,
+      "table": "documents",
+      "type": "jsonb"
+    },
+    {
       "default": "'application/pdf'::character varying",
       "generated": "",
       "identity": "",
@@ -1072,7 +1081,7 @@
       "type": "text"
     },
     {
-      "default": null,
+      "default": "nextval('external_source_projection_generations_id_seq'::regclass)",
       "generated": "",
       "identity": "",
       "name": "id",
@@ -1543,10 +1552,10 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "provider_id",
+      "name": "provider_slug",
       "nullable": false,
       "table": "llm_provider_connections",
-      "type": "uuid"
+      "type": "character varying(64)"
     },
     {
       "default": null,
@@ -1579,42 +1588,6 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "id",
-      "nullable": false,
-      "table": "llm_provider_models",
-      "type": "uuid"
-    },
-    {
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "route_fingerprint",
-      "nullable": false,
-      "table": "llm_provider_models",
-      "type": "character varying(64)"
-    },
-    {
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "provider_id",
-      "nullable": false,
-      "table": "llm_provider_models",
-      "type": "uuid"
-    },
-    {
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "remote_model_id",
-      "nullable": false,
-      "table": "llm_provider_models",
-      "type": "character varying(512)"
-    },
-    {
-      "default": null,
-      "generated": "",
-      "identity": "",
       "name": "provider_slug",
       "nullable": false,
       "table": "llm_provider_models",
@@ -1624,19 +1597,10 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "adapter_family",
+      "name": "remote_model_id",
       "nullable": false,
       "table": "llm_provider_models",
-      "type": "character varying(64)"
-    },
-    {
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "base_url",
-      "nullable": false,
-      "table": "llm_provider_models",
-      "type": "character varying(2048)"
+      "type": "character varying(512)"
     },
     {
       "default": null,
@@ -1696,15 +1660,6 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "id",
-      "nullable": false,
-      "table": "llm_providers",
-      "type": "uuid"
-    },
-    {
-      "default": null,
-      "generated": "",
-      "identity": "",
       "name": "slug",
       "nullable": false,
       "table": "llm_providers",
@@ -1750,33 +1705,6 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "catalog_refreshed_at",
-      "nullable": true,
-      "table": "llm_providers",
-      "type": "timestamp with time zone"
-    },
-    {
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "task_kind",
-      "nullable": false,
-      "table": "llm_task_authorities",
-      "type": "character varying(64)"
-    },
-    {
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "mode",
-      "nullable": false,
-      "table": "llm_task_authorities",
-      "type": "character varying(32)"
-    },
-    {
-      "default": null,
-      "generated": "",
-      "identity": "",
       "name": "task_kind",
       "nullable": false,
       "table": "llm_task_selections",
@@ -1786,10 +1714,19 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "model_id",
+      "name": "provider_slug",
       "nullable": false,
       "table": "llm_task_selections",
-      "type": "uuid"
+      "type": "character varying(64)"
+    },
+    {
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "remote_model_id",
+      "nullable": false,
+      "table": "llm_task_selections",
+      "type": "character varying(512)"
     },
     {
       "default": null,
@@ -2561,7 +2498,7 @@
     {
       "deferrable": false,
       "deferred": false,
-      "definition": "PRIMARY KEY (provider_id)",
+      "definition": "PRIMARY KEY (provider_slug)",
       "kind": "p",
       "name": "llm_provider_connections_pkey",
       "table": "llm_provider_connections",
@@ -2570,16 +2507,16 @@
     {
       "deferrable": false,
       "deferred": false,
-      "definition": "FOREIGN KEY (provider_id) REFERENCES llm_providers(id) ON DELETE CASCADE",
+      "definition": "FOREIGN KEY (provider_slug) REFERENCES llm_providers(slug) ON DELETE CASCADE",
       "kind": "f",
-      "name": "llm_provider_connections_provider_id_fkey",
+      "name": "llm_provider_connections_provider_slug_fkey",
       "table": "llm_provider_connections",
       "validated": true
     },
     {
       "deferrable": false,
       "deferred": false,
-      "definition": "PRIMARY KEY (id)",
+      "definition": "PRIMARY KEY (provider_slug, remote_model_id)",
       "kind": "p",
       "name": "llm_provider_models_pkey",
       "table": "llm_provider_models",
@@ -2588,64 +2525,19 @@
     {
       "deferrable": false,
       "deferred": false,
-      "definition": "FOREIGN KEY (provider_id) REFERENCES llm_providers(id) ON DELETE CASCADE",
+      "definition": "FOREIGN KEY (provider_slug) REFERENCES llm_providers(slug) ON DELETE CASCADE",
       "kind": "f",
-      "name": "llm_provider_models_provider_id_fkey",
+      "name": "llm_provider_models_provider_slug_fkey",
       "table": "llm_provider_models",
       "validated": true
     },
     {
       "deferrable": false,
       "deferred": false,
-      "definition": "UNIQUE (route_fingerprint)",
-      "kind": "u",
-      "name": "llm_provider_models_route_fingerprint_key",
-      "table": "llm_provider_models",
-      "validated": true
-    },
-    {
-      "deferrable": false,
-      "deferred": false,
-      "definition": "PRIMARY KEY (id)",
+      "definition": "PRIMARY KEY (slug)",
       "kind": "p",
       "name": "llm_providers_pkey",
       "table": "llm_providers",
-      "validated": true
-    },
-    {
-      "deferrable": false,
-      "deferred": false,
-      "definition": "UNIQUE (slug)",
-      "kind": "u",
-      "name": "llm_providers_slug_key",
-      "table": "llm_providers",
-      "validated": true
-    },
-    {
-      "deferrable": false,
-      "deferred": false,
-      "definition": "CHECK (mode::text = ANY (ARRAY['registry'::character varying, 'environment'::character varying]::text[]))",
-      "kind": "c",
-      "name": "ck_llm_task_authorities_mode",
-      "table": "llm_task_authorities",
-      "validated": true
-    },
-    {
-      "deferrable": false,
-      "deferred": false,
-      "definition": "CHECK (task_kind::text = ANY (ARRAY['agent_chat'::character varying, 'statement_extraction'::character varying, 'subagent_default'::character varying]::text[]))",
-      "kind": "c",
-      "name": "ck_llm_task_authorities_task_kind",
-      "table": "llm_task_authorities",
-      "validated": true
-    },
-    {
-      "deferrable": false,
-      "deferred": false,
-      "definition": "PRIMARY KEY (task_kind)",
-      "kind": "p",
-      "name": "llm_task_authorities_pkey",
-      "table": "llm_task_authorities",
       "validated": true
     },
     {
@@ -2663,15 +2555,6 @@
       "definition": "CHECK (task_kind::text = ANY (ARRAY['agent_chat'::character varying, 'statement_extraction'::character varying, 'subagent_default'::character varying]::text[]))",
       "kind": "c",
       "name": "ck_llm_task_selections_task_kind",
-      "table": "llm_task_selections",
-      "validated": true
-    },
-    {
-      "deferrable": false,
-      "deferred": false,
-      "definition": "FOREIGN KEY (model_id) REFERENCES llm_provider_models(id) ON DELETE RESTRICT",
-      "kind": "f",
-      "name": "llm_task_selections_model_id_fkey",
       "table": "llm_task_selections",
       "validated": true
     },
@@ -4479,12 +4362,12 @@
     {
       "elements": [
         {
-          "collation": null,
+          "collation": "pg_catalog.default",
           "direction": "asc",
-          "expression": "provider_id",
+          "expression": "provider_slug",
           "included": false,
           "nulls": "last",
-          "opclass": "pg_catalog.uuid_ops"
+          "opclass": "pg_catalog.text_ops"
         }
       ],
       "method": "btree",
@@ -4500,33 +4383,20 @@
     {
       "elements": [
         {
-          "collation": null,
+          "collation": "pg_catalog.default",
           "direction": "asc",
-          "expression": "provider_id",
+          "expression": "provider_slug",
           "included": false,
           "nulls": "last",
-          "opclass": "pg_catalog.uuid_ops"
-        }
-      ],
-      "method": "btree",
-      "name": "ix_llm_provider_models_provider_id",
-      "predicate": null,
-      "primary": false,
-      "ready": true,
-      "reloptions": [],
-      "table": "llm_provider_models",
-      "unique": false,
-      "valid": true
-    },
-    {
-      "elements": [
+          "opclass": "pg_catalog.text_ops"
+        },
         {
-          "collation": null,
+          "collation": "pg_catalog.default",
           "direction": "asc",
-          "expression": "id",
+          "expression": "remote_model_id",
           "included": false,
           "nulls": "last",
-          "opclass": "pg_catalog.uuid_ops"
+          "opclass": "pg_catalog.text_ops"
         }
       ],
       "method": "btree",
@@ -4544,31 +4414,10 @@
         {
           "collation": "pg_catalog.default",
           "direction": "asc",
-          "expression": "route_fingerprint",
+          "expression": "slug",
           "included": false,
           "nulls": "last",
           "opclass": "pg_catalog.text_ops"
-        }
-      ],
-      "method": "btree",
-      "name": "llm_provider_models_route_fingerprint_key",
-      "predicate": null,
-      "primary": false,
-      "ready": true,
-      "reloptions": [],
-      "table": "llm_provider_models",
-      "unique": true,
-      "valid": true
-    },
-    {
-      "elements": [
-        {
-          "collation": null,
-          "direction": "asc",
-          "expression": "id",
-          "included": false,
-          "nulls": "last",
-          "opclass": "pg_catalog.uuid_ops"
         }
       ],
       "method": "btree",
@@ -4578,48 +4427,6 @@
       "ready": true,
       "reloptions": [],
       "table": "llm_providers",
-      "unique": true,
-      "valid": true
-    },
-    {
-      "elements": [
-        {
-          "collation": "pg_catalog.default",
-          "direction": "asc",
-          "expression": "slug",
-          "included": false,
-          "nulls": "last",
-          "opclass": "pg_catalog.text_ops"
-        }
-      ],
-      "method": "btree",
-      "name": "llm_providers_slug_key",
-      "predicate": null,
-      "primary": false,
-      "ready": true,
-      "reloptions": [],
-      "table": "llm_providers",
-      "unique": true,
-      "valid": true
-    },
-    {
-      "elements": [
-        {
-          "collation": "pg_catalog.default",
-          "direction": "asc",
-          "expression": "task_kind",
-          "included": false,
-          "nulls": "last",
-          "opclass": "pg_catalog.text_ops"
-        }
-      ],
-      "method": "btree",
-      "name": "llm_task_authorities_pkey",
-      "predicate": null,
-      "primary": true,
-      "ready": true,
-      "reloptions": [],
-      "table": "llm_task_authorities",
       "unique": true,
       "valid": true
     },
@@ -4827,10 +4634,6 @@
     },
     {
       "name": "llm_providers",
-      "reloptions": []
-    },
-    {
-      "name": "llm_task_authorities",
       "reloptions": []
     },
     {

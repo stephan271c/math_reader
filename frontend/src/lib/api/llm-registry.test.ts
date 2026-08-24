@@ -25,7 +25,7 @@ test("generated public API types contain no credential route fields", async () =
   assert.doesNotMatch(generatedTypes, /credential(?:Id|_id|Label|_label)/);
 });
 
-test("registry requests use singular connections and globally unique model identity", async () => {
+test("registry requests use provider slugs and symbolic model identity", async () => {
   const requests: RecordedFetchRequest[] = [];
   await withMockFetch(
     async (input) => {
@@ -44,7 +44,6 @@ test("registry requests use singular connections and globally unique model ident
           reasoning_control: null,
           editable: true,
           display_name: "Renamed model",
-          id: "model-a",
           remote_model_id: "local/model-a",
         });
       }
@@ -54,7 +53,6 @@ test("registry requests use singular connections and globally unique model ident
           reasoning_control: null,
           editable: true,
           display_name: "Model A",
-          id: "model-a",
           remote_model_id: "local/model-a",
         });
       }
@@ -78,9 +76,12 @@ test("registry requests use singular connections and globally unique model ident
         remote_model_id: "local/model-a",
         display_name: "Model A",
       });
-      await updateManualLlmModel("http://api.test", "provider-a", "model-a", {
-        display_name: "Renamed model",
-      });
+      await updateManualLlmModel(
+        "http://api.test",
+        "provider-a",
+        "local/model-a",
+        { display_name: "Renamed model" },
+      );
     },
   );
 
@@ -97,7 +98,7 @@ test("registry requests use singular connections and globally unique model ident
       ["POST", "http://api.test/api/v1/llm/providers/provider-a/models"],
       [
         "PATCH",
-        "http://api.test/api/v1/llm/providers/provider-a/models/model-a",
+        "http://api.test/api/v1/llm/providers/provider-a/models/local%2Fmodel-a",
       ],
     ],
   );

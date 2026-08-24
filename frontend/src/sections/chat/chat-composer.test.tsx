@@ -13,7 +13,8 @@ import type {
 import { ChatModelPicker, ChatReasoningPicker } from "./chat-composer";
 
 const primaryRoute = {
-  modelId: "glm-5-2",
+  providerSlug: "zhipu-ai",
+  remoteModelId: "glm-5-2",
 };
 
 function option(overrides: Partial<ChatModelOption> = {}): ChatModelOption {
@@ -21,8 +22,8 @@ function option(overrides: Partial<ChatModelOption> = {}): ChatModelOption {
     available: true,
     key: "glm-5-2",
     modelName: "GLM 5.2",
-    providerId: "provider-one",
     providerName: "Zhipu AI",
+    providerSlug: "provider-one",
     reasoningControl: null,
     route: primaryRoute,
     ...overrides,
@@ -47,19 +48,21 @@ function selection(
       option({
         key: "other-model",
         modelName: "Other model",
-        providerId: "provider-two",
         providerName: "Other Provider",
+        providerSlug: "provider-two",
         route: {
-          modelId: "other-model",
+          providerSlug: "other-provider",
+          remoteModelId: "other-model",
         },
       }),
       option({
         key: "duplicate-model",
         modelName: "Duplicate-label model",
-        providerId: "provider-duplicate-label",
         providerName: "Zhipu AI",
+        providerSlug: "provider-duplicate-label",
         route: {
-          modelId: "duplicate-model",
+          providerSlug: "zhipu-ai-duplicate",
+          remoteModelId: "duplicate-model",
         },
       }),
     ],

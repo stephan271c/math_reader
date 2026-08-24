@@ -5,15 +5,25 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, TypedDict
 from urllib.parse import urlsplit
-from uuid import UUID
-
 import httpx
 
 
 AdapterFamily = Literal["zai", "openai", "openai_compatible", "openrouter", "anthropic"]
 DiscoveryCapability = Literal["remote", "manual"]
 _MAX_REMOTE_MODEL_ID_LENGTH = 512
+_MAX_PROVIDER_SLUG_LENGTH = 64
 _MAX_BASE_URL_LENGTH = 2048
+
+
+def admit_provider_slug(value: object) -> str:
+    """Return one exact bounded provider identity."""
+
+    if not isinstance(value, str):
+        raise ValueError("provider slug must be a string")
+    admitted = value.strip()
+    if not admitted or "\x00" in admitted or len(admitted) > _MAX_PROVIDER_SLUG_LENGTH:
+        raise ValueError("provider slug is invalid")
+    return admitted
 
 
 def admit_http_base_url(value: object) -> str | None:
@@ -67,10 +77,23 @@ def admit_remote_model_id(value: object) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class LlmModelIdentity:
-    """Globally unique immutable registry model identity."""
+class ProviderModelRef:
+    """Secret-free symbolic identity resolved against current provider state."""
 
-    model_id: UUID
+    provider_slug: str
+    remote_model_id: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "provider_slug",
+            admit_provider_slug(self.provider_slug),
+        )
+        object.__setattr__(
+            self,
+            "remote_model_id",
+            admit_remote_model_id(self.remote_model_id),
+        )
 
 
 @dataclass(frozen=True, slots=True)

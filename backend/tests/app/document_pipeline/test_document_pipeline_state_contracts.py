@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
 
-import app.document_pipeline.state as pipeline_state
 from app.document_pipeline.state import (
-    DocumentPipelineStateInvariantError,
     DocumentPipelineStateService,
     embedding_progress,
     statement_extraction_progress,
@@ -19,6 +17,7 @@ from app.documents.models import (
     DocumentStatementExtractionCheckpoint,
     DocumentTexSourceCheckpoint,
 )
+from tests.app.extraction_reference_fixtures import emergency_extraction_reference
 
 
 def test_statement_extraction_progress_rejects_negative_completed() -> None:
@@ -64,50 +63,24 @@ def test_embedding_progress_uses_chunk_counters() -> None:
     }
 
 
-async def test_mark_statement_pending_if_resumable_rowcount_zero_returns_none_without_reload(
-    monkeypatch,
+async def test_mark_statement_pending_if_resumable_returns_none_for_other_status(
+    session_factory,
+    app_factory,
 ) -> None:
-    document_id = uuid4()
+    document_id: UUID = await app_factory.create_document(status=DocumentStatus.indexed)
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
 
-    class _Session:
-        async def execute(self, statement):
-            return object()
-
-        async def get(self, model, key):
-            raise AssertionError("rowcount-zero transition should not reload")
-
-    monkeypatch.setattr(pipeline_state, "dml_rowcount", lambda result: 0)
-
-    result = await DocumentPipelineStateService(
-        _Session()  # type: ignore[arg-type]
-    ).mark_statement_extraction_pending_if_resumable(document_id)
+        result = await DocumentPipelineStateService(
+            session
+        ).mark_statement_extraction_pending_if_resumable(
+            document_id,
+            expected_generation_id=document.pipeline_generation_id,
+            extraction_config_reference=emergency_extraction_reference().to_task_arg(),
+        )
 
     assert result is None
-
-
-async def test_mark_statement_pending_if_resumable_nonzero_missing_reload_raises(
-    monkeypatch,
-) -> None:
-    document_id = uuid4()
-
-    class _Session:
-        async def execute(self, statement):
-            return object()
-
-        async def get(self, model, key):
-            assert model is Document
-            assert key == document_id
-            return None
-
-        async def refresh(self, document):
-            raise AssertionError("missing reload should fail before refresh")
-
-    monkeypatch.setattr(pipeline_state, "dml_rowcount", lambda result: 1)
-
-    with pytest.raises(DocumentPipelineStateInvariantError, match=str(document_id)):
-        await DocumentPipelineStateService(
-            _Session()  # type: ignore[arg-type]
-        ).mark_statement_extraction_pending_if_resumable(document_id)
 
 
 @pytest.mark.parametrize(
@@ -122,20 +95,29 @@ async def test_mark_statement_pending_if_resumable_updates_document(
     document_id: UUID = await app_factory.create_document(status=initial_status)
 
     async with session_factory() as session:
+        current = await session.get(Document, document_id)
+        assert current is not None
+        reference = emergency_extraction_reference().to_task_arg()
         document = await DocumentPipelineStateService(
             session
-        ).mark_statement_extraction_pending_if_resumable(document_id)
+        ).mark_statement_extraction_pending_if_resumable(
+            document_id,
+            expected_generation_id=current.pipeline_generation_id,
+            extraction_config_reference=reference,
+        )
         await session.commit()
 
     assert document is not None
     assert document.status == DocumentStatus.statements_pending
     assert document.processing_progress_json is None
+    assert document.statement_extraction_config_reference_json == reference
 
     async with session_factory() as session:
         stored = await session.get(Document, document_id)
     assert stored is not None
     assert stored.status == DocumentStatus.statements_pending
     assert stored.processing_progress_json is None
+    assert stored.statement_extraction_config_reference_json == reference
 
 
 async def test_statement_task_lease_rejects_competing_live_task_and_allows_expired_takeover(

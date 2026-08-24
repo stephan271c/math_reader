@@ -891,7 +891,7 @@ export function renderRuntimeHarness(
         {
           default_base_url: "https://models.test/v1",
           display_name: "Test Provider",
-          id: "provider-test",
+          slug: "provider-test",
           supports_manual_models: false,
         },
       ]);
@@ -917,7 +917,6 @@ export function renderRuntimeHarness(
             reasoning_control: options.modelReasoningControl ?? null,
             editable: false,
             display_name: "Test Model",
-            id: "model-test",
             remote_model_id: "model-test-remote",
           },
           {
@@ -925,7 +924,6 @@ export function renderRuntimeHarness(
             reasoning_control: null,
             editable: false,
             display_name: "Alternate Test Model",
-            id: "model-alternate",
             remote_model_id: "model-alternate-remote",
           },
         ],
@@ -939,12 +937,11 @@ export function renderRuntimeHarness(
         {
           available: true,
           configured: true,
-          modelId: "model-test",
           modelDisplayName: "Test Model",
           providerDisplayName: "Test Provider",
+          providerSlug: "provider-test",
           reasoningEffort: options.defaultReasoningEffort ?? null,
-          registrySelectionPresent: true,
-          source: "registry",
+          remoteModelId: "model-test-remote",
           taskKind: "agent_chat",
         },
       ]);

@@ -110,7 +110,8 @@ const canonicalRequestThreadId = canonicalThreadId(
 );
 const requestRunContext: MathReaderRunContext = {
   modelRoute: {
-    modelId: "model-test",
+    providerSlug: "provider-test",
+    remoteModelId: "model-test-remote",
   },
   reasoningEffort: "high",
   selections: [],
@@ -126,11 +127,12 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const defaultRoute = {
-      modelId: "model-test",
+      providerSlug: "provider-test",
+      remoteModelId: "model-test-remote",
     };
     const alternateRoute = {
       ...defaultRoute,
-      modelId: "model-alternate",
+      remoteModelId: "model-alternate-remote",
     };
     const harness = renderRuntimeHarness(t, {
       initialProjectId: projectA,
@@ -141,7 +143,7 @@ test(
     await waitFor(() =>
       assert.equal(
         harness.snapshot().presentation.modelSelection.selected?.key,
-        chatModelRouteKey(defaultRoute),
+        chatModelRouteKey(null),
       ),
     );
     act(() =>
@@ -159,7 +161,7 @@ test(
     await waitFor(() =>
       assert.equal(
         harness.snapshot().presentation.modelSelection.selected?.key,
-        chatModelRouteKey(defaultRoute),
+        chatModelRouteKey(null),
       ),
     );
 
@@ -178,7 +180,7 @@ test(
     await waitForRemoteThread(harness, threadB);
     assert.equal(
       harness.snapshot().presentation.modelSelection.selected?.key,
-      chatModelRouteKey(defaultRoute),
+      chatModelRouteKey(null),
     );
   },
 );

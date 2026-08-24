@@ -47,7 +47,7 @@ HTTP admission
 
 Request handlers resolve extraction settings and ask `DocumentIngestService` whether
 work should be enqueued. `ExtractionConfigHandoffDispatcher` lowers that resolution to
-a compact model identity or explicit environment variant, then calls the pipeline
+a compact symbolic provider/model identity, then calls the pipeline
 publisher. Task runners in `app.document_pipeline.tasks` resolve current routing and
 credentials before invoking the services here.
 

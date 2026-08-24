@@ -12,7 +12,6 @@ from app.core.config import get_settings
 from app.db.base import Base
 from app.db.schema_ownership import SHARED_SCHEMA_TABLES
 from app.db.types import PRODUCTION_EMBEDDING_DIMENSIONS
-from app.llm_registry.models import canonical_model_route_fingerprint
 import tests.app.db.production_schema_contract as schema_contract
 from tests.app.db.production_schema_contract import (
     CatalogMismatch,
@@ -430,7 +429,7 @@ def test_0090_rejects_duplicate_memberships_before_schema_mutation(
     production_migration_database,
 ) -> None:
     config, engine = production_migration_database
-    command.upgrade(config, "0089_immutable_model_routes")
+    command.upgrade(config, "0089_symbolic_model_routes")
     with engine.begin() as connection:
         connection.execute(
             text(
@@ -470,7 +469,7 @@ def test_0090_rejects_duplicate_memberships_before_schema_mutation(
 
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-            "0089_immutable_model_routes"
+            "0089_symbolic_model_routes"
         )
         assert connection.scalar(
             text(
@@ -490,7 +489,7 @@ def test_0090_rejects_non_1024_vectors_before_schema_mutation(
     production_migration_database,
 ) -> None:
     config, engine = production_migration_database
-    command.upgrade(config, "0089_immutable_model_routes")
+    command.upgrade(config, "0089_symbolic_model_routes")
     private_chunk_text = "private vector rebuild source"
     with engine.begin() as connection:
         connection.execute(
@@ -538,7 +537,7 @@ def test_0090_rejects_non_1024_vectors_before_schema_mutation(
     assert private_chunk_text not in diagnostic
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-            "0089_immutable_model_routes"
+            "0089_symbolic_model_routes"
         )
         assert connection.scalar(
             text(
@@ -554,149 +553,11 @@ def test_0090_rejects_non_1024_vectors_before_schema_mutation(
         )
 
 
-def test_0090_freezes_canonical_model_execution_facts(
-    production_migration_database,
-) -> None:
-    config, engine = production_migration_database
-    command.upgrade(config, "0089_immutable_model_routes")
-    model_id = "60000000-0000-4000-8000-000000000001"
-    with engine.begin() as connection:
-        provider = (
-            connection.execute(
-                text(
-                    "SELECT id, adapter_family, default_base_url FROM llm_providers "
-                    "WHERE slug = 'zai'"
-                )
-            )
-            .mappings()
-            .one()
-        )
-        connection.execute(
-            text(
-                """
-                INSERT INTO llm_provider_models (
-                    id, provider_id, route_fingerprint, remote_model_id,
-                    provider_slug, adapter_family, base_url, display_name,
-                    capability_hints, context_limit, output_limit,
-                    discovery_source, available
-                ) VALUES (
-                    :id, :provider_id, :fingerprint, 'glm-5.3', 'zai',
-                    :adapter_family, :base_url, 'GLM 5.3',
-                    CAST(:hints AS jsonb), 131072, 8192, 'remote', true
-                )
-                """
-            ),
-            {
-                "id": model_id,
-                "provider_id": provider["id"],
-                "fingerprint": "a" * 64,
-                "adapter_family": provider["adapter_family"],
-                "base_url": provider["default_base_url"],
-                "hints": '{"vision":true,"mutable_provider_note":{"x":1}}',
-            },
-        )
-
-    command.upgrade(config, "head")
-
-    expected_facts = {
-        "schema_version": 1,
-        "reasoning_control": {
-            "kind": "effort",
-            "options": ["low", "high", "max"],
-            "default": "max",
-        },
-    }
-    with engine.connect() as connection:
-        row = (
-            connection.execute(
-                text(
-                    "SELECT capability_hints, route_fingerprint "
-                    "FROM llm_provider_models WHERE id = :id"
-                ),
-                {"id": model_id},
-            )
-            .mappings()
-            .one()
-        )
-    assert row["capability_hints"] == expected_facts
-    assert row["route_fingerprint"] == canonical_model_route_fingerprint(
-        provider_slug="zai",
-        adapter_family=provider["adapter_family"],
-        base_url=provider["default_base_url"],
-        remote_model_id="glm-5.3",
-        capability_hints=expected_facts,
-        context_limit=131072,
-        output_limit=8192,
-    )
-
-
-def test_0090_rejects_malformed_model_facts_with_identity_only_diagnostics(
-    production_migration_database,
-) -> None:
-    config, engine = production_migration_database
-    command.upgrade(config, "0089_immutable_model_routes")
-    model_id = "70000000-0000-4000-8000-000000000001"
-    remote_model_id = "sensitive-model-name"
-    with engine.begin() as connection:
-        provider = (
-            connection.execute(
-                text(
-                    "SELECT id, adapter_family, default_base_url FROM llm_providers "
-                    "WHERE slug = 'zai'"
-                )
-            )
-            .mappings()
-            .one()
-        )
-        connection.execute(
-            text(
-                """
-                INSERT INTO llm_provider_models (
-                    id, provider_id, route_fingerprint, remote_model_id,
-                    provider_slug, adapter_family, base_url, display_name,
-                    capability_hints, discovery_source, available
-                ) VALUES (
-                    :id, :provider_id, :fingerprint, :remote_model_id, 'zai',
-                    :adapter_family, :base_url, 'Hidden display',
-                    '42'::jsonb, 'remote', true
-                )
-                """
-            ),
-            {
-                "id": model_id,
-                "provider_id": provider["id"],
-                "fingerprint": "b" * 64,
-                "remote_model_id": remote_model_id,
-                "adapter_family": provider["adapter_family"],
-                "base_url": provider["default_base_url"],
-            },
-        )
-
-    with pytest.raises(RuntimeError) as exc_info:
-        command.upgrade(config, "head")
-
-    diagnostic = str(exc_info.value)
-    assert model_id in diagnostic
-    assert remote_model_id not in diagnostic
-    assert "Hidden display" not in diagnostic
-    with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-            "0089_immutable_model_routes"
-        )
-        assert (
-            connection.scalar(
-                text("SELECT capability_hints FROM llm_provider_models WHERE id = :id"),
-                {"id": model_id},
-            )
-            == 42
-        )
-
-
 def test_0090_does_not_rename_shared_checkpoint_constraints(
     production_migration_database,
 ) -> None:
     config, engine = production_migration_database
-    command.upgrade(config, "0089_immutable_model_routes")
+    command.upgrade(config, "0089_symbolic_model_routes")
     shared_constraint = "checkpoint_shared_v2_marker"
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE checkpoints (thread_id text NOT NULL)"))

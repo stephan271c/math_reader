@@ -115,6 +115,12 @@ class Document(UUIDPrimaryKeyMixin, Base):
     statement_extraction_lease_expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Secret-free queue admission retained only while statement work is pending.
+    # Interrupted publication repair must reuse this exact symbolic model choice
+    # instead of resolving a newer task default.
+    statement_extraction_config_reference_json: Mapped[dict[str, Any] | None] = (
+        mapped_column(NulStrippingJSON(), nullable=True)
+    )
     # A run token plus pipeline generation fences resumable embedding writes.
     rag_indexing_state: Mapped[RAGIndexingState | None] = mapped_column(
         Enum(RAGIndexingState, native_enum=False), nullable=True

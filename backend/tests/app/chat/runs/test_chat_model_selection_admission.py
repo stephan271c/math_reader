@@ -12,14 +12,13 @@ from app.chat.exceptions import ChatRunActiveError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.core.config import get_settings
-from app.core.exceptions import ConflictError, NotFoundError
-from app.llm_registry.contracts import ApiKeySecret
+from app.core.exceptions import ConflictError
+from app.llm_registry.contracts import ApiKeySecret, ProviderModelRef
 from app.llm_registry.models import (
     LlmProvider,
     LlmProviderConnection,
     LlmProviderModel,
 )
-from app.llm_registry.task_routing import LlmRouteRef
 from app.llm_registry.secret_store import LlmApiKeySecretStore
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat_streaming_helpers import (
@@ -33,8 +32,8 @@ from tests.app.factories import AppTestFactory
 
 @dataclass(frozen=True, slots=True)
 class _RegistryRoutes:
-    primary: LlmRouteRef
-    other_provider: LlmRouteRef
+    primary: ProviderModelRef
+    other_provider: ProviderModelRef
 
 
 async def _seed_registry_routes(
@@ -43,21 +42,19 @@ async def _seed_registry_routes(
     primary_available: bool = True,
 ) -> _RegistryRoutes:
     async with session_factory() as session:
-        primary_provider_id = uuid4()
-        other_provider_id = uuid4()
+        primary_provider_slug = f"admission-primary-{uuid4()}"
+        other_provider_slug = f"admission-other-{uuid4()}"
         session.add_all(
             [
                 LlmProvider(
-                    id=primary_provider_id,
-                    slug=f"admission-primary-{primary_provider_id}",
+                    slug=primary_provider_slug,
                     display_name="Admission Primary",
                     adapter_family="openai",
                     default_base_url="https://primary.test/v1",
                     discovery_capability="remote",
                 ),
                 LlmProvider(
-                    id=other_provider_id,
-                    slug=f"admission-other-{other_provider_id}",
+                    slug=other_provider_slug,
                     display_name="Admission Other",
                     adapter_family="openrouter",
                     default_base_url="https://other.test/v1",
@@ -69,14 +66,14 @@ async def _seed_registry_routes(
         session.add_all(
             [
                 LlmProviderConnection(
-                    provider_id=primary_provider_id,
+                    provider_slug=primary_provider_slug,
                     api_key_ciphertext=secrets.seal(
                         ApiKeySecret("primary-secret")
                     ).storage_value(),
                     enabled=True,
                 ),
                 LlmProviderConnection(
-                    provider_id=other_provider_id,
+                    provider_slug=other_provider_slug,
                     api_key_ciphertext=secrets.seal(
                         ApiKeySecret("other-secret")
                     ).storage_value(),
@@ -84,17 +81,11 @@ async def _seed_registry_routes(
                 ),
             ]
         )
-        primary_model_id = uuid4()
-        other_model_id = uuid4()
         session.add_all(
             [
                 LlmProviderModel(
-                    id=primary_model_id,
-                    provider_id=primary_provider_id,
+                    provider_slug=primary_provider_slug,
                     remote_model_id="chat-primary-model",
-                    provider_slug=f"admission-primary-{primary_provider_id}",
-                    adapter_family="openai",
-                    base_url="https://primary.test/v1",
                     display_name="Chat Primary Model",
                     capability_hints={
                         "schema_version": 1,
@@ -104,12 +95,8 @@ async def _seed_registry_routes(
                     available=primary_available,
                 ),
                 LlmProviderModel(
-                    id=other_model_id,
-                    provider_id=other_provider_id,
+                    provider_slug=other_provider_slug,
                     remote_model_id="chat-other-model",
-                    provider_slug=f"admission-other-{other_provider_id}",
-                    adapter_family="openrouter",
-                    base_url="https://other.test/v1",
                     display_name="Chat Other Model",
                     capability_hints={
                         "schema_version": 1,
@@ -123,14 +110,15 @@ async def _seed_registry_routes(
         await session.commit()
 
     return _RegistryRoutes(
-        primary=LlmRouteRef(model_id=primary_model_id),
-        other_provider=LlmRouteRef(model_id=other_model_id),
+        primary=ProviderModelRef(primary_provider_slug, "chat-primary-model"),
+        other_provider=ProviderModelRef(other_provider_slug, "chat-other-model"),
     )
 
 
-def _model_route_payload(route: LlmRouteRef) -> dict[str, str]:
+def _model_route_payload(route: ProviderModelRef) -> dict[str, str]:
     return {
-        "modelId": str(route.model_id),
+        "providerSlug": route.provider_slug,
+        "remoteModelId": route.remote_model_id,
     }
 
 
@@ -186,7 +174,7 @@ async def test_valid_idle_model_route_is_resolved_with_canonical_action_admissio
     ("route_case", "expected_error"),
     [
         ("disabled", ConflictError),
-        ("missing", NotFoundError),
+        ("missing", ConflictError),
     ],
 )
 async def test_invalid_model_route_is_rejected_before_canonical_mutation(
@@ -213,7 +201,10 @@ async def test_invalid_model_route_is_rejected_before_canonical_mutation(
         await session.commit()
 
     if route_case == "missing":
-        rejected_route = LlmRouteRef(model_id=uuid4())
+        rejected_route = ProviderModelRef(
+            routes.primary.provider_slug,
+            f"missing-{uuid4()}",
+        )
     else:
         rejected_route = routes.primary
 
