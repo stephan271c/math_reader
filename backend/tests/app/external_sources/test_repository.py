@@ -33,6 +33,46 @@ from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 from app.external_sources.repository import ExternalSourceRepository
 
 
+async def test_reconcile_loaded_document_uses_supplied_graph_without_reloading(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = parse_nlab_document(
+        "pages/loaded/content.md", "Loaded graph.\n", title="Loaded"
+    )
+    chunks = build_external_source_chunks(document)
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(document, chunks)
+
+    async with session_factory() as session, session.begin():
+        repository = ExternalSourceRepository(session)
+        await repository.lock_projection_publication()
+        existing = await repository.load_document_for_publication(
+            "nlab", document.source_key
+        )
+        assert existing is not None
+
+        async def reject_reload(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("already-loaded reconciliation must not query again")
+
+        monkeypatch.setattr(
+            ExternalSourceRepository,
+            "load_document_for_publication",
+            reject_reload,
+        )
+        result = await repository.reconcile_loaded_document(
+            existing,
+            document,
+            chunks,
+            content_hash="loaded-content",
+            index_fingerprint="loaded-index",
+        )
+
+    assert result.document.id == existing.id
+    assert result.metrics.documents.updated == 1
+    assert result.metrics.chunks.retained == len(chunks)
+
+
 async def test_missing_projection_generation_fails_without_recreation(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -70,6 +110,9 @@ async def test_replace_document_is_idempotent_and_preserves_complete_projection(
         )
         assert stored is not None
         assert stored.markdown == source
+        assert [chunk.display_markdown for chunk in stored.chunks] == [
+            chunk.display_markdown for chunk in chunks
+        ]
         assert all(
             section.content
             == stored.markdown[section.start_offset : section.end_offset]
@@ -88,6 +131,260 @@ async def test_replace_document_is_idempotent_and_preserves_complete_projection(
         assert await session.scalar(
             select(func.count()).select_from(ExternalSourceSearchChunk)
         ) == len(chunks)
+
+
+async def test_differential_publication_preserves_stable_rows_and_vector_columns(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    catalog = ExternalSourceReferenceCatalog()
+    catalog.add(
+        source="nlab",
+        lookup="Synthetic_fixture_target",
+        title="Synthetic_fixture_target",
+        source_key="pages/target/content.md",
+    )
+    document = resolve_document_links(
+        parse_nlab_document(
+            "pages/differential/content.md",
+            "!redirect [[Former differential]]\n"
+            "# First\nFirst body. See [[Target]].\n\n# Second\nSecond body.\n",
+            title="Differential",
+        ),
+        catalog,
+    )
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0),
+    )
+    assert len(chunks) == 2
+    embeddings = tuple(
+        tuple(float(index + 1) for _ in range(1024))
+        for index, _chunk in enumerate(chunks)
+    )
+
+    async with session_factory() as session, session.begin():
+        first = await ExternalSourceRepository(session).reconcile_document(
+            document,
+            chunks,
+            embeddings=embeddings,
+            content_hash="first-input",
+            index_fingerprint="first-index",
+        )
+        document_id = first.document.id
+        section_ids = {
+            section.section_key: section.id for section in first.document.sections
+        }
+        chunk_ids = {chunk.chunk_key: chunk.id for chunk in first.document.chunks}
+        identity_ids = {
+            (
+                identity.lookup_kind,
+                identity.lookup_identity,
+                identity.target_source_key,
+                identity.target_section_key,
+            ): identity.id
+            for identity in first.document.catalog_identities
+        }
+        alias_ids = {alias.alias: alias.id for alias in first.document.nlab_aliases}
+        edge_ids = {
+            (
+                edge.target_source,
+                edge.target_source_key,
+                edge.target_section_key,
+            ): edge.id
+            for edge in first.document.reference_edges
+        }
+        dependency_ids = {
+            (
+                dependency.target_source,
+                dependency.lookup_kind,
+                dependency.lookup_identity,
+                dependency.scope_source_key,
+            ): dependency.id
+            for dependency in first.document.resolution_dependencies
+        }
+        assert first.metrics.documents.inserted == 1
+        assert first.metrics.sections.inserted == len(document.sections)
+        assert first.metrics.chunks.inserted == len(chunks)
+        assert first.metrics.vectors.inserted == len(chunks)
+
+    display_changed = replace(
+        chunks[1], display_markdown=f"{chunks[1].display_markdown}\nPreview only."
+    )
+    projected = (display_changed, chunks[0])
+    projected_embeddings = (embeddings[1], embeddings[0])
+    statements: list[str] = []
+
+    def record_statement(
+        _connection: object,
+        _cursor: object,
+        statement: str,
+        _parameters: object,
+        _context: object,
+        _executemany: bool,
+    ) -> None:
+        statements.append(" ".join(statement.casefold().split()))
+
+    async with session_factory() as session:
+        bind = session.get_bind()
+    event.listen(bind, "before_cursor_execute", record_statement)
+    try:
+        async with session_factory() as session, session.begin():
+            record = await ExternalSourceRepository(session).get_document(
+                "nlab", document.source_key
+            )
+            assert record is not None
+            metrics = await ExternalSourceRepository(session).replace_document_chunks(
+                record,
+                projected,
+                embeddings=projected_embeddings,
+                index_fingerprint="display-index",
+            )
+            assert metrics.documents.updated == 1
+            assert metrics.chunks.updated == 1
+            assert metrics.chunks.retained == 1
+            assert metrics.vectors.updated == 0
+            assert metrics.vectors.retained == 2
+    finally:
+        event.remove(bind, "before_cursor_execute", record_statement)
+
+    chunk_updates = [
+        statement
+        for statement in statements
+        if statement.startswith("update external_source_search_chunks")
+    ]
+    assert len(chunk_updates) == 1
+    assert "display_markdown" in chunk_updates[0]
+    assert "embedding" not in chunk_updates[0]
+
+    async with session_factory() as session, session.begin():
+        exact = await ExternalSourceRepository(session).reconcile_document(
+            document,
+            projected,
+            embeddings=projected_embeddings,
+            content_hash="first-input",
+            index_fingerprint="display-index",
+        )
+        assert exact.document.id == document_id
+        assert exact.metrics.documents.retained == 1
+        assert exact.metrics.sections.retained == len(document.sections)
+        assert exact.metrics.chunks.retained == len(chunks)
+        assert exact.metrics.vectors.retained == len(chunks)
+        assert exact.metrics.catalog_identities.retained == len(identity_ids)
+        assert exact.metrics.aliases.retained == len(alias_ids)
+        assert exact.metrics.reference_edges.retained == len(edge_ids)
+        assert exact.metrics.resolution_dependencies.retained == len(dependency_ids)
+        assert {
+            (
+                identity.lookup_kind,
+                identity.lookup_identity,
+                identity.target_source_key,
+                identity.target_section_key,
+            ): identity.id
+            for identity in exact.document.catalog_identities
+        } == identity_ids
+        assert {
+            alias.alias: alias.id for alias in exact.document.nlab_aliases
+        } == alias_ids
+        assert {
+            (
+                edge.target_source,
+                edge.target_source_key,
+                edge.target_section_key,
+            ): edge.id
+            for edge in exact.document.reference_edges
+        } == edge_ids
+        assert {
+            (
+                dependency.target_source,
+                dependency.lookup_kind,
+                dependency.lookup_identity,
+                dependency.scope_source_key,
+            ): dependency.id
+            for dependency in exact.document.resolution_dependencies
+        } == dependency_ids
+
+    changed_document = resolve_document_links(
+        parse_nlab_document(
+            "pages/differential/content.md",
+            "!redirect [[Former differential]]\n"
+            "# First\nFirst edit. See [[Target]].\n\n# Second\nSecond body.\n",
+            title="Differential",
+        ),
+        catalog,
+    )
+    changed_chunks = build_external_source_chunks(
+        changed_document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0),
+    )
+    changed_chunks = (
+        changed_chunks[0],
+        replace(
+            changed_chunks[1],
+            display_markdown=f"{changed_chunks[1].display_markdown}\nPreview only.",
+        ),
+    )
+    changed_embeddings = (
+        tuple(3.0 for _ in range(1024)),
+        embeddings[1],
+    )
+    async with session_factory() as session, session.begin():
+        changed = await ExternalSourceRepository(session).reconcile_document(
+            changed_document,
+            changed_chunks,
+            embeddings=changed_embeddings,
+            content_hash="changed-input",
+            index_fingerprint="display-index",
+        )
+        assert changed.document.id == document_id
+        assert changed.metrics.chunks.updated == 1
+        assert changed.metrics.chunks.retained == 1
+        assert changed.metrics.vectors.updated == 1
+        assert changed.metrics.vectors.retained == 1
+        assert {chunk.chunk_key: chunk.id for chunk in changed.document.chunks} == (
+            chunk_ids
+        )
+
+    async with session_factory() as session:
+        stored = await ExternalSourceRepository(session).get_document(
+            "nlab", document.source_key
+        )
+        assert stored is not None and stored.id == document_id
+        assert {section.section_key: section.id for section in stored.sections} == (
+            section_ids
+        )
+        assert {chunk.chunk_key: chunk.id for chunk in stored.chunks} == chunk_ids
+        assert {
+            chunk.chunk_key: tuple(float(value) for value in chunk.embedding)
+            for chunk in stored.chunks
+        } == {
+            chunks[0].chunk_key: embeddings[0],
+            chunks[1].chunk_key: embeddings[1],
+        }
+
+    async with session_factory() as session, session.begin():
+        stored = await ExternalSourceRepository(session).get_document(
+            "nlab", document.source_key
+        )
+        assert stored is not None
+        removal = await ExternalSourceRepository(session).replace_document_chunks(
+            stored,
+            (changed_chunks[0],),
+            embeddings=(changed_embeddings[0],),
+            index_fingerprint="removed-index",
+        )
+        assert removal.chunks.deleted == 1
+        assert removal.chunks.retained == 1
+        assert removal.vectors.deleted == 1
+        assert removal.vectors.retained == 1
+
+    async with session_factory() as session:
+        remaining = await ExternalSourceRepository(session).get_document(
+            "nlab", document.source_key
+        )
+        assert remaining is not None and remaining.id == document_id
+        assert [(chunk.chunk_key, chunk.id) for chunk in remaining.chunks] == [
+            (changed_chunks[0].chunk_key, chunk_ids[changed_chunks[0].chunk_key])
+        ]
 
 
 async def test_replace_document_rejects_invalid_chunk_slices_before_deleting_current(
@@ -295,6 +592,7 @@ def test_external_source_repository_has_no_reverse_graph_contract() -> None:
         "kind",
         "heading_path",
         "model_text",
+        "display_markdown",
         "search_text",
         "start_offset",
         "end_offset",

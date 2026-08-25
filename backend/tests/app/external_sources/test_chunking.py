@@ -185,6 +185,30 @@ def test_chunker_keeps_linked_statement_and_proof_in_one_atomic_chunk() -> None:
     assert "le" in statement.search_text
 
 
+def test_chunker_projects_legacy_stacks_font_declarations_without_code_blocks() -> None:
+    source = (
+        r"\section{Zeta fixture divisor interaction}"
+        "\n"
+        r"\label{section-zeta-fixture-divisor}"
+        "\n"
+        r"Call $i^*\alpha$ the {\it zeta transform} of fixture $\alpha$."
+    )
+    document = parse_stacks_document(
+        "fixture-spaces-chow.tex",
+        source,
+        tags={"section-zeta-fixture-divisor": "ZER0"},
+    )
+
+    chunks = build_external_source_chunks(document)
+
+    preview = next(
+        chunk for chunk in chunks if "zeta transform" in chunk.canonical_text
+    )
+    assert "the *zeta transform* of fixture" in preview.display_markdown
+    assert "```" not in preview.display_markdown
+    assert preview.canonical_text in source
+
+
 def test_chunker_partitions_stacks_heading_text_without_duplicate_tag_content() -> None:
     source = (
         "Lead.\n"
@@ -695,6 +719,8 @@ def test_chunker_paginates_large_markdown_table_with_headers_and_row_ranges() ->
     assert all(
         "[[Header target|header ref]]" not in chunk.model_text for chunk in table_chunks
     )
+    assert all("|---|---|\n|row-" in chunk.display_markdown for chunk in table_chunks)
+    assert all("|---|---||row-" not in chunk.display_markdown for chunk in table_chunks)
     assert table_chunks[0].model_text.startswith("Table rows 1-")
     assert "of 8.\n" in table_chunks[-1].model_text
     assert all(chunk.diagnostics == ("table_paginated",) for chunk in table_chunks)
@@ -791,6 +817,65 @@ def test_chunker_returns_no_search_chunks_for_nlab_category_metadata_only() -> N
     assert chunks == ()
 
 
+def test_chunker_skips_nlab_include_only_candidate_with_no_display_projection() -> None:
+    document = parse_nlab_document(
+        "include.md",
+        "[[!include zeta fixture target -- section]]",
+    )
+
+    chunks = build_external_source_chunks(document)
+
+    assert chunks == ()
+
+
+def test_display_only_omission_reserves_first_same_base_chunk_ordinal() -> None:
+    source = (
+        "[[!include target -- section]]\n\n"
+        "Visible alpha paragraph.\n\n"
+        "Visible beta paragraph.\n"
+    )
+    document = parse_nlab_document("include-first.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=30),
+    )
+
+    assert [chunk.chunk_key for chunk in chunks] == ["lead:part:2", "lead:part:3"]
+    assert [chunk.model_text for chunk in chunks] == [
+        "Visible alpha paragraph.\n\n",
+        "Visible beta paragraph.\n",
+    ]
+    assert [(chunk.start_offset, chunk.end_offset) for chunk in chunks] == [
+        (source.index("Visible alpha"), source.index("Visible beta")),
+        (source.index("Visible beta"), len(source)),
+    ]
+
+
+def test_display_only_omission_reserves_middle_same_base_chunk_ordinal() -> None:
+    source = (
+        "Visible alpha paragraph.\n\n"
+        "[[!include target -- section]]\n\n"
+        "Visible beta paragraph.\n"
+    )
+    document = parse_nlab_document("include-middle.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=30),
+    )
+
+    assert [chunk.chunk_key for chunk in chunks] == ["lead", "lead:part:3"]
+    assert [chunk.model_text for chunk in chunks] == [
+        "Visible alpha paragraph.\n\n",
+        "Visible beta paragraph.\n",
+    ]
+    assert [(chunk.start_offset, chunk.end_offset) for chunk in chunks] == [
+        (0, source.index("[[!include")),
+        (source.index("Visible beta"), len(source)),
+    ]
+
+
 def test_chunker_preserves_short_meaningful_nlab_content() -> None:
     source = "the gauge on a [[Zähler fixture manifold]]\n\ncategory: geometry\n"
     document = parse_nlab_document("zahler-fixture-metric.md", source)
@@ -808,6 +893,33 @@ def test_chunker_returns_no_search_chunks_for_svg_only_document() -> None:
     chunks = build_external_source_chunks(document)
 
     assert chunks == ()
+
+
+def test_chunker_builds_display_from_same_resolved_span_without_changing_model() -> (
+    None
+):
+    source = "# Result\nSee [[Target|the result]] and \\(x+y\\).\n"
+    document = parse_nlab_document("source.md", source, title="Source")
+    catalog = ExternalSourceReferenceCatalog()
+    catalog.add(
+        source="nlab",
+        lookup="Target",
+        title="Target",
+        source_key="pages/target/content.md",
+    )
+    resolved = resolve_document_links(document, catalog)
+
+    [chunk] = build_external_source_chunks(resolved)
+
+    assert chunk.canonical_text == source
+    assert (
+        chunk.model_text
+        == "# Result\nSee the result (reference: Target) and \\(x+y\\).\n"
+    )
+    assert (
+        "[the result](https://ncatlab.org/nlab/show/Target)" in chunk.display_markdown
+    )
+    assert "$x+y$" in chunk.display_markdown
 
 
 def test_chunker_reports_unsplittable_oversized_paragraph_without_hard_split() -> None:

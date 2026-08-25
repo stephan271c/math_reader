@@ -13,6 +13,9 @@ from app.external_sources.contracts import (
     ExternalSourceSection,
     ParsedExternalSourceDocument,
 )
+from app.external_sources.display_markdown import (
+    render_external_source_display_markdown,
+)
 from app.external_sources.references import (
     render_model_text,
 )
@@ -66,6 +69,7 @@ class _Unit:
     diagnostics: tuple[str, ...] = ()
     synthetic_prefix: str = ""
     repeated_source_spans: tuple[tuple[int, int], ...] = ()
+    display_span_separator: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +106,7 @@ def build_external_source_chunks(
     key_counts: dict[str, int] = {}
     for unit in combined_units:
         canonical_text = document.markdown[unit.start_offset : unit.end_offset]
-        model_text, displayed_occurrences = _project_displayed_text(
+        model_text, display_markdown, displayed_occurrences = _project_displayed_text(
             document,
             unit,
         )
@@ -110,6 +114,13 @@ def build_external_source_chunks(
         model_text = _SVG_BLOCK_RE.sub("\n\n", projected_model_text)
         model_text = _SVG_SELF_CLOSING_RE.sub("\n\n", model_text)
         if not model_text.strip():
+            continue
+        base_key = "+".join(unit.represented_section_keys)
+        count = key_counts.get(base_key, 0) + 1
+        key_counts[base_key] = count
+        if not display_markdown.strip():
+            # Display-only projection changes must not transfer this model-visible
+            # unit's stable ordinal to a later chunk sharing the same base key.
             continue
         diagnostics = unit.diagnostics
         if model_text != projected_model_text:
@@ -137,9 +148,6 @@ def build_external_source_chunks(
             # remains deterministic lexical metadata rather than changing the
             # canonical passage.
             search_text = normalize_search_text(document.source_key) or "reference"
-        base_key = "+".join(unit.represented_section_keys)
-        count = key_counts.get(base_key, 0) + 1
-        key_counts[base_key] = count
         raw_chunk_key = base_key if count == 1 else f"{base_key}:part:{count}"
         chunk_key = (
             raw_chunk_key
@@ -155,6 +163,7 @@ def build_external_source_chunks(
                 heading_path=unit.heading_path,
                 canonical_text=canonical_text,
                 model_text=model_text,
+                display_markdown=display_markdown,
                 search_text=search_text,
                 start_offset=unit.start_offset,
                 end_offset=unit.end_offset,
@@ -182,10 +191,11 @@ def external_source_search_omission_policy(
 def _project_displayed_text(
     document: ParsedExternalSourceDocument,
     unit: _Unit,
-) -> tuple[str, tuple[ExternalSourceLinkOccurrence, ...]]:
+) -> tuple[str, str, tuple[ExternalSourceLinkOccurrence, ...]]:
     """Render every source span displayed by a derived chunk in display order."""
 
-    parts = [unit.synthetic_prefix]
+    model_parts = [unit.synthetic_prefix]
+    display_parts: list[str] = []
     displayed_occurrences: list[ExternalSourceLinkOccurrence] = []
     for start_offset, end_offset in (
         *unit.repeated_source_spans,
@@ -197,15 +207,30 @@ def _project_displayed_text(
             if start_offset <= occurrence.start_offset
             and occurrence.end_offset <= end_offset
         )
-        parts.append(
+        fragment = document.markdown[start_offset:end_offset]
+        model_parts.append(
             render_model_text(
-                document.markdown[start_offset:end_offset],
+                fragment,
                 occurrences,
                 source_start_offset=start_offset,
             )
         )
+        display_parts.append(
+            render_external_source_display_markdown(
+                document.source,
+                fragment,
+                start_offset,
+                occurrences,
+            )
+            if document.source in {"nlab", "stacks"}
+            else model_parts[-1]
+        )
         displayed_occurrences.extend(occurrences)
-    return "".join(parts), tuple(displayed_occurrences)
+    return (
+        "".join(model_parts),
+        unit.synthetic_prefix + unit.display_span_separator.join(display_parts),
+        tuple(displayed_occurrences),
+    )
 
 
 def _document_units(document: ParsedExternalSourceDocument) -> tuple[_Unit, ...]:
@@ -573,6 +598,7 @@ def _paginate_markdown_table(
                         unit.start_offset + table.rows[0][0],
                     ),
                 ),
+                display_span_separator="\n",
             )
         )
         first = last + 1
