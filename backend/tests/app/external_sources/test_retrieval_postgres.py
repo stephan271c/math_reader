@@ -81,7 +81,7 @@ async def test_production_shaped_external_source_plan_uses_bm25_index(
                 """
                 INSERT INTO external_source_search_chunks (
                     id, document_id, chunk_key, represented_section_keys,
-                    kind, heading_path, model_text, search_text,
+                    kind, heading_path, model_text, display_markdown, search_text,
                     start_offset, end_offset, embedding
                 )
                 SELECT
@@ -93,6 +93,7 @@ async def test_production_shaped_external_source_plan_uses_bm25_index(
                     '41000000-0000-4000-8000-000000000001'::uuid,
                     'chunk-' || series, ARRAY[]::text[], 'passage',
                     ARRAY[]::text[], 'model text ' || series,
+                    'display markdown ' || series,
                     CASE WHEN series % 10 = 0
                         THEN 'indexable external passage ' || series
                         ELSE 'unrelated external passage ' || series END,
@@ -176,12 +177,12 @@ async def test_parent_child_replacement_plans_use_leading_unique_indexes(
                 """
                 INSERT INTO external_source_search_chunks (
                     id, document_id, chunk_key, represented_section_keys,
-                    kind, heading_path, model_text, search_text,
+                    kind, heading_path, model_text, display_markdown, search_text,
                     start_offset, end_offset, embedding
                 )
                 SELECT md5(document.id::text || ':' || child)::uuid,
                        document.id, 'chunk-' || child, ARRAY[]::text[],
-                       'passage', ARRAY[]::text[], 'm', 's', 0, 1, NULL
+                       'passage', ARRAY[]::text[], 'm', 'm', 's', 0, 1, NULL
                 FROM external_source_documents AS document
                 CROSS JOIN generate_series(1, 20) AS child
                 """
@@ -511,4 +512,8 @@ The quasaric frobnicator argument proves the assertion uniquely.
     assert "The quasaric frobnicator argument proves the assertion uniquely." in (
         fetched_text
     )
-    assert fetch_artifact["entries"][0]["section_label_or_tag"] is None
+    fetch_evidence = fetch_artifact["entries"][0]
+    assert fetch_evidence["section_label_or_tag"] == "ZE02"
+    assert fetch_evidence["canonical_url"] == (
+        "https://stacks.math.columbia.edu/tag/ZE02"
+    )

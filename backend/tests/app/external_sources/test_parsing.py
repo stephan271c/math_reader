@@ -2,11 +2,114 @@ from __future__ import annotations
 
 import pytest
 
+from app.external_sources.catalog import (
+    identity_projection_catalog_identities,
+    reference_identity_projection,
+)
 from app.external_sources.parsing import (
+    discover_external_source_identities,
     parse_nlab_document,
     parse_external_source_file,
     parse_stacks_document,
 )
+
+
+@pytest.mark.parametrize(
+    ("source_key", "title", "source", "aliases"),
+    [
+        (
+            "pages/identity/content.md",
+            "Identity page",
+            """```markdown
+# Fenced heading
+!redirect [[Fenced alias]]
+```
++-- {: .num_theorem #outer}
+###### Theorem
+Claim.
++-- {: .proof}
+###### Proof
+Proof body.
+=--
+=--
+!redirect [[Former name#ignored-fragment]]
+""",
+            ("Former name",),
+        ),
+        (
+            "pages/duplicates/content.md",
+            "  Normalized   page  ",
+            """# Repeated
+First.
+# Repeated
+Second.
++-- {: .un_definition #stable}
+###### Definition
+Body.
+=--
++-- {: .num_theorem #unterminated}
+Literal unsupported wrapper.
+""",
+            (),
+        ),
+    ],
+)
+def test_nlab_lightweight_identity_discovery_matches_full_parse(
+    source_key: str, title: str, source: str, aliases: tuple[str, ...]
+) -> None:
+    projection = discover_external_source_identities(
+        "nlab", source_key, source, title=title
+    )
+    parsed = parse_nlab_document(source_key, source, title=title)
+
+    assert identity_projection_catalog_identities(projection) == (
+        reference_identity_projection(parsed)
+    )
+    assert not hasattr(projection, "raw_source")
+    assert not hasattr(projection, "link_occurrences")
+    assert all(not hasattr(section, "content") for section in projection.sections)
+    assert projection.nlab_aliases == aliases
+
+
+def test_stacks_manifest_identity_discovery_matches_full_parse() -> None:
+    source = r"""\section{Fixture schemes}\label{lemma-separated}
+\begin{lemma}\label{lemma-other}Other.\end{lemma}
+"""
+    tags = {
+        "fixture-schemes-lemma-separated": "Z1AB",
+        "lemma-separated": "Z1AB",
+        "fixture-schemes-lemma-other": "Z2CD",
+        "lemma-other": "Z2CD",
+    }
+    projection = discover_external_source_identities(
+        "stacks", "fixture-schemes.tex", stacks_tags=tags
+    )
+    parsed = parse_stacks_document("fixture-schemes.tex", source, tags=tags)
+
+    assert identity_projection_catalog_identities(projection) == (
+        reference_identity_projection(parsed)
+    )
+
+
+def test_stacks_manifest_identity_does_not_interpret_unsupported_source_structure() -> (
+    None
+):
+    source = "Standalone source-visible label: \\label{lemma-hidden}.\n"
+    tags = {
+        "fixture-schemes-lemma-hidden": "Z1AB",
+        "lemma-hidden": "Z1AB",
+    }
+
+    projection = discover_external_source_identities(
+        "stacks", "fixture-schemes.tex", stacks_tags=tags
+    )
+    parsed = parse_stacks_document("fixture-schemes.tex", source, tags=tags)
+
+    assert identity_projection_catalog_identities(projection) == (
+        reference_identity_projection(parsed)
+    )
+    assert parsed.markdown == source
+    assert not any(section.tag == "Z1AB" for section in parsed.sections)
 
 
 def test_nlab_parser_preserves_projection_and_builds_lead_heading_tree() -> None:

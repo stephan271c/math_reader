@@ -266,6 +266,7 @@ class ExternalSourceSearchChunk(UUIDPrimaryKeyMixin, Base):
         NulStrippingStringList(), nullable=False
     )
     model_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    display_markdown: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     search_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     start_offset: Mapped[int] = mapped_column(Integer, nullable=False)
     end_offset: Mapped[int] = mapped_column(Integer, nullable=False)

@@ -12,6 +12,7 @@ from uuid import UUID
 
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
 from app.external_sources.background_sync import (
@@ -41,6 +42,7 @@ from app.external_sources.indexing import (
     external_source_content_hash,
     external_source_index_fingerprint,
     external_source_index_state_is_fresh,
+    external_source_publication_expectation,
     prepare_external_source_document,
     publish_external_source_projection_metadata,
     publish_prepared_external_source_document,
@@ -250,6 +252,9 @@ class WikipediaExternalSourceSynchronizer:
                 index_fingerprint=fingerprint,
             )
             if not fresh:
+                expectation = await _wikipedia_publication_expectation(
+                    self.session_factory, source_key
+                )
                 chunks = build_external_source_chunks(document, config=chunking_config)
                 prepared = await prepare_external_source_document(
                     document,
@@ -268,6 +273,7 @@ class WikipediaExternalSourceSynchronizer:
                     source=WIKIPEDIA_SOURCE.value,
                     lease_token=lease_token,
                     preference_version=preference_version,
+                    expected_existing=expectation,
                     observed_stale_generation=observed_stale.get(source_key),
                 )
             else:
@@ -346,6 +352,9 @@ class WikipediaExternalSourceSynchronizer:
                     observed_stale_generation=generation,
                 )
             else:
+                expectation = await _wikipedia_publication_expectation(
+                    self.session_factory, source_key
+                )
                 chunks = build_external_source_chunks(document, config=chunking_config)
                 prepared = await prepare_external_source_document(
                     document,
@@ -364,6 +373,7 @@ class WikipediaExternalSourceSynchronizer:
                     source=WIKIPEDIA_SOURCE.value,
                     lease_token=lease_token,
                     preference_version=preference_version,
+                    expected_existing=expectation,
                     observed_stale_generation=generation,
                 )
             if self.after_document is not None:
@@ -579,6 +589,21 @@ async def _run_archive_call[T](operation: Callable[..., T], *args: object) -> T:
         with suppress(Exception):
             await task
         raise
+
+
+async def _wikipedia_publication_expectation(
+    session_factory: async_sessionmaker[AsyncSession], source_key: str
+):
+    async with session_factory() as session:
+        record = await session.scalar(
+            select(ExternalSourceDocument)
+            .where(
+                ExternalSourceDocument.source == WIKIPEDIA_SOURCE.value,
+                ExternalSourceDocument.source_key == source_key,
+            )
+            .options(selectinload(ExternalSourceDocument.chunks))
+        )
+        return external_source_publication_expectation(record)
 
 
 __all__ = [

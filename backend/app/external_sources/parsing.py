@@ -9,10 +9,13 @@ import re
 from urllib.parse import quote
 
 from app.external_sources.contracts import (
+    ExternalSourceIdentityProjection,
+    ExternalSourceIdentitySection,
     ParsedExternalSourceDocument,
     ExternalSourceSection,
 )
 from app.external_sources.references import (
+    extract_nlab_redirect_aliases,
     extract_nlab_link_occurrences,
     extract_stacks_link_occurrences,
 )
@@ -112,6 +115,26 @@ class _TaggedItem:
     label: str
 
 
+@dataclass(frozen=True, slots=True)
+class _StructuralSection:
+    """Parser-owned structure without retained source-content slices."""
+
+    key: str
+    kind: str
+    title: str
+    heading_path: tuple[str, ...]
+    parent_key: str | None
+    ordinal: int
+    start_offset: int
+    end_offset: int
+    heading_start_offset: int | None = None
+    tag: str | None = None
+    label: str | None = None
+    explicit_proof_owner_labels: tuple[str, ...] | None = None
+    linked_section_keys: tuple[str, ...] = ()
+    diagnostics: tuple[str, ...] = ()
+
+
 def parse_external_source_file(
     source: str,
     source_key: str,
@@ -152,30 +175,7 @@ def parse_nlab_document(
     """Parse Markdown+iTeX headings without rewriting any source content."""
 
     document_title = (title or _title_from_source_key(source_key)).strip()
-    headings = _nlab_headings(raw_source, _nlab_directive_spans(raw_source))
-    heading_sections = list(_heading_sections(raw_source, headings, lead_title="Lead"))
-    environments = _shared_environments(raw_source, markdown_fences=True)
-    structural_sections = list(
-        _external_environment_sections(
-            raw_source,
-            heading_sections,
-            environments,
-            tags={},
-            source="nlab",
-        )
-    )
-    heading_sections, structural_sections = _reconcile_nlab_semantic_sections(
-        heading_sections,
-        structural_sections,
-    )
-    gap_sections = _source_gap_sections(
-        raw_source,
-        [*heading_sections, *structural_sections],
-    )
-    sections = _link_statement_proofs(
-        raw_source,
-        [*heading_sections, *structural_sections, *gap_sections],
-    )
+    structure = _nlab_structure(raw_source)
     return ParsedExternalSourceDocument(
         source="nlab",
         source_key=source_key,
@@ -186,7 +186,7 @@ def parse_nlab_document(
         # projection byte-for-byte faithful also keeps unsupported extensions
         # visible rather than guessing at a lossy conversion.
         markdown=raw_source,
-        sections=sections,
+        sections=_materialize_sections(raw_source, structure),
         link_occurrences=extract_nlab_link_occurrences(raw_source),
     )
 
@@ -226,7 +226,7 @@ def parse_stacks_document(
         _stacks_tagged_items(raw_source, environments),
         admitted_tags,
     )
-    sections = _link_statement_proofs(
+    structure = _link_statement_proofs(
         raw_source,
         sorted(
             [*heading_sections, *structural_sections, *item_sections],
@@ -239,8 +239,8 @@ def parse_stacks_document(
     )
     # Re-number after interleaving headings and tagged blocks. Stable keys do
     # not depend on this presentation order.
-    sections = tuple(
-        replace(section, ordinal=index) for index, section in enumerate(sections)
+    structure = tuple(
+        replace(section, ordinal=index) for index, section in enumerate(structure)
     )
     return ParsedExternalSourceDocument(
         source="stacks",
@@ -251,8 +251,152 @@ def parse_stacks_document(
         # TeX remains directly readable Markdown-adjacent model text and, most
         # importantly, is not passed through a formula-destroying renderer.
         markdown=raw_source,
-        sections=sections,
+        sections=_materialize_sections(raw_source, structure),
         link_occurrences=extract_stacks_link_occurrences(raw_source),
+        identity_projection=_stacks_manifest_identity_projection(
+            source_key, admitted_tags
+        ),
+    )
+
+
+def discover_external_source_identities(
+    source: str,
+    source_key: str,
+    raw_source: str | None = None,
+    *,
+    title: str | None = None,
+    stacks_tags: Mapping[str, str] | None = None,
+) -> ExternalSourceIdentityProjection:
+    """Discover only the typed facts needed to populate a reference catalog."""
+
+    normalized_source = source.strip().lower()
+    if normalized_source == "nlab":
+        if raw_source is None:
+            raise ValueError("nLab identity discovery requires source text")
+        document_title = (title or _title_from_source_key(source_key)).strip()
+        return _identity_projection(
+            source="nlab",
+            source_key=source_key,
+            title=document_title,
+            structure=_nlab_structure(raw_source),
+            nlab_aliases=extract_nlab_redirect_aliases(raw_source),
+        )
+    if normalized_source == "stacks":
+        return _stacks_manifest_identity_projection(source_key, stacks_tags or {})
+    raise ValueError(f"unsupported external source: {source!r}")
+
+
+def _nlab_structure(text: str) -> tuple[_StructuralSection, ...]:
+    """Build shared nLab structure for full parsing and identity discovery."""
+
+    headings = _nlab_headings(text, _nlab_directive_spans(text))
+    heading_sections = list(_heading_sections(text, headings, lead_title="Lead"))
+    environments = _shared_environments(text, markdown_fences=True)
+    structural_sections = list(
+        _external_environment_sections(
+            text,
+            heading_sections,
+            environments,
+            tags={},
+            source="nlab",
+        )
+    )
+    heading_sections, structural_sections = _reconcile_nlab_semantic_sections(
+        text,
+        heading_sections,
+        structural_sections,
+    )
+    gap_sections = _source_gap_sections(
+        text,
+        [*heading_sections, *structural_sections],
+    )
+    return _link_statement_proofs(
+        text,
+        [*heading_sections, *structural_sections, *gap_sections],
+    )
+
+
+def _identity_projection(
+    *,
+    source: str,
+    source_key: str,
+    title: str,
+    structure: tuple[_StructuralSection, ...],
+    nlab_aliases: tuple[str, ...] = (),
+) -> ExternalSourceIdentityProjection:
+    return ExternalSourceIdentityProjection(
+        source=source,
+        source_key=source_key,
+        title=title,
+        sections=tuple(
+            ExternalSourceIdentitySection(
+                key=section.key,
+                title=section.title,
+                tag=section.tag,
+                label=section.label,
+            )
+            for section in structure
+        ),
+        nlab_aliases=nlab_aliases,
+    )
+
+
+def _stacks_manifest_identity_projection(
+    source_key: str,
+    tags: Mapping[str, str],
+) -> ExternalSourceIdentityProjection:
+    """Use authoritative manifest ownership without scanning chapter TeX."""
+
+    stem = PurePosixPath(source_key).stem
+    prefix = f"{stem}-"
+    owned: dict[tuple[str, str], None] = {}
+    for possible_label, possible_tag in tags.items():
+        if re.fullmatch(r"[0-9A-Za-z]{4}", possible_tag):
+            label, tag = possible_label, possible_tag.upper()
+        elif re.fullmatch(r"[0-9A-Za-z]{4}", possible_label):
+            label, tag = possible_tag, possible_label.upper()
+        else:
+            continue
+        full_label = label if label.startswith(prefix) else f"{prefix}{label}"
+        owned[(full_label, tag)] = None
+    return ExternalSourceIdentityProjection(
+        source="stacks",
+        source_key=source_key,
+        title=source_key,
+        sections=tuple(
+            ExternalSourceIdentitySection(
+                key=f"tag:{tag}",
+                tag=tag,
+                label=full_label.removeprefix(prefix),
+            )
+            for full_label, tag in sorted(owned)
+        ),
+    )
+
+
+def _materialize_sections(
+    text: str,
+    structure: tuple[_StructuralSection, ...],
+) -> tuple[ExternalSourceSection, ...]:
+    return tuple(
+        ExternalSourceSection(
+            key=section.key,
+            kind=section.kind,
+            title=section.title,
+            heading_path=section.heading_path,
+            parent_key=section.parent_key,
+            ordinal=section.ordinal,
+            start_offset=section.start_offset,
+            end_offset=section.end_offset,
+            content=text[section.start_offset : section.end_offset],
+            heading_start_offset=section.heading_start_offset,
+            tag=section.tag,
+            label=section.label,
+            explicit_proof_owner_labels=section.explicit_proof_owner_labels,
+            linked_section_keys=section.linked_section_keys,
+            diagnostics=section.diagnostics,
+        )
+        for section in structure
     )
 
 
@@ -398,11 +542,11 @@ def _heading_sections(
     headings: tuple[_Heading, ...],
     *,
     lead_title: str,
-) -> tuple[ExternalSourceSection, ...]:
-    sections: list[ExternalSourceSection] = []
+) -> tuple[_StructuralSection, ...]:
+    sections: list[_StructuralSection] = []
     lead_end = headings[0].start if headings else len(text)
     sections.append(
-        ExternalSourceSection(
+        _StructuralSection(
             key="lead",
             kind="lead",
             title=lead_title,
@@ -411,7 +555,6 @@ def _heading_sections(
             ordinal=0,
             start_offset=0,
             end_offset=lead_end,
-            content=text[:lead_end],
         )
     )
     stack: list[tuple[int, str, str]] = []
@@ -437,7 +580,7 @@ def _heading_sections(
             default_end = min(default_end, directive_owners[-1][0])
         end = heading.directive_end or default_end
         sections.append(
-            ExternalSourceSection(
+            _StructuralSection(
                 key=f"tag:{heading.tag}" if heading.tag else key,
                 kind="section",
                 title=heading.title,
@@ -446,7 +589,6 @@ def _heading_sections(
                 ordinal=len(sections),
                 start_offset=heading.start,
                 end_offset=end,
-                content=text[heading.start : end],
                 heading_start_offset=heading.marker_start,
                 tag=heading.tag,
                 label=heading.label or _leading_label(text, heading.marker_end),
@@ -466,8 +608,8 @@ def _heading_sections(
 
 def _source_gap_sections(
     text: str,
-    sections: list[ExternalSourceSection],
-) -> tuple[ExternalSourceSection, ...]:
+    sections: list[_StructuralSection],
+) -> tuple[_StructuralSection, ...]:
     """Represent nonblank source outside every parser-owned section exactly once."""
 
     covered = sorted(
@@ -482,12 +624,12 @@ def _source_gap_sections(
         else:
             merged.append((start, end))
 
-    gaps: list[ExternalSourceSection] = []
+    gaps: list[_StructuralSection] = []
     cursor = 0
     for start, end in (*merged, (len(text), len(text))):
         if cursor < start and text[cursor:start].strip():
             gaps.append(
-                ExternalSourceSection(
+                _StructuralSection(
                     key=f"passage:{len(gaps) + 1}",
                     kind="passage",
                     title="Passage",
@@ -496,7 +638,6 @@ def _source_gap_sections(
                     ordinal=0,
                     start_offset=cursor,
                     end_offset=start,
-                    content=text[cursor:start],
                 )
             )
         cursor = max(cursor, end)
@@ -548,13 +689,13 @@ def _markdown_fence_spans(text: str) -> tuple[tuple[int, int], ...]:
 
 def _external_environment_sections(
     text: str,
-    headings: list[ExternalSourceSection],
+    headings: list[_StructuralSection],
     environments: tuple[LatexEnvironmentSpan, ...],
     tags: Mapping[str, str],
     *,
     source: str,
-) -> tuple[ExternalSourceSection, ...]:
-    sections: list[ExternalSourceSection] = []
+) -> tuple[_StructuralSection, ...]:
+    sections: list[_StructuralSection] = []
     used_keys: dict[str, int] = {section.key: 1 for section in headings}
     for environment in environments:
         name = environment.base_name.casefold()
@@ -562,10 +703,16 @@ def _external_environment_sections(
             continue
         parent = _containing_heading(headings, environment.start)
         if parent is None and source == "nlab":
-            parent = _nlab_parent_after_closed_directive(headings, environment.start)
+            parent = _nlab_parent_after_closed_directive(
+                text, headings, environment.start
+            )
         parent_key = parent.key if parent is not None else "lead"
         heading_path = parent.heading_path if parent is not None else ()
-        body = text[environment.start : environment.end]
+        body = (
+            text[environment.start : environment.end]
+            if name in _TAGGED_EQUATION_ENVIRONMENTS
+            else ""
+        )
         optional_title = (
             environment.optional_args[0] if environment.optional_args else None
         )
@@ -573,7 +720,7 @@ def _external_environment_sections(
             base_key = f"{parent_key}:proof"
             key = _unique_key(base_key, used_keys)
             sections.append(
-                ExternalSourceSection(
+                _StructuralSection(
                     key=key,
                     kind="proof",
                     title=optional_title or _proof_title(name),
@@ -582,7 +729,6 @@ def _external_environment_sections(
                     ordinal=len(sections),
                     start_offset=environment.start,
                     end_offset=environment.end,
-                    content=body,
                     label=_leading_label(text, environment.body_start),
                     explicit_proof_owner_labels=_proof_owner_labels(
                         optional_title or ""
@@ -606,7 +752,7 @@ def _external_environment_sections(
             )
             key = identity if tag else _unique_key(identity, used_keys)
             sections.append(
-                ExternalSourceSection(
+                _StructuralSection(
                     key=key,
                     kind="tagged_equation" if tag else "equation",
                     title="Equation",
@@ -615,7 +761,6 @@ def _external_environment_sections(
                     ordinal=len(sections),
                     start_offset=environment.start,
                     end_offset=environment.end,
-                    content=body,
                     tag=tag,
                     label=label,
                 )
@@ -635,7 +780,7 @@ def _external_environment_sections(
         if optional_title:
             display_title = f"{display_title} ({optional_title.strip()})"
         sections.append(
-            ExternalSourceSection(
+            _StructuralSection(
                 key=key,
                 kind="tagged_statement" if tag else "statement",
                 title=display_title,
@@ -644,7 +789,6 @@ def _external_environment_sections(
                 ordinal=len(sections),
                 start_offset=environment.start,
                 end_offset=environment.end,
-                content=body,
                 tag=tag,
                 label=label,
             )
@@ -662,12 +806,13 @@ def _proof_title(environment_name: str) -> str:
 
 
 def _reconcile_nlab_semantic_sections(
-    headings: list[ExternalSourceSection],
-    environments: list[ExternalSourceSection],
-) -> tuple[list[ExternalSourceSection], list[ExternalSourceSection]]:
+    text: str,
+    headings: list[_StructuralSection],
+    environments: list[_StructuralSection],
+) -> tuple[list[_StructuralSection], list[_StructuralSection]]:
     """Make a semantic Markdown heading the canonical wrapper for its environment."""
 
-    classified: list[ExternalSourceSection] = []
+    classified: list[_StructuralSection] = []
     environment_keys_owned_by_headings: set[str] = set()
     for heading in headings:
         match = _NLAB_HEADING_KIND_RE.match(heading.title.strip())
@@ -685,12 +830,11 @@ def _reconcile_nlab_semantic_sections(
         )
         if heading.heading_start_offset is None:
             raise RuntimeError("semantic Markdown heading is missing its marker offset")
-        heading_body_start = heading.content.find(
-            "\n",
-            heading.heading_start_offset - heading.start_offset,
+        heading_body_start = text.find(
+            "\n", heading.heading_start_offset, heading.end_offset
         )
         heading_body_start = (
-            len(heading.content) if heading_body_start < 0 else heading_body_start + 1
+            heading.end_offset if heading_body_start < 0 else heading_body_start + 1
         )
         contained_environments = tuple(
             environment
@@ -710,10 +854,7 @@ def _reconcile_nlab_semantic_sections(
             or _semantic_family(environment) == family
         )
         if owned_environments:
-            prefix = heading.content[
-                heading_body_start : owned_environments[0].start_offset
-                - heading.start_offset
-            ]
+            prefix = text[heading_body_start : owned_environments[0].start_offset]
             if _NLAB_HEADING_ENVIRONMENT_PREFIX_RE.fullmatch(prefix) is None:
                 classified.append(heading)
                 continue
@@ -748,8 +889,8 @@ def _reconcile_nlab_semantic_sections(
 
 def _link_statement_proofs(
     text: str,
-    sections: list[ExternalSourceSection],
-) -> tuple[ExternalSourceSection, ...]:
+    sections: list[_StructuralSection],
+) -> tuple[_StructuralSection, ...]:
     """Link explicit or structurally adjacent proofs without distant guessing."""
 
     ordered = sorted(
@@ -765,7 +906,7 @@ def _link_statement_proofs(
         for section in ordered
         if section.kind in {"statement", "tagged_statement"}
     ]
-    statement_by_label: dict[str, list[ExternalSourceSection]] = {}
+    statement_by_label: dict[str, list[_StructuralSection]] = {}
     sections_by_key = {section.key: section for section in ordered}
     for statement in statements:
         if statement.label:
@@ -866,7 +1007,7 @@ def _link_statement_proofs(
     )
 
 
-def _semantic_family(section: ExternalSourceSection) -> str:
+def _semantic_family(section: _StructuralSection) -> str:
     title = section.title.casefold().split(" (", 1)[0]
     return "proof" if title.startswith("proof") else title
 
@@ -876,11 +1017,11 @@ def _is_proof_family(kind: str) -> bool:
 
 
 def _explicit_proof_owner(
-    proof: ExternalSourceSection,
+    proof: _StructuralSection,
     *,
-    statement_by_label: Mapping[str, list[ExternalSourceSection]],
-    sections_by_key: Mapping[str, ExternalSourceSection],
-) -> ExternalSourceSection | None:
+    statement_by_label: Mapping[str, list[_StructuralSection]],
+    sections_by_key: Mapping[str, _StructuralSection],
+) -> _StructuralSection | None:
     referenced = proof.explicit_proof_owner_labels or ()
     candidates = {
         statement.key: statement
@@ -910,8 +1051,8 @@ def _proof_owner_labels(title: str) -> tuple[str, ...] | None:
 
 
 def _proof_link_parent(
-    section: ExternalSourceSection,
-    sections_by_key: Mapping[str, ExternalSourceSection],
+    section: _StructuralSection,
+    sections_by_key: Mapping[str, _StructuralSection],
 ) -> str | None:
     parent = sections_by_key.get(section.parent_key or "")
     if (
@@ -923,9 +1064,9 @@ def _proof_link_parent(
 
 
 def _has_intervening_heading_barrier(
-    statement: ExternalSourceSection,
-    proof: ExternalSourceSection,
-    sections: list[ExternalSourceSection],
+    statement: _StructuralSection,
+    proof: _StructuralSection,
+    sections: list[_StructuralSection],
 ) -> bool:
     return any(
         section.kind != "proof"
@@ -938,9 +1079,9 @@ def _has_intervening_heading_barrier(
 
 
 def _has_intervening_semantic_statement(
-    statement: ExternalSourceSection,
-    proof: ExternalSourceSection,
-    sections: list[ExternalSourceSection],
+    statement: _StructuralSection,
+    proof: _StructuralSection,
+    sections: list[_StructuralSection],
 ) -> bool:
     return any(
         section.kind in {"statement", "tagged_statement"}
@@ -952,15 +1093,16 @@ def _has_intervening_semantic_statement(
 
 def _tag_stacks_lead(
     text: str,
-    lead: ExternalSourceSection,
+    lead: _StructuralSection,
     tags: Mapping[str, str],
-) -> ExternalSourceSection:
+) -> _StructuralSection:
     """Attach the chapter's phantom public anchor to its lead projection."""
 
-    phantom = re.search(r"\\phantomsection\b", lead.content)
+    lead_text = text[lead.start_offset : lead.end_offset]
+    phantom = re.search(r"\\phantomsection\b", lead_text)
     if phantom is None or _is_commented(text, lead.start_offset + phantom.start()):
         return lead
-    label = _leading_label(lead.content, phantom.end())
+    label = _leading_label(text, lead.start_offset + phantom.end())
     tag = _resolve_tag(label, "", tags)
     return replace(lead, key=f"tag:{tag}", tag=tag, label=label) if tag else lead
 
@@ -1025,11 +1167,11 @@ def _stacks_tagged_items(
 
 def _stacks_item_sections(
     text: str,
-    headings: list[ExternalSourceSection],
+    headings: list[_StructuralSection],
     items: tuple[_TaggedItem, ...],
     tags: Mapping[str, str],
-) -> tuple[ExternalSourceSection, ...]:
-    sections: list[ExternalSourceSection] = []
+) -> tuple[_StructuralSection, ...]:
+    sections: list[_StructuralSection] = []
     for item in items:
         tag = _resolve_tag(item.label, "", tags)
         if tag is None:
@@ -1038,7 +1180,7 @@ def _stacks_item_sections(
         parent_key = parent.key if parent is not None else "lead"
         heading_path = parent.heading_path if parent is not None else ()
         sections.append(
-            ExternalSourceSection(
+            _StructuralSection(
                 key=f"tag:{tag}",
                 kind="tagged_item",
                 title="List item",
@@ -1047,7 +1189,6 @@ def _stacks_item_sections(
                 ordinal=len(sections),
                 start_offset=item.start,
                 end_offset=item.end,
-                content=text[item.start : item.end],
                 tag=tag,
                 label=item.label,
             )
@@ -1073,8 +1214,8 @@ def _resolve_tag(label: str | None, body: str, tags: Mapping[str, str]) -> str |
 
 
 def _containing_heading(
-    headings: list[ExternalSourceSection], position: int
-) -> ExternalSourceSection | None:
+    headings: list[_StructuralSection], position: int
+) -> _StructuralSection | None:
     candidates = [
         section
         for section in headings
@@ -1084,15 +1225,16 @@ def _containing_heading(
 
 
 def _nlab_parent_after_closed_directive(
-    headings: list[ExternalSourceSection],
+    text: str,
+    headings: list[_StructuralSection],
     position: int,
-) -> ExternalSourceSection | None:
+) -> _StructuralSection | None:
     previous = next(
         (
             section
             for section in reversed(headings)
             if section.end_offset <= position
-            and section.content.rstrip().endswith("=--")
+            and text[section.start_offset : section.end_offset].rstrip().endswith("=--")
         ),
         None,
     )
@@ -1179,6 +1321,7 @@ def _nlab_url(title: str) -> str:
 
 
 __all__ = [
+    "discover_external_source_identities",
     "parse_nlab_document",
     "parse_external_source_file",
     "parse_stacks_document",

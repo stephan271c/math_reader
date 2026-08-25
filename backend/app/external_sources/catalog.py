@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import PurePosixPath
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -19,6 +19,8 @@ from app.external_sources.references import ExternalSourceReferenceCatalog
 from app.external_sources.contracts import (
     ExternalSourceCatalogIdentity,
     ExternalSourceCatalogLookup,
+    ExternalSourceIdentityProjection,
+    ExternalSourceIdentitySection,
     ParsedExternalSourceDocument,
 )
 
@@ -27,6 +29,7 @@ async def stored_reference_catalog(
     session: AsyncSession,
     *,
     exclude_source: ExternalSource | None = None,
+    exclude_documents: set[tuple[str, str]] | None = None,
 ) -> ExternalSourceReferenceCatalog:
     """Catalog persisted targets without hydrating document content or vectors."""
 
@@ -43,6 +46,13 @@ async def stored_reference_catalog(
     if exclude_source is not None:
         statement = statement.where(
             StoredCatalogIdentity.target_source != exclude_source.value
+        )
+    if exclude_documents:
+        statement = statement.where(
+            tuple_(
+                StoredCatalogIdentity.target_source,
+                StoredCatalogIdentity.target_source_key,
+            ).not_in(tuple(sorted(exclude_documents)))
         )
     stored_rows = (
         await session.execute(
@@ -107,20 +117,55 @@ def reference_identity_projection(
 ) -> tuple[ExternalSourceCatalogIdentity, ...]:
     """Build exactly the identities one admitted document contributes."""
 
+    return identity_projection_catalog_identities(
+        reference_identity_discovery_projection(document)
+    )
+
+
+def reference_identity_discovery_projection(
+    document: ParsedExternalSourceDocument,
+) -> ExternalSourceIdentityProjection:
+    """Project a full parse onto the content-free identity-discovery contract."""
+
+    if document.identity_projection is not None:
+        return document.identity_projection
+
     aliases = (
         occurrence.raw_target
         for occurrence in document.link_occurrences
         if occurrence.relation == "redirect_alias"
     )
-    return external_source_identity_projection(
+    return ExternalSourceIdentityProjection(
         source=document.source,
         source_key=document.source_key,
         title=document.title,
-        sections=(
-            (section.key, section.title, section.tag, section.label)
+        sections=tuple(
+            ExternalSourceIdentitySection(
+                key=section.key,
+                title=section.title,
+                tag=section.tag,
+                label=section.label,
+            )
             for section in document.sections
         ),
-        nlab_aliases=aliases,
+        nlab_aliases=tuple(aliases),
+    )
+
+
+def identity_projection_catalog_identities(
+    projection: ExternalSourceIdentityProjection,
+) -> tuple[ExternalSourceCatalogIdentity, ...]:
+    """Normalize one content-free discovery projection into catalog identities."""
+
+    return external_source_identity_projection(
+        source=projection.source,
+        source_key=projection.source_key,
+        title=projection.title,
+        sections=(
+            (section.key, section.title, section.tag, section.label)
+            for section in projection.sections
+        ),
+        nlab_aliases=projection.nlab_aliases,
     )
 
 

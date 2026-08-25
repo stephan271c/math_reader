@@ -205,6 +205,27 @@ def extract_nlab_link_occurrences(
     return _extract_markdown_occurrences(text, default_source="nlab", include_wiki=True)
 
 
+def extract_nlab_redirect_aliases(text: str) -> tuple[str, ...]:
+    """Discover redirect identities through the authoritative link grammar."""
+
+    return tuple(
+        target
+        for (
+            _start,
+            _end,
+            _syntax,
+            relation,
+            target,
+            _display,
+            _fragment,
+            _self_document,
+        ) in _admitted_markdown_occurrence_candidates(
+            text, default_source="nlab", include_wiki=True
+        )
+        if relation == "redirect_alias"
+    )
+
+
 def extract_wikipedia_link_occurrences(
     text: str,
 ) -> tuple[ExternalSourceLinkOccurrence, ...]:
@@ -518,6 +539,43 @@ def _extract_markdown_occurrences(
     default_source: str,
     include_wiki: bool,
 ) -> tuple[ExternalSourceLinkOccurrence, ...]:
+    candidates = _admitted_markdown_occurrence_candidates(
+        text,
+        default_source=default_source,
+        include_wiki=include_wiki,
+    )
+    return tuple(
+        ExternalSourceLinkOccurrence(
+            ordinal=ordinal,
+            start_offset=start,
+            end_offset=end,
+            syntax=syntax,
+            relation=relation,  # type: ignore[arg-type]
+            raw_target=raw_target,
+            display_text=display,
+            fragment=fragment,
+            self_document=self_document,
+            resolution_status="external" if relation == "external" else "unresolved",
+        )
+        for ordinal, (
+            start,
+            end,
+            syntax,
+            relation,
+            raw_target,
+            display,
+            fragment,
+            self_document,
+        ) in enumerate(candidates)
+    )
+
+
+def _admitted_markdown_occurrence_candidates(
+    text: str,
+    *,
+    default_source: str,
+    include_wiki: bool,
+) -> tuple[tuple[int, int, str, str, str, str, str | None, bool], ...]:
     candidates: list[tuple[int, int, str, str, str, str | None]] = []
     ignored_spans = _ignored_markdown_spans(text)
     if include_wiki:
@@ -577,7 +635,7 @@ def _extract_markdown_occurrences(
                 _HTML_TAG_RE.sub("", label).strip(),
             )
         )
-    occurrences: list[ExternalSourceLinkOccurrence] = []
+    admitted: list[tuple[int, int, str, str, str, str, str | None, bool]] = []
     last_end = -1
     for start, end, syntax, relation, raw_target, display in sorted(candidates):
         if start < last_end or not raw_target.strip():
@@ -587,24 +645,20 @@ def _extract_markdown_occurrences(
         self_document = relation == "reference" and not target and fragment is not None
         if not target and not self_document:
             continue
-        occurrences.append(
-            ExternalSourceLinkOccurrence(
-                ordinal=len(occurrences),
-                start_offset=start,
-                end_offset=end,
-                syntax=syntax,
-                relation=relation,  # type: ignore[arg-type]
-                raw_target=raw_target if self_document else target,
-                display_text=(display or target).strip(),
-                fragment=fragment,
-                self_document=self_document,
-                resolution_status="external"
-                if relation == "external"
-                else "unresolved",
+        admitted.append(
+            (
+                start,
+                end,
+                syntax,
+                relation,
+                raw_target if self_document else target,
+                (display or target).strip(),
+                fragment,
+                self_document,
             )
         )
         last_end = end
-    return tuple(occurrences)
+    return tuple(admitted)
 
 
 def _html_links(text: str) -> tuple[tuple[int, int, str, str], ...]:
@@ -844,6 +898,7 @@ def _normalized_identity(value: str) -> str:
 __all__ = [
     "ExternalSourceReferenceCatalog",
     "extract_nlab_link_occurrences",
+    "extract_nlab_redirect_aliases",
     "extract_stacks_link_occurrences",
     "extract_wikipedia_link_occurrences",
     "hydrate_reference_rows",

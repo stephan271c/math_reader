@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+import scripts.sync_external_source_corpora as sync_command_module
+from app.core.config import Settings
 from scripts.evaluate_external_source_search import (
     QueryObservation,
     calculate_source_metrics,
@@ -13,6 +18,10 @@ from app.external_sources.models import ExternalSource
 from app.external_sources.sync import (
     ExternalSourceSyncProgress,
     ExternalSourceSyncResult,
+)
+from app.settings.application_preferences import (
+    ApplicationPreferencesRepository,
+    VectorEmbeddingPreference,
 )
 from scripts.sync_external_source_corpora import (
     _format_progress,
@@ -48,7 +57,9 @@ def test_sync_command_distinguishes_current_and_forced_rebuild_progress() -> Non
         _format_progress(
             ExternalSourceSyncProgress(ExternalSource.NLAB, "rebuilding", 2, 5)
         )
-        == "nlab: rebuilding documents 2/5"
+        == "nlab: rebuilding documents 2/5; parsed=0, chunks=0, "
+        "vectors(reused=0, computed=0); "
+        "inference(calls=0, requested=0, batches=(), oversized=0)"
     )
     assert (
         _result_state(
@@ -75,6 +86,121 @@ def test_sync_command_distinguishes_current_and_forced_rebuild_progress() -> Non
         )
         == "rebuilt"
     )
+
+
+def test_sync_command_resolves_saved_gpu_mode_over_raw_cpu_default(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config.json"
+    ApplicationPreferencesRepository(path).write_vector_embeddings(
+        VectorEmbeddingPreference(device="gpu")
+    )
+    monkeypatch.setattr(
+        sync_command_module,
+        "resolve_process_application_preferences_path",
+        lambda: path,
+    )
+    monkeypatch.setattr(
+        sync_command_module,
+        "resolve_vector_embedding_device",
+        lambda _preference: "cuda",
+    )
+    raw_settings = Settings(embedding_device="cpu")
+
+    preference, resolved_settings = sync_command_module._resolve_embedding_settings(
+        raw_settings
+    )
+
+    assert preference.device == "gpu"
+    assert raw_settings.embedding_device == "cpu"
+    assert resolved_settings.embedding_device == "cuda"
+
+
+def test_sync_command_saved_cpu_mode_disables_available_gpu(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config.json"
+    ApplicationPreferencesRepository(path).write_vector_embeddings(
+        VectorEmbeddingPreference(device="cpu")
+    )
+    monkeypatch.setattr(
+        sync_command_module,
+        "resolve_process_application_preferences_path",
+        lambda: path,
+    )
+    raw_settings = Settings(embedding_device="cuda")
+
+    preference, resolved_settings = sync_command_module._resolve_embedding_settings(
+        raw_settings
+    )
+
+    assert preference.device == "cpu"
+    assert raw_settings.embedding_device == "cuda"
+    assert resolved_settings.embedding_device == "cpu"
+
+
+def test_sync_command_reports_gpu_fallback_and_device_before_corpus_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[Any, ...]] = []
+    settings = Settings(embedding_device="cpu")
+    preference = VectorEmbeddingPreference(device="gpu")
+
+    monkeypatch.setattr(sync_command_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        sync_command_module,
+        "_resolve_embedding_settings",
+        lambda _settings: (preference, settings),
+    )
+
+    def record_print(*values: object, **kwargs: object) -> None:
+        events.append(("print", " ".join(str(value) for value in values), kwargs))
+
+    monkeypatch.setattr(sync_command_module, "print", record_print, raising=False)
+
+    @asynccontextmanager
+    async def session_context():
+        events.append(("session",))
+        yield object()
+
+    monkeypatch.setattr(
+        sync_command_module,
+        "task_session_factory_context",
+        session_context,
+    )
+
+    class Runtime:
+        def __init__(self, runtime_settings: Settings) -> None:
+            events.append(("runtime", runtime_settings.embedding_device))
+
+    class Synchronizer:
+        def __init__(self, _session_factory: object, **kwargs: object) -> None:
+            configured = kwargs["settings"]
+            assert isinstance(configured, Settings)
+            events.append(("synchronizer", configured.embedding_device))
+
+    monkeypatch.setattr(sync_command_module, "EmbeddingModelCache", Runtime)
+    monkeypatch.setattr(sync_command_module, "ExternalSourceSynchronizer", Synchronizer)
+
+    asyncio.run(sync_command_module._run([]))
+
+    assert events[0][0:2] == (
+        "print",
+        "WARNING: GPU embeddings are configured, but this PyTorch runtime "
+        "has no supported GPU; using CPU.",
+    )
+    assert events[0][2]["file"] is sync_command_module.sys.stderr
+    assert events[1][0:2] == (
+        "print",
+        "Vector embedding device: cpu (saved mode: gpu).",
+    )
+    assert events[2:] == [
+        ("session",),
+        ("runtime", "cpu"),
+        ("synchronizer", "cpu"),
+    ]
 
 
 def test_checked_in_external_source_judgments_define_a_supported_cutoff() -> None:

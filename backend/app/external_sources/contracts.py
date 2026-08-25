@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 
+EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS = 50_000
+
+
 @dataclass(frozen=True, slots=True)
 class ExternalSourceCatalogLookup:
     """One exact resolver lookup tier used for targeted invalidation."""
@@ -24,6 +27,33 @@ class ExternalSourceCatalogIdentity:
     target_source_key: str
     target_title: str
     target_section_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalSourceIdentitySection:
+    """Content-free structural facts that may contribute catalog identities."""
+
+    key: str
+    title: str | None = None
+    tag: str | None = None
+    label: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalSourceIdentityProjection:
+    """Persistence-independent catalog contribution discovered from one source."""
+
+    source: str
+    source_key: str
+    title: str
+    sections: tuple[ExternalSourceIdentitySection, ...] = ()
+    nlab_aliases: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.source.strip() or not self.source_key.strip():
+            raise ValueError("external-source identity projection requires a source")
+        if not self.title.strip():
+            raise ValueError("external-source identity projection requires a title")
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +127,12 @@ class ExternalSourceLinkOccurrence:
 
 @dataclass(frozen=True, slots=True)
 class ExternalSourceEvidence:
-    """Explicit model-visible and canonical evidence projections."""
+    """Explicit model-visible, canonical, and presentation projections.
+
+    Fetch previews may contain complete persisted semantic chunks around an exact
+    line read. ``exact_model_visible_text`` remains the numbered tool result, while
+    ``canonical_text`` and the canonical offsets remain the exact unnumbered read.
+    """
 
     source: Literal["nlab", "stacks", "wikipedia", "arxiv"]
     article_id: str
@@ -107,8 +142,40 @@ class ExternalSourceEvidence:
     section_label_or_tag: str | None
     exact_model_visible_text: str
     canonical_text: str
+    display_markdown: str
     result_kind: Literal["search", "fetch"]
+    source_ref: str | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
+    canonical_source_length: int | None = None
     renderer: Literal["official", "ar5iv"] | None = None
+
+    def __post_init__(self) -> None:
+        if not self.display_markdown.strip():
+            raise ValueError("external-source display Markdown must not be blank")
+        if (
+            len(self.display_markdown)
+            > EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS
+        ):
+            raise ValueError("external-source display Markdown exceeds its limit")
+        if self.source not in {"nlab", "stacks"}:
+            return
+        if self.source_ref is None or not self.source_ref.strip():
+            raise ValueError("local external-source evidence requires a source_ref")
+        if (
+            type(self.start_offset) is not int
+            or type(self.end_offset) is not int
+            or type(self.canonical_source_length) is not int
+            or not 0
+            <= self.start_offset
+            < self.end_offset
+            <= self.canonical_source_length
+        ):
+            raise ValueError("local external-source evidence requires a positive span")
+        if len(self.canonical_text) != self.end_offset - self.start_offset:
+            raise ValueError(
+                "local external-source canonical text must match its exact span"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +224,7 @@ class ParsedExternalSourceDocument:
     sections: tuple[ExternalSourceSection, ...]
     link_occurrences: tuple[ExternalSourceLinkOccurrence, ...] = ()
     resolution_dependencies: tuple[ExternalSourceCatalogLookup, ...] = ()
+    identity_projection: ExternalSourceIdentityProjection | None = None
 
     def __post_init__(self) -> None:
         if not self.source or not self.source_key:
@@ -217,6 +285,7 @@ class ExternalSourceSearchChunk:
     heading_path: tuple[str, ...]
     canonical_text: str
     model_text: str
+    display_markdown: str
     search_text: str
     start_offset: int
     end_offset: int
@@ -231,6 +300,8 @@ class ExternalSourceSearchChunk:
             raise ValueError("search chunk canonical_text must not be blank")
         if not self.model_text.strip():
             raise ValueError("search chunk model_text must not be blank")
+        if not self.display_markdown.strip():
+            raise ValueError("search chunk display_markdown must not be blank")
         if not self.search_text.strip():
             raise ValueError("search chunk search_text must not be blank")
         if self.start_offset < 0 or self.end_offset <= self.start_offset:

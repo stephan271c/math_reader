@@ -31,8 +31,12 @@ from app.external_sources.models import (
     normalize_external_sources,
 )
 from app.external_sources.contracts import ExternalSourceReference
+from app.external_sources.errors import (
+    ExternalSourceInvariantError,
+    ExternalSourceUnavailableError,
+)
 from app.external_sources.repository import normalize_external_source_identity
-from app.rag.embeddings import EmbeddingRuntime
+from app.rag.embeddings import EmbeddingRuntime, EmbeddingTemporarilyUnavailableError
 from app.rag.retrieval import RRF_K, _rrf_candidate_limit
 from app.rag.retrieval_config import normalize_hnsw_iterative_scan
 from doc_processing.retrieval.search_normalization import normalize_bm25_query
@@ -66,14 +70,18 @@ class ExternalSourceSearchResult:
     offset: int
     canonical_text: str
     model_text: str
+    display_markdown: str
+    start_offset: int
+    end_offset: int
+    canonical_source_length: int
     references: tuple[ExternalSourceReference, ...] = ()
 
 
-class ExternalSourceRetrievalDatabaseBoundaryError(RuntimeError):
+class ExternalSourceRetrievalDatabaseBoundaryError(ExternalSourceInvariantError):
     """Raised when external-source retrieval is attempted without PostgreSQL."""
 
 
-class ExternalSourceRetrievalInvariantError(RuntimeError):
+class ExternalSourceRetrievalInvariantError(ExternalSourceInvariantError):
     """Raised when an exact result has no atomically published search chunk."""
 
 
@@ -126,9 +134,14 @@ class ExternalSourceRetrievalService:
         query_vec: list[float] | None = None
         embedding_runtime = getattr(self, "embedding_runtime", None)
         if embedding_runtime is not None:
-            embedded_query: list[float] = await asyncio.to_thread(
-                embedding_runtime.embed_query, query
-            )
+            try:
+                embedded_query: list[float] = await asyncio.to_thread(
+                    embedding_runtime.embed_query, query
+                )
+            except EmbeddingTemporarilyUnavailableError as exc:
+                raise ExternalSourceUnavailableError(
+                    "External-source query retrieval is temporarily unavailable."
+                ) from exc
             settings = getattr(self, "settings", None)
             assert settings is not None
             if len(embedded_query) != settings.pgvector_dimensions:
@@ -233,7 +246,7 @@ class ExternalSourceRetrievalService:
             source_key=document.source_key,
             section_tag=tag,
             title=document.title,
-            canonical_url=_stacks_tag_url(tag),
+            canonical_url=stacks_tag_url(tag),
             chunk_key=chunk.chunk_key,
             section_keys=tuple(chunk.represented_section_keys),
             kind=chunk.kind,
@@ -244,6 +257,10 @@ class ExternalSourceRetrievalService:
             ),
             canonical_text=document.markdown[chunk.start_offset : chunk.end_offset],
             model_text=chunk.model_text,
+            display_markdown=chunk.display_markdown,
+            start_offset=chunk.start_offset,
+            end_offset=chunk.end_offset,
+            canonical_source_length=len(document.markdown),
             references=_document_references(document),
         )
 
@@ -302,6 +319,10 @@ class ExternalSourceRetrievalService:
                         chunk.start_offset : chunk.end_offset
                     ],
                     model_text=chunk.model_text,
+                    display_markdown=chunk.display_markdown,
+                    start_offset=chunk.start_offset,
+                    end_offset=chunk.end_offset,
+                    canonical_source_length=len(document.markdown),
                     references=_document_references(document),
                 )
             )
@@ -589,7 +610,10 @@ def _project_result(
     """Prefer a represented Stacks tag without changing the discovery chunk."""
 
     tagged_section = (
-        _represented_tagged_section(chunk, document)
+        select_stacks_tagged_section(
+            document,
+            section_keys=tuple(chunk.represented_section_keys),
+        )
         if source is ExternalSource.STACKS
         else None
     )
@@ -601,7 +625,7 @@ def _project_result(
         source_key=document.source_key,
         section_tag=tag,
         title=document.title,
-        canonical_url=_stacks_tag_url(tag) if tag else document.canonical_url,
+        canonical_url=stacks_tag_url(tag) if tag else document.canonical_url,
         chunk_key=chunk.chunk_key,
         section_keys=tuple(chunk.represented_section_keys),
         kind=chunk.kind,
@@ -609,6 +633,10 @@ def _project_result(
         offset=_markdown_line_offset(document.markdown, chunk.start_offset),
         canonical_text=document.markdown[chunk.start_offset : chunk.end_offset],
         model_text=chunk.model_text,
+        display_markdown=chunk.display_markdown,
+        start_offset=chunk.start_offset,
+        end_offset=chunk.end_offset,
+        canonical_source_length=len(document.markdown),
         references=_document_references(document),
     )
 
@@ -634,29 +662,104 @@ def _markdown_line_offset(markdown: str, character_offset: int) -> int:
     return markdown.count("\n", 0, character_offset) + 1
 
 
-def _represented_tagged_section(
-    chunk: ExternalSourceSearchChunk,
+def select_stacks_tagged_section(
     document: ExternalSourceDocument,
+    *,
+    section_keys: tuple[str, ...] = (),
+    source_span: tuple[int, int] | None = None,
 ) -> ExternalSourceSection | None:
+    """Return the one persisted Stacks tag represented by keys or a source span."""
+
     sections_by_key = {section.section_key: section for section in document.sections}
-    for section_key in chunk.represented_section_keys:
-        section = sections_by_key.get(section_key)
-        if section is not None and section.tag:
-            return section
-    # Proof chunks represent their own source span, but their explicit owner
-    # link is the preferred tagged unit for default statement-plus-proof reads.
-    for section_key in chunk.represented_section_keys:
-        section = sections_by_key.get(section_key)
-        if section is None:
-            continue
-        for linked_key in section.linked_section_keys:
-            linked = sections_by_key.get(linked_key)
-            if linked is not None and linked.tag:
-                return linked
-    return None
+    represented = [
+        section
+        for section_key in section_keys
+        if (section := sections_by_key.get(section_key)) is not None
+    ]
+    if source_span is not None:
+        start_offset, end_offset = source_span
+        represented.extend(
+            section
+            for section in document.sections
+            if section.start_offset < end_offset
+            and start_offset < section.end_offset
+            and (section.tag or section.linked_section_keys)
+        )
+
+    projections: list[tuple[ExternalSourceSection, ExternalSourceSection]] = []
+    for section in represented:
+        candidate = _stacks_tagged_owner(section, sections_by_key)
+        if candidate is not None:
+            projections.append((section, candidate))
+    if not projections:
+        return None
+
+    if source_span is None:
+        anchor = projections[0][1]
+    else:
+        start_offset, _end_offset = source_span
+        anchored = [
+            projection
+            for projection in projections
+            if projection[0].start_offset <= start_offset < projection[0].end_offset
+        ]
+        if not anchored:
+            return None
+        anchored.sort(
+            key=lambda projection: (
+                projection[0].end_offset - projection[0].start_offset,
+                projection[0].ordinal,
+                projection[0].section_key,
+            )
+        )
+        if (
+            len(anchored) > 1
+            and anchored[0][0].end_offset - anchored[0][0].start_offset
+            == anchored[1][0].end_offset - anchored[1][0].start_offset
+            and anchored[0][1].section_key != anchored[1][1].section_key
+        ):
+            return None
+        anchor = anchored[0][1]
+
+    candidates = {
+        candidate.section_key: candidate for _represented, candidate in projections
+    }
+    candidate_values = tuple(candidates.values())
+    if any(
+        not _nested_source_spans(left, right)
+        for index, left in enumerate(candidate_values)
+        for right in candidate_values[index + 1 :]
+    ):
+        return None
+    return anchor
 
 
-def _stacks_tag_url(tag: str) -> str:
+def _stacks_tagged_owner(
+    section: ExternalSourceSection,
+    sections_by_key: dict[str, ExternalSourceSection],
+) -> ExternalSourceSection | None:
+    if section.tag:
+        return section
+    linked_tagged = {
+        linked.section_key: linked
+        for linked_key in section.linked_section_keys
+        if (linked := sections_by_key.get(linked_key)) is not None and linked.tag
+    }
+    return next(iter(linked_tagged.values())) if len(linked_tagged) == 1 else None
+
+
+def _nested_source_spans(
+    left: ExternalSourceSection,
+    right: ExternalSourceSection,
+) -> bool:
+    return (
+        left.start_offset <= right.start_offset and right.end_offset <= left.end_offset
+    ) or (
+        right.start_offset <= left.start_offset and left.end_offset <= right.end_offset
+    )
+
+
+def stacks_tag_url(tag: str) -> str:
     return STACKS_TAG_URL + tag.upper()
 
 
