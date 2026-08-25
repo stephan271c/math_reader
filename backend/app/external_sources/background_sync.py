@@ -134,6 +134,30 @@ class ExternalSourceSyncStateService:
         self._release(state)
         await self.session.flush()
 
+    async def record_projection_success(
+        self,
+        source: str,
+        token: UUID,
+        index_fingerprint: str,
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        """Complete a stored-snapshot migration without owning Git state."""
+
+        timestamp = now or datetime.now(UTC)
+        state = await self._require_lease(source, token, timestamp)
+        if state.reconciliation_incomplete:
+            raise RuntimeError(
+                "Cannot complete a projection migration during reconciliation."
+            )
+        state.completed_index_fingerprint = index_fingerprint
+        # A projection-only pass intentionally does not inspect Git. Keep the source
+        # immediately due so the next admitted pass can perform the upstream check.
+        state.next_run_at = timestamp
+        state.last_error_code = None
+        self._release(state)
+        await self.session.flush()
+
     async def mark_reconciliation_started(
         self, source: str, token: UUID, *, now: datetime | None = None
     ) -> None:

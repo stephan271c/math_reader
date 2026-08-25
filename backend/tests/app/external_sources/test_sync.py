@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from pathlib import Path
 import subprocess
 from uuid import uuid4
@@ -13,8 +14,12 @@ from sqlalchemy.orm import selectinload
 from app.core.config import Settings
 from app.external_sources.catalog import stored_reference_catalog
 from app.external_sources.chunking import build_external_source_chunks
-from app.external_sources.models import ExternalSource, ExternalSourceDocument
+from app.external_sources.models import (
+    ExternalSource,
+    ExternalSourceDocument,
+)
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
+import app.external_sources.parsing as parsing_module
 from app.external_sources.repository import ExternalSourceRepository
 import app.external_sources.sync as sync_module
 from app.external_sources.sync import (
@@ -55,6 +60,202 @@ def test_synchronizer_requires_an_embedding_runtime() -> None:
             None,  # type: ignore[arg-type]
             settings=Settings(_env_file=None),
         )
+
+
+def test_sync_runtime_has_no_document_preview_generation_surface() -> None:
+    source = inspect.getsource(sync_module)
+    for obsolete_marker in (
+        "nlab-content-html",
+        "nlab_html",
+        "pdflatex",
+        "nlab_html_presentation",
+        "stacks_presentation",
+        "presentation_generation",
+        "publish_presentation",
+        "document_render",
+        "preview_artifact",
+        "preview_runtime",
+        "renderer_task_scope",
+    ):
+        assert obsolete_marker not in source
+
+
+class _IdentityWorkspace:
+    def __init__(self, documents: dict[str, str], titles: dict[str, str]) -> None:
+        self.documents = documents
+        self.titles = titles
+        self.reads: list[str] = []
+
+    def read_blob(self, _commit: str, source_key: str) -> str:
+        self.reads.append(source_key)
+        if source_key.endswith("/name"):
+            return self.titles[str(Path(source_key).parent / "content.md")]
+        return self.documents[source_key]
+
+
+@pytest.mark.parametrize("candidate_count", [1, 9])
+async def test_nlab_candidates_are_scanned_then_fully_parsed_for_small_and_large_sets(
+    monkeypatch: pytest.MonkeyPatch,
+    candidate_count: int,
+) -> None:
+    source_keys = tuple(
+        f"pages/{index}/content.md" for index in range(1, candidate_count + 1)
+    )
+    target_title = f"Page {candidate_count}"
+    workspace = _IdentityWorkspace(
+        {
+            source_key: (
+                f"# Page {index}\n"
+                + (
+                    f"See [[{target_title}]].\n"
+                    if index == 1 and candidate_count > 1
+                    else "Body.\n"
+                )
+            )
+            for index, source_key in enumerate(source_keys, start=1)
+        },
+        {
+            source_key: f"Page {index}"
+            for index, source_key in enumerate(source_keys, start=1)
+        },
+    )
+    synchronizer = ExternalSourceSynchronizer(
+        None,  # type: ignore[arg-type]
+        settings=Settings(_env_file=None),
+        embedding_runtime=_EmbeddingRuntime(),
+    )
+    events: list[tuple[str, str]] = []
+    discover = sync_module.discover_external_source_identities
+    parse_document = sync_module.parse_external_source_file
+
+    def record_scan(source: str, source_key: str, *args, **kwargs):
+        events.append(("scan", source_key))
+        return discover(source, source_key, *args, **kwargs)
+
+    def record_parse(source: str, source_key: str, raw_source: str, **kwargs):
+        events.append(("parse", source_key))
+        return parse_document(source, source_key, raw_source, **kwargs)
+
+    monkeypatch.setattr(sync_module, "discover_external_source_identities", record_scan)
+    monkeypatch.setattr(sync_module, "parse_external_source_file", record_parse)
+    metrics = sync_module._SyncMetrics()
+    plan = sync_module.ExternalSourceUpdatePlan(
+        source=ExternalSource.NLAB,
+        previous_commit=None,
+        current_commit="prepared",
+        changed_source_keys=source_keys,
+    )
+    catalog = await synchronizer._discover_incoming_reference_catalog(
+        ExternalSourceReferenceCatalog(),
+        workspace,  # type: ignore[arg-type]
+        plan,
+        source_keys,
+        (),
+        metrics=metrics,
+    )
+
+    assert metrics.parsed_documents == 0
+    assert events == [("scan", source_key) for source_key in source_keys]
+    discovery_reads = [
+        path
+        for source_key in source_keys
+        for path in (source_key, str(Path(source_key).parent / "name"))
+    ]
+    assert workspace.reads == discovery_reads
+    assert metrics.identity_discovery == [
+        sync_module.ExternalSourceIdentityDiscoveryDiagnostics(
+            candidate_count=candidate_count,
+            full_parser_invocation_count=0,
+            identity_scan_invocation_count=candidate_count,
+        )
+    ]
+    status, target = catalog.resolve("nlab", target_title)
+    assert status == "resolved"
+    assert target is not None and target.article == source_keys[-1]
+
+    for source_key in source_keys:
+        parsed_input = await synchronizer._read_unresolved_document_input(
+            workspace,  # type: ignore[arg-type]
+            plan,
+            source_key,
+            owned_stacks_tags=(),
+            metrics=metrics,
+        )
+        del parsed_input
+
+    assert events == [
+        *(("scan", source_key) for source_key in source_keys),
+        *(("parse", source_key) for source_key in source_keys),
+    ]
+    assert workspace.reads == [*discovery_reads, *discovery_reads]
+    assert metrics.parsed_documents == candidate_count
+    assert metrics.full_parser_invocation_count == candidate_count
+
+
+async def test_large_stacks_identity_discovery_uses_manifest_without_tex_reads() -> (
+    None
+):
+    source_keys = ("fixture-algebra.tex", "fixture-schemes.tex")
+
+    class NoReadWorkspace:
+        def read_blob(self, _commit: str, _source_key: str) -> str:
+            raise AssertionError("Stacks identity discovery must not read chapter TeX")
+
+    synchronizer = ExternalSourceSynchronizer(
+        None,  # type: ignore[arg-type]
+        settings=Settings(_env_file=None),
+        embedding_runtime=_EmbeddingRuntime(),
+    )
+    metrics = sync_module._SyncMetrics()
+    await synchronizer._discover_incoming_reference_catalog(
+        ExternalSourceReferenceCatalog(),
+        NoReadWorkspace(),  # type: ignore[arg-type]
+        sync_module.ExternalSourceUpdatePlan(
+            source=ExternalSource.STACKS,
+            previous_commit=None,
+            current_commit="prepared",
+            changed_source_keys=source_keys,
+            stacks_tags={
+                "fixture-algebra-lemma-widget": "Z1AB",
+                "fixture-schemes-lemma-separated": "Z2CD",
+            },
+        ),
+        source_keys,
+        (
+            ("fixture-algebra.tex", "fixture-algebra-lemma-widget", "Z1AB"),
+            ("fixture-schemes.tex", "fixture-schemes-lemma-separated", "Z2CD"),
+        ),
+        metrics=metrics,
+    )
+
+    assert metrics.parsed_documents == 0
+    assert metrics.identity_discovery == [
+        sync_module.ExternalSourceIdentityDiscoveryDiagnostics(
+            candidate_count=2,
+            full_parser_invocation_count=0,
+            identity_scan_invocation_count=2,
+        )
+    ]
+
+
+def test_hybrid_identity_discovery_surfaces_are_removed() -> None:
+    assert (
+        "external_source_identity_retained_parse_max_documents"
+        not in Settings.model_fields
+    )
+    assert (
+        "external_source_identity_retained_parse_max_bytes" not in Settings.model_fields
+    )
+    assert not hasattr(parsing_module, "estimate_retained_parse_bytes")
+    assert not hasattr(sync_module, "_estimate_retained_tag_map_bytes")
+    assert not hasattr(ExternalSourceSynchronizer, "_add_incoming_reference_identities")
+    assert tuple(
+        sync_module.ExternalSourceIdentityDiscoveryDiagnostics.__dataclass_fields__
+    ) == (
+        "candidate_count",
+        "full_parser_invocation_count",
+        "identity_scan_invocation_count",
+    )
 
 
 async def test_same_source_syncs_serialize_the_mutable_checkout(
@@ -119,7 +320,7 @@ async def test_same_source_syncs_serialize_the_mutable_checkout(
     assert maximum_active == 1
 
 
-def test_workspace_enumerates_one_complete_checkout_and_reads_files_locally(
+def test_workspace_enumerates_checkout_and_reads_pinned_git_blobs(
     tmp_path: Path,
 ) -> None:
     previous, current = "a" * 40, "b" * 40
@@ -131,11 +332,16 @@ def test_workspace_enumerates_one_complete_checkout_and_reads_files_locally(
         command = arguments[1:]
         if command == ("rev-parse", "FETCH_HEAD"):
             return current
-        if command[:3] == ("ls-tree", "-r", "--name-only"):
+        if command[:3] == ("ls-tree", "-rz", "--name-only"):
             return (
-                "pages/1/content.md\npages/1/name\n"
-                "pages/2/content.md\npages/2/name\nREADME\n"
+                "pages/1/content.md\0pages/1/name\0"
+                "pages/2/content.md\0pages/2/name\0README\0"
             )
+        if command[:1] == ("show",):
+            return {
+                f"{current}:pages/1/content.md": "First",
+                f"{current}:pages/2/name": "Second page",
+            }[command[1]]
         if command[:1] in {("cat-file",), ("diff",)}:
             raise AssertionError("canonical preparation must not inspect an old tree")
         if command == ("fetch", "--depth=1", "origin", previous):
@@ -170,7 +376,150 @@ def test_workspace_enumerates_one_complete_checkout_and_reads_files_locally(
     assert workspace.read_blob(current, "pages/2/name") == "Second page"
     assert ("git", "fetch", "--prune", "--depth=1", "origin", "main") in calls
     assert ("git", "checkout", "--detach", "--force", current) in calls
-    assert not any(call[1:2] == ("show",) for call in calls)
+    assert ("git", "show", f"{current}:pages/1/content.md") in calls
+    assert ("git", "show", f"{current}:pages/2/name") in calls
+
+
+def test_workspace_remote_head_does_not_hydrate_checkout(tmp_path: Path) -> None:
+    upstream = tmp_path / "remote-head-upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "sync-test@example.invalid")
+    _git(upstream, "config", "user.name", "Sync Test")
+    (upstream / "README").write_text("head only\n", encoding="utf-8")
+    _git(upstream, "add", "README")
+    _git(upstream, "commit", "-m", "Initial")
+
+    root = tmp_path / "remote-head-workspaces"
+    workspace = GitExternalSourceWorkspace(
+        root=root,
+        spec=ExternalSourceGitSpec(ExternalSource.NLAB, upstream.as_uri(), "main"),
+        timeout_seconds=5,
+    )
+
+    assert workspace.remote_head() == _git(upstream, "rev-parse", "HEAD")
+    assert not workspace.path.exists()
+
+
+def test_workspace_reads_symlink_blob_without_following_checkout_target(
+    tmp_path: Path,
+) -> None:
+    upstream = tmp_path / "symlink-upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "sync-test@example.invalid")
+    _git(upstream, "config", "user.name", "Sync Test")
+    (upstream / "tags").mkdir()
+    (upstream / "tags" / "tags").write_text("", encoding="utf-8")
+    (upstream / "data").mkdir()
+    target = upstream / "data" / "source.txt"
+    target.write_text("first target bytes\n", encoding="utf-8")
+    (upstream / "fixture-schemes.tex").symlink_to("data/source.txt")
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-m", "Add admitted symlink")
+    previous = _git(upstream, "rev-parse", "HEAD")
+
+    workspace = GitExternalSourceWorkspace(
+        root=tmp_path / "symlink-workspaces",
+        spec=ExternalSourceGitSpec(ExternalSource.STACKS, upstream.as_uri(), "main"),
+        timeout_seconds=5,
+    )
+    initial = workspace.prepare(None)
+
+    assert initial.changed_source_keys == ("fixture-schemes.tex",)
+    assert workspace.read_blob(previous, "fixture-schemes.tex") == "data/source.txt"
+    assert workspace.blob_id(previous, "fixture-schemes.tex") == _git(
+        upstream, "rev-parse", f"{previous}:fixture-schemes.tex"
+    )
+
+    target.write_text("different target bytes\n", encoding="utf-8")
+    _git(upstream, "add", "data/source.txt")
+    _git(upstream, "commit", "-m", "Change only unadmitted target")
+    plan = workspace.incremental(workspace.prepare_checkpoint(previous))
+
+    assert plan.changed_source_keys == ()
+    assert plan.deleted_source_keys == ()
+    assert (
+        workspace.read_blob(plan.current_commit, "fixture-schemes.tex")
+        == "data/source.txt"
+    )
+
+
+def test_full_enumeration_is_nul_safe_for_unusual_eligible_path(
+    tmp_path: Path,
+) -> None:
+    upstream = tmp_path / "unusual-path-upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "sync-test@example.invalid")
+    _git(upstream, "config", "user.name", "Sync Test")
+    unusual_page = upstream / "pages" / "tab\tpage"
+    unusual_page.mkdir(parents=True)
+    (unusual_page / "name").write_text("Unusual\n", encoding="utf-8")
+    (unusual_page / "content.md").write_text("Pinned content.\n", encoding="utf-8")
+    _git(upstream, "add", "pages")
+    _git(upstream, "commit", "-m", "Add unusual eligible path")
+
+    workspace = GitExternalSourceWorkspace(
+        root=tmp_path / "unusual-path-workspaces",
+        spec=ExternalSourceGitSpec(ExternalSource.NLAB, upstream.as_uri(), "main"),
+        timeout_seconds=5,
+    )
+    plan = workspace.prepare(None)
+    source_key = "pages/tab\tpage/content.md"
+
+    assert plan.changed_source_keys == (source_key,)
+    assert workspace.read_blob(plan.current_commit, source_key) == "Pinned content.\n"
+
+
+def test_workspace_plans_rename_aware_incremental_diff_from_retained_commits(
+    tmp_path: Path,
+) -> None:
+    upstream = tmp_path / "incremental-upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "sync-test@example.invalid")
+    _git(upstream, "config", "user.name", "Sync Test")
+    for page_id in ("1", "2"):
+        page = upstream / "pages" / page_id
+        page.mkdir(parents=True)
+        (page / "name").write_text(f"Page {page_id}\n", encoding="utf-8")
+        (page / "content.md").write_text(f"Original {page_id}.\n", encoding="utf-8")
+    _git(upstream, "add", "pages")
+    _git(upstream, "commit", "-m", "Initial pages")
+    previous = _git(upstream, "rev-parse", "HEAD")
+
+    workspace = GitExternalSourceWorkspace(
+        root=tmp_path / "incremental-workspaces",
+        spec=ExternalSourceGitSpec(ExternalSource.NLAB, upstream.as_uri(), "main"),
+        timeout_seconds=5,
+    )
+    workspace.prepare(None)
+
+    (upstream / "pages" / "1" / "content.md").write_text(
+        "Changed one.\n", encoding="utf-8"
+    )
+    _git(upstream, "mv", "pages/2", "pages/3")
+    (upstream / "README").write_text("not admitted\n", encoding="utf-8")
+    _git(upstream, "add", "pages", "README")
+    _git(upstream, "commit", "-m", "Change and rename")
+    current = _git(upstream, "rev-parse", "HEAD")
+
+    checkpoint = workspace.prepare_checkpoint(previous)
+    plan = workspace.incremental(checkpoint)
+
+    assert checkpoint.diff_base_available
+    assert plan.previous_commit == previous
+    assert plan.current_commit == current
+    assert plan.changed_source_keys == (
+        "pages/1/content.md",
+        "pages/3/content.md",
+    )
+    assert plan.deleted_source_keys == ("pages/2/content.md",)
+    assert workspace.read_blob(current, "pages/1/content.md") == "Changed one.\n"
+    assert workspace.blob_id(current, "pages/1/content.md") == _git(
+        upstream, "rev-parse", f"{current}:pages/1/content.md"
+    )
 
 
 def test_stacks_workspace_enumerates_all_tex_sources_and_loads_tags(
@@ -183,8 +532,10 @@ def test_stacks_workspace_enumerates_all_tex_sources_and_loads_tags(
         command = arguments[1:]
         if command == ("rev-parse", "FETCH_HEAD"):
             return current
-        if command[:3] == ("ls-tree", "-r", "--name-only"):
-            return "schemes.tex\nmore.tex\nREADME\ntags/tags\n"
+        if command[:3] == ("ls-tree", "-rz", "--name-only"):
+            return "fixture-schemes.tex\0more.tex\0README\0tags/tags\0"
+        if command == ("show", f"{current}:tags/tags"):
+            return "Z1AB,fixture-schemes-lemma-separated\n"
         return ""
 
     workspace_path = tmp_path / "stacks"
@@ -205,6 +556,93 @@ def test_stacks_workspace_enumerates_all_tex_sources_and_loads_tags(
     assert plan.changed_source_keys == ("fixture-schemes.tex", "more.tex")
     assert plan.stacks_tags == {"fixture-schemes-lemma-separated": "Z1AB"}
     assert plan.rebuild is True
+
+
+def test_stacks_manifest_diff_plans_no_unrelated_chapter_blobs(tmp_path: Path) -> None:
+    upstream = tmp_path / "stacks-manifest-upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "sync-test@example.invalid")
+    _git(upstream, "config", "user.name", "Sync Test")
+    (upstream / "tags").mkdir()
+    (upstream / "tags" / "tags").write_text(
+        "Z1AB fixture-schemes-lemma-one\nZ2CD fixture-algebra-lemma-two\n",
+        encoding="utf-8",
+    )
+    (upstream / "fixture-schemes.tex").write_text("schemes\n", encoding="utf-8")
+    (upstream / "fixture-algebra.tex").write_text("algebra\n", encoding="utf-8")
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-m", "Initial manifest")
+    previous = _git(upstream, "rev-parse", "HEAD")
+
+    workspace = GitExternalSourceWorkspace(
+        root=tmp_path / "stacks-manifest-workspaces",
+        spec=ExternalSourceGitSpec(ExternalSource.STACKS, upstream.as_uri(), "main"),
+        timeout_seconds=5,
+    )
+    workspace.prepare(None)
+    (upstream / "tags" / "tags").write_text(
+        "Z3EF fixture-schemes-lemma-one\nZ2CD fixture-algebra-lemma-two\n",
+        encoding="utf-8",
+    )
+    _git(upstream, "add", "tags/tags")
+    _git(upstream, "commit", "-m", "Move one public tag")
+
+    plan = workspace.incremental(workspace.prepare_checkpoint(previous))
+
+    assert plan.changed_source_keys == ()
+    assert plan.deleted_source_keys == ()
+    assert plan.previous_stacks_tags == {
+        "fixture-schemes-lemma-one": "Z1AB",
+        "fixture-algebra-lemma-two": "Z2CD",
+    }
+    assert plan.stacks_tags == {
+        "fixture-schemes-lemma-one": "Z3EF",
+        "fixture-algebra-lemma-two": "Z2CD",
+    }
+
+
+def test_missing_diff_base_falls_back_to_explicit_enumeration(tmp_path: Path) -> None:
+    previous, current = "a" * 40, "b" * 40
+    calls: list[tuple[str, ...]] = []
+
+    def run(arguments: tuple[str, ...], *, cwd: Path | None, timeout: float) -> str:
+        del cwd, timeout
+        calls.append(arguments)
+        command = arguments[1:]
+        if command == ("rev-parse", "FETCH_HEAD"):
+            return current
+        if command[:1] == ("cat-file",) or command == (
+            "fetch",
+            "--depth=1",
+            "origin",
+            previous,
+        ):
+            raise RuntimeError("old object unavailable")
+        if command[:3] == ("ls-tree", "-rz", "--name-only"):
+            return "pages/1/content.md\0pages/1/name\0"
+        if command[:1] == ("diff",):
+            raise AssertionError("untrusted base must not be diffed")
+        return ""
+
+    workspace_path = tmp_path / "nlab"
+    (workspace_path / ".git").mkdir(parents=True)
+    (workspace_path / "pages" / "1").mkdir(parents=True)
+    (workspace_path / "pages" / "1" / "content.md").write_text(
+        "Current\n", encoding="utf-8"
+    )
+    (workspace_path / "pages" / "1" / "name").write_text("Current\n", encoding="utf-8")
+    workspace = GitExternalSourceWorkspace(
+        root=tmp_path,
+        spec=ExternalSourceGitSpec(ExternalSource.NLAB, "unused", "main"),
+        timeout_seconds=1,
+        command_runner=run,
+    )
+
+    plan = workspace.prepare(previous)
+
+    assert plan.changed_source_keys == ("pages/1/content.md",)
+    assert not any(call[1:2] == ("diff",) for call in calls)
 
 
 def test_stacks_tag_manifest_accepts_both_common_orientations() -> None:
@@ -287,21 +725,12 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
     monkeypatch.setattr(sync_module, "parse_external_source_file", record_parse)
     progress = []
     runtime = _EmbeddingRuntime()
-    catalog_builds = 0
     fingerprint_calls = 0
     resolution_calls = 0
     projection_hash_calls = 0
-    add_incoming_identities = (
-        ExternalSourceSynchronizer._add_incoming_reference_identities
-    )
     index_fingerprint = sync_module.external_source_index_fingerprint
     resolve_links = sync_module.resolve_document_links
     projection_fingerprint = sync_module.resolved_projection_fingerprint
-
-    def record_catalog_build(*args, **kwargs):
-        nonlocal catalog_builds
-        catalog_builds += 1
-        return add_incoming_identities(*args, **kwargs)
 
     def record_index_fingerprint(settings: Settings) -> str:
         nonlocal fingerprint_calls
@@ -318,11 +747,6 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
         projection_hash_calls += 1
         return projection_fingerprint(*args, **kwargs)
 
-    monkeypatch.setattr(
-        ExternalSourceSynchronizer,
-        "_add_incoming_reference_identities",
-        record_catalog_build,
-    )
     monkeypatch.setattr(
         sync_module,
         "external_source_index_fingerprint",
@@ -362,14 +786,13 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
     assert rebuilt_result.rebuilt
     assert rebuilt_result.was_current is False
     assert rebuilt_result.changed_documents == 3
-    assert parsed_source_keys.count("pages/1/content.md") == 3
-    assert parsed_source_keys.count("pages/2/content.md") == 3
+    assert parsed_source_keys.count("pages/1/content.md") == 2
+    assert parsed_source_keys.count("pages/2/content.md") == 2
     assert parsed_source_keys.count("pages/3/content.md") == 2
-    # The proven same-checkpoint no-op does not rebuild the incoming catalog.
-    assert catalog_builds == 3
+    # The no-op reads no blobs; the one-page Git diff parses only the addition.
     assert fingerprint_calls == 4
-    assert resolution_calls == 8
-    assert projection_hash_calls == 8
+    assert resolution_calls == 6
+    assert projection_hash_calls == 6
     assert runtime.calls == 6
     assert not hasattr(sync_module.ExternalSourceReferenceCatalog, "fingerprint")
     assert any(item.stage == "current" for item in progress)
@@ -391,10 +814,340 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
             for document in documents
             for chunk in document.chunks
         )
+        assert all(
+            chunk.display_markdown.strip()
+            for document in documents
+            for chunk in document.chunks
+        )
         assert (
             await ExternalSourceRepository(session).current_commit(ExternalSource.NLAB)
             == updated_commit
         )
+
+
+async def test_force_rebuild_with_embedding_revision_change_infers_once(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    upstream = tmp_path / "force-rebuild-upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "sync-test@example.invalid")
+    _git(upstream, "config", "user.name", "Sync Test")
+    page = upstream / "pages" / "1"
+    page.mkdir(parents=True)
+    (page / "name").write_text("Rebuild once\n", encoding="utf-8")
+    (page / "content.md").write_text("# Rebuild once\n\nBody.\n", encoding="utf-8")
+    _git(upstream, "add", "pages")
+    _git(upstream, "commit", "-m", "Initial page")
+
+    settings = Settings(
+        _env_file=None,
+        external_source_corpora_dir=tmp_path / "force-rebuild-workspaces",
+        external_source_nlab_repository_url=upstream.as_uri(),
+        external_source_nlab_branch="main",
+        pgvector_dimensions=1024,
+    )
+    await ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(),
+    ).synchronize("nlab")
+
+    runtime = _EmbeddingRuntime()
+    result = await ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings.model_copy(
+            update={"embedding_model_name": "replacement-embedding-model"}
+        ),
+        embedding_runtime=runtime,
+    ).synchronize("nlab", rebuild=True)
+
+    assert result.rebuilt
+    assert result.changed_documents == 1
+    assert runtime.calls == 1
+
+
+async def test_interrupted_incremental_retry_keeps_checkpoint_and_skips_fresh_work(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    upstream = tmp_path / "interrupted-incremental-upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "sync-test@example.invalid")
+    _git(upstream, "config", "user.name", "Sync Test")
+    for page_id in ("1", "2"):
+        page = upstream / "pages" / page_id
+        page.mkdir(parents=True)
+        (page / "name").write_text(f"Page {page_id}\n", encoding="utf-8")
+        (page / "content.md").write_text(
+            f"# Page {page_id}\n\nInitial.\n", encoding="utf-8"
+        )
+    _git(upstream, "add", "pages")
+    _git(upstream, "commit", "-m", "Initial")
+    completed_commit = _git(upstream, "rev-parse", "HEAD")
+
+    settings = Settings(
+        _env_file=None,
+        external_source_corpora_dir=tmp_path / "interrupted-workspaces",
+        external_source_nlab_repository_url=upstream.as_uri(),
+        external_source_nlab_branch="main",
+        pgvector_dimensions=1024,
+    )
+    await ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(),
+    ).synchronize("nlab")
+
+    for page_id in ("1", "2"):
+        (upstream / "pages" / page_id / "content.md").write_text(
+            f"# Page {page_id}\n\nChanged.\n", encoding="utf-8"
+        )
+    _git(upstream, "add", "pages")
+    _git(upstream, "commit", "-m", "Change two pages")
+    candidate_commit = _git(upstream, "rev-parse", "HEAD")
+
+    class FailingRuntime(_EmbeddingRuntime):
+        def embed_texts(self, texts: list[str], **kwargs: object) -> list[list[float]]:
+            if self.calls == 1:
+                raise RuntimeError("injected incremental failure")
+            return super().embed_texts(texts, **kwargs)
+
+    with pytest.raises(RuntimeError, match="injected incremental failure"):
+        await ExternalSourceSynchronizer(
+            session_factory,
+            settings=settings,
+            embedding_runtime=FailingRuntime(),
+        ).synchronize("nlab")
+
+    async with session_factory() as session:
+        assert await ExternalSourceRepository(session).current_commit("nlab") == (
+            completed_commit
+        )
+
+    retry_runtime = _EmbeddingRuntime()
+    result = await ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=retry_runtime,
+    ).synchronize("nlab")
+
+    assert result.current_commit == candidate_commit
+    assert result.changed_documents == 1
+    assert retry_runtime.calls == 1
+
+
+async def test_incremental_rename_retargets_unchanged_dependency_owner(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    upstream = tmp_path / "rename-closure-upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "sync-test@example.invalid")
+    _git(upstream, "config", "user.name", "Sync Test")
+    target = upstream / "pages" / "1"
+    target.mkdir(parents=True)
+    (target / "name").write_text("Target\n", encoding="utf-8")
+    (target / "content.md").write_text("# Target\n\nBody.\n", encoding="utf-8")
+    dependent = upstream / "pages" / "2"
+    dependent.mkdir(parents=True)
+    (dependent / "name").write_text("Dependent\n", encoding="utf-8")
+    (dependent / "content.md").write_text("See [[Target]].\n", encoding="utf-8")
+    _git(upstream, "add", "pages")
+    _git(upstream, "commit", "-m", "Initial dependency")
+
+    settings = Settings(
+        _env_file=None,
+        external_source_corpora_dir=tmp_path / "rename-closure-workspaces",
+        external_source_nlab_repository_url=upstream.as_uri(),
+        external_source_nlab_branch="main",
+        pgvector_dimensions=1024,
+    )
+    await ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(),
+    ).synchronize("nlab")
+
+    _git(upstream, "mv", "pages/1", "pages/3")
+    _git(upstream, "commit", "-m", "Rename target page")
+    runtime = _EmbeddingRuntime()
+    result = await ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=runtime,
+    ).synchronize("nlab")
+
+    assert result.deleted_documents == 1
+    assert result.changed_documents == 2
+    assert runtime.calls == 1
+    async with session_factory() as session:
+        repository = ExternalSourceRepository(session)
+        assert await repository.get_document("nlab", "pages/1/content.md") is None
+        assert await repository.get_document("nlab", "pages/3/content.md") is not None
+        assert await repository.document_references("nlab", "pages/2/content.md") == (
+            {"source": "nlab", "article": "pages/3/content.md"},
+        )
+
+
+async def test_stacks_manifest_update_parses_only_changed_tag_owner(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upstream = tmp_path / "stacks-owner-upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "sync-test@example.invalid")
+    _git(upstream, "config", "user.name", "Sync Test")
+    (upstream / "tags").mkdir()
+    (upstream / "tags" / "tags").write_text(
+        "Z1AB fixture-schemes-lemma-separated\nZ2CD fixture-algebra-lemma-widget\n",
+        encoding="utf-8",
+    )
+    (upstream / "fixture-schemes.tex").write_text(
+        "\\section{Fixture schemes}\n"
+        "\\begin{lemma}\\label{lemma-separated}Separated.\\end{lemma}\n",
+        encoding="utf-8",
+    )
+    (upstream / "fixture-algebra.tex").write_text(
+        "\\section{Fixture algebra}\n\\begin{lemma}\\label{lemma-widget}A widget.\\end{lemma}\n",
+        encoding="utf-8",
+    )
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-m", "Initial Stacks subset")
+
+    settings = Settings(
+        _env_file=None,
+        external_source_corpora_dir=tmp_path / "stacks-owner-workspaces",
+        external_source_stacks_repository_url=upstream.as_uri(),
+        external_source_stacks_branch="main",
+        pgvector_dimensions=1024,
+    )
+    await ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(),
+    ).synchronize("stacks")
+
+    (upstream / "tags" / "tags").write_text(
+        "Z3EF fixture-schemes-lemma-separated\nZ2CD fixture-algebra-lemma-widget\n",
+        encoding="utf-8",
+    )
+    _git(upstream, "add", "tags/tags")
+    _git(upstream, "commit", "-m", "Move one tag")
+    parsed: list[str] = []
+    parse_document = sync_module.parse_external_source_file
+
+    def record_parse(source: str, source_key: str, raw_source: str, **kwargs):
+        parsed.append(source_key)
+        return parse_document(source, source_key, raw_source, **kwargs)
+
+    monkeypatch.setattr(sync_module, "parse_external_source_file", record_parse)
+    result = await ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(),
+    ).synchronize("stacks")
+
+    assert parsed == ["fixture-schemes.tex"]
+    assert result.changed_documents == 1
+    async with session_factory() as session:
+        repository = ExternalSourceRepository(session)
+        assert await repository.get_tagged_section("Z1AB") is None
+        moved = await repository.get_tagged_section("Z3EF")
+        assert moved is not None
+        owner = await repository.get_document("stacks", "fixture-schemes.tex")
+        assert owner is not None
+        assert moved.document_id == owner.id
+        assert owner.chunks
+        assert all(chunk.display_markdown.strip() for chunk in owner.chunks)
+
+
+async def test_stacks_chapter_addition_reparses_previous_manifest_owner(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upstream = tmp_path / "stacks-owner-move-upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "sync-test@example.invalid")
+    _git(upstream, "config", "user.name", "Sync Test")
+    (upstream / "tags").mkdir()
+    (upstream / "tags" / "tags").write_text("Z1AB foo-bar-lemma\n", encoding="utf-8")
+    (upstream / "foo.tex").write_text(
+        "\\section{Foo}\n\\begin{lemma}\\label{bar-lemma}Old owner.\\end{lemma}\n",
+        encoding="utf-8",
+    )
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-m", "Initial longest available owner")
+
+    settings = Settings(
+        _env_file=None,
+        external_source_corpora_dir=tmp_path / "stacks-owner-move-workspaces",
+        external_source_stacks_repository_url=upstream.as_uri(),
+        external_source_stacks_branch="main",
+        pgvector_dimensions=1024,
+    )
+    await ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(),
+    ).synchronize("stacks")
+
+    (upstream / "foo-bar.tex").write_text(
+        "\\section{Foo Bar}\n\\begin{lemma}\\label{lemma}New owner.\\end{lemma}\n",
+        encoding="utf-8",
+    )
+    _git(upstream, "add", "foo-bar.tex")
+    _git(upstream, "commit", "-m", "Add longer matching chapter stem")
+    parsed: list[str] = []
+    identity_scans: list[str] = []
+    parse_document = sync_module.parse_external_source_file
+    identity_scan = sync_module.discover_external_source_identities
+
+    def record_parse(source: str, source_key: str, raw_source: str, **kwargs):
+        parsed.append(source_key)
+        return parse_document(source, source_key, raw_source, **kwargs)
+
+    def record_identity_scan(
+        source: str, source_key: str, raw_source: str | None = None, **kwargs
+    ):
+        identity_scans.append(source_key)
+        return identity_scan(source, source_key, raw_source, **kwargs)
+
+    monkeypatch.setattr(sync_module, "parse_external_source_file", record_parse)
+    monkeypatch.setattr(
+        sync_module, "discover_external_source_identities", record_identity_scan
+    )
+    result = await ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(),
+    ).synchronize("stacks")
+
+    assert parsed == ["foo-bar.tex", "foo.tex"]
+    assert identity_scans == ["foo-bar.tex", "foo.tex"]
+    assert result.changed_documents == 2
+    assert result.identity_discovery == (
+        sync_module.ExternalSourceIdentityDiscoveryDiagnostics(
+            candidate_count=2,
+            full_parser_invocation_count=2,
+            identity_scan_invocation_count=2,
+        ),
+    )
+    async with session_factory() as session:
+        repository = ExternalSourceRepository(session)
+        tagged = await repository.get_tagged_section("Z1AB")
+        new_owner = await repository.get_document("stacks", "foo-bar.tex")
+        old_owner = await repository.get_document("stacks", "foo.tex")
+        assert tagged is not None and new_owner is not None and old_owner is not None
+        assert tagged.document_id == new_owner.id
+        assert all(section.tag is None for section in old_owner.sections)
 
 
 async def test_nlab_sync_resolves_only_admitted_cross_corpus_targets(
@@ -544,8 +1297,12 @@ See [the reduction](#DR).
             assert commit == "prepared"
             return title if path.endswith("/name") else source
 
-    incoming = ExternalSourceSynchronizer._add_incoming_reference_identities(
-        object(),  # type: ignore[arg-type]
+    synchronizer = ExternalSourceSynchronizer(
+        session_factory,
+        settings=Settings(_env_file=None),
+        embedding_runtime=_EmbeddingRuntime(),
+    )
+    incoming = await synchronizer._discover_incoming_reference_catalog(
         ExternalSourceReferenceCatalog(),
         _Workspace(),  # type: ignore[arg-type]
         sync_module.ExternalSourceUpdatePlan(
@@ -554,7 +1311,9 @@ See [the reduction](#DR).
             current_commit="prepared",
             changed_source_keys=(source_key,),
         ),
+        (source_key,),
         (),
+        metrics=sync_module._SyncMetrics(),
     )
 
     for identity in ("Description", "DR"):

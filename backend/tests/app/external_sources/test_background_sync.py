@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
@@ -23,19 +24,24 @@ from app.external_sources.models import (
     ExternalSourceDocument,
     ExternalSource,
     ExternalSourcePreferenceSource,
+    ExternalSourceProjectionStale,
     ExternalSourceSetting,
     ExternalSourceSearchChunk,
     ExternalSourceSyncState,
 )
 from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.chunking import build_external_source_chunks
+from app.external_sources.parsing import parse_nlab_document
 from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 from app.external_sources.indexing import external_source_content_hash
 from app.external_sources.indexing import (
     ExternalSourceIndexState,
     external_source_index_fingerprint,
     external_source_index_state_is_fresh,
+    external_source_pipeline_migration,
 )
+import app.external_sources.indexing as indexing_module
+import app.external_sources.stored_projection as stored_projection_module
 import app.external_sources.sync as sync_module
 from app.external_sources.sync import (
     ExternalSourceSynchronizer,
@@ -202,6 +208,274 @@ def test_indexing_fingerprint_covers_every_effective_indexing_input(
     assert external_source_index_fingerprint(changed) != (
         external_source_index_fingerprint(settings)
     )
+
+
+def test_pipeline_revisions_select_embedding_only_and_resolution_migrations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(_env_file=None)
+    completed = external_source_index_fingerprint(settings)
+
+    embedding_changed = settings.model_copy(
+        update={"embedding_model_name": "replacement-embedding-model"}
+    )
+    embedding_migration = external_source_pipeline_migration(
+        completed, embedding_changed
+    )
+    assert embedding_migration.embedding_only
+    assert not embedding_migration.requires_source_enumeration
+
+    with monkeypatch.context() as resolution_patch:
+        resolution_patch.setattr(
+            indexing_module,
+            "EXTERNAL_SOURCE_RESOLUTION_VERSION",
+            "external-source-resolution-test-bump",
+        )
+        resolution_migration = external_source_pipeline_migration(completed, settings)
+    assert resolution_migration.resolution
+    assert resolution_migration.requires_source_enumeration
+    assert not resolution_migration.embedding_only
+
+    monkeypatch.setattr(
+        indexing_module,
+        "EXTERNAL_SOURCE_DISPLAY_MARKDOWN_CONTRACT_VERSION",
+        "external-source-display-markdown-test-bump",
+    )
+    display_migration = external_source_pipeline_migration(completed, settings)
+    assert (
+        display_migration.parser,
+        display_migration.resolution,
+        display_migration.rendering,
+        display_migration.embeddings,
+    ) == (False, False, True, False)
+    assert not display_migration.requires_source_enumeration
+    assert display_migration.display_only
+    assert not display_migration.embedding_only
+
+
+def test_display_only_republication_reuses_unchanged_model_text_embedding() -> None:
+    settings = Settings(_env_file=None)
+    revisions = indexing_module.external_source_pipeline_revisions(settings)
+    document = parse_nlab_document("page.md", "# Page\nBody.\n")
+    [draft] = build_external_source_chunks(document)
+    stored = ExternalSourceDocument(
+        source="nlab",
+        source_key=document.source_key,
+        title=document.title,
+        canonical_url=document.canonical_url,
+        markdown=document.markdown,
+        index_fingerprint=revisions.serialize(),
+        chunks=[
+            ExternalSourceSearchChunk(
+                chunk_key=draft.chunk_key,
+                represented_section_keys=list(draft.represented_section_keys),
+                kind=draft.kind,
+                heading_path=list(draft.heading_path),
+                model_text=draft.model_text,
+                display_markdown="old display projection",
+                search_text=draft.search_text,
+                start_offset=draft.start_offset,
+                end_offset=draft.end_offset,
+                embedding=[1.0] * settings.pgvector_dimensions,
+            )
+        ],
+    )
+
+    reusable = sync_module._reusable_chunk_embeddings(
+        stored,
+        (replace(draft, display_markdown="new display projection"),),
+        revisions,
+    )
+
+    assert reusable == ((1.0,) * settings.pgvector_dimensions,)
+
+
+def test_display_only_omission_preserves_surviving_keys_and_vectors() -> None:
+    settings = Settings(_env_file=None, pgvector_dimensions=3)
+    revisions = indexing_module.external_source_pipeline_revisions(settings)
+    source = (
+        "[[!include target -- section]]\n\n"
+        "Visible alpha paragraph.\n\n"
+        "Visible beta paragraph.\n"
+    )
+    document = parse_nlab_document("page.md", source)
+    rebuilt = build_external_source_chunks(
+        document,
+        config=sync_module.ExternalSourceChunkingConfig(
+            soft_min_chars=0, soft_max_chars=30
+        ),
+    )
+    assert [chunk.chunk_key for chunk in rebuilt] == ["lead:part:2", "lead:part:3"]
+    stored = ExternalSourceDocument(
+        source="nlab",
+        source_key=document.source_key,
+        title=document.title,
+        canonical_url=document.canonical_url,
+        markdown=document.markdown,
+        index_fingerprint=revisions.serialize(),
+        chunks=[
+            ExternalSourceSearchChunk(
+                chunk_key="lead",
+                represented_section_keys=["lead"],
+                kind="document",
+                heading_path=[],
+                model_text="target -- section\n\n",
+                display_markdown="old visible include",
+                search_text="target section",
+                start_offset=0,
+                end_offset=source.index("Visible alpha"),
+                embedding=[1.0, 1.0, 1.0],
+            ),
+            *[
+                ExternalSourceSearchChunk(
+                    chunk_key=draft.chunk_key,
+                    represented_section_keys=list(draft.represented_section_keys),
+                    kind=draft.kind,
+                    heading_path=list(draft.heading_path),
+                    model_text=draft.model_text,
+                    display_markdown="old display projection",
+                    search_text=draft.search_text,
+                    start_offset=draft.start_offset,
+                    end_offset=draft.end_offset,
+                    embedding=[float(index)] * 3,
+                )
+                for index, draft in enumerate(rebuilt, start=2)
+            ],
+        ],
+    )
+
+    projected = sync_module._display_only_chunk_projection(
+        stored,
+        document,
+        tuple(sorted(stored.chunks, key=lambda chunk: chunk.start_offset)),
+        rebuilt,
+    )
+    reusable = sync_module._reusable_chunk_embeddings(
+        stored,
+        projected,
+        revisions,
+        expected_dimensions=3,
+    )
+
+    assert [chunk.chunk_key for chunk in projected] == [
+        "lead:part:2",
+        "lead:part:3",
+    ]
+    assert [chunk.model_text for chunk in projected] == [
+        "Visible alpha paragraph.\n\n",
+        "Visible beta paragraph.\n",
+    ]
+    assert [(chunk.start_offset, chunk.end_offset) for chunk in projected] == [
+        (source.index("Visible alpha"), source.index("Visible beta")),
+        (source.index("Visible beta"), len(source)),
+    ]
+    assert reusable == ((2.0, 2.0, 2.0), (3.0, 3.0, 3.0))
+
+
+def test_chunk_embedding_reuse_is_keyed_per_exact_chunk_across_reorder_and_removal() -> (
+    None
+):
+    settings = Settings(_env_file=None, pgvector_dimensions=3)
+    revisions = indexing_module.external_source_pipeline_revisions(settings)
+    document = parse_nlab_document("page.md", "# Page\nBody.\n")
+    [base] = build_external_source_chunks(document)
+    drafts = tuple(
+        replace(base, chunk_key=key, model_text=text)
+        for key, text in (("a", "alpha"), ("b", "beta"), ("c", "gamma"))
+    )
+    stored = ExternalSourceDocument(
+        source="nlab",
+        source_key=document.source_key,
+        title=document.title,
+        canonical_url=document.canonical_url,
+        markdown=document.markdown,
+        index_fingerprint=revisions.serialize(),
+        chunks=[
+            ExternalSourceSearchChunk(
+                chunk_key=draft.chunk_key,
+                represented_section_keys=list(draft.represented_section_keys),
+                kind=draft.kind,
+                heading_path=list(draft.heading_path),
+                model_text=draft.model_text,
+                display_markdown=draft.display_markdown,
+                search_text=draft.search_text,
+                start_offset=draft.start_offset,
+                end_offset=draft.end_offset,
+                embedding=[float(index)] * 3,
+            )
+            for index, draft in enumerate(drafts, start=1)
+        ],
+    )
+
+    reusable = sync_module._reusable_chunk_embeddings(
+        stored,
+        (drafts[2], drafts[0]),
+        revisions,
+        expected_dimensions=3,
+    )
+
+    assert reusable == ((3.0, 3.0, 3.0), (1.0, 1.0, 1.0))
+
+
+def test_chunk_embedding_reuse_recomputes_only_changed_missing_or_invalid_chunks() -> (
+    None
+):
+    settings = Settings(_env_file=None, pgvector_dimensions=3)
+    revisions = indexing_module.external_source_pipeline_revisions(settings)
+    document = parse_nlab_document("page.md", "# Page\nBody.\n")
+    [base] = build_external_source_chunks(document)
+    drafts = tuple(
+        replace(base, chunk_key=key, model_text=text)
+        for key, text in (("a", "alpha"), ("b", "beta"), ("c", "gamma"))
+    )
+    stored = ExternalSourceDocument(
+        source="nlab",
+        source_key=document.source_key,
+        title=document.title,
+        canonical_url=document.canonical_url,
+        markdown=document.markdown,
+        index_fingerprint=revisions.serialize(),
+        chunks=[
+            ExternalSourceSearchChunk(
+                chunk_key=draft.chunk_key,
+                represented_section_keys=list(draft.represented_section_keys),
+                kind=draft.kind,
+                heading_path=list(draft.heading_path),
+                model_text=draft.model_text,
+                display_markdown=draft.display_markdown,
+                search_text=draft.search_text,
+                start_offset=draft.start_offset,
+                end_offset=draft.end_offset,
+                embedding=(
+                    [1.0, 1.0, 1.0]
+                    if draft.chunk_key == "a"
+                    else [2.0, 2.0, 2.0]
+                    if draft.chunk_key == "b"
+                    else [3.0, 3.0]
+                ),
+            )
+            for draft in drafts
+        ],
+    )
+
+    reusable = sync_module._reusable_chunk_embeddings(
+        stored,
+        (drafts[0], replace(drafts[1], model_text="changed"), drafts[2]),
+        revisions,
+        expected_dimensions=3,
+    )
+
+    assert reusable == ((1.0, 1.0, 1.0), None, None)
+
+    changed_revisions = indexing_module.external_source_pipeline_revisions(
+        settings.model_copy(update={"embedding_model_name": "replacement"})
+    )
+    assert sync_module._reusable_chunk_embeddings(
+        stored,
+        drafts,
+        changed_revisions,
+        expected_dimensions=3,
+    ) == (None, None, None)
 
 
 async def _initialize_preferences(
@@ -388,6 +662,7 @@ async def test_document_publications_survive_failure_and_retry_skips_fresh_work(
         database_url="postgresql+asyncpg://test:test@127.0.0.1:1/unused_test",
         pgvector_dimensions=1024,
         embedding_batch_size=32,
+        external_source_embedding_group_max_documents=1,
         external_source_corpora_dir=tmp_path,
     )
     failing_runtime = _EmbeddingRuntime(1024, fail_on_call=2)
@@ -397,12 +672,34 @@ async def test_document_publications_survive_failure_and_retry_skips_fresh_work(
         embedding_runtime=failing_runtime,
     )
     monkeypatch.setattr(synchronizer, "_workspace", lambda _source: _Workspace())
+    parsed: list[str] = []
+    identity_scans: list[str] = []
+    parse_document = sync_module.parse_external_source_file
+    identity_scan = sync_module.discover_external_source_identities
+
+    def record_parse(source: str, source_key: str, raw_source: str, **kwargs):
+        parsed.append(source_key)
+        return parse_document(source, source_key, raw_source, **kwargs)
+
+    def record_identity_scan(
+        source: str, source_key: str, raw_source: str | None = None, **kwargs
+    ):
+        identity_scans.append(source_key)
+        return identity_scan(source, source_key, raw_source, **kwargs)
+
+    monkeypatch.setattr(sync_module, "parse_external_source_file", record_parse)
+    monkeypatch.setattr(
+        sync_module, "discover_external_source_identities", record_identity_scan
+    )
     token, version = await _admit_nlab(session_factory)
 
     with pytest.raises(RuntimeError, match="injected embedding failure"):
         await synchronizer.synchronize_admitted(
             "nlab", lease_token=token, preference_version=version
         )
+
+    assert parsed == ["pages/1/content.md", "pages/2/content.md"]
+    assert identity_scans == ["pages/1/content.md", "pages/2/content.md"]
 
     async with session_factory() as session:
         documents = list(
@@ -425,6 +722,8 @@ async def test_document_publications_survive_failure_and_retry_skips_fresh_work(
         embedding_runtime=retry_runtime,
     )
     monkeypatch.setattr(retry, "_workspace", lambda _source: _Workspace())
+    parsed.clear()
+    identity_scans.clear()
     retry_token, retry_version = await _admit_nlab(session_factory)
     result = await retry.synchronize_admitted(
         "nlab", lease_token=retry_token, preference_version=retry_version
@@ -432,6 +731,13 @@ async def test_document_publications_survive_failure_and_retry_skips_fresh_work(
 
     assert result.changed_documents == 1
     assert retry_runtime.calls == 1
+    assert parsed == ["pages/1/content.md", "pages/2/content.md"]
+    assert identity_scans == ["pages/1/content.md", "pages/2/content.md"]
+    assert len(result.identity_discovery) == 1
+    diagnostics = result.identity_discovery[0]
+    assert diagnostics.candidate_count == 2
+    assert diagnostics.full_parser_invocation_count == 2
+    assert diagnostics.identity_scan_invocation_count == 2
     async with session_factory() as session:
         assert len(list(await session.scalars(select(ExternalSourceDocument)))) == 2
         state = await session.get(ExternalSourceSyncState, "nlab")
@@ -448,15 +754,86 @@ async def test_document_publications_survive_failure_and_retry_skips_fresh_work(
         ),
         embedding_runtime=changed_runtime,
     )
-    monkeypatch.setattr(changed_model, "_workspace", lambda _source: _Workspace())
+    monkeypatch.setattr(
+        changed_model,
+        "_workspace",
+        lambda _source: (_ for _ in ()).throw(
+            AssertionError("embedding migration must not access Git")
+        ),
+    )
     changed_token, changed_version = await _admit_nlab(session_factory)
     changed_result = await changed_model.synchronize_admitted(
         "nlab",
         lease_token=changed_token,
         preference_version=changed_version,
     )
+    # Embedding-only migrations operate from stored model_text and do not parse or
+    # republish the canonical document projection.
     assert changed_result.changed_documents == 2
-    assert changed_runtime.calls == 2
+    assert changed_runtime.calls == 1
+    assert changed_result.inference_call_count == 1
+    assert changed_result.effective_batch_sizes == (2,)
+
+
+async def test_lightweight_catalog_resolves_link_to_later_candidate(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _initialize_preferences(session_factory)
+    workspace = _SnapshotWorkspace(
+        "d" * 40,
+        {
+            "pages/1/content.md": "# First\nSee [[2]].\n",
+            "pages/2/content.md": "# Second\nTarget body.\n",
+        },
+    )
+    settings = Settings(
+        _env_file=None,
+        database_url="postgresql+asyncpg://test:test@127.0.0.1:1/unused_test",
+        pgvector_dimensions=1024,
+        external_source_corpora_dir=tmp_path,
+    )
+    synchronizer = ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(1024),
+    )
+    monkeypatch.setattr(synchronizer, "_workspace", lambda _source: workspace)
+    parsed: list[str] = []
+    identity_scans: list[str] = []
+    parse_document = sync_module.parse_external_source_file
+    identity_scan = sync_module.discover_external_source_identities
+
+    def record_parse(source: str, source_key: str, raw_source: str, **kwargs):
+        parsed.append(source_key)
+        return parse_document(source, source_key, raw_source, **kwargs)
+
+    def record_identity_scan(
+        source: str, source_key: str, raw_source: str | None = None, **kwargs
+    ):
+        identity_scans.append(source_key)
+        return identity_scan(source, source_key, raw_source, **kwargs)
+
+    monkeypatch.setattr(sync_module, "parse_external_source_file", record_parse)
+    monkeypatch.setattr(
+        sync_module, "discover_external_source_identities", record_identity_scan
+    )
+    token, version = await _admit_nlab(session_factory)
+
+    result = await synchronizer.synchronize_admitted(
+        "nlab", lease_token=token, preference_version=version
+    )
+
+    assert result.parsed_documents == 2
+    assert parsed == ["pages/1/content.md", "pages/2/content.md"]
+    assert identity_scans == ["pages/1/content.md", "pages/2/content.md"]
+    assert result.identity_discovery[0].full_parser_invocation_count == 2
+    assert result.identity_discovery[0].identity_scan_invocation_count == 2
+    async with session_factory() as session:
+        assert await ExternalSourceRepository(session).document_references(
+            "nlab", "pages/1/content.md"
+        ) == ({"source": "nlab", "article": "pages/2/content.md"},)
 
 
 @pytest.mark.parametrize(
@@ -466,7 +843,7 @@ async def test_document_publications_survive_failure_and_retry_skips_fresh_work(
         ("external_source_chunk_soft_max_chars", 9_999),
     ],
 )
-async def test_chunk_bound_change_republishes_git_documents_exactly_once(
+async def test_chunk_bound_change_republishes_without_reembedding_unchanged_inputs(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -482,14 +859,27 @@ async def test_chunk_bound_change_republishes_git_documents_exactly_once(
     )
 
     async def synchronize_once(
-        current_settings: Settings, runtime: _EmbeddingRuntime
+        current_settings: Settings,
+        runtime: _EmbeddingRuntime,
+        *,
+        permit_workspace: bool = True,
     ) -> ExternalSourceSyncResult:
         synchronizer = ExternalSourceSynchronizer(
             session_factory,
             settings=current_settings,
             embedding_runtime=runtime,
         )
-        monkeypatch.setattr(synchronizer, "_workspace", lambda _source: _Workspace())
+        monkeypatch.setattr(
+            synchronizer,
+            "_workspace",
+            (
+                (lambda _source: _Workspace())
+                if permit_workspace
+                else lambda _source: (_ for _ in ()).throw(
+                    AssertionError("stored projection migration must not access Git")
+                )
+            ),
+        )
         token, version = await _admit_nlab(session_factory)
         return await synchronizer.synchronize_admitted(
             "nlab", lease_token=token, preference_version=version
@@ -498,13 +888,22 @@ async def test_chunk_bound_change_republishes_git_documents_exactly_once(
     baseline_runtime = _EmbeddingRuntime(1024)
     baseline = await synchronize_once(settings, baseline_runtime)
     assert baseline.changed_documents == 2
-    assert baseline_runtime.calls == 2
+    assert baseline_runtime.calls == 1
+    assert baseline.inference_call_count == 1
+    assert baseline.requested_vector_count == 2
+    assert baseline.effective_batch_sizes == (2,)
+    assert baseline.oversized_single_item_batches == 0
 
     changed_settings = settings.model_copy(update={setting_name: replacement})
     changed_runtime = _EmbeddingRuntime(1024)
-    changed = await synchronize_once(changed_settings, changed_runtime)
+    changed = await synchronize_once(
+        changed_settings, changed_runtime, permit_workspace=False
+    )
     assert changed.changed_documents == 2
-    assert changed_runtime.calls == 2
+    assert changed.parsed_documents == 0
+    assert changed.vectors_reused == 2
+    assert changed.vectors_computed == 0
+    assert changed_runtime.calls == 0
 
     monkeypatch.setattr(
         sync_module,
@@ -524,6 +923,522 @@ async def test_chunk_bound_change_republishes_git_documents_exactly_once(
     retry = await synchronize_once(changed_settings, retry_runtime)
     assert retry.changed_documents == 0
     assert retry_runtime.calls == 0
+
+
+async def test_display_projection_migration_uses_only_stored_snapshot_and_vectors(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _initialize_preferences(session_factory)
+    settings = Settings(
+        _env_file=None,
+        pgvector_dimensions=1024,
+        external_source_corpora_dir=tmp_path,
+    )
+
+    baseline_runtime = _EmbeddingRuntime(1024)
+    baseline = ExternalSourceSynchronizer(
+        session_factory, settings=settings, embedding_runtime=baseline_runtime
+    )
+    monkeypatch.setattr(baseline, "_workspace", lambda _source: _Workspace())
+    token, version = await _admit_nlab(session_factory)
+    await baseline.synchronize_admitted(
+        "nlab", lease_token=token, preference_version=version
+    )
+
+    async with session_factory() as session:
+        before_rows = tuple(
+            (*row[:-1], tuple(row[-1]))
+            for row in (
+                (
+                    await session.execute(
+                        select(
+                            ExternalSourceDocument.source_key,
+                            ExternalSourceSearchChunk.chunk_key,
+                            ExternalSourceSearchChunk.model_text,
+                            ExternalSourceSearchChunk.start_offset,
+                            ExternalSourceSearchChunk.end_offset,
+                            ExternalSourceSearchChunk.embedding,
+                        )
+                        .join(ExternalSourceDocument)
+                        .order_by(
+                            ExternalSourceDocument.source_key,
+                            ExternalSourceSearchChunk.chunk_key,
+                        )
+                    )
+                )
+                .tuples()
+                .all()
+            )
+        )
+
+    monkeypatch.setattr(
+        indexing_module,
+        "EXTERNAL_SOURCE_DISPLAY_MARKDOWN_CONTRACT_VERSION",
+        "external-source-display-markdown-test-bump",
+    )
+    runtime = _EmbeddingRuntime(1024)
+    migration = ExternalSourceSynchronizer(
+        session_factory, settings=settings, embedding_runtime=runtime
+    )
+    monkeypatch.setattr(
+        migration,
+        "_workspace",
+        lambda _source: (_ for _ in ()).throw(
+            AssertionError("display migration must not access Git")
+        ),
+    )
+    started = datetime.now(UTC)
+    token, version = await _admit_nlab(session_factory)
+    result = await migration.synchronize_admitted(
+        "nlab", lease_token=token, preference_version=version
+    )
+
+    assert result.changed_documents == 2
+    assert result.parsed_documents == 0
+    assert result.vectors_reused == 2
+    assert result.vectors_computed == 0
+    assert runtime.calls == 0
+    async with session_factory() as session:
+        after_rows = tuple(
+            (*row[:-1], tuple(row[-1]))
+            for row in (
+                (
+                    await session.execute(
+                        select(
+                            ExternalSourceDocument.source_key,
+                            ExternalSourceSearchChunk.chunk_key,
+                            ExternalSourceSearchChunk.model_text,
+                            ExternalSourceSearchChunk.start_offset,
+                            ExternalSourceSearchChunk.end_offset,
+                            ExternalSourceSearchChunk.embedding,
+                        )
+                        .join(ExternalSourceDocument)
+                        .order_by(
+                            ExternalSourceDocument.source_key,
+                            ExternalSourceSearchChunk.chunk_key,
+                        )
+                    )
+                )
+                .tuples()
+                .all()
+            )
+        )
+        state = await session.get(ExternalSourceSyncState, "nlab")
+    assert after_rows == before_rows
+    assert state is not None and state.next_run_at is not None
+    assert state.next_run_at.replace(tzinfo=UTC) >= started
+    assert state.next_run_at.replace(tzinfo=UTC) <= datetime.now(UTC)
+
+
+async def test_partial_projection_retry_repairs_every_mismatched_document_before_stamp(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _initialize_preferences(session_factory)
+    settings = Settings(
+        _env_file=None,
+        pgvector_dimensions=1024,
+        external_source_corpora_dir=tmp_path,
+    )
+    baseline = ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(1024),
+    )
+    monkeypatch.setattr(baseline, "_workspace", lambda _source: _Workspace())
+    token, version = await _admit_nlab(session_factory)
+    await baseline.synchronize_admitted(
+        "nlab", lease_token=token, preference_version=version
+    )
+
+    monkeypatch.setattr(
+        indexing_module,
+        "EXTERNAL_SOURCE_DISPLAY_MARKDOWN_CONTRACT_VERSION",
+        "external-source-display-markdown-test-bump",
+    )
+    target = external_source_index_fingerprint(settings)
+    async with session_factory() as session, session.begin():
+        first = await session.scalar(
+            select(ExternalSourceDocument)
+            .where(ExternalSourceDocument.source == "nlab")
+            .order_by(ExternalSourceDocument.source_key)
+            .limit(1)
+        )
+        assert first is not None
+        first.index_fingerprint = target
+        session.add(
+            ExternalSourceProjectionStale(
+                owner_source="nlab",
+                owner_source_key=first.source_key,
+                generation=1,
+            )
+        )
+
+    class NoChangeWorkspace(_Workspace):
+        def prepare_checkpoint(
+            self, previous_commit: str | None, *, rebuild: bool = False
+        ) -> ExternalSourceUpdatePlan:
+            assert previous_commit == self.commit
+            return ExternalSourceUpdatePlan(
+                source=ExternalSource.NLAB,
+                previous_commit=previous_commit,
+                current_commit=self.commit,
+                changed_source_keys=(),
+                rebuild=rebuild,
+            )
+
+    migration_runtime = _EmbeddingRuntime(1024)
+    migration = ExternalSourceSynchronizer(
+        session_factory, settings=settings, embedding_runtime=migration_runtime
+    )
+    monkeypatch.setattr(
+        migration,
+        "_workspace",
+        lambda _source: (_ for _ in ()).throw(
+            AssertionError("projection retry must finish from PostgreSQL")
+        ),
+    )
+    token, version = await _admit_nlab(session_factory)
+    migration_result = await migration.synchronize_admitted(
+        "nlab", lease_token=token, preference_version=version
+    )
+
+    assert migration_result.changed_documents == 1
+    assert migration_result.parsed_documents == 0
+    assert migration_runtime.calls == 0
+    async with session_factory() as session:
+        document_fingerprints = set(
+            await session.scalars(
+                select(ExternalSourceDocument.index_fingerprint).where(
+                    ExternalSourceDocument.source == "nlab"
+                )
+            )
+        )
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        stale = list(await session.scalars(select(ExternalSourceProjectionStale)))
+    assert document_fingerprints == {target}
+    assert state is not None and state.completed_index_fingerprint == target
+    assert len(stale) == 1
+
+    retry_runtime = _EmbeddingRuntime(1024)
+    retry = ExternalSourceSynchronizer(
+        session_factory, settings=settings, embedding_runtime=retry_runtime
+    )
+    monkeypatch.setattr(retry, "_workspace", lambda _source: NoChangeWorkspace())
+    token, version = await _admit_nlab(session_factory)
+    retry_result = await retry.synchronize_admitted(
+        "nlab", lease_token=token, preference_version=version
+    )
+    assert retry_result.parsed_documents == 1
+    assert retry_runtime.calls == 0
+    async with session_factory() as session:
+        assert not list(await session.scalars(select(ExternalSourceProjectionStale)))
+
+
+async def test_projection_migration_rejects_mixed_document_fingerprint(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _initialize_preferences(session_factory)
+    settings = Settings(
+        _env_file=None,
+        pgvector_dimensions=1024,
+        external_source_corpora_dir=tmp_path,
+    )
+    baseline = ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(1024),
+    )
+    monkeypatch.setattr(baseline, "_workspace", lambda _source: _Workspace())
+    token, version = await _admit_nlab(session_factory)
+    await baseline.synchronize_admitted(
+        "nlab", lease_token=token, preference_version=version
+    )
+
+    async with session_factory() as session, session.begin():
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None and state.completed_index_fingerprint is not None
+        global_prior = state.completed_index_fingerprint
+        first = await session.scalar(
+            select(ExternalSourceDocument)
+            .where(ExternalSourceDocument.source == "nlab")
+            .order_by(ExternalSourceDocument.source_key)
+            .limit(1)
+        )
+        assert first is not None
+        first.index_fingerprint = "unexpected-mixed-fingerprint"
+
+    monkeypatch.setattr(
+        indexing_module,
+        "EXTERNAL_SOURCE_DISPLAY_MARKDOWN_CONTRACT_VERSION",
+        "external-source-display-markdown-test-bump",
+    )
+    target = external_source_index_fingerprint(settings)
+    migration = ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(1024),
+    )
+    monkeypatch.setattr(
+        migration,
+        "_workspace",
+        lambda _source: (_ for _ in ()).throw(
+            AssertionError("mixed stored migration must fail before Git")
+        ),
+    )
+    token, version = await _admit_nlab(session_factory)
+
+    with pytest.raises(RuntimeError, match="mixed document fingerprint"):
+        await migration.synchronize_admitted(
+            "nlab", lease_token=token, preference_version=version
+        )
+
+    async with session_factory() as session:
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        fingerprints = list(
+            await session.scalars(
+                select(ExternalSourceDocument.index_fingerprint)
+                .where(ExternalSourceDocument.source == "nlab")
+                .order_by(ExternalSourceDocument.source_key)
+            )
+        )
+    assert state is not None and state.completed_index_fingerprint == global_prior
+    assert fingerprints[0] == "unexpected-mixed-fingerprint"
+    assert target not in fingerprints
+
+
+async def test_retained_v2_migration_preserves_checkpoint_inputs_and_vectors(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _initialize_preferences(session_factory)
+    settings = Settings(
+        _env_file=None,
+        pgvector_dimensions=1024,
+        external_source_corpora_dir=tmp_path,
+    )
+    baseline = ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(1024),
+    )
+    monkeypatch.setattr(baseline, "_workspace", lambda _source: _Workspace())
+    token, version = await _admit_nlab(session_factory)
+    await baseline.synchronize_admitted(
+        "nlab", lease_token=token, preference_version=version
+    )
+
+    legacy = indexing_module.RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT
+    target = external_source_index_fingerprint(settings)
+    async with session_factory() as session, session.begin():
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None
+        checkpoint = state.upstream_commit
+        state.completed_index_fingerprint = legacy
+        documents = list(
+            await session.scalars(
+                select(ExternalSourceDocument)
+                .where(ExternalSourceDocument.source == "nlab")
+                .options(selectinload(ExternalSourceDocument.chunks))
+            )
+        )
+        before_chunks = {
+            (document.source_key, chunk.chunk_key): (
+                chunk.model_text,
+                chunk.start_offset,
+                chunk.end_offset,
+                tuple(chunk.embedding),
+            )
+            for document in documents
+            for chunk in document.chunks
+        }
+        for document in documents:
+            document.index_fingerprint = legacy
+
+    runtime = _EmbeddingRuntime(1024, fail_on_call=1)
+    migrator = ExternalSourceSynchronizer(
+        session_factory, settings=settings, embedding_runtime=runtime
+    )
+    result = await migrator.migrate_retained_development_v2("nlab")
+
+    assert result.changed_documents == 2
+    assert result.vectors_reused == 2
+    assert result.vectors_computed == 0
+    assert runtime.calls == 0
+    async with session_factory() as session:
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        documents = list(
+            await session.scalars(
+                select(ExternalSourceDocument)
+                .where(ExternalSourceDocument.source == "nlab")
+                .options(selectinload(ExternalSourceDocument.chunks))
+            )
+        )
+    after_chunks = {
+        (document.source_key, chunk.chunk_key): (
+            chunk.model_text,
+            chunk.start_offset,
+            chunk.end_offset,
+            tuple(chunk.embedding),
+        )
+        for document in documents
+        for chunk in document.chunks
+    }
+    assert state is not None
+    assert state.upstream_commit == checkpoint
+    assert state.completed_index_fingerprint == target
+    assert {document.index_fingerprint for document in documents} == {target}
+    assert after_chunks == before_chunks
+
+
+async def test_projection_completion_rejects_partially_migrated_corpus(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _initialize_preferences(session_factory)
+    settings = Settings(
+        _env_file=None,
+        pgvector_dimensions=1024,
+        external_source_corpora_dir=tmp_path,
+    )
+    synchronizer = ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(1024),
+    )
+    monkeypatch.setattr(synchronizer, "_workspace", lambda _source: _Workspace())
+    token, version = await _admit_nlab(session_factory)
+    await synchronizer.synchronize_admitted(
+        "nlab", lease_token=token, preference_version=version
+    )
+
+    legacy = indexing_module.RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT
+    target = external_source_index_fingerprint(settings)
+    async with session_factory() as session, session.begin():
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None
+        state.completed_index_fingerprint = legacy
+        document = await session.scalar(
+            select(ExternalSourceDocument)
+            .where(ExternalSourceDocument.source == "nlab")
+            .order_by(ExternalSourceDocument.source_key)
+            .limit(1)
+        )
+        assert document is not None
+        document.index_fingerprint = legacy
+
+    token, version = await _admit_nlab(session_factory)
+    with pytest.raises(RuntimeError, match="partially migrated"):
+        await synchronizer._record_projection_success(
+            ExternalSource.NLAB,
+            token,
+            preference_version=version,
+            index_fingerprint=target,
+        )
+    async with session_factory() as session:
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None
+        assert state.completed_index_fingerprint == legacy
+        await ExternalSourceSyncStateService(session).record_stopped(
+            "nlab", token, "test_cleanup"
+        )
+        await session.commit()
+
+
+async def test_reused_vector_publication_rejects_chunk_input_race(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _initialize_preferences(session_factory)
+    settings = Settings(
+        _env_file=None,
+        pgvector_dimensions=1024,
+        external_source_corpora_dir=tmp_path,
+    )
+    synchronizer = ExternalSourceSynchronizer(
+        session_factory,
+        settings=settings,
+        embedding_runtime=_EmbeddingRuntime(1024),
+    )
+    monkeypatch.setattr(synchronizer, "_workspace", lambda _source: _Workspace())
+    token, version = await _admit_nlab(session_factory)
+    await synchronizer.synchronize_admitted(
+        "nlab", lease_token=token, preference_version=version
+    )
+
+    document = parse_nlab_document(
+        "pages/1/content.md",
+        "# Page\n\nA complete indexed page.",
+        title="First",
+    )
+    chunks = build_external_source_chunks(document)
+    async with session_factory() as session:
+        existing = await session.scalar(
+            select(ExternalSourceDocument)
+            .where(
+                ExternalSourceDocument.source == "nlab",
+                ExternalSourceDocument.source_key == document.source_key,
+            )
+            .options(selectinload(ExternalSourceDocument.chunks))
+        )
+        assert existing is not None
+        reusable = sync_module._reusable_chunk_embeddings(
+            existing,
+            chunks,
+            indexing_module.external_source_pipeline_revisions(settings),
+            expected_dimensions=settings.pgvector_dimensions,
+        )
+        expectation = indexing_module.external_source_publication_expectation(existing)
+        content_hash = existing.content_hash
+        index_fingerprint = existing.index_fingerprint
+    runtime = _EmbeddingRuntime(1024)
+    prepared = await indexing_module.prepare_external_source_document(
+        document,
+        chunks,
+        embedding_runtime=runtime,
+        settings=settings,
+        content_hash=content_hash,
+        index_fingerprint=index_fingerprint,
+        reusable_embeddings=reusable,
+    )
+    assert runtime.calls == 0
+
+    async with session_factory() as session, session.begin():
+        raced_chunk = await session.scalar(
+            select(ExternalSourceSearchChunk)
+            .join(ExternalSourceDocument)
+            .where(
+                ExternalSourceDocument.source == "nlab",
+                ExternalSourceDocument.source_key == document.source_key,
+            )
+            .limit(1)
+        )
+        assert raced_chunk is not None
+        raced_chunk.model_text = f"{raced_chunk.model_text} raced"
+
+    token, version = await _admit_nlab(session_factory)
+    with pytest.raises(RuntimeError, match="generation changed"):
+        await indexing_module.publish_prepared_external_source_document(
+            session_factory,
+            prepared,
+            source="nlab",
+            lease_token=token,
+            preference_version=version,
+            expected_existing=expectation,
+        )
+    async with session_factory() as session:
+        await ExternalSourceSyncStateService(session).record_stopped(
+            "nlab", token, "test_cleanup"
+        )
+        await session.commit()
 
 
 async def test_full_manifest_reconciliation_restores_content_after_partial_run(
@@ -651,11 +1566,28 @@ async def test_same_checkpoint_reconciles_only_cross_corpus_projection_stale_doc
 
     workspace = TargetedWorkspace()
 
-    async def run(runtime: _EmbeddingRuntime) -> ExternalSourceSyncResult:
+    progress: list[sync_module.ExternalSourceSyncProgress] = []
+
+    async def run(
+        runtime: _EmbeddingRuntime, *, permit_workspace: bool = True
+    ) -> ExternalSourceSyncResult:
         synchronizer = ExternalSourceSynchronizer(
-            session_factory, settings=settings, embedding_runtime=runtime
+            session_factory,
+            settings=settings,
+            embedding_runtime=runtime,
+            progress_reporter=progress.append,
         )
-        monkeypatch.setattr(synchronizer, "_workspace", lambda _source: workspace)
+        monkeypatch.setattr(
+            synchronizer,
+            "_workspace",
+            (
+                (lambda _source: workspace)
+                if permit_workspace
+                else lambda _source: (_ for _ in ()).throw(
+                    AssertionError("stored dependency repair must not access Git")
+                )
+            ),
+        )
         token, version = await _admit_nlab(session_factory)
         return await synchronizer.synchronize_admitted(
             "nlab", lease_token=token, preference_version=version
@@ -672,33 +1604,128 @@ async def test_same_checkpoint_reconciles_only_cross_corpus_projection_stale_doc
         assert unrelated is not None
         unrelated_id = unrelated.id
 
+    body_only = wikipedia_article_to_document(
+        "Target", "Target title", "<p>Changed target text.</p>"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            body_only, build_external_source_chunks(body_only)
+        )
+    async with session_factory() as session:
+        assert not list(await session.scalars(select(ExternalSourceProjectionStale)))
+        dependent = await session.scalar(
+            select(ExternalSourceDocument)
+            .where(ExternalSourceDocument.source_key == "pages/dependent/content.md")
+            .options(selectinload(ExternalSourceDocument.chunks))
+        )
+        assert dependent is not None
+        dependent_id = dependent.id
+        dependent_content_hash = dependent.content_hash
+        dependent_vectors = tuple(tuple(chunk.embedding) for chunk in dependent.chunks)
+
+    async with session_factory() as session, session.begin():
+        session.add(
+            ExternalSourceProjectionStale(
+                owner_source="nlab",
+                owner_source_key="pages/dependent/content.md",
+                generation=1,
+            )
+        )
+
+    parse_external_source_file = sync_module.parse_external_source_file
+    monkeypatch.setattr(
+        sync_module,
+        "parse_external_source_file",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("stored dependency repair must not parse upstream")
+        ),
+    )
+    workspace.reads.clear()
+    progress.clear()
+    valid_runtime = _EmbeddingRuntime(1024)
+    valid = await run(valid_runtime, permit_workspace=False)
+    assert valid.changed_documents == 1
+    assert valid.parsed_documents == 0
+    assert valid.vectors_reused == len(dependent_vectors)
+    assert valid.vectors_computed == 0
+    assert valid_runtime.calls == 0
+    assert workspace.reads == []
+    assert "repairing-stored-dependencies" in {item.stage for item in progress}
+    async with session_factory() as session:
+        dependent = await session.scalar(
+            select(ExternalSourceDocument)
+            .where(ExternalSourceDocument.source_key == "pages/dependent/content.md")
+            .options(selectinload(ExternalSourceDocument.chunks))
+        )
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert dependent is not None
+        assert dependent.id == dependent_id
+        assert dependent.content_hash == dependent_content_hash
+        assert tuple(tuple(chunk.embedding) for chunk in dependent.chunks) == (
+            dependent_vectors
+        )
+        assert state is not None
+        assert state.upstream_commit == commit
+        assert state.next_run_at is not None
+        assert state.next_run_at.replace(tzinfo=UTC) <= datetime.now(UTC)
+
     renamed = wikipedia_article_to_document(
-        "Target", "Renamed target", "<p>Target text.</p>"
+        "Target", "Renamed target", "<p>Changed target text.</p>"
     )
     async with session_factory() as session, session.begin():
         await ExternalSourceRepository(session).replace_document(
             renamed, build_external_source_chunks(renamed)
         )
 
+    original_publish = stored_projection_module.publish_stored_dependency_repair
+    original_replace_projection = (
+        ExternalSourceRepository.replace_document_resolution_projection
+    )
+    injected_newer_generation = False
+    repair_writes = 0
+
+    async def count_repair_write(self, *args, **kwargs):
+        nonlocal repair_writes
+        repair_writes += 1
+        return await original_replace_projection(self, *args, **kwargs)
+
+    monkeypatch.setattr(
+        ExternalSourceRepository,
+        "replace_document_resolution_projection",
+        count_repair_write,
+    )
+
+    async def publish_after_newer_invalidation(*args, **kwargs):
+        nonlocal injected_newer_generation
+        if not injected_newer_generation:
+            injected_newer_generation = True
+            newest = wikipedia_article_to_document(
+                "Target", "Newest target", "<p>Changed target text.</p>"
+            )
+            async with session_factory() as session, session.begin():
+                await ExternalSourceRepository(session).replace_document(
+                    newest, build_external_source_chunks(newest)
+                )
+        return await original_publish(*args, **kwargs)
+
+    monkeypatch.setattr(
+        stored_projection_module,
+        "publish_stored_dependency_repair",
+        publish_after_newer_invalidation,
+    )
     workspace.reads.clear()
-    parsed: list[str] = []
-    parse = sync_module.parse_external_source_file
-
-    def record_parse(source: str, source_key: str, raw_source: str, **kwargs):
-        parsed.append(source_key)
-        return parse(source, source_key, raw_source, **kwargs)
-
-    monkeypatch.setattr(sync_module, "parse_external_source_file", record_parse)
+    progress.clear()
     runtime = _EmbeddingRuntime(1024)
-    result = await run(runtime)
+    result = await run(runtime, permit_workspace=False)
     assert result.changed_documents == 1
-    assert runtime.calls == 1
+    assert result.parsed_documents == 0
+    assert result.vectors_computed == 1
+    assert runtime.calls == 2
+    assert repair_writes == 1
+    assert injected_newer_generation
     assert workspace.enumerations == 1
-    assert parsed == ["pages/dependent/content.md"]
-    assert set(workspace.reads) == {
-        "pages/dependent/content.md",
-        "pages/dependent/name",
-    }
+    assert workspace.reads == []
+    assert "repairing-stored-dependencies" in {item.stage for item in progress}
     async with session_factory() as session:
         dependent = await session.scalar(
             select(ExternalSourceDocument)
@@ -710,20 +1737,62 @@ async def test_same_checkpoint_reconciles_only_cross_corpus_projection_stale_doc
                 ExternalSourceDocument.source_key == "pages/unrelated/content.md"
             )
         )
+        state = await session.get(ExternalSourceSyncState, "nlab")
         assert dependent is not None and unrelated is not None
-        assert "reference: Renamed target" in dependent.chunks[0].model_text
+        assert "reference: Newest target" in dependent.chunks[0].model_text
+        assert dependent.id == dependent_id
+        assert dependent.content_hash == dependent_content_hash
         assert unrelated.id == unrelated_id
+        assert not list(await session.scalars(select(ExternalSourceProjectionStale)))
+        assert state is not None and state.upstream_commit == commit
+        assert state.next_run_at is not None
+        assert state.next_run_at.replace(tzinfo=UTC) <= datetime.now(UTC)
+
+    interrupted_target = wikipedia_article_to_document(
+        "Target", "Interrupted target", "<p>Changed target text.</p>"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            interrupted_target, build_external_source_chunks(interrupted_target)
+        )
+    async with session_factory() as session:
+        [admitted_stale] = list(
+            await session.scalars(select(ExternalSourceProjectionStale))
+        )
+        admitted_generation = admitted_stale.generation
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None and state.upstream_commit == commit
+
+    with pytest.raises(RuntimeError, match="synthetic embedding failure"):
+        await run(_EmbeddingRuntime(1024, fail_on_call=1), permit_workspace=False)
+
+    async with session_factory() as session:
+        [remaining_stale] = list(
+            await session.scalars(select(ExternalSourceProjectionStale))
+        )
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert remaining_stale.generation == admitted_generation
+        assert state is not None and state.upstream_commit == commit
+
+    resumed = await run(_EmbeddingRuntime(1024), permit_workspace=False)
+    assert resumed.changed_documents == 1
+    async with session_factory() as session:
+        assert not list(await session.scalars(select(ExternalSourceProjectionStale)))
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None and state.upstream_commit == commit
 
     workspace.reads.clear()
-    parsed.clear()
+    progress.clear()
     no_change_runtime = _EmbeddingRuntime(1024)
     current = await run(no_change_runtime)
     assert current.was_current
     assert workspace.enumerations == 1
     assert workspace.reads == []
-    assert parsed == []
     assert no_change_runtime.calls == 0
 
+    monkeypatch.setattr(
+        sync_module, "parse_external_source_file", parse_external_source_file
+    )
     async with session_factory() as session, session.begin():
         dependent_id = await session.scalar(
             select(ExternalSourceDocument.id).where(
