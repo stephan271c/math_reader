@@ -18,6 +18,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class EmbeddingTemporarilyUnavailableError(RuntimeError):
+    """Raised when embedding load or inference hits a declared transient failure."""
+
+
+_TRANSIENT_EMBEDDING_ERRORS = (TimeoutError, ConnectionError)
+
+
 type EmbeddingModelFactory = Callable[
     [str, str, EmbeddingBackend],
     "SentenceTransformer",
@@ -95,7 +102,12 @@ class EmbeddingModelCache:
             if key != self._cached_key or self._cached_model is None:
                 if collect_diagnostics:
                     model_load_started_at = perf_counter()
-                model = self._model_factory(*key)
+                try:
+                    model = self._model_factory(*key)
+                except _TRANSIENT_EMBEDDING_ERRORS as exc:
+                    raise EmbeddingTemporarilyUnavailableError(
+                        "Embedding model loading is temporarily unavailable."
+                    ) from exc
                 self._cached_key = key
                 self._cached_model = model
                 model_loaded = True
@@ -151,12 +163,17 @@ class EmbeddingModelCache:
         )
         started_at = perf_counter() if collect_diagnostics else None
         with self._inference_lock:
-            embeddings = model.encode(
-                texts,
-                batch_size=resolved_batch_size,
-                show_progress_bar=False,
-                convert_to_numpy=True,
-            )
+            try:
+                embeddings = model.encode(
+                    texts,
+                    batch_size=resolved_batch_size,
+                    show_progress_bar=False,
+                    convert_to_numpy=True,
+                )
+            except _TRANSIENT_EMBEDDING_ERRORS as exc:
+                raise EmbeddingTemporarilyUnavailableError(
+                    "Embedding inference is temporarily unavailable."
+                ) from exc
         if started_at is not None:
             logger.info(
                 "Embedding encode completed. model=%s device=%s backend=%s "
@@ -183,14 +200,19 @@ class EmbeddingModelCache:
         # Sentence Transformers prompt_name selects a model-bundled prompt. Custom
         # free-form prompts use prompt= instead; Harrier recommends query-only prompts.
         with self._inference_lock:
-            if prompt_name:
-                embedding = model.encode(
-                    query,
-                    prompt_name=prompt_name,
-                    convert_to_numpy=True,
-                )
-            else:
-                embedding = model.encode(query, convert_to_numpy=True)
+            try:
+                if prompt_name:
+                    embedding = model.encode(
+                        query,
+                        prompt_name=prompt_name,
+                        convert_to_numpy=True,
+                    )
+                else:
+                    embedding = model.encode(query, convert_to_numpy=True)
+            except _TRANSIENT_EMBEDDING_ERRORS as exc:
+                raise EmbeddingTemporarilyUnavailableError(
+                    "Embedding inference is temporarily unavailable."
+                ) from exc
         return embedding.tolist()
 
 

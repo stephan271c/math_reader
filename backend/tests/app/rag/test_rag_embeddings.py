@@ -10,7 +10,11 @@ import pytest
 
 import app.rag.embeddings as embeddings_module
 from app.core.config import Settings
-from app.rag.embeddings import EmbeddingModelCache, EmbeddingModelFactory
+from app.rag.embeddings import (
+    EmbeddingModelCache,
+    EmbeddingModelFactory,
+    EmbeddingTemporarilyUnavailableError,
+)
 
 
 def _settings(**overrides: object) -> Settings:
@@ -55,6 +59,90 @@ def test_embed_query_omits_prompt_name_when_blank() -> None:
     )
 
     assert runtime.embed_query("sample") == [3.0, 4.0]
+
+
+@pytest.mark.parametrize("failure_type", (TimeoutError, ConnectionRefusedError))
+def test_embedding_load_declares_transient_builtin_failures(
+    failure_type: type[OSError],
+) -> None:
+    failure = failure_type("private provider location")
+
+    def fail_load(*_args: object) -> Any:
+        raise failure
+
+    runtime = EmbeddingModelCache(
+        _settings(),
+        model_factory=cast(EmbeddingModelFactory, fail_load),
+    )
+
+    with pytest.raises(EmbeddingTemporarilyUnavailableError) as exc_info:
+        runtime.load_model()
+
+    assert exc_info.value.__cause__ is failure
+    assert "private provider location" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("failure_type", (TimeoutError, ConnectionResetError))
+def test_embedding_inference_declares_transient_builtin_failures(
+    failure_type: type[OSError],
+) -> None:
+    failure = failure_type("private provider location")
+
+    class _FailingModel:
+        def encode(self, _value, **_kwargs):
+            raise failure
+
+    runtime = EmbeddingModelCache(
+        _settings(),
+        model_factory=_factory(_FailingModel()),
+    )
+
+    with pytest.raises(EmbeddingTemporarilyUnavailableError) as exc_info:
+        runtime.embed_query("sample")
+
+    assert exc_info.value.__cause__ is failure
+    assert "private provider location" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("failure_type", (FileNotFoundError, PermissionError))
+def test_embedding_load_preserves_non_transient_os_failures(
+    failure_type: type[OSError],
+) -> None:
+    failure = failure_type("private local model path")
+
+    def fail_load(*_args: object) -> Any:
+        raise failure
+
+    runtime = EmbeddingModelCache(
+        _settings(),
+        model_factory=cast(EmbeddingModelFactory, fail_load),
+    )
+
+    with pytest.raises(failure_type) as exc_info:
+        runtime.load_model()
+
+    assert exc_info.value is failure
+
+
+@pytest.mark.parametrize("failure_type", (FileNotFoundError, PermissionError))
+def test_embedding_inference_preserves_non_transient_os_failures(
+    failure_type: type[OSError],
+) -> None:
+    failure = failure_type("private local model path")
+
+    class _FailingModel:
+        def encode(self, _value, **_kwargs):
+            raise failure
+
+    runtime = EmbeddingModelCache(
+        _settings(),
+        model_factory=_factory(_FailingModel()),
+    )
+
+    with pytest.raises(failure_type) as exc_info:
+        runtime.embed_query("sample")
+
+    assert exc_info.value is failure
 
 
 def test_embed_texts_uses_configuration_and_preserves_model_output() -> None:
