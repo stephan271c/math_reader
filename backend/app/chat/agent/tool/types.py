@@ -36,11 +36,10 @@ class ProjectDocumentsToolResult(TypedDict):
 
 
 class ReadFileResult(TypedDict):
-    """Bounded OCR markdown window with one-indexed source-line pagination."""
+    """Bounded document-text window with one-indexed source-line pagination."""
 
     document_id: str
     title: str
-    content_type: Literal["ocr_markdown"]
     line_numbering: Literal["1-indexed"]
     offset: int
     limit: int
@@ -131,6 +130,7 @@ class ExternalSourceSearchModelResult(TypedDict):
     title: str
     chunk: str
     references: list["ExternalSourceReferenceModel"]
+    source_ref: NotRequired[str]
 
 
 class ExternalSourceReferenceModel(TypedDict):
@@ -145,6 +145,8 @@ class ExternalSourceSearchModelSource(TypedDict):
     source: ExternalSourceSearchSourceName
     status: Literal["success", "no_results", "error"]
     results: list[ExternalSourceSearchModelResult]
+    error_code: NotRequired[Literal["source_temporarily_unavailable"]]
+    retryable: NotRequired[bool]
 
 
 class ExternalSourceSearchModelContent(TypedDict):
@@ -166,6 +168,7 @@ class ExternalSourceFetchModelContent(TypedDict):
     next_offset: int | None
     truncated_by: Literal["line_limit", "total_chars"] | None
     text: str
+    source_ref: NotRequired[str]
 
 
 class ExternalSourceArtifactEntry(TypedDict):
@@ -177,7 +180,12 @@ class ExternalSourceArtifactEntry(TypedDict):
     section_label_or_tag: str | None
     exact_model_visible_text: str
     canonical_text: str
+    display_markdown: str
     result_kind: Literal["search", "fetch"]
+    source_ref: NotRequired[str]
+    start_offset: NotRequired[int]
+    end_offset: NotRequired[int]
+    canonical_source_length: NotRequired[int]
     renderer: NotRequired[Literal["official", "ar5iv"] | None]
 
 
@@ -199,10 +207,19 @@ def external_source_artifact_entry(
         "section_label_or_tag": evidence.section_label_or_tag,
         "exact_model_visible_text": evidence.exact_model_visible_text,
         "canonical_text": evidence.canonical_text,
+        "display_markdown": evidence.display_markdown,
         "result_kind": evidence.result_kind,
     }
     if evidence.source == "arxiv":
         values["renderer"] = evidence.renderer
+    if evidence.source_ref is not None:
+        assert evidence.start_offset is not None
+        assert evidence.end_offset is not None
+        assert evidence.canonical_source_length is not None
+        values["source_ref"] = evidence.source_ref
+        values["start_offset"] = evidence.start_offset
+        values["end_offset"] = evidence.end_offset
+        values["canonical_source_length"] = evidence.canonical_source_length
     return values
 
 

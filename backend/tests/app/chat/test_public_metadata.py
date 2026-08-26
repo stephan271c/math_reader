@@ -13,24 +13,30 @@ from app.chat.assistant_payloads import (
     AssistantReadFileInput,
     AssistantExternalSourceFetchInput,
     AssistantExternalSourceSearchInput,
+    AssistantExternalSourceArtifactEntry,
+    AssistantExternalSourceToolDisplayData,
     AssistantRetrieveProjectContextInput,
     AssistantStatementSearchInput,
     AssistantToolInput,
     PDF_CHAT_TOOL_INPUT_TYPES,
     TOOL_ERROR_TEXT_MAX_CHARS,
     TOOL_INPUT_SUMMARY_MAX_CHARS,
+    compact_tool_input_summary,
 )
 from app.chat.context.assistant_metadata import (
+    MAX_ASSISTANT_ACTIVITY_DURATION_MS,
     AssistantMessageMetadata,
     AssistantRagCitationSource,
     AssistantRagSourcesData,
     AssistantRagSourcesPart,
     AssistantTextPart,
+    AssistantReasoningPart,
     assistant_tool_input_part,
     assistant_tool_output_part,
     assistant_metadata_to_storage,
 )
 from app.chat.enums import ChatMessageRole
+from app.external_sources.errors import ExternalSourceInvariantError
 from app.chat.public_metadata import (
     CurrentChatMessageMetadataInvalidError,
     PublicChatMessageMetadata,
@@ -38,6 +44,7 @@ from app.chat.public_metadata import (
     PublicUiPart,
     project_public_assistant_metadata,
     project_public_chat_message_metadata,
+    project_public_external_source_data,
 )
 
 
@@ -78,6 +85,269 @@ def _rag_source() -> AssistantRagCitationSource:
             "snippet": None,
         }
     )
+
+
+@pytest.mark.parametrize(
+    "invalid_duration",
+    [True, 1.5, -1, MAX_ASSISTANT_ACTIVITY_DURATION_MS + 1],
+)
+def test_assistant_reasoning_duration_is_a_strict_bounded_integer(
+    invalid_duration: object,
+) -> None:
+    with pytest.raises(ValidationError):
+        AssistantReasoningPart.model_validate(
+            {
+                "type": "reasoning",
+                "text": "Bounded thought",
+                "state": "done",
+                "duration_ms": invalid_duration,
+            }
+        )
+
+
+def test_timed_assistant_metadata_requires_complete_consistent_activity_timing() -> (
+    None
+):
+    reasoning = AssistantReasoningPart(
+        type="reasoning",
+        text="Timed thought",
+        state="done",
+        duration_ms=18,
+    )
+    with pytest.raises(ValidationError, match="aggregate activity duration"):
+        AssistantMessageMetadata(ui_parts=(reasoning,), checkpoint_id=_checkpoint_id())
+    with pytest.raises(ValidationError, match="cannot exceed"):
+        AssistantMessageMetadata(
+            ui_parts=(reasoning,),
+            checkpoint_id=_checkpoint_id(),
+            activity_duration_ms=17,
+        )
+    with pytest.raises(ValidationError, match="reasoning or tool activity"):
+        AssistantMessageMetadata(
+            ui_parts=(AssistantTextPart(type="text", text="Answer", state="done"),),
+            checkpoint_id=_checkpoint_id(),
+            activity_duration_ms=17,
+        )
+
+
+def test_timed_assistant_metadata_projects_aggregate_and_part_durations() -> None:
+    metadata = AssistantMessageMetadata(
+        ui_parts=(
+            AssistantReasoningPart(
+                type="reasoning",
+                text="Timed thought",
+                state="done",
+                duration_ms=18,
+            ),
+            AssistantTextPart(type="text", text="Answer", state="done"),
+        ),
+        checkpoint_id=_checkpoint_id(),
+        activity_duration_ms=42,
+    )
+
+    assert _public_dump(metadata) == {
+        "ui_parts": [
+            {
+                "type": "reasoning",
+                "text": "Timed thought",
+                "state": "done",
+                "duration_ms": 18,
+            },
+            {"type": "text", "text": "Answer", "state": "done"},
+        ],
+        "activity_duration_ms": 42,
+    }
+
+
+def test_legacy_reasoning_projection_omits_duration_but_keeps_state() -> None:
+    metadata = AssistantMessageMetadata(
+        ui_parts=(
+            AssistantReasoningPart(
+                type="reasoning",
+                text="Legacy thought",
+                state="done",
+            ),
+        ),
+        checkpoint_id=_checkpoint_id(),
+    )
+
+    assert _public_dump(metadata) == {
+        "ui_parts": [
+            {
+                "type": "reasoning",
+                "text": "Legacy thought",
+                "state": "done",
+            }
+        ]
+    }
+
+
+def test_external_source_fetch_summary_omits_untrusted_article() -> None:
+    article = "postgres://user:credential@host/db /tmp/private-corpus password=secret"
+
+    summary = compact_tool_input_summary(
+        AssistantExternalSourceFetchInput(
+            source="nlab",
+            article=article,
+            offset=73,
+        )
+    )
+
+    assert summary.summary == "Source: nlab, starting at line 73"
+    assert article not in summary.summary
+    for secret in ("credential", "/tmp", "password", "private-corpus"):
+        assert secret not in summary.summary
+
+
+def _located_external_entry(
+    *, canonical_url: str = "https://ncatlab.org/nlab/show/Fixture+Topic"
+) -> AssistantExternalSourceArtifactEntry:
+    return AssistantExternalSourceArtifactEntry(
+        source="nlab",
+        article_id="nlab:pages%2Ffixture-sheaf.md",
+        upstream_source_key="pages/fixture-sheaf.md",
+        title="Fixture Topic",
+        canonical_url=canonical_url,
+        section_label_or_tag=None,
+        exact_model_visible_text="A topic is local data with gluing.",
+        canonical_text="A topic is local data with gluing.",
+        display_markdown="A **topic** is local data with gluing.",
+        result_kind="search",
+        source_ref="ext_001",
+        start_offset=10,
+        end_offset=44,
+        canonical_source_length=44,
+    )
+
+
+def test_public_external_source_adds_only_exact_citation_locator_fields() -> None:
+    projected = project_public_external_source_data(
+        AssistantExternalSourceToolDisplayData(
+            result_kind="search",
+            entries=(_located_external_entry(),),
+        )
+    )
+
+    assert projected.model_dump(mode="json", by_alias=True) == {
+        "entries": [
+            {
+                "source": "nlab",
+                "source_key": "pages/fixture-sheaf.md",
+                "title": "Fixture Topic",
+                "canonical_url": "https://ncatlab.org/nlab/show/Fixture+Topic",
+                "content": "A topic is local data with gluing.",
+                "previewMarkdown": "A **topic** is local data with gluing.",
+                "sourceRef": "ext_001",
+            }
+        ],
+        "source_statuses": [],
+    }
+
+
+def test_public_external_source_identity_does_not_expose_canonical_renderer_input() -> (
+    None
+):
+    canonical = "Visible <svg><path d='hidden'/></svg> source"
+    artifact = _located_external_entry().model_copy(
+        update={
+            "exact_model_visible_text": "Visible source",
+            "canonical_text": canonical,
+            "start_offset": 0,
+            "end_offset": len(canonical),
+            "canonical_source_length": len(canonical),
+        }
+    )
+
+    projected = project_public_external_source_data(
+        AssistantExternalSourceToolDisplayData(
+            result_kind="search",
+            entries=(artifact,),
+        )
+    )
+
+    entry = projected.model_dump(mode="json", by_alias=True)["entries"][0]
+    assert entry["content"] == "Visible source"
+    assert entry["previewMarkdown"] == "A **topic** is local data with gluing."
+    assert "documentRenderRef" not in entry
+    assert "chunkFocusRef" not in entry
+    assert "rendererContentDigest" not in entry
+    assert "startOffset" not in entry
+    assert "endOffset" not in entry
+    assert canonical not in entry.values()
+
+
+@pytest.mark.parametrize("obsolete_field", ["document_render_ref", "chunk_focus_ref"])
+def test_retained_external_source_rejects_obsolete_renderer_identity(
+    obsolete_field: str,
+) -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        AssistantExternalSourceToolDisplayData.model_validate(
+            {
+                "result_kind": "search",
+                "entries": [
+                    {
+                        **_located_external_entry().model_dump(mode="python"),
+                        obsolete_field: f"xdr_{'a' * 64}",
+                    }
+                ],
+            }
+        )
+
+
+@pytest.mark.parametrize("display_markdown", [None, "", " \n\t"])
+def test_retained_external_source_rejects_missing_or_blank_display_markdown(
+    display_markdown: str | None,
+) -> None:
+    fields = _located_external_entry().model_dump(mode="python")
+    if display_markdown is None:
+        fields.pop("display_markdown")
+    else:
+        fields["display_markdown"] = display_markdown
+
+    with pytest.raises(ValidationError, match="display_markdown"):
+        AssistantExternalSourceToolDisplayData.model_validate(
+            {"result_kind": "search", "entries": [fields]}
+        )
+
+
+def test_public_external_source_rechecks_canonical_source_upper_bound() -> None:
+    invalid = AssistantExternalSourceArtifactEntry.model_construct(
+        **{
+            **_located_external_entry().model_dump(mode="python"),
+            "end_offset": 44,
+            "canonical_source_length": 43,
+        }
+    )
+
+    with pytest.raises(ExternalSourceInvariantError, match="canonical source"):
+        project_public_external_source_data(
+            AssistantExternalSourceToolDisplayData.model_construct(
+                result_kind="search",
+                entries=(invalid,),
+                source_statuses=(),
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "canonical_url",
+    [
+        "javascript:alert(1)",
+        "http://ncatlab.org/nlab/show/Fixture+Topic",
+        "https://ncatlab.org.evil.test/nlab/show/Fixture+Topic",
+        "https://user:secret@ncatlab.org/nlab/show/Fixture+Topic",
+    ],
+)
+def test_public_external_source_rejects_untrusted_canonical_url(
+    canonical_url: str,
+) -> None:
+    with pytest.raises(ExternalSourceInvariantError, match="canonical URL"):
+        project_public_external_source_data(
+            AssistantExternalSourceToolDisplayData(
+                result_kind="search",
+                entries=(_located_external_entry(canonical_url=canonical_url),),
+            )
+        )
 
 
 def test_public_human_selections_project_only_card_and_navigation_fields() -> None:
@@ -350,7 +620,7 @@ def test_failed_tool_part_rejects_raw_input_and_output() -> None:
                 "input": {"document_id": "doc-1"},
                 "output": {"traceback": "private"},
                 "errorText": "Unable to complete this tool call.",
-                "title": "Reading PDF markdown",
+                "title": "Reading PDF text",
             }
         ],
     }
@@ -370,7 +640,7 @@ def test_public_tool_display_text_has_explicit_size_bounds() -> None:
         "toolCallId": "read-pending",
         "state": "input-available",
         "input": {"summary": "x" * TOOL_INPUT_SUMMARY_MAX_CHARS},
-        "title": "Reading PDF markdown",
+        "title": "Reading PDF text",
     }
     failed = {
         "type": "tool-read_file",
@@ -378,7 +648,7 @@ def test_public_tool_display_text_has_explicit_size_bounds() -> None:
         "state": "output-error",
         "input": {"summary": "Starting at line 1"},
         "errorText": "x" * TOOL_ERROR_TEXT_MAX_CHARS,
-        "title": "Reading PDF markdown",
+        "title": "Reading PDF text",
     }
 
     adapter.validate_python(pending)

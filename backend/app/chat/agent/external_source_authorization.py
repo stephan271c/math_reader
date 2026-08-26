@@ -256,11 +256,13 @@ def _local_tool_description(
             f"Search indexed passages in the enabled local sources: {labels}. "
             "Omit sources to search every enabled source, or pass an enabled subset. "
             "Results include source/article/offset references accepted directly by "
-            "external_source_fetch."
+            "external_source_fetch. If a source reports an error, retry only when "
+            "retryable is true and never guess a missing article key."
         )
     return (
         f"Read numbered Markdown lines from the enabled local sources: {labels}. "
-        "Pass source, article, and offset from a returned reference."
+        "Pass source, article, and offset unchanged from a returned reference. If it "
+        "is rejected, run external_source_search again; never substitute a title."
     )
 
 

@@ -161,6 +161,7 @@ async def test_arxiv_search_content_and_artifact_have_deliberate_shapes() -> Non
                 "section_label_or_tag": None,
                 "exact_model_visible_text": "Exact abstract with $x$.",
                 "canonical_text": "Exact abstract with $x$.",
+                "display_markdown": "Exact abstract with $x$.",
                 "result_kind": "search",
                 "renderer": None,
             }
@@ -203,6 +204,7 @@ async def test_arxiv_read_persists_exact_model_visible_window_and_renderer() -> 
         ],
     }
     assert artifact["entries"][0]["exact_model_visible_text"] == content["content"]
+    assert artifact["entries"][0]["display_markdown"] == content["content"]
     assert artifact["entries"][0]["source"] == "arxiv"
     assert artifact["entries"][0]["canonical_url"] == content["canonical_abstract_url"]
 

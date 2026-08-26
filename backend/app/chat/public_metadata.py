@@ -40,9 +40,20 @@ from app.chat.context.message_metadata_types import (
 )
 from app.chat.enums import ChatMessageRole
 from app.documents.schemas import CitationRegionRead
+from app.external_sources.citations import (
+    validate_local_external_source_canonical_url,
+    validate_local_external_source_locator,
+)
+from app.external_sources.contracts import (
+    EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
+)
 
 
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
+BoundedAssistantDurationMs = Annotated[
+    StrictInt,
+    Field(ge=0, le=assistant.MAX_ASSISTANT_ACTIVITY_DURATION_MS),
+]
 PositiveInt = Annotated[StrictInt, Field(ge=1)]
 NonBlankStr = Annotated[StrictStr, Field(min_length=1)]
 
@@ -107,11 +118,10 @@ class PublicTextPart(_PublicMetadataModel):
 
 
 class PublicReasoningPart(_PublicMetadataModel):
-    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-
     type: Literal["reasoning"]
     text: StrictStr
-    state: Literal["done"] = "done"
+    state: Literal["done"]
+    duration_ms: BoundedAssistantDurationMs | MISSING = MISSING
 
 
 class PublicToolInputSummary(_PublicMetadataModel):
@@ -218,6 +228,26 @@ class PublicExternalSourceArtifactEntry(_PublicMetadataModel):
     canonical_url: NonBlankStr
     section: StrictStr | MISSING = MISSING
     content: StrictStr
+    preview_markdown: StrictStr = Field(
+        alias="previewMarkdown",
+        min_length=1,
+        max_length=EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
+    )
+    source_ref: NonBlankStr | MISSING = Field(default=MISSING, alias="sourceRef")
+
+    @field_validator("preview_markdown")
+    @classmethod
+    def require_nonblank_preview_markdown(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("external-source preview Markdown must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def require_valid_local_locator(self) -> PublicExternalSourceArtifactEntry:
+        located = self.source_ref is not MISSING
+        if self.source not in {"nlab", "stacks"} and located:
+            raise ValueError("unlocated external source cannot publish a locator")
+        return self
 
 
 class PublicExternalSourceStatus(_PublicMetadataModel):
@@ -316,6 +346,7 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
         min_length=1,
     )
     citation_context: PublicCitationContext | MISSING = MISSING
+    activity_duration_ms: BoundedAssistantDurationMs | MISSING = MISSING
 
     @field_serializer("selections")
     def _serialize_projected_selections(
@@ -391,6 +422,8 @@ def project_public_assistant_metadata(
         values["citation_context"] = PublicCitationContext.model_construct(
             current_pdf_document_id=(metadata.citation_context.current_pdf_document_id)
         )
+    if metadata.activity_duration_ms is not None:
+        values["activity_duration_ms"] = metadata.activity_duration_ms
     if not values:
         return None
     return PublicChatMessageMetadata.model_construct(**cast(dict[str, Any], values))
@@ -428,8 +461,17 @@ def _project_ui_part(part: assistant.AssistantUiPart) -> object:
             type=part.type, text=part.text, state=part.state
         )
     if isinstance(part, assistant.AssistantReasoningPart):
+        if part.duration_ms is None:
+            return PublicReasoningPart.model_construct(
+                type=part.type,
+                text=part.text,
+                state=part.state,
+            )
         return PublicReasoningPart.model_construct(
-            type=part.type, text=part.text, state=part.state
+            type=part.type,
+            text=part.text,
+            state=part.state,
+            duration_ms=part.duration_ms,
         )
     if isinstance(part, assistant.AssistantToolInputPart):
         return PublicToolInputPart.model_construct(**_completed_tool_common(part))
@@ -666,6 +708,11 @@ def project_public_external_source_data(
 
     entries = []
     for entry in value.entries:
+        if entry.source in {"nlab", "stacks"}:
+            validate_local_external_source_canonical_url(
+                source=entry.source,
+                canonical_url=entry.canonical_url,
+            )
         fields: dict[str, object] = {
             "source": entry.source,
             "source_key": entry.upstream_source_key,
@@ -673,6 +720,19 @@ def project_public_external_source_data(
             "canonical_url": entry.canonical_url,
             "content": entry.exact_model_visible_text,
         }
+        fields["previewMarkdown"] = entry.display_markdown
+        if entry.source_ref is not None:
+            assert entry.start_offset is not None
+            assert entry.end_offset is not None
+            assert entry.canonical_source_length is not None
+            validate_local_external_source_locator(
+                source=entry.source,
+                canonical_url=entry.canonical_url,
+                start_offset=entry.start_offset,
+                end_offset=entry.end_offset,
+                canonical_source_length=entry.canonical_source_length,
+            )
+            fields["sourceRef"] = entry.source_ref
         if entry.section_label_or_tag is not None:
             fields["section"] = entry.section_label_or_tag
         entries.append(PublicExternalSourceArtifactEntry.model_validate(fields))

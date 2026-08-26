@@ -20,6 +20,11 @@ from app.chat.agent.external_source_authorization import (
 )
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.core.config import get_settings
+from app.external_sources.errors import (
+    ExternalSourceHandleError,
+    ExternalSourceNotFoundError,
+    ExternalSourceUnavailableError,
+)
 from app.external_sources.models import ExternalSourcePreferenceSource
 from app.settings.external_sources import ExternalSourceSettingsService
 from tests.app.chat_agent_helpers import (
@@ -331,7 +336,7 @@ async def test_same_agent_reloads_preferences_without_losing_checkpoint(
 def _tool_call(name: str, **arguments: object) -> dict[str, object]:
     runtime = ToolRuntime(
         state={},
-        context=None,
+        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
         config={},
         stream_writer=lambda _: None,
         tool_call_id=f"call-{name}",
@@ -498,3 +503,127 @@ async def test_broad_search_passes_only_currently_enabled_sources(
     assert isinstance(result, ToolMessage)
     assert result.status == "success"
     assert captured_sources == ("stacks",)
+
+
+@pytest.mark.parametrize(
+    "error",
+    (
+        ExternalSourceHandleError("private supplied title"),
+        ExternalSourceNotFoundError("private stale key"),
+    ),
+)
+async def test_registered_fetch_contains_invalid_and_stale_references(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    async def failing_fetch(**kwargs):
+        del kwargs
+        raise error
+
+    monkeypatch.setattr(
+        "app.chat.agent.tool.registration.external_source_fetch_impl",
+        failing_fetch,
+    )
+    await _set_enabled(session_factory, "nlab")
+    fetch = next(
+        tool for tool in _tools(session_factory) if tool.name == "external_source_fetch"
+    )
+
+    result = await fetch.ainvoke(
+        _tool_call(
+            "external_source_fetch",
+            source="nlab",
+            article="fabricated page title / private key",
+        )
+    )
+
+    assert isinstance(result, ToolMessage)
+    assert result.status == "error"
+    assert "external_source_search" in result.content
+    assert "unchanged" in result.content
+    assert "fabricated" not in result.content
+    assert "private" not in result.content
+    assert len(result.content) <= 200
+
+
+async def test_registered_fetch_contains_temporary_unavailability(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def failing_fetch(**kwargs):
+        del kwargs
+        raise ExternalSourceUnavailableError(
+            "private SQL /tmp/corpus postgres://credential"
+        )
+
+    monkeypatch.setattr(
+        "app.chat.agent.tool.registration.external_source_fetch_impl",
+        failing_fetch,
+    )
+    await _set_enabled(session_factory, "nlab")
+    fetch = next(
+        tool for tool in _tools(session_factory) if tool.name == "external_source_fetch"
+    )
+
+    result = await fetch.ainvoke(
+        _tool_call(
+            "external_source_fetch",
+            source="nlab",
+            article="pages/example.md",
+        )
+    )
+
+    assert isinstance(result, ToolMessage)
+    assert result.status == "error"
+    assert "temporarily unavailable" in result.content
+    assert "source-unavailable caveat" in result.content
+    assert "postgres" not in result.content
+    assert "/tmp" not in result.content
+    assert len(result.content) <= 200
+
+
+async def test_registered_fetch_contains_invalid_offset_validation(
+    session_factory,
+) -> None:
+    await _set_enabled(session_factory, "nlab")
+    fetch = next(
+        tool for tool in _tools(session_factory) if tool.name == "external_source_fetch"
+    )
+    tool_call = _tool_call(
+        "external_source_fetch",
+        source="nlab",
+        article="pages/example.md",
+        offset=0,
+    )
+
+    result = await fetch.ainvoke(tool_call)
+
+    assert isinstance(result, ToolMessage)
+    assert result.status == "error"
+    assert "line offset is invalid" in result.content
+    assert "external_source_search" in result.content
+
+
+async def test_registered_search_contains_invalid_input_validation(
+    session_factory,
+) -> None:
+    await _set_enabled(session_factory, "nlab")
+    search = next(
+        tool
+        for tool in _tools(session_factory)
+        if tool.name == "external_source_search"
+    )
+
+    result = await search.ainvoke(
+        _tool_call(
+            "external_source_search",
+            query="   ",
+            sources=["nlab"],
+        )
+    )
+
+    assert isinstance(result, ToolMessage)
+    assert result.status == "error"
+    assert "arguments are invalid" in result.content
+    assert "external_source_search" in result.content

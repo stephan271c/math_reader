@@ -50,6 +50,9 @@ from app.external_sources.read_limits import (
     EXTERNAL_SOURCE_READ_DEFAULT_LIMIT,
     EXTERNAL_SOURCE_READ_MAX_LIMIT,
 )
+from app.external_sources.contracts import (
+    EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
+)
 from doc_processing.arxiv.research import admit_versioned_arxiv_id
 
 
@@ -241,10 +244,7 @@ def compact_tool_input_summary(
         )
         text = f"Query: {tool_input.query} ({source_text})"
     elif isinstance(tool_input, AssistantExternalSourceFetchInput):
-        text = (
-            f"Article: {tool_input.source}:{tool_input.article}, "
-            f"starting at line {tool_input.offset}"
-        )
+        text = f"Source: {tool_input.source}, starting at line {tool_input.offset}"
     elif isinstance(tool_input, AssistantArxivSearchInput):
         text = f"Query: {tool_input.query}"
     else:
@@ -351,7 +351,9 @@ class AssistantRetrievalResult(AssistantPayload):
 class AssistantDocumentMarkdownRead(AssistantPayload):
     document_id: StrictStr
     title: StrictStr
-    content_type: Literal["ocr_markdown"]
+    # Accepted only so durable historical tool messages remain replayable.
+    # Fresh read_file results omit this source-specific implementation detail.
+    content_type: Literal["ocr_markdown"] | None = Field(default=None, exclude=True)
     line_numbering: Literal["1-indexed"]
     offset: PositiveStrictInt
     limit: PositiveStrictInt
@@ -468,6 +470,7 @@ class AssistantExternalSourceSearchResult(AssistantPayload):
     title: StrictStr
     chunk: StrictStr
     references: tuple[AssistantExternalSourceReadReference, ...] = ()
+    source_ref: StrictStr | None = None
 
 
 class AssistantExternalSourceSearchSourceResult(AssistantPayload):
@@ -476,6 +479,8 @@ class AssistantExternalSourceSearchSourceResult(AssistantPayload):
     results: tuple[AssistantExternalSourceSearchResult, ...] = Field(
         max_length=EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE
     )
+    error_code: Literal["source_temporarily_unavailable"] | None = None
+    retryable: StrictBool | None = None
 
     @model_validator(mode="after")
     def require_status_result_consistency(
@@ -485,6 +490,36 @@ class AssistantExternalSourceSearchSourceResult(AssistantPayload):
             raise ValueError("successful external source requires results")
         if self.status != "success" and self.results:
             raise ValueError("empty or failed external source cannot contain results")
+        if self.status == "error" and (self.error_code is None) != (
+            self.retryable is None
+        ):
+            raise ValueError(
+                "failed external source error fields must be provided together"
+            )
+        if (
+            self.status == "error"
+            and self.error_code is not None
+            and (
+                self.error_code != "source_temporarily_unavailable"
+                or self.retryable is not True
+            )
+        ):
+            raise ValueError("external source unavailability must be retryable")
+        if self.status != "error" and (
+            self.error_code is not None or self.retryable is not None
+        ):
+            raise ValueError(
+                "successful or empty external source cannot contain an error"
+            )
+        if self.source in {"nlab", "stacks"} and any(
+            result.source_ref is None or not result.source_ref.strip()
+            for result in self.results
+        ):
+            raise ValueError("local external-source results require source_ref")
+        if self.source == "wikipedia" and any(
+            result.source_ref is not None for result in self.results
+        ):
+            raise ValueError("Wikipedia results cannot contain local source_ref")
         return self
 
 
@@ -510,6 +545,16 @@ class AssistantExternalSourceFetchOutput(AssistantPayload):
     next_offset: PositiveStrictInt | None
     truncated_by: Literal["line_limit", "total_chars"] | None
     text: StrictStr
+    source_ref: StrictStr | None = None
+
+    @model_validator(mode="after")
+    def require_local_source_ref(self) -> AssistantExternalSourceFetchOutput:
+        if self.source in {"nlab", "stacks"}:
+            if self.source_ref is None or not self.source_ref.strip():
+                raise ValueError("local external-source fetch requires source_ref")
+        elif self.source_ref is not None:
+            raise ValueError("Wikipedia fetch cannot contain local source_ref")
+        return self
 
 
 class AssistantExternalSourceArtifactEntry(AssistantPayload):
@@ -521,8 +566,59 @@ class AssistantExternalSourceArtifactEntry(AssistantPayload):
     section_label_or_tag: StrictStr | None
     exact_model_visible_text: StrictStr
     canonical_text: StrictStr
+    display_markdown: Annotated[
+        StrictStr,
+        Field(
+            min_length=1,
+            max_length=EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
+        ),
+    ]
     result_kind: Literal["search", "fetch"]
+    source_ref: StrictStr | None = None
+    start_offset: StrictInt | None = None
+    end_offset: StrictInt | None = None
+    canonical_source_length: StrictInt | None = None
     renderer: Literal["official", "ar5iv"] | None = None
+
+    @field_validator("display_markdown")
+    @classmethod
+    def require_nonblank_display_markdown(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("external-source display Markdown must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def require_local_citation_locator(self) -> AssistantExternalSourceArtifactEntry:
+        fields = (
+            self.source_ref,
+            self.start_offset,
+            self.end_offset,
+            self.canonical_source_length,
+        )
+        if self.source in {"nlab", "stacks"}:
+            # Retained unlocated entries remain displayable but cannot become a
+            # citation target. Live tool artifacts must carry every locator field.
+            if all(value is None for value in fields):
+                return self
+            if any(value is None for value in fields):
+                raise ValueError("local external-source locator must be complete")
+            assert self.source_ref is not None
+            assert self.start_offset is not None
+            assert self.end_offset is not None
+            assert self.canonical_source_length is not None
+            if not self.source_ref.strip():
+                raise ValueError("external-source source_ref must not be blank")
+            if not (
+                0 <= self.start_offset < self.end_offset <= self.canonical_source_length
+            ):
+                raise ValueError("external-source locator must be in canonical source")
+            if len(self.canonical_text) != self.end_offset - self.start_offset:
+                raise ValueError(
+                    "external-source canonical text must match locator span"
+                )
+        elif any(value is not None for value in fields):
+            raise ValueError("unlocated external sources cannot contain locator fields")
+        return self
 
 
 class AssistantExternalSourceToolArtifact(AssistantPayload):
