@@ -86,6 +86,9 @@ class PipelineStageRecorder:
         level: str = "info",
         duration_ms: int | None = None,
         error_type: str | None = None,
+        failure_stage: str | None = None,
+        failure_code: str | None = None,
+        exception: BaseException | None = None,
     ) -> None:
         validate_diagnostic_event_token("stage", stage)
         validate_diagnostic_event_token("status", status)
@@ -100,7 +103,10 @@ class PipelineStageRecorder:
                 status=status,
                 duration_ms=duration_ms,
                 error_type=error_type,
-            )
+                failure_stage=failure_stage,
+                failure_code=failure_code,
+            ),
+            exception=exception,
         )
 
 
@@ -188,6 +194,9 @@ async def run_observed_stage(
                 level="error",
                 duration_ms=duration_ms(started_at, perf_counter()),
                 error_type=_bounded_error_type(exc),
+                failure_stage=stage,
+                failure_code="unexpected_exception",
+                exception=exc,
             )
         raise
 

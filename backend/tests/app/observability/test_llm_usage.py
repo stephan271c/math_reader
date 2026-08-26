@@ -64,6 +64,31 @@ async def test_llm_usage_emits_token_cost_duration_metrics_without_identity_labe
     assert {tuple(sample.labels) for sample in samples} == {("operation", "outcome")}
 
 
+async def test_llm_cancellation_is_not_counted_as_provider_failure(
+    caplog, monkeypatch
+) -> None:
+    samples: list[MetricSample] = []
+    monkeypatch.setattr(llm_usage, "emit_metric", samples.append)
+    cancelled = _record(
+        success=False,
+        cancelled=True,
+        error_type="CancelledError",
+        metrics=LlmUsageMetrics(duration_ms=19),
+    )
+
+    with capture_app_logger(caplog, logging.INFO, llm_usage.logger.name):
+        await NormalizedLlmUsageRecorder().record(cancelled)
+
+    log = next(record.getMessage() for record in caplog.records)
+    assert '"outcome":"cancelled"' in log
+    assert '"error_type":"CancelledError"' in log
+    assert {sample.labels["outcome"] for sample in samples} == {"cancelled"}
+    assert {sample.name for sample in samples} == {
+        "math_reader_llm_calls_total",
+        "math_reader_llm_duration_ms",
+    }
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [

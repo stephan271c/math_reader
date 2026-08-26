@@ -31,13 +31,13 @@ def _log_usage(record: LlmUsageRecord) -> None:
     payload: dict[str, object] = {
         "event": "llm.usage",
         "operation": record.operation,
-        "outcome": "success" if record.success else "failure",
+        "outcome": record.outcome,
         "correlation": correlation,
     }
     if record.metrics.duration_ms is not None:
         payload["duration_ms"] = record.metrics.duration_ms
     if record.error_type is not None:
-        payload["error_code"] = record.error_type
+        payload["error_type"] = record.error_type
     logger.info(
         "diagnostic=%s",
         json.dumps(payload, sort_keys=True, separators=(",", ":")),
@@ -47,7 +47,7 @@ def _log_usage(record: LlmUsageRecord) -> None:
 def _emit_usage_metrics(record: LlmUsageRecord) -> None:
     labels = {
         "operation": record.operation,
-        "outcome": "success" if record.success else "failure",
+        "outcome": record.outcome,
     }
     emit_metric(
         MetricSample(

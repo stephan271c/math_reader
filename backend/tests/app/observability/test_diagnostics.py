@@ -67,6 +67,42 @@ async def test_diagnostic_intent_emits_safe_log_and_low_cardinality_metrics(
         }.intersection(sample.labels)
 
 
+async def test_unexpected_diagnostic_logs_traceback_and_bounded_failure_identity(
+    caplog, monkeypatch
+) -> None:
+    samples: list[MetricSample] = []
+    monkeypatch.setattr(diagnostics, "emit_metric", samples.append)
+    observed_failure: RuntimeError | None = None
+    try:
+        raise RuntimeError("internal diagnostic defect")
+    except RuntimeError as failure:
+        observed_failure = failure
+        event = _event(
+            level="error",
+            status="failed",
+            error_type="RuntimeError",
+            failure_stage="agent_chunk_mapping",
+            failure_code="unexpected_exception",
+        )
+        with capture_app_logger(caplog, logging.ERROR, diagnostics.logger.name):
+            await DiagnosticRecorder().record(event, exception=failure)
+
+    [record] = caplog.records
+    payload = _diagnostic_payload(record.getMessage())
+    assert payload["error_type"] == "RuntimeError"
+    assert payload["failure_stage"] == "agent_chunk_mapping"
+    assert payload["failure_code"] == "unexpected_exception"
+    assert record.exc_info is not None
+    assert observed_failure is not None
+    assert record.exc_info[1] is observed_failure
+    assert record.exc_info[2] is observed_failure.__traceback__
+    for sample in samples:
+        assert set(sample.labels) == {"operation", "outcome"}
+        assert not {"error_type", "failure_stage", "failure_code"}.intersection(
+            sample.labels
+        )
+
+
 def test_diagnostic_contract_rejects_wide_payload_vocabulary() -> None:
     forbidden = {
         "message": "private prompt",
@@ -90,6 +126,8 @@ def test_diagnostic_contract_rejects_wide_payload_vocabulary() -> None:
         "status",
         "duration_ms",
         "error_type",
+        "failure_stage",
+        "failure_code",
     }
 
 
@@ -102,9 +140,20 @@ async def test_telemetry_sink_failure_is_best_effort(caplog, monkeypatch) -> Non
         await DiagnosticRecorder().record(_event())
 
     assert any(
-        record.getMessage().startswith("Failed to emit diagnostic for")
+        record.getMessage().startswith("Failed to emit diagnostic metrics for")
         for record in caplog.records
     )
+
+
+async def test_all_diagnostic_sinks_can_fail_without_escaping(monkeypatch) -> None:
+    def fail_sink(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("diagnostic sink unavailable")
+
+    monkeypatch.setattr(diagnostics, "_log_event", fail_sink)
+    monkeypatch.setattr(diagnostics, "_emit_metrics", fail_sink)
+    monkeypatch.setattr(diagnostics.logger, "warning", fail_sink)
+
+    await DiagnosticRecorder().record(_event())
 
 
 def _event_kwargs() -> dict[str, object]:
@@ -116,6 +165,8 @@ def _event_kwargs() -> dict[str, object]:
         "status": event.status,
         "duration_ms": event.duration_ms,
         "error_type": event.error_type,
+        "failure_stage": event.failure_stage,
+        "failure_code": event.failure_code,
     }
 
 

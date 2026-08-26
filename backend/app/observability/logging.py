@@ -8,6 +8,9 @@ structured logs and aggregate metrics.
 from __future__ import annotations
 
 import logging
+import os
+import re
+from collections.abc import Mapping
 from typing import Any
 
 from app.core.config import Settings
@@ -16,7 +19,11 @@ from app.observability.contracts import CORRELATION_FIELDS
 
 _HANDLER_MARKER = "_math_reader_observability_handler"
 _FILTER_MARKER = "_math_reader_observability_filter"
+DEV_RUN_ID_ENV = "MATH_READER_DEV_RUN_ID"
+DEV_LOG_COMPONENT_ENV = "MATH_READER_DEV_LOG_COMPONENT"
 _FIRST_PARTY_LOGGER_NAMES = ("app", "doc_processing")
+_DEV_LOG_COMPONENTS = frozenset(("backend", "celery-worker", "external-source-worker"))
+_DEV_RUN_ID_PATTERN = re.compile(r"^\d{8}T\d{6}\.\d{6}Z-[0-9a-f]{32}$")
 _CONFIGURED_LOG_LEVELS = {
     "DEBUG": logging.DEBUG,
     "INFO": logging.INFO,
@@ -36,20 +43,34 @@ class FirstPartyLoggerFilter(logging.Filter):
 
 
 class CorrelationFormatter(logging.Formatter):
+    def __init__(
+        self,
+        *args: Any,
+        process_context: Mapping[str, str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._process_context = dict(process_context or {})
+
     def format(self, record: logging.LogRecord) -> str:
         message = super().format(record)
         context = _record_correlation_context(record)
-        parts = [
+        parts = [f"{key}={value}" for key, value in self._process_context.items()]
+        parts.extend(
             f"{key}={value}"
             for key, value in context.items()
             if key in CORRELATION_FIELDS and value not in (None, "")
-        ]
+        )
         if not parts:
             return message
         return f"{message} [{' '.join(parts)}]"
 
 
-def configure_logging(settings: Settings) -> None:
+def configure_logging(
+    settings: Settings,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> None:
     level = _coerce_log_level(settings.log_level)
 
     root_logger = logging.getLogger()
@@ -72,6 +93,9 @@ def configure_logging(settings: Settings) -> None:
     formatter = CorrelationFormatter(
         fmt="%(asctime)s %(levelname)s [%(name)s] %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S%z",
+        process_context=_process_log_context(
+            os.environ if environ is None else environ
+        ),
     )
 
     owned_handlers = [
@@ -167,3 +191,16 @@ def _coerce_log_level(raw_level: str) -> int:
         f"Unsupported configured log level {raw_level!r}; "
         f"expected one of: {supported_levels}."
     )
+
+
+def _process_log_context(environment: Mapping[str, str]) -> dict[str, str]:
+    run_id = environment.get(DEV_RUN_ID_ENV)
+    component = environment.get(DEV_LOG_COMPONENT_ENV)
+    if (
+        run_id is None
+        or component is None
+        or _DEV_RUN_ID_PATTERN.fullmatch(run_id) is None
+        or component not in _DEV_LOG_COMPONENTS
+    ):
+        return {}
+    return {"run_id": run_id, "component": component}

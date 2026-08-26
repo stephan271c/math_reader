@@ -31,9 +31,9 @@ def install_telemetry_capture(monkeypatch: Any) -> None:
     original_diagnostic_record = DiagnosticRecorder.record
     original_usage_record = NormalizedLlmUsageRecorder.record
 
-    async def capture_diagnostic(self, event) -> None:
+    async def capture_diagnostic(self, event, *, exception=None) -> None:
         diagnostic_events.append(event)
-        await original_diagnostic_record(self, event)
+        await original_diagnostic_record(self, event, exception=exception)
 
     async def capture_usage(self, record) -> None:
         llm_usage_records.append(record)

@@ -145,7 +145,9 @@ async def test_lifecycle_failure_is_observed_and_original_exception_propagates(
     assert raised.value is expected
     assert [call["status"] for call in calls] == ["failed"]
     assert calls[0]["error_type"] == "RuntimeError"
-    assert "exception" not in calls[0]
+    assert calls[0]["exception"] is expected
+    assert calls[0]["failure_stage"] == "rag"
+    assert calls[0]["failure_code"] == "unexpected_exception"
 
 
 @pytest.mark.parametrize(
@@ -232,8 +234,7 @@ async def test_off_lifecycle_runs_without_diagnostic_attempt(monkeypatch) -> Non
 async def test_off_lifecycle_failure_log_is_safe_and_preserves_exception(
     caplog,
 ) -> None:
-    secret = "private prompt api_key=sentinel"
-    expected = RuntimeError(secret)
+    expected = RuntimeError("internal worker defect")
 
     async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
         raise expected
@@ -259,9 +260,41 @@ async def test_off_lifecycle_failure_log_is_safe_and_preserves_exception(
         for record in caplog.records
         if record.name == "app.observability.pipeline"
     )
-    assert record.exc_info is None
-    assert getattr(record, "error_code") == "RuntimeError"
-    assert secret not in caplog.text
+    assert record.exc_info is not None
+    assert record.exc_info[1] is expected
+    assert "error_type=RuntimeError" in record.getMessage()
+    assert "failure_stage=ocr" in record.getMessage()
+    assert "failure_code=unexpected_exception" in record.getMessage()
+
+
+async def test_off_lifecycle_logging_failure_preserves_original_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected = RuntimeError("internal worker defect")
+
+    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
+        raise expected
+
+    def fail_log(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("logging unavailable")
+
+    monkeypatch.setattr(pipeline.logger, "error", fail_log)
+
+    with pytest.raises(RuntimeError) as raised:
+        await run_pipeline_task_lifecycle(
+            document_id=uuid4(),
+            pipeline_phase="ocr",
+            celery_request=_request(
+                task_id="task-id", retries=0, parent_request_id=None
+            ),
+            operation=operation,
+            settings=Settings(
+                _env_file=None,
+                pipeline_diagnostic_detail=PipelineDiagnosticDetail.OFF,
+            ),
+        )
+
+    assert raised.value is expected
 
 
 async def test_enqueue_event_uses_task_correlation(monkeypatch) -> None:

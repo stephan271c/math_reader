@@ -257,5 +257,7 @@ async def test_run_observed_stage_keeps_failure_text_out_of_event() -> None:
     failed = recorder.calls[-1]
     assert failed["status"] == "failed"
     assert failed["error_type"] == "RuntimeError"
-    assert "exception" not in failed
+    assert failed["exception"] is expected
+    assert failed["failure_stage"] == "parse"
+    assert failed["failure_code"] == "unexpected_exception"
     assert "error_message" not in failed

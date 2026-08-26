@@ -23,14 +23,26 @@ _LOG_LEVELS = {
 class DiagnosticRecorder:
     """Project one diagnostic intent into a safe log and aggregate metrics."""
 
-    async def record(self, event: DiagnosticEvent) -> None:
+    async def record(
+        self,
+        event: DiagnosticEvent,
+        *,
+        exception: BaseException | None = None,
+    ) -> None:
         """Emit telemetry at the one non-throwing observability boundary."""
 
         try:
-            _log_event(event, correlation=_json_correlation(event))
+            _log_event(
+                event,
+                correlation=_json_correlation(event),
+                exception=exception,
+            )
+        except BaseException:  # noqa: BLE001
+            _log_telemetry_failure(event.event_name, sink="log")
+        try:
             _emit_metrics(event)
-        except Exception:  # noqa: BLE001
-            _log_telemetry_failure(event.event_name)
+        except BaseException:  # noqa: BLE001
+            _log_telemetry_failure(event.event_name, sink="metrics")
 
 
 def require_diagnostic_recorder(request: Request) -> DiagnosticRecorder:
@@ -44,6 +56,7 @@ def _log_event(
     event: DiagnosticEvent,
     *,
     correlation: dict[str, JsonScalar],
+    exception: BaseException | None,
 ) -> None:
     diagnostic: dict[str, JsonScalar | dict[str, JsonScalar]] = {
         "event": event.event_name,
@@ -52,7 +65,9 @@ def _log_event(
     for key, value in (
         ("outcome", event.status),
         ("duration_ms", event.duration_ms),
-        ("error_code", event.error_type),
+        ("error_type", event.error_type),
+        ("failure_stage", event.failure_stage),
+        ("failure_code", event.failure_code),
     ):
         if value is not None:
             diagnostic[key] = value
@@ -60,6 +75,11 @@ def _log_event(
         _LOG_LEVELS[event.level],
         "diagnostic=%s",
         json.dumps(diagnostic, sort_keys=True, separators=(",", ":")),
+        exc_info=(
+            None
+            if exception is None
+            else (type(exception), exception, exception.__traceback__)
+        ),
     )
 
 
@@ -94,8 +114,12 @@ def _emit_metrics(event: DiagnosticEvent) -> None:
         )
 
 
-def _log_telemetry_failure(event_name: str) -> None:
-    logger.warning(
-        "Failed to emit diagnostic for %s.",
-        event_name,
-    )
+def _log_telemetry_failure(event_name: str, *, sink: str) -> None:
+    try:
+        logger.warning(
+            "Failed to emit diagnostic %s for %s.",
+            sink,
+            event_name,
+        )
+    except BaseException:  # noqa: BLE001
+        pass

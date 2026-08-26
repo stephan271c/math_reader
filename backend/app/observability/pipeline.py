@@ -109,10 +109,23 @@ async def run_pipeline_task_lifecycle(
             outcome = await operation(correlation)
             return _pipeline_task_outcome_status(outcome)
         except Exception as exc:
-            logger.error(
-                "Pipeline task failed.",
-                extra={"error_code": _bounded_error_code(exc)},
-            )
+            try:
+                logger.error(
+                    "Pipeline task failed. failure_stage=%s failure_code=%s "
+                    "error_type=%s",
+                    pipeline_phase,
+                    "unexpected_exception",
+                    _bounded_error_code(exc),
+                    extra={
+                        **correlation.to_logger_extra(),
+                        "failure_stage": pipeline_phase,
+                        "failure_code": "unexpected_exception",
+                        "error_type": _bounded_error_code(exc),
+                    },
+                    exc_info=(type(exc), exc, exc.__traceback__),
+                )
+            except BaseException:  # noqa: BLE001
+                pass
             raise
 
     start = perf_counter()
@@ -134,6 +147,9 @@ async def run_pipeline_task_lifecycle(
             correlation=correlation,
             duration_ms=duration_ms(start, perf_counter()),
             error_type=type(exc).__name__,
+            failure_stage=pipeline_phase,
+            failure_code="unexpected_exception",
+            exception=exc,
             settings=settings,
         )
         raise
@@ -155,6 +171,9 @@ async def record_pipeline_lifecycle_event(
     level: str = "info",
     duration_ms: int | None = None,
     error_type: str | None = None,
+    failure_stage: str | None = None,
+    failure_code: str | None = None,
+    exception: BaseException | None = None,
     correlation: CorrelationSnapshot,
     settings: Settings,
 ) -> None:
@@ -173,8 +192,10 @@ async def record_pipeline_lifecycle_event(
         status=status,
         duration_ms=duration_ms,
         error_type=error_type,
+        failure_stage=failure_stage,
+        failure_code=failure_code,
     )
-    await DiagnosticRecorder().record(event)
+    await DiagnosticRecorder().record(event, exception=exception)
 
 
 async def async_record_pipeline_enqueue_event(

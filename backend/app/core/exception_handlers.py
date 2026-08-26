@@ -128,12 +128,24 @@ async def unexpected_exception_handler(
     """Hide internal exception details while preserving request correlation."""
 
     request_id = get_request_id(request)
-    logger.error(
-        "Unhandled request exception. request_id=%s error_type=%s",
-        request_id,
-        type(exc).__name__,
-        extra={"request_id": request_id},
-    )
+    try:
+        logger.error(
+            "Unhandled request exception. request_id=%s failure_stage=%s "
+            "failure_code=%s error_type=%s",
+            request_id,
+            "http_request",
+            "unexpected_exception",
+            type(exc).__name__,
+            extra={
+                "request_id": request_id,
+                "failure_stage": "http_request",
+                "failure_code": "unexpected_exception",
+                "error_type": type(exc).__name__,
+            },
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+    except BaseException:  # noqa: BLE001
+        pass
     response = _error_response(
         status_code=int(HTTPStatus.INTERNAL_SERVER_ERROR),
         code="internal_server_error",

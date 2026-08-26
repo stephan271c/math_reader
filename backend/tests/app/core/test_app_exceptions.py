@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 import pytest
 
 from app.core.exceptions import ConflictError, UnprocessableEntityError
+import app.core.exception_handlers as exception_handlers
 from app.core.exception_handlers import register_exception_handlers
 from app.core.request_id import request_id_middleware
 from app.core.config import Settings
@@ -172,14 +173,45 @@ async def test_unexpected_exception_handler_returns_safe_error(
     assert error["code"] == "internal_server_error"
     assert error["message"] == "Internal server error."
     assert error["details"] == {}
-    assert "provider secret leaked" not in caplog.text
     [failure_log] = [
         record
         for record in caplog.records
         if record.message.startswith("Unhandled request exception.")
     ]
-    assert failure_log.exc_info is None
+    assert failure_log.exc_info is not None
+    assert failure_log.exc_info[1].args == ("provider secret leaked",)
+    assert "failure_stage=http_request" in failure_log.message
+    assert "failure_code=unexpected_exception" in failure_log.message
     assert "error_type=RuntimeError" in failure_log.message
+
+
+async def test_unexpected_exception_handler_returns_safe_error_when_logging_fails(
+    handler_app,
+    handler_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    @handler_app.get("/unexpected-logging-error-test")
+    async def raise_unexpected_error() -> None:
+        raise RuntimeError("provider secret leaked")
+
+    def fail_log(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("logging unavailable")
+
+    monkeypatch.setattr(exception_handlers.logger, "error", fail_log)
+
+    response = await handler_client.get(
+        "/unexpected-logging-error-test",
+        headers={"X-Request-ID": "req_broken_logger"},
+    )
+
+    assert response.status_code == 500
+    assert _error(response) == {
+        "code": "internal_server_error",
+        "message": "Internal server error.",
+        "details": {},
+        "request_id": "req_broken_logger",
+    }
+    assert "provider secret leaked" not in response.text
 
 
 async def test_create_app_wires_public_exception_contract() -> None:

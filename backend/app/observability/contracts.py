@@ -117,6 +117,8 @@ class DiagnosticEvent:
     status: str | None = None
     duration_ms: int | None = None
     error_type: str | None = None
+    failure_stage: str | None = None
+    failure_code: str | None = None
 
     def __post_init__(self) -> None:
         validate_diagnostic_event_token("event_name", self.event_name)
@@ -128,6 +130,10 @@ class DiagnosticEvent:
         _validate_optional_non_negative_int("duration_ms", self.duration_ms)
         if self.error_type is not None:
             validate_diagnostic_event_token("error_type", self.error_type)
+        if self.failure_stage is not None:
+            validate_diagnostic_event_token("failure_stage", self.failure_stage)
+        if self.failure_code is not None:
+            validate_diagnostic_event_token("failure_code", self.failure_code)
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,11 +193,22 @@ class LlmUsageRecord:
     correlation: CorrelationSnapshot
     metrics: LlmUsageMetrics
     error_type: str | None = None
+    cancelled: bool = False
 
     def __post_init__(self) -> None:
         validate_diagnostic_event_token("operation", self.operation)
         if self.error_type is not None:
             validate_diagnostic_event_token("error_type", self.error_type)
+        if not isinstance(self.cancelled, bool):
+            raise TypeError("cancelled must be bool.")
+        if self.success and self.cancelled:
+            raise ValueError("A successful LLM usage record cannot be cancelled.")
+
+    @property
+    def outcome(self) -> str:
+        if self.cancelled:
+            return "cancelled"
+        return "success" if self.success else "failure"
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +220,7 @@ class LlmUsageTelemetry:
     llm_call_id: str
     metrics: LlmUsageMetrics
     error_type: str | None = None
+    cancelled: bool = False
 
 
 class LlmUsageObserver(Protocol):

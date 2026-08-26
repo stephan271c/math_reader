@@ -7,7 +7,12 @@ from uuid import uuid4
 import pytest
 
 from app.core.config import Settings
-from app.observability.logging import _HANDLER_MARKER, configure_logging
+from app.observability.logging import (
+    DEV_LOG_COMPONENT_ENV,
+    DEV_RUN_ID_ENV,
+    _HANDLER_MARKER,
+    configure_logging,
+)
 
 
 def test_first_party_logs_render_correlation_once() -> None:
@@ -64,6 +69,82 @@ def test_configure_logging_is_idempotent() -> None:
     ]
     assert len(app_handlers) == 1
     assert processing_handlers == app_handlers
+
+
+def test_first_party_logs_render_validated_process_run_context() -> None:
+    run_id = "20260826T120000.000000Z-0123456789abcdef0123456789abcdef"
+    configure_logging(
+        Settings(_env_file=None),
+        environ={
+            DEV_RUN_ID_ENV: run_id,
+            DEV_LOG_COMPONENT_ENV: "backend",
+        },
+    )
+    app_logger = logging.getLogger("app")
+    handler = next(
+        handler
+        for handler in app_logger.handlers
+        if getattr(handler, _HANDLER_MARKER, False)
+    )
+    assert isinstance(handler, logging.StreamHandler)
+    original_stream = handler.stream
+    output = StringIO()
+    handler.setStream(output)
+
+    try:
+        logging.getLogger("app.backend").info("backend diagnostic")
+        configure_logging(
+            Settings(_env_file=None),
+            environ={
+                DEV_RUN_ID_ENV: run_id,
+                DEV_LOG_COMPONENT_ENV: "celery-worker",
+            },
+        )
+        logging.getLogger("app.worker").info("worker diagnostic")
+    finally:
+        handler.setStream(original_stream)
+
+    rendered = output.getvalue()
+    assert rendered.count(f"run_id={run_id}") == 2
+    assert "component=backend" in rendered
+    assert "component=celery-worker" in rendered
+
+
+@pytest.mark.parametrize(
+    ("run_id", "component"),
+    [
+        ("../../unsafe", "backend"),
+        (
+            "20260826T120000.000000Z-0123456789abcdef0123456789abcdef",
+            "arbitrary-component",
+        ),
+    ],
+)
+def test_invalid_process_log_context_is_not_rendered(
+    run_id: str,
+    component: str,
+) -> None:
+    configure_logging(
+        Settings(_env_file=None),
+        environ={DEV_RUN_ID_ENV: run_id, DEV_LOG_COMPONENT_ENV: component},
+    )
+    handler = next(
+        handler
+        for handler in logging.getLogger("app").handlers
+        if getattr(handler, _HANDLER_MARKER, False)
+    )
+    assert isinstance(handler, logging.StreamHandler)
+    original_stream = handler.stream
+    output = StringIO()
+    handler.setStream(output)
+    try:
+        logging.getLogger("app.context").info("safe diagnostic")
+    finally:
+        handler.setStream(original_stream)
+
+    rendered = output.getvalue()
+    assert "run_id=" not in rendered
+    assert "component=" not in rendered
 
 
 @pytest.mark.parametrize("log_level", ["VERBOSE", "10"])
