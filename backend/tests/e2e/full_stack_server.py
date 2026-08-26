@@ -11,11 +11,15 @@ import uvicorn
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
+from sqlalchemy import insert
 
 import app.chat.agent.runtime as agent_runtime
+from app.core.config import get_settings
 import app.db.models  # noqa: F401
 from app.db.base import Base
-from app.db.session import get_engine
+from app.llm_registry.models import LlmProvider
 from tests.app.chat_agent_helpers import create_test_pdf_chat_agent
 
 
@@ -59,12 +63,13 @@ def _latest_human_text(messages: Sequence[BaseMessage]) -> str:
 
 def _create_browser_agent(
     *,
+    arxiv_research_service: Any,
     checkpointer: Any,
     session_factory: Any,
     settings: Any,
     embedding_runtime: Any,
 ) -> Any:
-    del settings, embedding_runtime
+    del arxiv_research_service, settings, embedding_runtime
     return create_test_pdf_chat_agent(
         model=BrowserEchoChatModel(),
         checkpointer=checkpointer,
@@ -80,10 +85,26 @@ app = create_app()
 
 
 async def _reset_database() -> None:
-    engine = get_engine()
-    async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.drop_all)
-        await connection.run_sync(Base.metadata.create_all)
+    engine = create_async_engine(
+        get_settings().database_url,
+        hide_parameters=True,
+        poolclass=NullPool,
+    )
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.drop_all)
+            await connection.run_sync(Base.metadata.create_all)
+            await connection.execute(
+                insert(LlmProvider).values(
+                    slug="openai",
+                    display_name="OpenAI",
+                    adapter_family="openai",
+                    default_base_url="https://api.openai.com/v1",
+                    discovery_capability="remote",
+                )
+            )
+    finally:
+        await engine.dispose()
 
 
 def main() -> None:

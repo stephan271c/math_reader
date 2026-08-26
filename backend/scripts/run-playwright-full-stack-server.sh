@@ -23,8 +23,12 @@ export OCR_ENABLED="false"
 export OCR_MANAGE_CONTAINER="false"
 export OCR_AUTO_PROCESS_ON_UPLOAD="false"
 export LLM_USAGE_LOGGING_ENABLED="false"
+export LLM_API_KEY="playwright-echo-key"
+export LLM_MODEL="playwright-echo"
+export LLM_PROVIDER="openai"
 export MATH_READER_CONFIG_PATH="$runtime_dir/config.json"
 export MATH_READER_OCR_BOOT_PREFERENCE='{"provider":"glmocr"}'
+export MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE='{"device":"cpu"}'
 
 source .venv/bin/activate
 exec uv run python -m tests.e2e.full_stack_server --port "$server_port"

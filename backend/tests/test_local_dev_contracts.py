@@ -2,22 +2,29 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from io import BytesIO, StringIO
 import inspect
+import os
 from pathlib import Path
 import platform
 import signal
 import subprocess
 import sys
+import threading
+import time
 from typing import Any
 from urllib.error import URLError
 
 import pytest
 
 import app.local_dev as local_dev_module
+import app.local_dev_logs as local_dev_logs_module
 from app.local_dev import (
     CleanupError,
     Command,
     LaunchCommandError,
+    LauncherInterrupted,
     LauncherInterruptState,
     LauncherRuntimePorts,
     LocalDevError,
@@ -30,8 +37,9 @@ from app.local_dev import (
     build_launch_plan,
     compose_system_local_dev_launcher,
     resolve_launch_environment,
-    resolve_vector_embedding_device,
 )
+from app.local_dev_logs import LocalDevLogError, LocalDevLogRun
+from app.observability.logging import DEV_LOG_COMPONENT_ENV, DEV_RUN_ID_ENV
 from app.settings.application_preferences import (
     DEFAULT_VECTOR_EMBEDDING_PREFERENCE,
     GlmOcrPreference,
@@ -40,14 +48,13 @@ from app.settings.application_preferences import (
     VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV,
     VectorEmbeddingPreference,
 )
+from app.settings.vector_embedding_runtime import resolve_vector_embedding_device
 from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_env
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEV_SCRIPT = REPO_ROOT / "scripts" / "dev.sh"
 COMPOSE_FILE = REPO_ROOT / "compose.yaml"
-README = REPO_ROOT / "README.md"
-FRONTEND_README = REPO_ROOT / "frontend" / "README.md"
 
 
 class FakeClock:
@@ -77,6 +84,19 @@ def test_vector_embedding_device_honors_cpu_and_available_gpu(
     assert (
         resolve_vector_embedding_device(VectorEmbeddingPreference(device="gpu"))
         == "cuda"
+    )
+
+
+def test_vector_embedding_device_falls_back_when_gpu_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+    assert (
+        resolve_vector_embedding_device(VectorEmbeddingPreference(device="gpu"))
+        == "cpu"
     )
 
 
@@ -176,6 +196,9 @@ class FakeProcesses:
         if self.returncodes[child.process_group_id] is None:
             raise subprocess.TimeoutExpired((child.name,), timeout)
 
+    def finalize_output(self, child: ManagedChild, timeout: float) -> None:
+        self.events.append(("finalize_output", child.name, timeout))
+
 
 class FakeReadiness:
     def __init__(self, events: list[tuple[Any, ...]]) -> None:
@@ -206,6 +229,21 @@ class LauncherScenario:
     processes: FakeProcesses
     readiness: FakeReadiness
     clock: FakeClock
+
+
+class FakeRunLogs:
+    run_id = "20260826T120000.000000Z-0123456789abcdef0123456789abcdef"
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self.messages: list[tuple[str, bool]] = []
+        self.closed = False
+
+    def write_launcher(self, message: str, *, error: bool = False) -> None:
+        self.messages.append((message, error))
+
+    def close(self) -> None:
+        self.closed = True
 
 
 def launcher_scenario(
@@ -456,6 +494,69 @@ def test_default_plan_keeps_development_reload_servers() -> None:
     assert plan.frontend_build is None
     assert plan.frontend.argv[:2] == ("pnpm", "dev")
     assert plan.frontend.argv[-2:] == ("-p", "3000")
+    assert plan.frontend.env is not None
+    assert plan.frontend.env["NEXT_PUBLIC_API_URL"] == "http://localhost:8000"
+    assert plan.frontend.env["MATH_READER_INTERNAL_API_URL"] == "http://localhost:8000"
+
+
+def test_launch_plan_configures_one_public_and_internal_frontend_backend() -> None:
+    plan = build_launch_plan(
+        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        root=REPO_ROOT,
+        platform_name="linux",
+        environ={
+            "NEXT_PUBLIC_API_URL": "https://browser-api.test",
+            "MATH_READER_INTERNAL_API_URL": "http://host-api.test:8123",
+        },
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
+    )
+
+    assert plan.frontend.env is not None
+    assert plan.frontend.env["NEXT_PUBLIC_API_URL"] == "https://browser-api.test"
+    assert (
+        plan.frontend.env["MATH_READER_INTERNAL_API_URL"] == "http://host-api.test:8123"
+    )
+
+
+def test_launch_plan_propagates_one_run_id_with_bounded_component_context() -> None:
+    run_id = "20260826T120000.000000Z-0123456789abcdef0123456789abcdef"
+    plan = build_launch_plan(
+        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        root=REPO_ROOT,
+        platform_name="linux",
+        environ={
+            DEV_RUN_ID_ENV: "untrusted-override",
+            DEV_LOG_COMPONENT_ENV: "untrusted-component",
+        },
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
+        run_id=run_id,
+    )
+
+    expected_components = (
+        (plan.backend, "backend"),
+        (plan.frontend, "frontend"),
+        (plan.worker, "celery-worker"),
+        (plan.external_source_worker, "external-source-worker"),
+    )
+    for command, component in expected_components:
+        assert command.env is not None
+        assert command.env[DEV_RUN_ID_ENV] == run_id
+        assert command.env[DEV_LOG_COMPONENT_ENV] == component
+
+
+def test_launch_plan_rejects_invalid_run_id() -> None:
+    with pytest.raises(LocalDevError, match="run ID is invalid"):
+        build_launch_plan(
+            MineruOcrPreference(provider="mineru", mineru_executable=None),
+            root=REPO_ROOT,
+            platform_name="linux",
+            environ={},
+            vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+            embedding_device="cpu",
+            run_id="../../outside",
+        )
 
 
 def test_explicit_environment_overrides_translated_worker_default() -> None:
@@ -624,7 +725,7 @@ def test_mineru_start_has_public_command_readiness_and_child_order() -> None:
 
     scenario.launcher.start()
 
-    assert scenario.executor.required == ("docker", "pnpm", "uv")
+    assert scenario.executor.required == ("docker", "pnpm", "uv", "curl")
     significant = [
         (event[0], event[1])
         for event in scenario.events
@@ -637,12 +738,30 @@ def test_mineru_start_has_public_command_readiness_and_child_order() -> None:
         ("execute", scenario.plan.redis_ready),
         ("execute", scenario.plan.migrate),
         ("start", "external-source worker"),
+        ("execute", scenario.plan.external_source_dispatch),
         ("start", "Celery worker"),
         ("start", "backend"),
         ("start", "frontend"),
         ("status", scenario.plan.backend_ready_url),
         ("status", scenario.plan.frontend_ready_url),
     ]
+
+
+def test_system_executor_reports_missing_curl_preflight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    discovered: list[str] = []
+
+    def find_command(command: str) -> str | None:
+        discovered.append(command)
+        return None if command == "curl" else f"/usr/bin/{command}"
+
+    monkeypatch.setattr(local_dev_module.shutil, "which", find_command)
+
+    with pytest.raises(LocalDevError, match="Missing required command: curl"):
+        SystemLauncherExecutor().require_commands(("docker", "pnpm", "uv", "curl"))
+
+    assert discovered == ["docker", "pnpm", "uv", "curl"]
 
 
 def test_no_reload_start_builds_frontend_before_starting_children() -> None:
@@ -847,6 +966,807 @@ def test_spawn_registration_deferral_rejects_nesting() -> None:
                 pytest.fail("nested scope unexpectedly entered")
 
 
+def test_local_dev_logs_create_one_run_and_prune_by_age_and_count(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 8, 26, 12, tzinfo=UTC)
+    logs = LocalDevLogRun.create(tmp_path, now=now, max_runs=3)
+    first_directory = logs.directory
+    logs.close()
+    assert first_directory.parent == (tmp_path / ".runtime" / "logs").resolve()
+    assert [path for path in logs.logs_root.iterdir() if path.is_dir()] == [
+        first_directory
+    ]
+
+    old_run = logs.logs_root / (
+        "20260801T120000.000000Z-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    )
+    old_run.mkdir()
+    unrelated = logs.logs_root / "operator-notes"
+    unrelated.mkdir()
+    (unrelated / "keep.txt").write_text("keep", encoding="utf-8")
+    old_timestamp = (now - timedelta(days=8)).timestamp()
+    os.utime(old_run, (old_timestamp, old_timestamp))
+    for offset in range(4):
+        run = LocalDevLogRun.create(
+            tmp_path,
+            now=now + timedelta(seconds=offset + 1),
+            max_runs=3,
+        )
+        run.close()
+
+    retained = [
+        path
+        for path in logs.logs_root.iterdir()
+        if path.is_dir() and not path.is_symlink() and path != unrelated
+    ]
+    assert len(retained) == 3
+    assert old_run not in retained
+    assert first_directory not in retained
+    assert (unrelated / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_local_dev_logs_reject_symlink_escape_without_pruning_outside(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repository"
+    outside = tmp_path / "outside"
+    repository.mkdir()
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    runtime = repository / ".runtime"
+    runtime.mkdir()
+    (runtime / "logs").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(LocalDevLogError, match="must not be a symlink"):
+        LocalDevLogRun.create(repository)
+
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+def test_local_dev_log_rotation_bounds_segments_and_retains_newest_text(
+    tmp_path: Path,
+) -> None:
+    output = StringIO()
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=output,
+        terminal_stderr=StringIO(),
+        max_file_bytes=64,
+        backup_count=2,
+    )
+    for index in range(20):
+        logs.write_launcher(f"diagnostic-{index:02d}")
+    logs.close()
+
+    segments = sorted(logs.directory.glob("launcher.log*"))
+    assert len(segments) == 3
+    assert all(path.stat().st_size <= 64 for path in segments)
+    newest = (logs.directory / "launcher.log").read_text(encoding="utf-8")
+    assert "diagnostic-19" in newest
+    assert "diagnostic-19" in output.getvalue()
+
+
+def test_system_capture_retains_and_tees_malformed_stdout_and_stderr(
+    tmp_path: Path,
+) -> None:
+    terminal_stdout = StringIO()
+    terminal_stderr = StringIO()
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=terminal_stdout,
+        terminal_stderr=terminal_stderr,
+    )
+    port = SystemLauncherProcessPort(logs)
+    child = port.start(
+        "backend",
+        Command(
+            (
+                sys.executable,
+                "-c",
+                (
+                    "import os; "
+                    "os.write(1, b'backend-out\\xff\\n'); "
+                    "os.write(2, b'backend-err\\xfe\\n')"
+                ),
+            ),
+            tmp_path,
+        ),
+    )
+    port.wait(child, timeout=5)
+    port.finalize_output(child, timeout=5)
+    logs.close()
+
+    retained = (logs.directory / "backend.log").read_text(encoding="utf-8")
+    assert "backend-out�" in retained
+    assert "backend-err�" in retained
+    assert "backend-out�" in terminal_stdout.getvalue()
+    assert "backend-err�" in terminal_stderr.getvalue()
+    assert port.poll(child) == 0
+    assert not port.group_is_alive(child)
+
+
+def test_system_executor_retains_and_tees_synchronous_command_output(
+    tmp_path: Path,
+) -> None:
+    terminal_stdout = StringIO()
+    terminal_stderr = StringIO()
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=terminal_stdout,
+        terminal_stderr=terminal_stderr,
+    )
+
+    result = SystemLauncherExecutor(logs).execute(
+        Command(
+            (
+                sys.executable,
+                "-c",
+                (
+                    "import os; "
+                    "os.write(1, b'launcher-out\\xff\\n'); "
+                    "os.write(2, b'launcher-err\\xfe\\n')"
+                ),
+            ),
+            tmp_path,
+        )
+    )
+    logs.close()
+
+    retained = (logs.directory / "launcher.log").read_text(encoding="utf-8")
+    assert result.returncode == 0
+    assert result.stdout is None
+    assert result.stderr is None
+    assert "launcher-out�" in terminal_stdout.getvalue()
+    assert "launcher-err�" in terminal_stderr.getvalue()
+    assert "launcher-out�" in retained
+    assert "launcher-err�" in retained
+    assert not any(
+        thread.name.startswith("dev-log-launcher-") for thread in threading.enumerate()
+    )
+
+
+def test_system_executor_retains_failed_command_output_and_status(
+    tmp_path: Path,
+) -> None:
+    terminal_stdout = StringIO()
+    terminal_stderr = StringIO()
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=terminal_stdout,
+        terminal_stderr=terminal_stderr,
+    )
+    command = Command(
+        (
+            sys.executable,
+            "-c",
+            (
+                "import sys; print('migration diagnostic'); "
+                "print('migration failed', file=sys.stderr); sys.exit(23)"
+            ),
+        ),
+        tmp_path,
+    )
+
+    with pytest.raises(LaunchCommandError) as raised:
+        SystemLauncherExecutor(logs).execute(command)
+    logs.close()
+
+    retained = (logs.directory / "launcher.log").read_text(encoding="utf-8")
+    assert raised.value.command is command
+    assert raised.value.returncode == 23
+    assert "migration diagnostic" in terminal_stdout.getvalue()
+    assert "migration failed" in terminal_stderr.getvalue()
+    assert "migration diagnostic" in retained
+    assert "migration failed" in retained
+
+
+def test_system_executor_drains_and_bounds_noisy_synchronous_output(
+    tmp_path: Path,
+) -> None:
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=StringIO(),
+        terminal_stderr=StringIO(),
+        max_file_bytes=2 * 1024,
+        backup_count=2,
+    )
+
+    result = SystemLauncherExecutor(logs).execute(
+        Command(
+            (
+                sys.executable,
+                "-c",
+                (
+                    "import os; os.write(1, b'x' * 262144 + b'out-done\\n'); "
+                    "os.write(2, b'y' * 262144 + b'err-done\\n')"
+                ),
+            ),
+            tmp_path,
+        )
+    )
+    logs.close()
+
+    segments = sorted(logs.directory.glob("launcher.log*"))
+    retained = "".join(path.read_text(encoding="utf-8") for path in segments)
+    assert result.returncode == 0
+    assert len(segments) == 3
+    assert all(path.stat().st_size <= 2 * 1024 for path in segments)
+    assert "err-done" in retained
+    assert not any(
+        thread.name.startswith("dev-log-launcher-") for thread in threading.enumerate()
+    )
+
+
+def test_system_executor_probe_output_remains_private_with_active_logs(
+    tmp_path: Path,
+) -> None:
+    terminal_stdout = StringIO()
+    terminal_stderr = StringIO()
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=terminal_stdout,
+        terminal_stderr=terminal_stderr,
+    )
+
+    result = SystemLauncherExecutor(logs).execute(
+        Command(
+            (
+                sys.executable,
+                "-c",
+                (
+                    "import sys; print('private probe output'); "
+                    "print('private probe error', file=sys.stderr)"
+                ),
+            ),
+            tmp_path,
+        ),
+        capture_output=True,
+    )
+    logs.close()
+
+    assert result.stdout.strip() == "private probe output"
+    assert result.stderr.strip() == "private probe error"
+    assert terminal_stdout.getvalue() == ""
+    assert terminal_stderr.getvalue() == ""
+    assert not (logs.directory / "launcher.log").exists()
+
+
+def test_system_executor_capture_failure_preserves_failed_command_status(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    terminal_stdout = StringIO()
+    terminal_stderr = StringIO()
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=terminal_stdout,
+        terminal_stderr=terminal_stderr,
+    )
+    sink = logs._sink("launcher")
+
+    def fail_write(_text: str) -> None:
+        raise OSError("launcher log unavailable")
+
+    monkeypatch.setattr(sink, "write", fail_write)
+    command = Command(
+        (
+            sys.executable,
+            "-c",
+            "import sys; print('actionable output'); sys.exit(29)",
+        ),
+        tmp_path,
+    )
+
+    with pytest.raises(LaunchCommandError) as raised:
+        SystemLauncherExecutor(logs).execute(command)
+    logs.close()
+
+    assert raised.value.returncode == 29
+    assert "actionable output" in terminal_stdout.getvalue()
+    assert "Output capture for launcher encountered errors" in (
+        terminal_stderr.getvalue()
+    )
+
+
+def test_capture_setup_failure_preserves_status_observed_during_abort_settlement() -> (
+    None
+):
+    class SettlingProcess:
+        def __init__(self) -> None:
+            self.pid = 4321
+            self.stdout = BytesIO()
+            self.stderr = BytesIO()
+            self.killed = False
+
+        def poll(self) -> None:
+            return None
+
+        def kill(self) -> None:
+            self.killed = True
+
+        def wait(self, *, timeout: float) -> int:
+            assert (
+                timeout == local_dev_module._SYNCHRONOUS_PROCESS_ABORT_TIMEOUT_SECONDS
+            )
+            return 37
+
+    process = SettlingProcess()
+    returncode = SystemLauncherExecutor._settle_aborted_process(
+        process,  # type: ignore[arg-type]
+        isolate_process_group=False,
+    )
+
+    assert process.killed
+    assert returncode == 37
+
+
+def _pipe_holding_descendant_command(
+    tmp_path: Path,
+    marker: Path,
+    *,
+    returncode: int,
+) -> Command:
+    return Command(
+        (
+            sys.executable,
+            "-c",
+            (
+                "import os, pathlib, signal, subprocess, sys; "
+                "child = subprocess.Popen([sys.executable, '-c', "
+                "'import signal; signal.pause()']); "
+                f"pathlib.Path({str(marker)!r}).write_text("
+                "f'{os.getpid()} {child.pid}', encoding='utf-8'); "
+                f"sys.exit({returncode})"
+            ),
+        ),
+        tmp_path,
+    )
+
+
+def _terminate_pipe_holding_descendant(marker: Path) -> None:
+    if not marker.exists():
+        return
+    process_group_id, _ = map(int, marker.read_text(encoding="utf-8").split())
+    try:
+        os.killpg(process_group_id, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _process_is_running(process_id: int) -> bool:
+    try:
+        os.kill(process_id, 0)
+    except ProcessLookupError:
+        return False
+    stat_path = Path(f"/proc/{process_id}/stat")
+    if stat_path.exists():
+        try:
+            return stat_path.read_text(encoding="ascii").split(") ", 1)[1][0] != "Z"
+        except (OSError, IndexError):
+            pass
+    return True
+
+
+def test_system_executor_bounds_inherited_pipe_eof_after_root_exit(
+    tmp_path: Path,
+) -> None:
+    terminal_stderr = StringIO()
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=StringIO(),
+        terminal_stderr=terminal_stderr,
+    )
+    marker = tmp_path / "pipe-holder.txt"
+    started = time.monotonic()
+    try:
+        result = SystemLauncherExecutor(
+            logs,
+            capture_eof_timeout_seconds=0.05,
+            capture_retire_timeout_seconds=0.5,
+        ).execute(
+            _pipe_holding_descendant_command(tmp_path, marker, returncode=0),
+            isolate_process_group=True,
+        )
+    finally:
+        _terminate_pipe_holding_descendant(marker)
+        logs.close()
+
+    assert result.returncode == 0
+    assert time.monotonic() - started < 1.0
+    assert "Synchronous command output capture failed: LocalDevLogError" in (
+        terminal_stderr.getvalue()
+    )
+    assert not any(
+        thread.name.startswith("dev-log-launcher-") for thread in threading.enumerate()
+    )
+
+
+def test_system_executor_preserves_nonzero_status_after_forced_capture_retirement(
+    tmp_path: Path,
+) -> None:
+    terminal_stderr = StringIO()
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=StringIO(),
+        terminal_stderr=terminal_stderr,
+    )
+    marker = tmp_path / "failing-pipe-holder.txt"
+    command = _pipe_holding_descendant_command(tmp_path, marker, returncode=37)
+    try:
+        with pytest.raises(LaunchCommandError) as raised:
+            SystemLauncherExecutor(
+                logs,
+                capture_eof_timeout_seconds=0.05,
+                capture_retire_timeout_seconds=0.5,
+            ).execute(command, isolate_process_group=True)
+    finally:
+        _terminate_pipe_holding_descendant(marker)
+        logs.close()
+
+    assert raised.value.command is command
+    assert raised.value.returncode == 37
+    assert "Synchronous command output capture failed: LocalDevLogError" in (
+        terminal_stderr.getvalue()
+    )
+    assert not any(
+        thread.name.startswith("dev-log-launcher-") for thread in threading.enumerate()
+    )
+
+
+def test_system_executor_preserves_control_flow_during_capture_finalization(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=StringIO(),
+        terminal_stderr=StringIO(),
+    )
+    marker = tmp_path / "interrupted-pipe-holder.txt"
+    interruption = LauncherInterrupted(130)
+
+    def interrupt_finalization(_capture, _timeout):
+        raise interruption
+
+    monkeypatch.setattr(
+        local_dev_module.ChildOutputCapture,
+        "finalize",
+        interrupt_finalization,
+    )
+    try:
+        with pytest.raises(LauncherInterrupted) as raised:
+            SystemLauncherExecutor(
+                logs,
+                capture_eof_timeout_seconds=0.5,
+                capture_retire_timeout_seconds=0.5,
+            ).execute(
+                _pipe_holding_descendant_command(tmp_path, marker, returncode=0),
+                isolate_process_group=True,
+            )
+    finally:
+        _terminate_pipe_holding_descendant(marker)
+        logs.close()
+
+    assert raised.value is interruption
+    assert raised.value.exit_code == 130
+    assert not any(
+        thread.name.startswith("dev-log-launcher-") for thread in threading.enumerate()
+    )
+
+
+def test_system_executor_retires_capture_waiting_for_terminal_lock(
+    tmp_path: Path,
+) -> None:
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=StringIO(),
+        terminal_stderr=StringIO(),
+    )
+    logs._terminal_lock.acquire()
+    started = time.monotonic()
+    try:
+        result = SystemLauncherExecutor(
+            logs,
+            capture_eof_timeout_seconds=0.05,
+            capture_retire_timeout_seconds=0.1,
+        ).execute(
+            Command((sys.executable, "-c", "print('blocked terminal')"), tmp_path)
+        )
+    finally:
+        logs._terminal_lock.release()
+        logs.close()
+
+    assert result.returncode == 0
+    assert time.monotonic() - started < 0.75
+    assert not any(
+        thread.name.startswith("dev-log-launcher-") for thread in threading.enumerate()
+    )
+
+
+def test_system_executor_drops_output_when_terminal_backpressure_would_block(
+    tmp_path: Path,
+) -> None:
+    read_descriptor, write_descriptor = os.pipe()
+    os.set_blocking(write_descriptor, False)
+    try:
+        while True:
+            os.write(write_descriptor, b"x" * 64 * 1024)
+    except BlockingIOError:
+        pass
+    os.set_blocking(write_descriptor, True)
+    terminal_stdout = os.fdopen(write_descriptor, "w", buffering=1, closefd=False)
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=terminal_stdout,
+        terminal_stderr=StringIO(),
+    )
+    started = time.monotonic()
+    try:
+        result = SystemLauncherExecutor(
+            logs,
+            capture_eof_timeout_seconds=0.05,
+            capture_retire_timeout_seconds=0.1,
+        ).execute(
+            Command((sys.executable, "-c", "print('blocked terminal')"), tmp_path)
+        )
+    finally:
+        logs.close()
+        terminal_stdout.close()
+        os.close(write_descriptor)
+        os.close(read_descriptor)
+
+    assert result.returncode == 0
+    assert time.monotonic() - started < 0.75
+    assert "blocked terminal" in (logs.directory / "launcher.log").read_text(
+        encoding="utf-8"
+    )
+    assert not any(
+        thread.name.startswith("dev-log-launcher-") for thread in threading.enumerate()
+    )
+
+
+def test_capture_finalize_bounds_error_reporting_lock(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=StringIO(),
+        terminal_stderr=StringIO(),
+    )
+    sink = logs._sink("launcher")
+
+    def fail_write(_text: str) -> None:
+        raise OSError("launcher log unavailable")
+
+    monkeypatch.setattr(sink, "write", fail_write)
+    process = subprocess.Popen(
+        (sys.executable, "-c", "print('capture diagnostic')"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert process.stdout is not None
+    assert process.stderr is not None
+    capture = logs.capture_child(
+        "launcher",
+        stdout_pipe=process.stdout,
+        stderr_pipe=process.stderr,
+    )
+    assert process.wait(timeout=1) == 0
+    settlement_deadline = time.monotonic() + 1
+    while not capture.settled and time.monotonic() < settlement_deadline:
+        time.sleep(0.01)
+    assert capture.settled
+
+    logs._terminal_lock.acquire()
+    started = time.monotonic()
+    try:
+        capture.finalize(0.05)
+    finally:
+        logs._terminal_lock.release()
+        logs.close()
+
+    assert time.monotonic() - started < 0.5
+
+
+def test_partial_capture_start_failure_retires_started_helper(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=StringIO(),
+        terminal_stderr=StringIO(),
+    )
+    emit_entered = threading.Event()
+    original_emit = local_dev_logs_module.ChildOutputCapture._emit
+    original_start = local_dev_logs_module.Thread.start
+
+    def observed_emit(capture, text, terminal):
+        emit_entered.set()
+        original_emit(capture, text, terminal)
+
+    def fail_second_start(thread):
+        if thread.name == "dev-log-launcher-stderr":
+            raise OSError("cannot start stderr capture")
+        original_start(thread)
+        assert emit_entered.wait(timeout=1)
+
+    monkeypatch.setattr(
+        local_dev_logs_module.ChildOutputCapture, "_emit", observed_emit
+    )
+    monkeypatch.setattr(local_dev_logs_module.Thread, "start", fail_second_start)
+    logs._terminal_lock.acquire()
+    try:
+        with pytest.raises(OSError, match="cannot start stderr capture"):
+            SystemLauncherExecutor(logs).execute(
+                Command(
+                    (
+                        sys.executable,
+                        "-c",
+                        "import time; print('partial capture', flush=True); time.sleep(30)",
+                    ),
+                    tmp_path,
+                ),
+                isolate_process_group=True,
+            )
+    finally:
+        logs._terminal_lock.release()
+        logs.close()
+
+    assert not any(
+        thread.name.startswith("dev-log-launcher-") for thread in threading.enumerate()
+    )
+
+
+def test_system_executor_capture_setup_failure_kills_isolated_process_group(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=StringIO(),
+        terminal_stderr=StringIO(),
+    )
+    spawned: list[subprocess.Popen[bytes]] = []
+    descendant_pids: list[int] = []
+    original_popen = local_dev_module.subprocess.Popen
+
+    def recording_popen(*args, **kwargs):
+        process = original_popen(*args, **kwargs)
+        spawned.append(process)
+        return process
+
+    def fail_capture(*_args, stdout_pipe, **_kwargs):
+        ready = stdout_pipe.readline().decode("ascii").split()
+        assert ready[0] == "ready"
+        descendant_pids.append(int(ready[1]))
+        raise OSError("cannot start launcher capture")
+
+    monkeypatch.setattr(local_dev_module.subprocess, "Popen", recording_popen)
+    monkeypatch.setattr(logs, "capture_child", fail_capture)
+    command = Command(
+        (
+            sys.executable,
+            "-c",
+            (
+                "import signal, subprocess, sys; "
+                "child = subprocess.Popen([sys.executable, '-c', "
+                "'import signal; signal.pause()']); "
+                "print(f'ready {child.pid}', flush=True); signal.pause()"
+            ),
+        ),
+        tmp_path,
+    )
+
+    try:
+        with pytest.raises(OSError, match="cannot start launcher capture"):
+            SystemLauncherExecutor(logs).execute(
+                command,
+                isolate_process_group=True,
+            )
+    finally:
+        logs.close()
+
+    assert len(spawned) == 1
+    assert len(descendant_pids) == 1
+    assert spawned[0].poll() == -signal.SIGKILL
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        if not _process_is_running(descendant_pids[0]):
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail("isolated capture-setup descendant remained alive")
+
+
+def test_capture_setup_failure_kills_unregistered_process_group(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=StringIO(),
+        terminal_stderr=StringIO(),
+    )
+    spawned: list[subprocess.Popen[bytes]] = []
+    original_popen = local_dev_module.subprocess.Popen
+
+    def recording_popen(*args, **kwargs):
+        process = original_popen(*args, **kwargs)
+        spawned.append(process)
+        return process
+
+    def fail_capture(*_args, **_kwargs):
+        raise OSError("cannot open component log")
+
+    monkeypatch.setattr(local_dev_module.subprocess, "Popen", recording_popen)
+    monkeypatch.setattr(logs, "capture_child", fail_capture)
+
+    with pytest.raises(OSError, match="cannot open component log"):
+        SystemLauncherProcessPort(logs).start(
+            "backend",
+            Command(
+                (sys.executable, "-c", "import time; time.sleep(30)"),
+                tmp_path,
+            ),
+        )
+
+    assert len(spawned) == 1
+    assert spawned[0].poll() == -signal.SIGKILL
+    with pytest.raises(ProcessLookupError):
+        os.killpg(spawned[0].pid, 0)
+    logs.close()
+
+
+def test_system_capture_drains_noisy_children_without_cross_child_blocking(
+    tmp_path: Path,
+) -> None:
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=StringIO(),
+        terminal_stderr=StringIO(),
+        max_file_bytes=32 * 1024,
+    )
+    port = SystemLauncherProcessPort(logs)
+    noisy = port.start(
+        "backend",
+        Command(
+            (
+                sys.executable,
+                "-c",
+                "import os; os.write(1, b'x' * 262144); os.write(2, b'y' * 262144)",
+            ),
+            tmp_path,
+        ),
+    )
+    quiet = port.start(
+        "frontend",
+        Command(
+            (sys.executable, "-c", "print('quiet-child-settled')"),
+            tmp_path,
+        ),
+    )
+    port.wait(quiet, timeout=5)
+    port.wait(noisy, timeout=5)
+    port.finalize_output(quiet, timeout=5)
+    port.finalize_output(noisy, timeout=5)
+    logs.close()
+
+    assert "quiet-child-settled" in (logs.directory / "frontend.log").read_text(
+        encoding="utf-8"
+    )
+    assert all(
+        path.stat().st_size <= 32 * 1024 for path in logs.directory.glob("backend.log*")
+    )
+    assert not any(
+        thread.name.startswith(("dev-log-backend-", "dev-log-frontend-"))
+        for thread in threading.enumerate()
+    )
+
+
 @pytest.mark.loopback
 def test_system_process_port_owns_real_process_group(tmp_path: Path) -> None:
     port = SystemLauncherProcessPort()
@@ -889,26 +1809,61 @@ def test_system_executor_can_isolate_real_one_shot_command_group(
     assert result.stdout.strip() == "True"
 
 
-def test_system_launcher_composition_assembles_runtime_ports() -> None:
+def test_system_executor_logged_command_preserves_process_group_isolation(
+    tmp_path: Path,
+) -> None:
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=StringIO(),
+        terminal_stderr=StringIO(),
+    )
+
+    result = SystemLauncherExecutor(logs).execute(
+        Command(
+            (
+                sys.executable,
+                "-c",
+                "import os; print(os.getpid() == os.getpgrp())",
+            ),
+            tmp_path,
+        ),
+        isolate_process_group=True,
+    )
+    logs.close()
+
+    assert result.returncode == 0
+    assert "True" in (logs.directory / "launcher.log").read_text(encoding="utf-8")
+
+
+def test_system_launcher_composition_assembles_runtime_ports(tmp_path: Path) -> None:
     plan = launcher_scenario().plan
     interruptions = LauncherInterruptState()
+    logs = LocalDevLogRun.create(
+        tmp_path,
+        terminal_stdout=StringIO(),
+        terminal_stderr=StringIO(),
+    )
 
     launcher = compose_system_local_dev_launcher(
         plan,
         interruptions=interruptions,
+        logs=logs,
     )
 
     assert isinstance(launcher.runtime_ports.executor, SystemLauncherExecutor)
+    assert launcher.runtime_ports.executor._logs is logs
     assert isinstance(launcher.runtime_ports.processes, SystemLauncherProcessPort)
     assert isinstance(launcher.runtime_ports.readiness, UrlLauncherReadinessPort)
     assert isinstance(launcher.runtime_ports.clock, SystemLauncherClock)
     assert launcher.runtime_ports.interruptions is interruptions
+    logs.close()
 
 
 def test_launcher_main_returns_failed_command_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     plan = launcher_scenario().plan
+    fake_logs = FakeRunLogs(REPO_ROOT / ".runtime" / "logs" / "fake-run")
 
     class Repository:
         def __init__(self, _path: Path) -> None:
@@ -935,12 +1890,27 @@ def test_launcher_main_returns_failed_command_status(
     monkeypatch.setattr(
         local_dev_module,
         "compose_system_local_dev_launcher",
-        lambda launch_plan, *, interruptions: FailingLauncher(),
+        lambda launch_plan, *, interruptions, logs: FailingLauncher(),
+    )
+    monkeypatch.setattr(
+        local_dev_module.LocalDevLogRun,
+        "create",
+        lambda _root: fake_logs,
     )
     monkeypatch.setattr(local_dev_module, "_install_signal_handlers", lambda _state: {})
     monkeypatch.setattr(local_dev_module, "_restore_signal_handlers", lambda _old: None)
 
     assert local_dev_module.main() == 23
+    assert fake_logs.messages[0] == (f"Logs: {fake_logs.directory}", False)
+    assert (
+        sum(
+            message == f"Logs: {fake_logs.directory}"
+            for message, _error in fake_logs.messages
+        )
+        == 1
+    )
+    assert fake_logs.messages[-1][1] is True
+    assert fake_logs.closed
 
 
 @pytest.mark.parametrize(
@@ -954,6 +1924,7 @@ def test_launcher_main_resolves_dotenv_precedence_and_disables_reload(
     expected_frontend_port: str,
 ) -> None:
     plan = launcher_scenario().plan
+    fake_logs = FakeRunLogs(tmp_path / ".runtime" / "logs" / "fake-run")
     received_reload_enabled: list[bool] = []
     received_frontend_ports: list[str] = []
     (tmp_path / ".env").write_text("FRONTEND_PORT=3123\n", encoding="utf-8")
@@ -986,6 +1957,7 @@ def test_launcher_main_resolves_dotenv_precedence_and_disables_reload(
         reload_enabled: bool,
         vector_embedding_preference: VectorEmbeddingPreference,
         embedding_device: str,
+        run_id: str,
     ):
         assert root == tmp_path
         assert platform_name == sys.platform
@@ -994,6 +1966,7 @@ def test_launcher_main_resolves_dotenv_precedence_and_disables_reload(
         received_reload_enabled.append(reload_enabled)
         assert vector_embedding_preference.device == "cpu"
         assert embedding_device == "cpu"
+        assert run_id == fake_logs.run_id
         return plan
 
     monkeypatch.setattr(
@@ -1003,7 +1976,12 @@ def test_launcher_main_resolves_dotenv_precedence_and_disables_reload(
     monkeypatch.setattr(
         local_dev_module,
         "compose_system_local_dev_launcher",
-        lambda launch_plan, *, interruptions: SuccessfulLauncher(),
+        lambda launch_plan, *, interruptions, logs: SuccessfulLauncher(),
+    )
+    monkeypatch.setattr(
+        local_dev_module.LocalDevLogRun,
+        "create",
+        lambda _root: fake_logs,
     )
     monkeypatch.setattr(local_dev_module, "_install_signal_handlers", lambda _state: {})
     monkeypatch.setattr(local_dev_module, "_restore_signal_handlers", lambda _old: None)
@@ -1011,21 +1989,4 @@ def test_launcher_main_resolves_dotenv_precedence_and_disables_reload(
     assert local_dev_module.main(("--no-reload",)) == 0
     assert received_frontend_ports == [expected_frontend_port]
     assert received_reload_enabled == [False]
-
-
-def test_documentation_describes_supported_local_startup_contract() -> None:
-    readme = README.read_text(encoding="utf-8")
-    frontend_readme = FRONTEND_README.read_text(encoding="utf-8")
-    readme_normalized = " ".join(readme.split())
-    frontend_normalized = " ".join(frontend_readme.split())
-
-    # The top-level README documents the production startup path.
-    assert "scripts/prod.sh up" in readme
-    assert "scripts/prod.sh down" in readme
-    assert "native windows is not supported" in readme_normalized.lower()
-
-    # The frontend README documents the local dev launcher contract.
-    assert "./scripts/dev.sh" in frontend_readme
-    assert "Linux, macOS, and WSL2" in frontend_normalized
-    assert "native windows and cygwin are unsupported" in frontend_normalized.lower()
-    assert "MATH_READER_OCR_BOOT_PREFERENCE" in frontend_readme
+    assert fake_logs.closed

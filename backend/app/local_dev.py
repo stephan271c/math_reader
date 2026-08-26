@@ -19,12 +19,20 @@ import subprocess
 import sys
 import time
 from types import FrameType
-from typing import Any, Literal, Protocol, cast
+from typing import Any, BinaryIO, Literal, Protocol, cast
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 from dotenv import dotenv_values
 
+from app.external_sources.task_names import EXTERNAL_SOURCE_DISPATCH_TASK_NAME
+from app.local_dev_logs import (
+    ChildOutputCapture,
+    LocalDevLogError,
+    LocalDevLogRun,
+    is_valid_run_id,
+)
+from app.observability.logging import DEV_LOG_COMPONENT_ENV, DEV_RUN_ID_ENV
 from app.settings.application_preferences import (
     OCR_BOOT_PREFERENCE_ENV,
     VECTOR_EMBEDDING_BOOT_PREFERENCE_ENV,
@@ -36,10 +44,20 @@ from app.settings.application_preferences import (
     serialize_ocr_boot_preference,
     serialize_vector_embedding_boot_preference,
 )
+from app.settings.vector_embedding_runtime import resolve_vector_embedding_device
 
 
 ProviderName = Literal["glmocr", "mineru"]
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+_CHILD_LOG_COMPONENTS = {
+    "external-source worker": "external-source-worker",
+    "Celery worker": "celery-worker",
+    "backend": "backend",
+    "frontend": "frontend",
+}
+_SYNCHRONOUS_CAPTURE_EOF_TIMEOUT_SECONDS = 1.0
+_SYNCHRONOUS_CAPTURE_RETIRE_TIMEOUT_SECONDS = 1.0
+_SYNCHRONOUS_PROCESS_ABORT_TIMEOUT_SECONDS = 5.0
 
 
 class LocalDevError(RuntimeError):
@@ -141,6 +159,7 @@ class LaunchPlan:
     postgres_ready: Command
     redis_ready: Command
     migrate: Command
+    external_source_dispatch: Command
     frontend_build: Command | None
     worker: Command
     external_source_worker: Command
@@ -200,6 +219,8 @@ class LauncherProcessPort(Protocol):
 
     def wait(self, child: ManagedChild, timeout: float) -> None: ...
 
+    def finalize_output(self, child: ManagedChild, timeout: float) -> None: ...
+
 
 class LauncherReadinessPort(Protocol):
     """HTTP readiness port; tests provide deterministic response sequences."""
@@ -229,6 +250,23 @@ class SystemLauncherClock:
 
 
 class SystemLauncherExecutor:
+    def __init__(
+        self,
+        logs: LocalDevLogRun | None = None,
+        *,
+        capture_eof_timeout_seconds: float = (_SYNCHRONOUS_CAPTURE_EOF_TIMEOUT_SECONDS),
+        capture_retire_timeout_seconds: float = (
+            _SYNCHRONOUS_CAPTURE_RETIRE_TIMEOUT_SECONDS
+        ),
+    ) -> None:
+        if capture_eof_timeout_seconds < 0:
+            raise ValueError("capture_eof_timeout_seconds must be non-negative.")
+        if capture_retire_timeout_seconds <= 0:
+            raise ValueError("capture_retire_timeout_seconds must be positive.")
+        self._logs = logs
+        self._capture_eof_timeout_seconds = capture_eof_timeout_seconds
+        self._capture_retire_timeout_seconds = capture_retire_timeout_seconds
+
     def require_commands(self, commands: tuple[str, ...]) -> None:
         for command in commands:
             if shutil.which(command) is None:
@@ -242,6 +280,12 @@ class SystemLauncherExecutor:
         capture_output: bool = False,
         isolate_process_group: bool = False,
     ) -> subprocess.CompletedProcess[str]:
+        if self._logs is not None and not capture_output:
+            return self._execute_with_log_capture(
+                command,
+                check=check,
+                isolate_process_group=isolate_process_group,
+            )
         result = subprocess.run(
             command.argv,
             cwd=command.cwd,
@@ -255,16 +299,171 @@ class SystemLauncherExecutor:
             raise LaunchCommandError(command, result.returncode)
         return result
 
+    def _execute_with_log_capture(
+        self,
+        command: Command,
+        *,
+        check: bool,
+        isolate_process_group: bool,
+    ) -> subprocess.CompletedProcess[str]:
+        assert self._logs is not None
+        process = subprocess.Popen(
+            command.argv,
+            cwd=command.cwd,
+            env=command.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=isolate_process_group,
+        )
+        assert process.stdout is not None
+        assert process.stderr is not None
+        try:
+            capture = self._logs.capture_child(
+                "launcher",
+                stdout_pipe=cast(BinaryIO, process.stdout),
+                stderr_pipe=cast(BinaryIO, process.stderr),
+            )
+        except Exception as exc:
+            observed_returncode = self._settle_aborted_process(
+                process,
+                isolate_process_group=isolate_process_group,
+            )
+            if observed_returncode not in (None, 0):
+                raise LaunchCommandError(command, observed_returncode) from exc
+            raise
+        except BaseException:
+            self._settle_aborted_process(
+                process,
+                isolate_process_group=isolate_process_group,
+            )
+            raise
+
+        try:
+            returncode = process.wait()
+        except BaseException:
+            self._settle_aborted_process(
+                process,
+                isolate_process_group=isolate_process_group,
+            )
+            try:
+                capture.retire(self._capture_retire_timeout_seconds)
+            except BaseException:
+                pass
+            raise
+
+        try:
+            capture.finalize(self._capture_eof_timeout_seconds)
+        except Exception as exc:
+            try:
+                capture.retire(self._capture_retire_timeout_seconds)
+            except Exception as retire_exc:
+                if returncode != 0:
+                    raise LaunchCommandError(command, returncode) from retire_exc
+                raise LocalDevLogError(
+                    f"{exc}; output retirement also failed: {retire_exc}"
+                ) from retire_exc
+            except BaseException:
+                try:
+                    capture.retire(self._capture_retire_timeout_seconds)
+                except BaseException:
+                    pass
+                raise
+            self._logs.write_launcher_best_effort(
+                f"Synchronous command output capture failed: {type(exc).__name__}",
+                error=True,
+                timeout=self._capture_retire_timeout_seconds,
+            )
+        except BaseException:
+            try:
+                capture.retire(self._capture_retire_timeout_seconds)
+            except BaseException:
+                pass
+            raise
+
+        result = subprocess.CompletedProcess[str](command.argv, returncode)
+        if check and result.returncode != 0:
+            raise LaunchCommandError(command, result.returncode)
+        return result
+
+    @staticmethod
+    def _settle_aborted_process(
+        process: subprocess.Popen[bytes],
+        *,
+        isolate_process_group: bool,
+    ) -> int | None:
+        """Bound and settle one synchronous process whose capture cannot continue."""
+
+        control_flow: BaseException | None = None
+        try:
+            observed_returncode = process.poll()
+        except Exception:
+            observed_returncode = None
+        except BaseException as exc:
+            observed_returncode = None
+            control_flow = exc
+        try:
+            if isolate_process_group:
+                os.killpg(process.pid, signal.SIGKILL)
+            elif observed_returncode is None:
+                process.kill()
+        except OSError:
+            pass
+        except BaseException as exc:
+            control_flow = control_flow or exc
+        try:
+            settled_returncode = process.wait(
+                timeout=_SYNCHRONOUS_PROCESS_ABORT_TIMEOUT_SECONDS
+            )
+            # The root may have settled naturally after the initial poll but
+            # before cleanup delivered SIGKILL. Preserve that exact status.
+            if observed_returncode is None and settled_returncode != -signal.SIGKILL:
+                observed_returncode = settled_returncode
+        except Exception:
+            pass
+        except BaseException as exc:
+            control_flow = control_flow or exc
+        for pipe in (process.stdout, process.stderr):
+            if pipe is None:
+                continue
+            try:
+                pipe.close()
+            except Exception:
+                pass
+            except BaseException as exc:
+                control_flow = control_flow or exc
+        if control_flow is not None:
+            raise control_flow
+        return observed_returncode
+
 
 class SystemLauncherProcessPort:
+    def __init__(self, logs: LocalDevLogRun | None = None) -> None:
+        self._logs = logs
+        self._captures: dict[int, ChildOutputCapture] = {}
+
     def start(self, name: str, command: Command) -> ManagedChild:
         process = subprocess.Popen(
             command.argv,
             cwd=command.cwd,
             env=command.env,
             start_new_session=True,
+            stdout=subprocess.PIPE if self._logs is not None else None,
+            stderr=subprocess.PIPE if self._logs is not None else None,
         )
-        return ManagedChild(name, process, process.pid)
+        child = ManagedChild(name, process, process.pid)
+        if self._logs is not None:
+            assert process.stdout is not None
+            assert process.stderr is not None
+            try:
+                self._captures[process.pid] = self._logs.capture_child(
+                    _CHILD_LOG_COMPONENTS[name],
+                    stdout_pipe=cast(BinaryIO, process.stdout),
+                    stderr_pipe=cast(BinaryIO, process.stderr),
+                )
+            except BaseException:
+                self._abort_unregistered_process(process)
+                raise
+        return child
 
     def poll(self, child: ManagedChild) -> int | None:
         return child.process.poll()
@@ -293,6 +492,31 @@ class SystemLauncherProcessPort:
 
     def wait(self, child: ManagedChild, timeout: float) -> None:
         child.process.wait(timeout=timeout)
+
+    def finalize_output(self, child: ManagedChild, timeout: float) -> None:
+        capture = self._captures.pop(child.process_group_id, None)
+        if capture is not None:
+            capture.finalize(timeout)
+
+    @staticmethod
+    def _abort_unregistered_process(process: subprocess.Popen[bytes]) -> None:
+        """Settle a child whose capture failed before ownership registration."""
+
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=5)
+        except Exception:  # noqa: BLE001 - preserve the capture setup failure
+            pass
+        for pipe in (process.stdout, process.stderr):
+            if pipe is None:
+                continue
+            try:
+                pipe.close()
+            except Exception:  # noqa: BLE001 - preserve the setup failure
+                pass
 
 
 class UrlLauncherReadinessPort:
@@ -360,11 +584,14 @@ def build_launch_plan(
     vector_embedding_preference: VectorEmbeddingPreference,
     embedding_device: Literal["cpu", "cuda"],
     reload_enabled: bool = True,
+    run_id: str | None = None,
 ) -> LaunchPlan:
     """Build commands without executing Docker, Celery, or application processes."""
 
     _require_supported_platform(platform_name)
     environment = dict(environ)
+    if run_id is not None and not is_valid_run_id(run_id):
+        raise LocalDevError("Local-development run ID is invalid.")
     if preference.provider == "glmocr" and platform_name == "darwin":
         raise LocalDevError(
             "GLM-OCR's current Docker Compose service requires the NVIDIA runtime "
@@ -457,10 +684,37 @@ def build_launch_plan(
     host_environment["FRONTEND_PORT"] = frontend_port
     frontend_host = environment.get("FRONTEND_HOST", "127.0.0.1")
     frontend_environment = environment.copy()
-    frontend_environment["NEXT_PUBLIC_API_URL"] = environment.get(
+    public_api_url = environment.get(
         "NEXT_PUBLIC_API_URL",
         f"http://localhost:{backend_port}",
     )
+    frontend_environment["NEXT_PUBLIC_API_URL"] = public_api_url
+    frontend_environment["MATH_READER_INTERNAL_API_URL"] = environment.get(
+        "MATH_READER_INTERNAL_API_URL",
+        public_api_url,
+    )
+    external_source_corpora_dir = Path(
+        environment.get(
+            "EXTERNAL_SOURCE_CORPORA_DIR",
+            str(root / ".runtime" / "external_sources"),
+        )
+    ).expanduser()
+    host_environment["EXTERNAL_SOURCE_CORPORA_DIR"] = str(external_source_corpora_dir)
+    external_source_worker_environment = worker_environment.copy()
+    external_source_worker_environment.update(
+        {
+            "EXTERNAL_SOURCE_CORPORA_DIR": str(external_source_corpora_dir),
+        }
+    )
+    if run_id is not None:
+        _add_process_log_context(host_environment, run_id, "backend")
+        _add_process_log_context(worker_environment, run_id, "celery-worker")
+        _add_process_log_context(
+            external_source_worker_environment,
+            run_id,
+            "external-source-worker",
+        )
+        _add_process_log_context(frontend_environment, run_id, "frontend")
     keep_compose = environment.get("DEV_KEEP_COMPOSE", "0").strip().lower() in {
         "1",
         "true",
@@ -521,6 +775,19 @@ def build_launch_plan(
             root,
         ),
         migrate=Command((*compose_base, "run", "--rm", "migrate"), root),
+        external_source_dispatch=Command(
+            (
+                "uv",
+                "run",
+                "celery",
+                "-A",
+                "app.celery_app",
+                "call",
+                EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
+            ),
+            backend_dir,
+            external_source_worker_environment,
+        ),
         frontend_build=(
             None
             if reload_enabled
@@ -559,7 +826,7 @@ def build_launch_plan(
                 "--concurrency=1",
             ),
             backend_dir,
-            worker_environment,
+            external_source_worker_environment,
         ),
         backend=Command(
             (
@@ -595,17 +862,13 @@ def build_launch_plan(
     )
 
 
-def resolve_vector_embedding_device(
-    preference: VectorEmbeddingPreference,
-) -> Literal["cpu", "cuda"]:
-    """Map the saved CPU/GPU mode onto the PyTorch build available locally."""
-
-    if preference.device == "cpu":
-        return "cpu"
-
-    import torch
-
-    return "cuda" if torch.cuda.is_available() else "cpu"
+def _add_process_log_context(
+    environment: dict[str, str],
+    run_id: str,
+    component: str,
+) -> None:
+    environment[DEV_RUN_ID_ENV] = run_id
+    environment[DEV_LOG_COMPONENT_ENV] = component
 
 
 class LocalDevLauncher:
@@ -616,6 +879,7 @@ class LocalDevLauncher:
         plan: LaunchPlan,
         *,
         runtime_ports: LauncherRuntimePorts,
+        logs: LocalDevLogRun | None = None,
     ) -> None:
         self.plan = plan
         self.runtime_ports = runtime_ports
@@ -624,6 +888,7 @@ class LocalDevLauncher:
         self._readiness = runtime_ports.readiness
         self._clock = runtime_ports.clock
         self._interruptions = runtime_ports.interruptions
+        self._logs = logs
         self._children: list[ManagedChild] = []
         self._compose_owned = False
         self._cleanup_complete = False
@@ -655,7 +920,7 @@ class LocalDevLauncher:
         if cleanup_failure is not None and (
             self._interruptions.exit_code is not None or primary_failure is not None
         ):
-            print(f"[dev] {cleanup_failure}", file=sys.stderr)
+            self._log(str(cleanup_failure), error=True)
         if self._interruptions.exit_code is not None:
             return self._interruptions.exit_code
         if primary_failure is not None:
@@ -685,6 +950,8 @@ class LocalDevLauncher:
         self._start_and_register_child(
             "external-source worker", self.plan.external_source_worker
         )
+        self._log("Checking for due external-source synchronization...")
+        self._execute(self.plan.external_source_dispatch)
 
         if self.plan.provider == "mineru":
             self._start_and_register_child("Celery worker", self.plan.worker)
@@ -802,6 +1069,17 @@ class LocalDevLauncher:
                     self._verify_settled(child)
                 except Exception as exc:
                     errors.append(exc)
+            output_deadline = (
+                self._clock.monotonic() + self.plan.shutdown_timeout_seconds
+            )
+            for child in reversed(self._children):
+                try:
+                    self._processes.finalize_output(
+                        child,
+                        timeout=max(0.0, output_deadline - self._clock.monotonic()),
+                    )
+                except Exception as exc:
+                    errors.append(exc)
             self._children.clear()
 
         if self._compose_owned:
@@ -832,7 +1110,7 @@ class LocalDevLauncher:
             raise CleanupError(errors)
 
     def _require_commands(self) -> None:
-        self._executor.require_commands(("docker", "pnpm", "uv"))
+        self._executor.require_commands(("docker", "pnpm", "uv", "curl"))
 
     def _wait_for_infrastructure(self) -> None:
         deadline = self._clock.monotonic() + self.plan.infrastructure_timeout_seconds
@@ -971,9 +1249,11 @@ class LocalDevLauncher:
             isolate_process_group=isolate_process_group,
         )
 
-    @staticmethod
-    def _log(message: str) -> None:
-        print(f"[dev] {message}", flush=True)
+    def _log(self, message: str, *, error: bool = False) -> None:
+        if self._logs is not None:
+            self._logs.write_launcher(message, error=error)
+            return
+        print(f"[dev] {message}", file=sys.stderr if error else sys.stdout, flush=True)
 
 
 def _install_signal_handlers(
@@ -1010,18 +1290,20 @@ def compose_system_local_dev_launcher(
     plan: LaunchPlan,
     *,
     interruptions: LauncherInterruptState,
+    logs: LocalDevLogRun | None = None,
 ) -> LocalDevLauncher:
     """Assemble the system runtime ports owned by the local-dev process."""
 
     return LocalDevLauncher(
         plan,
         runtime_ports=LauncherRuntimePorts(
-            executor=SystemLauncherExecutor(),
-            processes=SystemLauncherProcessPort(),
+            executor=SystemLauncherExecutor(logs),
+            processes=SystemLauncherProcessPort(logs),
             readiness=UrlLauncherReadinessPort(),
             clock=SystemLauncherClock(),
             interruptions=interruptions,
         ),
+        logs=logs,
     )
 
 
@@ -1029,7 +1311,10 @@ def main(argv: Sequence[str] = ()) -> int:
     args = _parse_args(argv)
     interruptions = LauncherInterruptState()
     previous_handlers = _install_signal_handlers(interruptions)
+    logs: LocalDevLogRun | None = None
     try:
+        logs = LocalDevLogRun.create(REPOSITORY_ROOT)
+        logs.write_launcher(f"Logs: {logs.directory}")
         platform_name = sys.platform
         environment = resolve_launch_environment(
             root=REPOSITORY_ROOT,
@@ -1050,10 +1335,10 @@ def main(argv: Sequence[str] = ()) -> int:
         vector_embedding_preference = repository.read_vector_embeddings()
         embedding_device = resolve_vector_embedding_device(vector_embedding_preference)
         if vector_embedding_preference.device == "gpu" and embedding_device == "cpu":
-            print(
-                "[dev] GPU embeddings are configured, but this PyTorch runtime "
+            logs.write_launcher(
+                "GPU embeddings are configured, but this PyTorch runtime "
                 "has no supported GPU; using CPU.",
-                file=sys.stderr,
+                error=True,
             )
         plan = build_launch_plan(
             preference,
@@ -1063,19 +1348,29 @@ def main(argv: Sequence[str] = ()) -> int:
             reload_enabled=not args.no_reload,
             vector_embedding_preference=vector_embedding_preference,
             embedding_device=embedding_device,
+            run_id=logs.run_id,
         )
         return compose_system_local_dev_launcher(
             plan,
             interruptions=interruptions,
+            logs=logs,
         ).run()
     except LauncherInterrupted as exc:
         return exc.exit_code
-    except (LocalDevError, ApplicationPreferencesError) as exc:
-        print(f"[dev] {exc}", file=sys.stderr)
+    except (LocalDevError, LocalDevLogError, ApplicationPreferencesError) as exc:
+        if logs is None:
+            print(f"[dev] {exc}", file=sys.stderr)
+        else:
+            logs.write_launcher(str(exc), error=True)
         if isinstance(exc, LaunchCommandError):
             return exc.returncode
         return 1
     finally:
+        if logs is not None:
+            try:
+                logs.close()
+            except LocalDevLogError as exc:
+                print(f"[dev] {exc}", file=sys.stderr)
         _restore_signal_handlers(previous_handlers)
 
 
