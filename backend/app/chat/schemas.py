@@ -26,6 +26,7 @@ from app.chat.context.selection_types import (
     validate_selection_collection_limits,
 )
 from app.chat.public_metadata import (
+    BoundedAssistantDurationMs,
     PublicChatSelection,
     PublicCitationContext,
     PublicUiPart,
@@ -117,6 +118,7 @@ class ChatAssistantHistoryMessageRead(BaseModel):
     role: Literal["ai"]
     parts: list[PublicUiPart]
     citation_context: PublicCitationContext | MISSING = MISSING
+    activity_duration_ms: BoundedAssistantDurationMs | MISSING = MISSING
 
 
 ChatHistoryMessageRead = Annotated[

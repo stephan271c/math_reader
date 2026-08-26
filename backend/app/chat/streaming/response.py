@@ -19,6 +19,7 @@ from app.chat.context.types import (
     project_pdf_chat_context,
 )
 from app.chat.context.assistant_metadata import (
+    AssistantReasoningPart,
     AssistantStatementMentionAnnotationsPart,
 )
 from app.chat.observability import (
@@ -33,6 +34,7 @@ from app.chat.runs.execution import (
 from app.chat.runs.service import CanonicalRunBaseKind, PreparedChatRun
 from app.chat.streaming.mapper import (
     AssistantStreamState,
+    CompletedAssistant,
     StreamEventMapper,
 )
 from app.chat.streaming.persistence import (
@@ -43,6 +45,7 @@ from app.chat.streaming.persistence import (
 from app.chat.streaming.protocol import (
     DataStatementMentionAnnotationsChunk,
     FinishChunk,
+    MessageMetadataChunk,
     StartChunk,
     StreamChunk,
 )
@@ -194,15 +197,16 @@ async def stream_chat_run(
     """Execute one run for its process-owned retained producer."""
 
     citation_context = citation_context_from_chat_context(prepared.context)
+    started_at = perf_counter()
     state = AssistantStreamState(
+        execution_started_at=started_at,
         current_pdf_document_id=(
             citation_context.current_pdf_document_id
             if citation_context is not None
             else None
-        )
+        ),
     )
     correlation: CorrelationSnapshot | None = None
-    started_at = perf_counter()
     agent_stream: AsyncIterator[object] | None = None
     primary_failure_pending = False
     try:
@@ -223,46 +227,85 @@ async def stream_chat_run(
         )
 
         # Updates carry tool lifecycle messages; messages carry token-level
-        # content deltas. The mapper owns the merge into one UI event stream.
-        if prepared.canonical_base.kind == CanonicalRunBaseKind.EMPTY_THREAD:
-            checkpoint_id = None
-        elif prepared.canonical_base.kind == CanonicalRunBaseKind.CLEAN_ROOT:
-            checkpoint_id = PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
-        else:
-            checkpoint_ref = prepared.canonical_base.checkpoint_ref
-            if checkpoint_ref is None:
-                raise RuntimeError(
-                    "Prepared canonical checkpoint reference is missing."
+        # content deltas. Each owning boundary records the same first failure.
+        try:
+            if prepared.canonical_base.kind == CanonicalRunBaseKind.EMPTY_THREAD:
+                checkpoint_id = None
+            elif prepared.canonical_base.kind == CanonicalRunBaseKind.CLEAN_ROOT:
+                checkpoint_id = PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
+            else:
+                checkpoint_ref = prepared.canonical_base.checkpoint_ref
+                if checkpoint_ref is None:
+                    raise RuntimeError(
+                        "Prepared canonical checkpoint reference is missing."
+                    )
+                checkpoint_id = checkpoint_ref.checkpoint_id
+        except Exception as exc:
+            execution.record_failure(
+                failure_stage="checkpoint_resolution",
+                exception=exc,
+            )
+            raise
+
+        try:
+            stream = agent.astream(
+                prepared.agent_input,
+                config=pdf_chat_agent_config(
+                    str(thread_id),
+                    checkpoint_id=checkpoint_id,
+                    turn_id=str(prepared.turn_id),
+                    assistant_run_id=str(state.assistant_message_id),
+                ),
+                context=_agent_context_with_correlation(
+                    prepared=prepared,
+                    correlation=correlation,
+                ),
+                stream_mode=["updates", "messages"],
+                version="v2",
+            )
+            agent_stream = stream
+            iterator = aiter(stream)
+            while True:
+                try:
+                    chunk = await anext(iterator)
+                except StopAsyncIteration:
+                    break
+                except Exception as exc:
+                    execution.record_failure(
+                        failure_stage="agent_iteration",
+                        exception=exc,
+                    )
+                    raise
+                try:
+                    mapped_chunks = mapper.events_from_agent_chunk(chunk)
+                except Exception as exc:
+                    execution.record_failure(
+                        failure_stage="agent_chunk_mapping",
+                        exception=exc,
+                    )
+                    raise
+                for event_chunk in mapped_chunks:
+                    yield event_chunk
+        except Exception as exc:
+            if execution.failure is None:
+                execution.record_failure(
+                    failure_stage="agent_iteration",
+                    exception=exc,
                 )
-            checkpoint_id = checkpoint_ref.checkpoint_id
+            raise
 
-        stream = agent.astream(
-            prepared.agent_input,
-            config=pdf_chat_agent_config(
-                str(thread_id),
-                checkpoint_id=checkpoint_id,
-                turn_id=str(prepared.turn_id),
-                assistant_run_id=str(state.assistant_message_id),
-            ),
-            context=_agent_context_with_correlation(
-                prepared=prepared,
-                correlation=correlation,
-            ),
-            stream_mode=["updates", "messages"],
-            version="v2",
-        )
-        agent_stream = stream
-        async for chunk in stream:
-            for event_chunk in mapper.events_from_agent_chunk(chunk):
+        try:
+            for event_chunk in mapper.finish_uncompleted_tool_steps():
                 yield event_chunk
-
-        for event_chunk in mapper.finish_uncompleted_tool_steps():
-            yield event_chunk
-
-        # Close live content lifecycles before transferring the ordered transcript
-        # to the canonical assistant value.
-        for event_chunk in state.finish_active_content_parts():
-            yield event_chunk
+            for event_chunk in state.finish_active_content_parts():
+                yield event_chunk
+            state.settle_activity()
+        except Exception as exc:
+            execution.record_failure(
+                failure_stage="agent_chunk_mapping",
+                exception=exc,
+            )
+            raise
 
         # A provider iterator may catch CancelledError internally. The retained
         # producer task remains cancelling, so honor it before any canonical
@@ -271,34 +314,56 @@ async def stream_chat_run(
         if current_task is not None and current_task.cancelling():
             raise asyncio.CancelledError
 
-        completed_assistant = state.completed()
-        if completed_assistant.assistant_message_id != state.assistant_message_id:
-            raise RuntimeError(
-                "Completed assistant does not match the executing response."
+        try:
+            completed_assistant = state.completed()
+            if completed_assistant.assistant_message_id != state.assistant_message_id:
+                raise RuntimeError(
+                    "Completed assistant does not match the executing response."
+                )
+        except Exception as exc:
+            execution.record_failure(
+                failure_stage="agent_chunk_mapping",
+                exception=exc,
             )
+            raise
 
-        canonical_checkpoint = (
-            await checkpoint_history.canonical_ref_for_completed_assistant(
-                thread_id=thread_id,
-                turn_id=prepared.turn_id,
-                assistant_run_id=state.assistant_message_id,
+        try:
+            canonical_checkpoint = (
+                await checkpoint_history.canonical_ref_for_completed_assistant(
+                    thread_id=thread_id,
+                    turn_id=prepared.turn_id,
+                    assistant_run_id=state.assistant_message_id,
+                )
             )
-        )
+        except Exception as exc:
+            execution.record_failure(
+                failure_stage="checkpoint_resolution",
+                exception=exc,
+            )
+            raise
         annotation_part: AssistantStatementMentionAnnotationsPart | None = None
 
         async def persist_canonical_assistant() -> None:
             nonlocal annotation_part
-            annotation_part = await persist_assistant_message(
-                thread_id=thread_id,
-                human_message_id=prepared.human_message_id,
-                assistant_message_id=state.assistant_message_id,
-                turn_id=prepared.turn_id,
-                emitted_text=completed_assistant.emitted_text,
-                persisted_ui_parts=completed_assistant.persisted_ui_parts,
-                citation_context=citation_context,
-                replacement_plan=prepared.replacement_plan,
-                canonical_checkpoint=canonical_checkpoint,
-            )
+            try:
+                annotation_part = await persist_assistant_message(
+                    thread_id=thread_id,
+                    human_message_id=prepared.human_message_id,
+                    assistant_message_id=state.assistant_message_id,
+                    turn_id=prepared.turn_id,
+                    emitted_text=completed_assistant.emitted_text,
+                    persisted_ui_parts=completed_assistant.persisted_ui_parts,
+                    activity_duration_ms=completed_assistant.activity_duration_ms,
+                    citation_context=citation_context,
+                    replacement_plan=prepared.replacement_plan,
+                    canonical_checkpoint=canonical_checkpoint,
+                )
+            except Exception as exc:
+                execution.record_failure(
+                    failure_stage="canonical_assistant_persistence",
+                    exception=exc,
+                )
+                raise
             execution.record_durable_commit_success()
 
         # Stop intent is ordered against this shielded SQL commit. Once it returns,
@@ -307,6 +372,13 @@ async def stream_chat_run(
         # settle that race as completed without taking persistence ownership.
         await _finish_before_propagating_cancellation(persist_canonical_assistant())
 
+        if completed_assistant.activity_duration_ms is not None:
+            yield MessageMetadataChunk(
+                messageMetadata={
+                    "activity_duration_ms": completed_assistant.activity_duration_ms
+                }
+            )
+            _log_completed_activity_timing(completed_assistant)
         if annotation_part is not None:
             yield DataStatementMentionAnnotationsChunk(data=annotation_part.data)
         yield FinishChunk(finishReason="stop")
@@ -320,7 +392,10 @@ async def stream_chat_run(
         raise
     except Exception as exc:
         primary_failure_pending = True
-        _ = execution.select_delivery_failure(type(exc).__name__)
+        _ = execution.select_delivery_failure(
+            exception=exc,
+            failure_stage="chat_execution",
+        )
         raise
     finally:
         try:
@@ -332,6 +407,7 @@ async def stream_chat_run(
                 # cleanup and must still be attempted if close propagates cancellation.
                 if correlation is not None:
                     terminal = execution.select_delivery_failure("RuntimeError")
+                    failure = execution.failure
                     await _record_timing_bounded(
                         record_chat_stream_timing(
                             service=diagnostic_recorder,
@@ -339,6 +415,7 @@ async def stream_chat_run(
                             status=_timing_status(terminal.outcome),
                             duration_ms=duration_ms(started_at, perf_counter()),
                             error_type=terminal.error_type,
+                            failure=failure,
                         )
                     )
         except asyncio.CancelledError:
@@ -355,6 +432,29 @@ def _timing_status(outcome: RetainedChatRunOutcome) -> ChatStreamDeliveryStatus:
     if outcome is RetainedChatRunOutcome.CANCELLED:
         return "cancelled"
     return "failed"
+
+
+def _log_completed_activity_timing(completed_assistant: CompletedAssistant) -> None:
+    activity_duration_ms = completed_assistant.activity_duration_ms
+    if activity_duration_ms is None:
+        raise RuntimeError("Completed activity timing is missing its duration.")
+    logger.info(
+        "Assistant activity timing settled. assistant_message_id=%s duration_ms=%d",
+        completed_assistant.assistant_message_id,
+        activity_duration_ms,
+    )
+    for part_index, part in enumerate(completed_assistant.persisted_ui_parts):
+        if not isinstance(part, AssistantReasoningPart):
+            continue
+        if part.duration_ms is None:
+            raise RuntimeError("Timed reasoning diagnostics require a duration.")
+        logger.info(
+            "Assistant reasoning timing settled. assistant_message_id=%s "
+            "part_index=%d duration_ms=%d",
+            completed_assistant.assistant_message_id,
+            part_index,
+            part.duration_ms,
+        )
 
 
 async def _finish_before_propagating_cancellation(

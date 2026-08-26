@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import NotRequired, TypedDict, cast
+from typing import Annotated, NotRequired, TypedDict, cast
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
+
+from app.chat.context.assistant_metadata import MAX_ASSISTANT_ACTIVITY_DURATION_MS
 
 from app.chat.context.selection_types import (
     ChatSelection,
@@ -23,6 +25,12 @@ class StreamMessageMetadata(TypedDict, total=False):
     """Ephemeral presentation context that is not owned by stream identity."""
 
     citation_context: NotRequired[CitationContextMetadata]
+    activity_duration_ms: NotRequired[
+        Annotated[
+            StrictInt,
+            Field(ge=0, le=MAX_ASSISTANT_ACTIVITY_DURATION_MS),
+        ]
+    ]
 
 
 class HumanChatMessageMetadata(BaseModel):

@@ -14,6 +14,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
+from time import perf_counter
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -166,6 +167,7 @@ class _RetainedChatRun:
     execution: RetainedChatRunExecution
     admission: asyncio.Future[RetainedChatRunReader]
     admission_returned: asyncio.Event
+    started_at: float = field(default_factory=perf_counter)
     lifecycle_task: asyncio.Task[RetainedChatRunOutcome] | None = None
     replay: _ReplayLedger = field(default_factory=_ReplayLedger)
     reader_count: int = 0
@@ -663,16 +665,11 @@ class RetainedChatRunManager:
         except (asyncio.CancelledError, GeneratorExit) as exc:
             _ = run.execution.select_delivery_cancellation(type(exc).__name__)
         except Exception as exc:
-            _ = run.execution.select_delivery_failure(type(exc).__name__)
-            logger.error(
-                "Retained chat lifecycle failed. thread_id=%s project_id=%s "
-                "stream_id=%s producer_request_id=%s error_type=%s",
-                run.thread_id,
-                run.project_id,
-                run.stream_id,
-                run.request_id,
-                type(exc).__name__,
+            _ = run.execution.select_delivery_failure(
+                exception=exc,
+                failure_stage="retained_producer",
             )
+            _log_retained_failure(run, "Retained chat lifecycle failed.")
         except BaseException as exc:
             _ = run.execution.select_delivery_failure(type(exc).__name__)
             fatal_failure = exc
@@ -770,17 +767,32 @@ class RetainedChatRunManager:
         try:
             stream = stream_factory(prepared, run.execution)
             async for chunk in stream:
-                await self._append(
-                    run,
-                    encode_ui_sse_chunk(chunk).encode("utf-8"),
-                )
+                try:
+                    await self._append(
+                        run,
+                        encode_ui_sse_chunk(chunk).encode("utf-8"),
+                    )
+                except Exception as exc:
+                    _ = run.execution.select_delivery_failure(
+                        exception=exc,
+                        failure_stage="retained_buffer_append",
+                        failure_code=(
+                            "retained_buffer_limit_exceeded"
+                            if isinstance(exc, _RetainedBufferLimitError)
+                            else None
+                        ),
+                    )
+                    raise
         except (asyncio.CancelledError, GeneratorExit) as exc:
             primary_failure = exc
             _ = run.execution.select_delivery_cancellation(type(exc).__name__)
             raise
         except BaseException as exc:
             primary_failure = exc
-            _ = run.execution.select_delivery_failure(type(exc).__name__)
+            _ = run.execution.select_delivery_failure(
+                exception=exc,
+                failure_stage="retained_producer",
+            )
             raise
         else:
             _ = run.execution.select_delivery_completion()
@@ -791,25 +803,31 @@ class RetainedChatRunManager:
                 except (asyncio.CancelledError, GeneratorExit):
                     if primary_failure is None:
                         raise
-                    logger.warning(
-                        "Retained chat producer cleanup was cancelled while "
-                        "preserving the primary failure. thread_id=%s project_id=%s "
-                        "stream_id=%s producer_request_id=%s",
-                        run.thread_id,
-                        run.project_id,
-                        run.stream_id,
-                        run.request_id,
-                    )
+                    try:
+                        logger.warning(
+                            "Retained chat producer cleanup was cancelled while "
+                            "preserving the primary failure. thread_id=%s "
+                            "project_id=%s stream_id=%s producer_request_id=%s",
+                            run.thread_id,
+                            run.project_id,
+                            run.stream_id,
+                            run.request_id,
+                        )
+                    except BaseException:  # noqa: BLE001
+                        pass
                 except Exception:
-                    logger.error(
-                        "Retained chat producer stream cleanup failed. "
-                        "thread_id=%s project_id=%s stream_id=%s "
-                        "producer_request_id=%s",
-                        run.thread_id,
-                        run.project_id,
-                        run.stream_id,
-                        run.request_id,
-                    )
+                    try:
+                        logger.error(
+                            "Retained chat producer stream cleanup failed. "
+                            "thread_id=%s project_id=%s stream_id=%s "
+                            "producer_request_id=%s",
+                            run.thread_id,
+                            run.project_id,
+                            run.stream_id,
+                            run.request_id,
+                        )
+                    except BaseException:  # noqa: BLE001
+                        pass
 
     async def _append(self, run: _RetainedChatRun, chunk: bytes) -> None:
         async with self._changed:
@@ -834,6 +852,12 @@ class RetainedChatRunManager:
         try:
             await self._settle(run, outcome, terminal_bytes, settlement_reason)
         except Exception as exc:
+            run.execution.record_failure(
+                failure_stage="retained_settlement",
+                failure_code="retained_settlement_failed",
+                exception=exc,
+            )
+            _log_retained_failure(run, "Retained chat settlement failed.")
             await self._fail_settlement(run, exc)
             raise
 
@@ -1093,31 +1117,34 @@ def _log_retained_lifecycle(
 ) -> None:
     """Emit bounded process lifecycle telemetry without stream contents."""
 
-    if run is not None:
-        project_id = run.project_id
-        thread_id = run.thread_id
-        stream_id = run.stream_id
-    correlation = CorrelationSnapshot(
-        request_id=request_id,
-        parent_request_id=parent_request_id,
-        project_id=project_id,
-        thread_id=thread_id,
-    )
-    fields: dict[str, object] = {
-        "chat_lifecycle_event": event,
-        "stream_id": stream_id,
-        **lifecycle_metrics,
-        **event_fields,
-    }
-    visible_fields = " ".join(
-        f"{key}={value}" for key, value in fields.items() if value is not None
-    )
-    logger.log(
-        level,
-        "Retained chat lifecycle event. %s",
-        visible_fields,
-        extra={**correlation.to_logger_extra(), **fields},
-    )
+    try:
+        if run is not None:
+            project_id = run.project_id
+            thread_id = run.thread_id
+            stream_id = run.stream_id
+        correlation = CorrelationSnapshot(
+            request_id=request_id,
+            parent_request_id=parent_request_id,
+            project_id=project_id,
+            thread_id=thread_id,
+        )
+        fields: dict[str, object] = {
+            "chat_lifecycle_event": event,
+            "stream_id": stream_id,
+            **lifecycle_metrics,
+            **event_fields,
+        }
+        visible_fields = " ".join(
+            f"{key}={value}" for key, value in fields.items() if value is not None
+        )
+        logger.log(
+            level,
+            "Retained chat lifecycle event. %s",
+            visible_fields,
+            extra={**correlation.to_logger_extra(), **fields},
+        )
+    except BaseException:  # noqa: BLE001
+        pass
 
 
 def _consume_task_exception(
@@ -1134,9 +1161,54 @@ def _consume_task_exception(
         return
     if exception is not None:
         logger.error(
-            "Retained chat lifecycle escaped unexpectedly. error_type=%s",
+            "Retained chat lifecycle escaped unexpectedly. failure_stage=%s "
+            "failure_code=%s error_type=%s",
+            "retained_task",
+            "unexpected_exception",
             type(exception).__name__,
+            exc_info=(type(exception), exception, exception.__traceback__),
         )
+
+
+def _log_retained_failure(run: _RetainedChatRun, message: str) -> None:
+    try:
+        failure = run.execution.failure
+        if failure is None:
+            return
+        elapsed_ms = max(0, int(round((perf_counter() - run.started_at) * 1000)))
+        fields = {
+            **CorrelationSnapshot(
+                request_id=run.request_id,
+                project_id=run.project_id,
+                thread_id=run.thread_id,
+            ).to_logger_extra(),
+            "stream_id": run.stream_id,
+            "failure_stage": failure.failure_stage,
+            "failure_code": failure.failure_code,
+            "error_type": failure.error_type,
+            "duration_ms": elapsed_ms,
+        }
+        logger.error(
+            "%s thread_id=%s project_id=%s stream_id=%s producer_request_id=%s "
+            "failure_stage=%s failure_code=%s error_type=%s duration_ms=%s",
+            message,
+            run.thread_id,
+            run.project_id,
+            run.stream_id,
+            run.request_id,
+            failure.failure_stage,
+            failure.failure_code,
+            failure.error_type,
+            elapsed_ms,
+            extra=fields,
+            exc_info=(
+                type(failure.exception),
+                failure.exception,
+                failure.exception.__traceback__,
+            ),
+        )
+    except BaseException:  # noqa: BLE001
+        pass
 
 
 def get_retained_chat_run_manager(request: Request) -> RetainedChatRunManager:

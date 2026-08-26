@@ -151,7 +151,6 @@ def _read_file_message(artifact: object) -> ToolMessage:
             {
                 "document_id": "doc-1",
                 "title": "Doc One",
-                "content_type": "ocr_markdown",
                 "line_numbering": "1-indexed",
                 "offset": 20,
                 "limit": 10,
@@ -196,10 +195,17 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                         },
                         "title": "Descent",
                         "chunk": "Synthetic lemma fixture text.",
+                        "source_ref": "ext_001",
                     }
                 ],
             },
-            {"source": "nlab", "status": "error", "results": []},
+            {
+                "source": "nlab",
+                "status": "error",
+                "results": [],
+                "error_code": "source_temporarily_unavailable",
+                "retryable": True,
+            },
             {
                 "source": "wikipedia",
                 "status": "success",
@@ -228,7 +234,12 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "section_label_or_tag": "Z0HT",
                 "exact_model_visible_text": "Synthetic lemma fixture text.",
                 "canonical_text": "Lemma. [[Exact source|Exact source text]].",
+                "display_markdown": "**Synthetic lemma.** Fixture text.",
                 "result_kind": "search",
+                "source_ref": "ext_001",
+                "start_offset": 12,
+                "end_offset": 54,
+                "canonical_source_length": 57,
             },
             {
                 "source": "wikipedia",
@@ -239,6 +250,7 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "section_label_or_tag": None,
                 "exact_model_visible_text": "A model has an identity $e$.",
                 "canonical_text": "A model has an identity $e$.",
+                "display_markdown": "A model has an identity $e$.",
                 "result_kind": "search",
             },
         ]
@@ -262,7 +274,12 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
     assert chunks[0].data.entries[0].canonical_text == (
         "Lemma. [[Exact source|Exact source text]]."
     )
-    assert chunks[0].data.entries[1].upstream_source_key == "A/Zeta_widget_(fixture)"
+    assert chunks[0].data.entries[0].source_ref == "ext_001"
+    assert chunks[0].data.entries[0].start_offset == 12
+    assert chunks[0].data.entries[0].end_offset == 54
+    assert chunks[0].data.entries[1].upstream_source_key == (
+        "A/Fixture_Zeta_widget_(fixture)"
+    )
     assert [(item.source, item.status) for item in chunks[0].data.source_statuses] == [
         ("stacks", "success"),
         ("nlab", "error"),
@@ -278,6 +295,8 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "canonical_url": "https://stacks.math.columbia.edu/tag/Z0HT",
                 "section": "Z0HT",
                 "content": "Synthetic lemma fixture text.",
+                "previewMarkdown": "**Synthetic lemma.** Fixture text.",
+                "sourceRef": "ext_001",
             },
             {
                 "source": "wikipedia",
@@ -285,6 +304,7 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "title": "Zeta widget (fixture)",
                 "canonical_url": "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
                 "content": "A model has an identity $e$.",
+                "previewMarkdown": "A model has an identity $e$.",
             },
         ],
         "source_statuses": [
@@ -293,6 +313,82 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
             {"source": "wikipedia", "status": "success"},
         ],
     }
+
+
+def test_live_local_artifact_cannot_omit_citation_locator() -> None:
+    content = {
+        "sources": [
+            {
+                "source": "nlab",
+                "status": "success",
+                "results": [
+                    {
+                        "reference": {
+                            "source": "nlab",
+                            "article": "pages/fixture-sheaf.md",
+                            "offset": 1,
+                        },
+                        "title": "Sheaf",
+                        "chunk": "Exact text.",
+                        "source_ref": "ext_001",
+                    }
+                ],
+            }
+        ]
+    }
+    artifact = {
+        "entries": [
+            {
+                "source": "nlab",
+                "article_id": "nlab:pages%2Ffixture-sheaf.md",
+                "upstream_source_key": "pages/fixture-sheaf.md",
+                "title": "Sheaf",
+                "canonical_url": "https://ncatlab.org/nlab/show/Fixture+sheaf",
+                "section_label_or_tag": None,
+                "exact_model_visible_text": "Exact text.",
+                "canonical_text": "Exact text.",
+                "display_markdown": "Exact text.",
+                "result_kind": "search",
+            }
+        ]
+    }
+
+    with pytest.raises(ChatStreamArtifactContractError, match="missing.*locator"):
+        tool_output_result(
+            _reference_message(
+                tool_name="external_source_search",
+                content=content,
+                artifact=artifact,
+            )
+        )
+
+
+@pytest.mark.parametrize("display_markdown", [None, "", " \n\t"])
+def test_live_external_source_artifact_rejects_missing_or_blank_display_markdown(
+    display_markdown: str | None,
+) -> None:
+    entry = {
+        "source": "wikipedia",
+        "article_id": "wikipedia:fixture-group",
+        "upstream_source_key": "Fixture_Zeta_widget_(fixture)",
+        "title": "Fixture Group",
+        "canonical_url": "https://en.wikipedia.org/wiki/Fixture_Zeta_widget_(fixture)",
+        "section_label_or_tag": None,
+        "exact_model_visible_text": "A model has an identity.",
+        "canonical_text": "A model has an identity.",
+        "result_kind": "search",
+    }
+    if display_markdown is not None:
+        entry["display_markdown"] = display_markdown
+
+    with pytest.raises(ChatStreamArtifactContractError, match="display_markdown"):
+        tool_output_result(
+            _reference_message(
+                tool_name="external_source_search",
+                content={"sources": []},
+                artifact={"entries": [entry]},
+            )
+        )
 
 
 def test_reference_artifact_rejects_internal_metadata() -> None:
@@ -347,6 +443,7 @@ def test_arxiv_read_artifact_survives_stream_persistence_exactly() -> None:
                     "section_label_or_tag": "Main theorem",
                     "exact_model_visible_text": exact_text,
                     "canonical_text": exact_text,
+                    "display_markdown": exact_text,
                     "result_kind": "fetch",
                     "renderer": "ar5iv",
                 }
@@ -380,6 +477,7 @@ def test_arxiv_read_artifact_survives_stream_persistence_exactly() -> None:
     assert entry["article_id"] == "2012.40076v2"
     assert entry["canonical_url"] == "https://arxiv.org/abs/2012.40076v2"
     assert entry["renderer"] == "ar5iv"
+    assert entry["display_markdown"] == exact_text
 
 
 def test_statement_search_data_part_persists_compact_artifact() -> None:
@@ -571,6 +669,19 @@ def test_read_file_chunk_sources_use_compact_rag_source_data_part() -> None:
     assert chunks[1].type == "data-rag-sources"
     assert chunks[1].id == "call-read"
     assert chunks[1].data.sources[0].source_ref == "chunk_002"
+
+
+def test_checkpointed_read_file_content_type_remains_admissible() -> None:
+    message = _read_file_message({"sources": []})
+    payload = json.loads(message.content)
+    payload["content_type"] = "ocr_markdown"
+    message.content = json.dumps(payload)
+
+    output_result = tool_output_result(message)
+
+    assert output_result.status == "success"
+    assert output_result.output.content_type == "ocr_markdown"
+    assert "content_type" not in output_result.output.model_dump(mode="json")
 
 
 def test_project_document_tool_output_admits_bounded_result() -> None:

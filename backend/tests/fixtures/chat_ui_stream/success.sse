@@ -10,7 +10,7 @@ data: {"type":"reasoning-start","id":"reasoning-assistant-stable"}
 
 data: {"type":"reasoning-delta","id":"reasoning-assistant-stable","delta":"Checking"}
 
-data: {"type":"reasoning-end","id":"reasoning-assistant-stable"}
+data: {"type":"reasoning-end","id":"reasoning-assistant-stable","providerMetadata":{"mathReader":{"durationMs":17}}}
 
 data: {"type":"start-step"}
 
@@ -18,11 +18,12 @@ data: {"type":"tool-input-available","toolCallId":"tool-1","toolName":"statement
 
 data: {"type":"tool-output-available","toolCallId":"tool-1","output":null}
 
-data: {"type":"data-rag-sources","id":"tool-1","data":{"sources":[{"citationId":"doc-1:chunk:chunk-1","sourceRef":"chunk-1","documentId":"doc-1","title":"Notes","chunkId":"chunk-1","regions":[{"page_index":0,"rect":{"x0":1.0,"y0":2.0,"x1":3.0,"y1":4.0}}],"companions":[],"snippet":"Lemma source"}]}}
+data: {"type":"data-rag-sources","id":"tool-1","data":{"sources":[{"citationId":"doc-1:chunk:chunk-1","sourceRef":"chunk-1","documentId":"doc-1","chunkId":"chunk-1","title":"Notes","regions":[{"page_index":0,"rect":{"x0":1.0,"y0":2.0,"x1":3.0,"y1":4.0}}],"companions":[],"snippet":"Lemma source"}]}}
 
 data: {"type":"finish-step"}
+
+data: {"type":"message-metadata","messageMetadata":{"activity_duration_ms":31}}
 
 data: {"type":"finish","finishReason":"stop"}
 
 data: [DONE]
-

@@ -13,6 +13,7 @@ from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, BaseMessage
+from app.chat.runs.execution import RetainedChatRunFailure
 from app.observability.contracts import (
     CorrelationSnapshot,
     DiagnosticEvent,
@@ -39,6 +40,8 @@ class ChatStreamTimingRecorder(Protocol):
     async def record(
         self,
         event: DiagnosticEvent,
+        *,
+        exception: BaseException | None = None,
     ) -> None: ...
 
 
@@ -98,6 +101,24 @@ class ChatObservabilityRecorder:
             )
         )
 
+    async def record_model_cancellation(
+        self,
+        *,
+        llm_call_id: str,
+        duration_ms: int,
+        exc: BaseException,
+    ) -> None:
+        await self._attempt_usage_accounting(
+            lambda: LlmUsageRecord(
+                operation=CHAT_LLM_OPERATION,
+                success=False,
+                cancelled=True,
+                correlation=self._llm_correlation(llm_call_id),
+                metrics=LlmUsageMetrics(duration_ms=duration_ms),
+                error_type=type(exc).__name__,
+            )
+        )
+
     async def _attempt_usage_accounting(
         self,
         build_record: Callable[[], LlmUsageRecord],
@@ -107,7 +128,10 @@ class ChatObservabilityRecorder:
         try:
             await self._usage_recorder.record(build_record())
         except Exception:  # noqa: BLE001
-            logger.warning("Failed to record chat LLM usage accounting.")
+            try:
+                logger.warning("Failed to record chat LLM usage accounting.")
+            except BaseException:  # noqa: BLE001
+                pass
 
     def _llm_correlation(self, llm_call_id: str) -> CorrelationSnapshot:
         """Attach the per-provider call id without mutating request correlation."""
@@ -122,20 +146,25 @@ async def record_chat_stream_timing(
     status: ChatStreamDeliveryStatus,
     duration_ms: int,
     error_type: str | None = None,
+    failure: RetainedChatRunFailure | None = None,
 ) -> None:
     """Record one minimal retained-delivery event, not canonical commit state."""
 
     level = "error" if status == "failed" else "info"
-    await service.record(
-        DiagnosticEvent(
-            event_name=CHAT_STREAM_EVENT_TYPE,
-            level=level,
-            correlation=correlation,
-            status=status,
-            duration_ms=duration_ms,
-            error_type=error_type,
-        )
+    event = DiagnosticEvent(
+        event_name=CHAT_STREAM_EVENT_TYPE,
+        level=level,
+        correlation=correlation,
+        status=status,
+        duration_ms=duration_ms,
+        error_type=error_type,
+        failure_stage=(failure.failure_stage if failure is not None else None),
+        failure_code=(failure.failure_code if failure is not None else None),
     )
+    if failure is None:
+        await service.record(event)
+    else:
+        await service.record(event, exception=failure.exception)
 
 
 def new_llm_call_id() -> str:

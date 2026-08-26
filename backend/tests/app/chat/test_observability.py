@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 import logging
 from uuid import uuid4
 
@@ -12,6 +14,8 @@ from langchain_core.outputs import ChatResult
 from langgraph.runtime import Runtime
 
 from app.chat.agent.pdf_chat import RecordPdfChatModelCallMiddleware
+import app.chat.agent.pdf_chat as pdf_chat_module
+import app.chat.observability as chat_observability_module
 from app.chat.observability import ChatObservabilityRecorder, record_chat_stream_timing
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.response import _agent_context_with_correlation
@@ -19,10 +23,12 @@ from app.observability.contracts import (
     CorrelationSnapshot,
     DiagnosticEvent,
 )
+import app.observability.llm_usage as llm_usage_module
 from tests.app.chat_agent_helpers import (
     _pdf_chat_model_call_context,
     _prepared_pdf_chat_context,
 )
+from tests.app.observability.recording import llm_usage_records
 
 
 class _UsageChatModel(BaseChatModel):
@@ -36,6 +42,32 @@ class _UsageChatModel(BaseChatModel):
     def bind_tools(self, tools, *, tool_choice=None, **kwargs):
         del tools, tool_choice, kwargs
         return self
+
+
+class _ThrowingMessageHandler(logging.Handler):
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        self._message = message
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.getMessage() == self._message:
+            raise RuntimeError("fallback warning emission unavailable")
+
+
+@contextmanager
+def _throwing_message_log_sink(
+    target_logger: logging.Logger,
+    message: str,
+) -> Iterator[None]:
+    handler = _ThrowingMessageHandler(message)
+    original_level = target_logger.level
+    target_logger.setLevel(logging.WARNING)
+    target_logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        target_logger.removeHandler(handler)
+        target_logger.setLevel(original_level)
 
 
 def test_agent_context_with_correlation_requires_routed_ids() -> None:
@@ -189,6 +221,77 @@ async def test_chat_llm_observability_sink_failure_does_not_raise() -> None:
 
 
 @pytest.mark.parametrize(
+    "accounting_failure",
+    ("construction", "recording", "metrics"),
+)
+async def test_provider_success_survives_accounting_and_fallback_sink_failures(
+    accounting_failure: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    middleware = RecordPdfChatModelCallMiddleware()
+    request = ModelRequest(
+        model=_UsageChatModel(),
+        messages=[],
+        runtime=Runtime(context=_pdf_chat_model_call_context(project_id=str(uuid4()))),
+    )
+    message = AIMessage(
+        content="Provider response.",
+        response_metadata=(
+            {"response_cost": "invalid"} if accounting_failure == "construction" else {}
+        ),
+        usage_metadata=(
+            {
+                "input_tokens": 1,
+                "output_tokens": 1,
+                "total_tokens": 2,
+            }
+            if accounting_failure == "metrics"
+            else None
+        ),
+    )
+    expected = ModelResponse(result=[message])
+
+    async def handle(actual: ModelRequest) -> ModelResponse:
+        assert actual is request
+        return expected
+
+    if accounting_failure == "recording":
+
+        async def fail_recording(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("accounting recorder unavailable")
+
+        monkeypatch.setattr(
+            chat_observability_module.NormalizedLlmUsageRecorder,
+            "record",
+            fail_recording,
+        )
+    elif accounting_failure == "metrics":
+
+        def fail_metrics(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("accounting metrics unavailable")
+
+        monkeypatch.setattr(llm_usage_module, "emit_metric", fail_metrics)
+
+    with ExitStack() as sinks:
+        sinks.enter_context(
+            _throwing_message_log_sink(
+                chat_observability_module.logger,
+                "Failed to record chat LLM usage accounting.",
+            )
+        )
+        if accounting_failure == "metrics":
+            sinks.enter_context(
+                _throwing_message_log_sink(
+                    llm_usage_module.logger,
+                    "Failed to emit normalized LLM usage telemetry.",
+                )
+            )
+        response = await middleware.awrap_model_call(request, handle)
+
+    assert response is expected
+
+
+@pytest.mark.parametrize(
     "response_metadata",
     (
         {
@@ -290,3 +393,65 @@ async def test_chat_accounting_does_not_swallow_cancellation() -> None:
             llm_call_id="llm_cancelled_accounting",
             duration_ms=1,
         )
+
+
+async def test_chat_middleware_records_model_cancellation_distinctly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    readings = iter((10.0, 10.019))
+    monkeypatch.setattr(pdf_chat_module, "perf_counter", readings.__next__)
+    middleware = RecordPdfChatModelCallMiddleware()
+    request = ModelRequest(
+        model=_UsageChatModel(),
+        messages=[],
+        runtime=Runtime(context=_pdf_chat_model_call_context(project_id=str(uuid4()))),
+    )
+
+    async def cancel(_request: ModelRequest) -> ModelResponse:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await middleware.awrap_model_call(request, cancel)
+
+    record = llm_usage_records[-1]
+    assert record.cancelled is True
+    assert record.success is False
+    assert record.outcome == "cancelled"
+    assert record.error_type == "CancelledError"
+    assert record.metrics.duration_ms == 19
+    assert record.correlation.llm_call_id is not None
+    assert record.correlation.llm_call_id.startswith("llm_")
+
+
+@pytest.mark.parametrize(
+    "accounting_failure_type",
+    (RuntimeError, asyncio.CancelledError),
+)
+async def test_chat_cancellation_accounting_failure_preserves_original_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+    accounting_failure_type: type[BaseException],
+) -> None:
+    middleware = RecordPdfChatModelCallMiddleware()
+    request = ModelRequest(
+        model=_UsageChatModel(),
+        messages=[],
+        runtime=Runtime(context=_pdf_chat_model_call_context(project_id=str(uuid4()))),
+    )
+    expected = asyncio.CancelledError("model call cancelled")
+
+    async def cancel(_request: ModelRequest) -> ModelResponse:
+        raise expected
+
+    async def fail_accounting(*_args: object, **_kwargs: object) -> None:
+        raise accounting_failure_type("accounting unavailable")
+
+    monkeypatch.setattr(
+        ChatObservabilityRecorder,
+        "record_model_cancellation",
+        fail_accounting,
+    )
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await middleware.awrap_model_call(request, cancel)
+
+    assert raised.value is expected

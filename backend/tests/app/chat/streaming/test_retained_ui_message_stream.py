@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from langchain_core.messages import AIMessage, ToolMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import ClientDisconnect
 
@@ -31,6 +32,9 @@ from app.chat.streaming.protocol import (
 from app.chat.streaming.response import (
     ReaderStreamingResponse,
 )
+from app.external_sources.models import ExternalSourcePreferenceSource
+from app.settings.external_sources import ExternalSourceSettingsService
+from tests.app.chat_agent_helpers import ScriptedToolChatModel
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
@@ -212,6 +216,125 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         assert internal_field not in public_payload
 
 
+async def test_retained_bad_external_source_fetch_recovers_and_stays_private(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    private_article = (
+        "postgres://user:credential@private-host/db /tmp/private-corpus password=secret"
+    )
+
+    class ObservingRecoveryModel(ScriptedToolChatModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            if self.i == 1:
+                tool_errors = [
+                    message
+                    for message in messages
+                    if isinstance(message, ToolMessage)
+                    and message.name == "external_source_fetch"
+                ]
+                assert len(tool_errors) == 1
+                assert tool_errors[0].status == "error"
+                assert "external_source_search" in str(tool_errors[0].content)
+                assert private_article not in str(tool_errors[0].content)
+                assert "credential" not in str(tool_errors[0].content)
+            return super()._generate(
+                messages,
+                stop=stop,
+                run_manager=run_manager,
+                **kwargs,
+            )
+
+    async with session_factory() as session:
+        await ExternalSourceSettingsService(session).update(
+            ExternalSourcePreferenceSource.NLAB,
+            enabled=True,
+        )
+
+    model = ObservingRecoveryModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "external_source_fetch",
+                        "args": {
+                            "source": "nlab",
+                            "article": private_article,
+                            "offset": 1,
+                        },
+                        "id": "call-private-external-source",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(
+                content=(
+                    "That external source reference was unavailable, so I could not "
+                    "use it."
+                )
+            ),
+        ]
+    )
+    _install_test_pdf_chat_agent(app, model=model)
+    thread = await _new_thread(client, "Recoverable external-source fetch")
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
+        json=_submit_body("Use the supplied external-source reference"),
+    )
+
+    assert response.status_code == 200, response.text
+    chunk_types = _chunk_types(response.text)
+    assert "tool-output-error" in chunk_types
+    assert "finish" in chunk_types
+    assert chunk_types[-1] == "[DONE]"
+    assert "error" not in chunk_types
+    public_messages = await _messages(client, thread["id"])
+    assert len(public_messages) == 2
+    assistant = public_messages[1]
+    tool_part = next(
+        part
+        for part in assistant["parts"]
+        if part["type"] == "tool-external_source_fetch"
+    )
+    assert tool_part == {
+        "type": "tool-external_source_fetch",
+        "toolCallId": "call-private-external-source",
+        "state": "output-error",
+        "input": {"summary": "Source: nlab, starting at line 1"},
+        "title": "Reading external source",
+        "errorText": "Unable to complete this tool call.",
+    }
+    assert assistant["parts"][-1] == {
+        "type": "text",
+        "text": "That external source reference was unavailable, so I could not use it.",
+        "state": "done",
+    }
+
+    thread_id = UUID(thread["id"])
+    async with session_factory() as session:
+        persisted = await list_persisted_chat_messages(session, thread_id)
+        assert len(persisted) == 2
+        _human, persisted_assistant = persisted
+        assert persisted_assistant.metadata_json is not None
+        checkpoint_id = persisted_assistant.metadata_json["checkpoint_id"]
+        validated = await app.state.pdf_chat_checkpoint_history.resolve_canonical_head(
+            thread_id=thread_id,
+            assistant_message=persisted_assistant,
+        )
+        assert validated.checkpoint_id == checkpoint_id
+        assert validated.producer_assistant_run_id == persisted_assistant.id
+
+    public_surfaces = (
+        response.text + repr(public_messages) + repr(persisted_assistant.metadata_json)
+    )
+    assert private_article not in public_surfaces
+    for secret in ("credential", "/tmp", "password=secret", "private-corpus"):
+        assert secret not in public_surfaces
+
+
 async def test_missing_thread_checkpoint_does_not_block_unrelated_chat_mutations(
     client,
     app,
@@ -287,10 +410,11 @@ async def test_retained_reasoning_lifecycle_matches_canonical_history(
         "start",
         "reasoning-start",
         "reasoning-delta",
+        "reasoning-end",
         "text-start",
         "text-delta",
-        "reasoning-end",
         "text-end",
+        "message-metadata",
         "finish",
         "[DONE]",
     ]
@@ -301,10 +425,20 @@ async def test_retained_reasoning_lifecycle_matches_canonical_history(
     )
 
     messages = await _messages(client, thread["id"])
-    assert messages[-1]["parts"] == [
-        {"type": "reasoning", "text": "Plan exactly.", "state": "done"},
-        {"type": "text", "text": "Answer with trace", "state": "done"},
-    ]
+    reasoning_part, text_part = messages[-1]["parts"]
+    assert reasoning_part == {
+        "type": "reasoning",
+        "text": "Plan exactly.",
+        "state": "done",
+        "duration_ms": reasoning_part["duration_ms"],
+    }
+    assert isinstance(reasoning_part["duration_ms"], int)
+    assert messages[-1]["activity_duration_ms"] >= reasoning_part["duration_ms"]
+    assert text_part == {
+        "type": "text",
+        "text": "Answer with trace",
+        "state": "done",
+    }
 
 
 async def test_edit_uses_original_target_and_reload_sends_stable_assistant_id(

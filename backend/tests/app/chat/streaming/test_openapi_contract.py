@@ -187,6 +187,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "role",
         "parts",
         "citation_context",
+        "activity_duration_ms",
     }
     assert set(assistant["required"]) == {"id", "role", "parts"}
     assert human["properties"]["role"]["const"] == "human"
@@ -288,6 +289,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
 
     for content_part_name in ("PublicTextPart", "PublicReasoningPart"):
         assert "state" in components[content_part_name]["required"]
+    assert "duration_ms" not in components["PublicReasoningPart"]["required"]
     pending_tool = components["PublicToolInputPart"]
     completed_tool = components["PublicToolOutputPart"]
     failed_tool = components["PublicToolErrorPart"]
@@ -392,6 +394,8 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "canonical_url",
         "section",
         "content",
+        "previewMarkdown",
+        "sourceRef",
     }
     assert {
         "article_id",
@@ -401,6 +405,9 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "result_kind",
         "renderer",
     }.isdisjoint(external_entry["properties"])
+    assert "previewMarkdown" in external_entry["required"]
+    assert external_entry["properties"]["previewMarkdown"]["minLength"] == 1
+    assert external_entry["properties"]["previewMarkdown"]["maxLength"] == 50_000
     external_display = components["PublicExternalSourceToolDisplayData"]
     assert external_display["additionalProperties"] is False
     assert set(external_display["properties"]) == {"entries", "source_statuses"}

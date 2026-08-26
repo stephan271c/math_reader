@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, Iterator
+from contextlib import contextmanager
 import logging
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -9,6 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import app.chat.runs.retained as retained_module
 from app.chat.exceptions import (
     ChatRunActiveError,
     ChatRunCapacityError,
@@ -46,6 +48,54 @@ class _PreparationAuthority:
         if prepared.thread_id != thread_id:
             raise RuntimeError("test preparation changed thread")
         return prepared
+
+
+class _ThrowingFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        del record
+        raise RuntimeError("retained lifecycle formatting unavailable")
+
+
+class _ThrowingRetainedLogHandler(logging.Handler):
+    def __init__(
+        self,
+        *,
+        lifecycle_events: set[str] | None = None,
+        message_prefix: str | None = None,
+        fail_during_format: bool = False,
+    ) -> None:
+        super().__init__()
+        self._lifecycle_events = lifecycle_events
+        self._message_prefix = message_prefix
+        self._fail_during_format = fail_during_format
+        if fail_during_format:
+            self.setFormatter(_ThrowingFormatter())
+
+    def emit(self, record: logging.LogRecord) -> None:
+        event = getattr(record, "chat_lifecycle_event", None)
+        if self._lifecycle_events is not None and event not in self._lifecycle_events:
+            return
+        if self._message_prefix is not None and not record.getMessage().startswith(
+            self._message_prefix
+        ):
+            return
+        if self._fail_during_format:
+            self.format(record)
+        raise RuntimeError("retained lifecycle emission unavailable")
+
+
+@contextmanager
+def _throwing_retained_log_sink(
+    handler: logging.Handler,
+) -> Iterator[None]:
+    original_level = retained_module.logger.level
+    retained_module.logger.setLevel(logging.INFO)
+    retained_module.logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        retained_module.logger.removeHandler(handler)
+        retained_module.logger.setLevel(original_level)
 
 
 @pytest.fixture
@@ -637,6 +687,99 @@ async def test_lifecycle_logs_report_bounded_counts_and_request_correlation(
 
 
 @pytest.mark.parametrize(
+    ("event", "fail_during_format"),
+    (("admitted", True), ("settled", False)),
+)
+async def test_lifecycle_sink_failure_preserves_admission_and_completion(
+    event: str,
+    fail_during_format: bool,
+) -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    provider_ran = asyncio.Event()
+    chunk = TextDeltaChunk(id="text", delta="complete")
+
+    async def completed(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        provider_ran.set()
+        yield chunk
+
+    handler = _ThrowingRetainedLogHandler(
+        lifecycle_events={event},
+        fail_during_format=fail_during_format,
+    )
+    with _throwing_retained_log_sink(handler):
+        admitted = await _start(manager, prepared, completed)
+        run = admitted.reader._run
+        body = await _bytes(admitted.reader)
+
+    assert provider_ran.is_set()
+    assert body == (encode_ui_sse_chunk(chunk) + encode_ui_done()).encode()
+    assert run.terminal_outcome is RetainedChatRunOutcome.COMPLETED
+    assert run.reader_count == 0
+    assert run.replay.byte_count == 0
+    assert not await manager.is_thread_active(prepared.thread_id)
+    await manager.shutdown()
+
+
+async def test_lifecycle_sink_failure_preserves_resume_stop_and_reader_accounting() -> (
+    None
+):
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    blocked = asyncio.Event()
+    chunk = StartChunk(messageId=str(uuid4()))
+    encoded_chunk = encode_ui_sse_chunk(chunk).encode()
+
+    async def stream(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield chunk
+        await blocked.wait()
+
+    handler = _ThrowingRetainedLogHandler(
+        lifecycle_events={
+            "admitted",
+            "consumer_detached",
+            "resume_attached",
+            "stop_requested",
+            "settled",
+            "stop_settled",
+        }
+    )
+    with _throwing_retained_log_sink(handler):
+        admitted = await _start(manager, prepared, stream)
+        run = admitted.reader._run
+        assert await anext(admitted.reader) == encoded_chunk
+        await admitted.reader.aclose()
+        assert run.reader_count == 0
+
+        resumed = await manager.resume(
+            thread_id=prepared.thread_id,
+            stream_id=admitted.stream_id,
+            cursor=0,
+            request_id="throwing-resume-log",
+        )
+        assert resumed is not None
+        assert run.reader_count == 1
+        assert (
+            await manager.cancel_active(
+                thread_id=prepared.thread_id,
+                request_id="throwing-stop-log",
+            )
+            is RetainedChatRunOutcome.CANCELLED
+        )
+        assert await _bytes(resumed) == encoded_chunk
+
+    assert run.reader_count == 0
+    assert run.replay.byte_count == 0
+    assert not await manager.is_thread_active(prepared.thread_id)
+    blocked.set()
+    await manager.shutdown()
+
+
+@pytest.mark.parametrize(
     "failure", (RuntimeError("diagnostic sentinel"), RuntimeError())
 )
 async def test_lifecycle_failure_logs_safe_error_code_and_correlation(
@@ -674,15 +817,182 @@ async def test_lifecycle_failure_logs_safe_error_code_and_correlation(
         if record.getMessage().startswith("Retained chat lifecycle failed.")
     }
     assert len(failure_records) == 1
-    assert failure_record.exc_info is None
+    assert failure_record.exc_info is not None
+    assert failure_record.exc_info[1] is failure
     rendered = retained_caplog.text
-    assert "Traceback" not in rendered
+    assert "Traceback" in rendered
     assert "error_type=RuntimeError" in rendered
+    assert "failure_stage=retained_producer" in rendered
+    assert "failure_code=unexpected_exception" in rendered
     assert f"thread_id={prepared.thread_id}" in rendered
     assert f"project_id={prepared.context.project_id}" in rendered
     assert f"stream_id={admitted.stream_id}" in rendered
     assert f"producer_request_id=req-{prepared.thread_id}" in rendered
-    assert "diagnostic sentinel" not in rendered
+    assert "diagnostic sentinel" not in failure_record.getMessage()
+    await manager.shutdown()
+
+
+async def test_lifecycle_failure_settles_when_failure_logger_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    producer_error = RuntimeError("private provider detail")
+
+    async def failed(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        if False:
+            yield StartChunk(messageId=str(uuid4()))
+        raise producer_error
+
+    def fail_retained_log(message: str, *_args: object, **_kwargs: object) -> None:
+        if message.startswith("%s thread_id="):
+            raise RuntimeError("logging unavailable")
+
+    monkeypatch.setattr(retained_module.logger, "error", fail_retained_log)
+
+    admitted = await _start(manager, prepared, failed)
+    run = admitted.reader._run
+    body = await _bytes(admitted.reader)
+
+    assert (
+        body
+        == (
+            encode_ui_sse_chunk(ErrorChunk(errorText="The assistant response failed."))
+            + encode_ui_done()
+        ).encode()
+    )
+    failure = run.execution.failure
+    assert failure is not None
+    assert failure.exception is producer_error
+    assert failure.failure_stage == "retained_producer"
+    assert failure.failure_code == "unexpected_exception"
+    assert not await manager.is_thread_active(prepared.thread_id)
+    assert (
+        await manager.resume(
+            thread_id=prepared.thread_id,
+            stream_id=admitted.stream_id,
+            cursor=0,
+        )
+        is None
+    )
+    await manager.shutdown()
+
+
+async def test_producer_cleanup_error_and_sink_failure_preserve_producer_exception() -> (
+    None
+):
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    producer_error = RuntimeError("provider failed")
+
+    class BrokenStream:
+        def __aiter__(self) -> BrokenStream:
+            return self
+
+        async def __anext__(self) -> StreamChunk:
+            raise producer_error
+
+        async def aclose(self) -> None:
+            raise RuntimeError("producer cleanup failed")
+
+    def failed_stream(_prepared: PreparedChatRun) -> BrokenStream:
+        return BrokenStream()
+
+    handler = _ThrowingRetainedLogHandler(
+        message_prefix="Retained chat producer stream cleanup failed."
+    )
+    with _throwing_retained_log_sink(handler):
+        admitted = await _start(manager, prepared, failed_stream)
+        run = admitted.reader._run
+        body = await _bytes(admitted.reader)
+
+    assert (
+        body
+        == (
+            encode_ui_sse_chunk(ErrorChunk(errorText="The assistant response failed."))
+            + encode_ui_done()
+        ).encode()
+    )
+    failure = run.execution.failure
+    assert failure is not None
+    assert failure.exception is producer_error
+    assert failure.failure_stage == "retained_producer"
+    assert not await manager.is_thread_active(prepared.thread_id)
+    await manager.shutdown()
+
+
+async def test_producer_cleanup_error_and_sink_failure_preserve_completion() -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    chunk = TextDeltaChunk(id="text", delta="complete")
+
+    class CompletedStream:
+        def __init__(self) -> None:
+            self._chunk: StreamChunk | None = chunk
+
+        def __aiter__(self) -> CompletedStream:
+            return self
+
+        async def __anext__(self) -> StreamChunk:
+            if self._chunk is None:
+                raise StopAsyncIteration
+            next_chunk = self._chunk
+            self._chunk = None
+            return next_chunk
+
+        async def aclose(self) -> None:
+            raise RuntimeError("producer cleanup failed")
+
+    def completed_stream(_prepared: PreparedChatRun) -> CompletedStream:
+        return CompletedStream()
+
+    handler = _ThrowingRetainedLogHandler(
+        message_prefix="Retained chat producer stream cleanup failed."
+    )
+    with _throwing_retained_log_sink(handler):
+        admitted = await _start(manager, prepared, completed_stream)
+        body = await _bytes(admitted.reader)
+
+    assert body == (encode_ui_sse_chunk(chunk) + encode_ui_done()).encode()
+    assert admitted.reader._run.terminal_outcome is RetainedChatRunOutcome.COMPLETED
+    assert not await manager.is_thread_active(prepared.thread_id)
+    await manager.shutdown()
+
+
+async def test_producer_cleanup_cancellation_and_sink_failure_preserve_stop() -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    producer_entered = asyncio.Event()
+
+    class BlockingStream:
+        def __aiter__(self) -> BlockingStream:
+            return self
+
+        async def __anext__(self) -> StreamChunk:
+            producer_entered.set()
+            await asyncio.Event().wait()
+            raise StopAsyncIteration
+
+        async def aclose(self) -> None:
+            raise asyncio.CancelledError("producer cleanup cancelled")
+
+    def blocked_stream(_prepared: PreparedChatRun) -> BlockingStream:
+        return BlockingStream()
+
+    handler = _ThrowingRetainedLogHandler(
+        message_prefix="Retained chat producer cleanup was cancelled"
+    )
+    with _throwing_retained_log_sink(handler):
+        admitted = await _start(manager, prepared, blocked_stream)
+        await asyncio.wait_for(producer_entered.wait(), timeout=1)
+        outcome = await manager.cancel_active(thread_id=prepared.thread_id)
+        body = await _bytes(admitted.reader)
+
+    assert outcome is RetainedChatRunOutcome.CANCELLED
+    assert body == b""
+    assert not await manager.is_thread_active(prepared.thread_id)
     await manager.shutdown()
 
 
@@ -882,6 +1192,12 @@ async def test_settlement_failure_wakes_waiters_and_leaves_thread_failed_closed(
 
     monkeypatch.setattr(manager, "_settle", fail_settlement)
 
+    def fail_settlement_log(message: str, *_args: object, **_kwargs: object) -> None:
+        if message.startswith("%s thread_id="):
+            raise RuntimeError("logging unavailable")
+
+    monkeypatch.setattr(retained_module.logger, "error", fail_settlement_log)
+
     async def completed(
         _prepared: PreparedChatRun,
     ) -> AsyncGenerator[StreamChunk, None]:
@@ -905,6 +1221,11 @@ async def test_settlement_failure_wakes_waiters_and_leaves_thread_failed_closed(
     with pytest.raises(RuntimeError, match="settlement invariant") as reader_failure:
         await asyncio.wait_for(reader_task, timeout=1)
     assert reader_failure.value is settlement_error
+    failure = admitted.reader._run.execution.failure
+    assert failure is not None
+    assert failure.exception is settlement_error
+    assert failure.failure_stage == "retained_settlement"
+    assert failure.failure_code == "retained_settlement_failed"
     await admitted.reader.aclose()
     with pytest.raises(RuntimeError, match="settlement invariant") as stop_failure:
         await asyncio.wait_for(stop_task, timeout=1)
@@ -1354,6 +1675,39 @@ async def test_quiescence_timeout_leaves_stubborn_producer_indexed(
     unrelated = await _start(manager, _prepared(uuid4()), completed)
     await _bytes(unrelated.reader)
 
+    release.set()
+    await _bytes(admission.reader)
+    await manager.shutdown()
+
+
+async def test_quiescence_timeout_result_survives_lifecycle_sink_failure() -> None:
+    manager = RetainedChatRunManager(
+        _PreparationAuthority(),
+        limits=RetainedChatRunLimits(quiescence_timeout_seconds=0.01),
+    )
+    prepared = _prepared(uuid4())
+    release = asyncio.Event()
+
+    async def stubborn(_prepared: PreparedChatRun) -> AsyncGenerator[StreamChunk, None]:
+        yield StartChunk(messageId=str(uuid4()))
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                asyncio.current_task().uncancel()
+
+    admission = await _start(manager, prepared, stubborn)
+    assert await anext(admission.reader)
+    handler = _ThrowingRetainedLogHandler(lifecycle_events={"quiescence_timeout"})
+    with _throwing_retained_log_sink(handler):
+        with pytest.raises(ChatRunQuiescenceError):
+            async with manager.quiesce_thread(
+                thread_id=prepared.thread_id,
+                project_id=prepared.context.project_id,
+            ):
+                pytest.fail("timed-out producer entered destructive mutation")
+
+    assert await manager.is_thread_active(prepared.thread_id)
     release.set()
     await _bytes(admission.reader)
     await manager.shutdown()

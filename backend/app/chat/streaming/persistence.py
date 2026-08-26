@@ -40,6 +40,7 @@ async def persist_assistant_message(
     turn_id: UUID,
     emitted_text: str,
     persisted_ui_parts: Sequence[AssistantUiPart],
+    activity_duration_ms: int | None = None,
     citation_context: AssistantCitationContext | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
@@ -97,6 +98,7 @@ async def persist_assistant_message(
                 persisted_ui_parts=finalized_ui_parts,
                 citation_context=citation_context,
                 canonical_checkpoint=canonical_checkpoint,
+                activity_duration_ms=activity_duration_ms,
             ),
             turn_id=turn_id,
         )
@@ -111,6 +113,7 @@ def _assistant_metadata(
     persisted_ui_parts: Sequence[AssistantUiPart],
     citation_context: AssistantCitationContext | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
+    activity_duration_ms: int | None = None,
 ) -> AssistantMessageMetadata:
     """Build canonical metadata before the repository detaches it for the ORM."""
 
@@ -118,6 +121,7 @@ def _assistant_metadata(
         ui_parts=persisted_ui_parts,
         citation_context=citation_context,
         checkpoint_id=canonical_checkpoint.checkpoint_id,
+        activity_duration_ms=activity_duration_ms,
     )
 
 

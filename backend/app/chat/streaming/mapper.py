@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from time import perf_counter
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -13,6 +14,7 @@ from pydantic import ValidationError
 from app.chat.assistant_payloads import AssistantToolInput, safe_tool_error_text
 from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
 from app.chat.context.assistant_metadata import (
+    MAX_ASSISTANT_ACTIVITY_DURATION_MS,
     AssistantReasoningPart,
     AssistantStepStartPart,
     AssistantTextPart,
@@ -22,6 +24,7 @@ from app.chat.context.assistant_metadata import (
     assistant_tool_input_part,
     assistant_tool_output_part,
 )
+from app.observability.timing import duration_ms
 from app.chat.streaming.langchain_adapter import (
     content_parts_from_message_stream_part,
     messages_from_update,
@@ -36,7 +39,9 @@ from app.chat.streaming.protocol import (
     FinishStepChunk,
     ReasoningDeltaChunk,
     ReasoningEndChunk,
+    ReasoningProviderMetadata,
     ReasoningStartChunk,
+    ReasoningTimingMetadata,
     StartStepChunk,
     StreamChunk,
     TextDeltaChunk,
@@ -69,6 +74,7 @@ class CompletedAssistant:
     assistant_message_id: UUID
     emitted_text: str
     persisted_ui_parts: tuple[AssistantUiPart, ...]
+    activity_duration_ms: int | None
 
 
 @dataclass(slots=True)
@@ -78,6 +84,8 @@ class _PersistedContentPartBuilder:
     part_type: Literal["text", "reasoning"]
     fragments: list[str] = field(default_factory=list)
     closed: bool = False
+    started_at: float | None = None
+    duration_ms: int | None = None
 
     def append(self, text: str) -> None:
         if self.closed:
@@ -85,9 +93,13 @@ class _PersistedContentPartBuilder:
         if text:
             self.fragments.append(text)
 
-    def close(self) -> None:
+    def close(self, *, finished_at: float) -> None:
         if self.closed:
             raise RuntimeError("Assistant content part was finalized more than once.")
+        if self.part_type == "reasoning":
+            if self.started_at is None:
+                raise RuntimeError("Reasoning timing is missing its monotonic start.")
+            self.duration_ms = _bounded_duration_ms(self.started_at, finished_at)
         self.closed = True
 
     def persisted_part(self) -> AssistantTextPart | AssistantReasoningPart | None:
@@ -100,7 +112,14 @@ class _PersistedContentPartBuilder:
             return None
         if self.part_type == "text":
             return AssistantTextPart(type="text", text=text, state="done")
-        return AssistantReasoningPart(type="reasoning", text=text, state="done")
+        if self.duration_ms is None:
+            raise RuntimeError("Completed reasoning is missing its duration.")
+        return AssistantReasoningPart(
+            type="reasoning",
+            text=text,
+            state="done",
+            duration_ms=self.duration_ms,
+        )
 
 
 @dataclass(slots=True)
@@ -108,6 +127,7 @@ class AssistantStreamState:
     """Sole per-response owner of live fragments and canonical UI parts."""
 
     assistant_message_id: UUID = field(default_factory=uuid4)
+    execution_started_at: float = field(default_factory=perf_counter)
     current_pdf_document_id: str | None = None
     text_part_id: str | None = None
     text_part_count: int = 0
@@ -129,12 +149,17 @@ class AssistantStreamState:
     )
     _tool_part_indexes: dict[str, int] = field(default_factory=dict, repr=False)
     _completed: CompletedAssistant | None = field(default=None, repr=False)
+    _activity_observed: bool = field(default=False, repr=False)
+    _activity_duration_ms: int | None = field(default=None, repr=False)
 
     def append_text_delta(self, text: str) -> list[StreamChunk]:
         """Append user-visible assistant text and emit matching text-part events."""
 
         self._require_in_progress()
         events: list[StreamChunk] = []
+        if text:
+            events.extend(self.finish_active_reasoning_part())
+            self.settle_activity()
         text_part_id = self.text_part_id
         if text_part_id is None:
             text_part_id = self._start_text_part()
@@ -152,10 +177,12 @@ class AssistantStreamState:
         """Append provider reasoning while keeping it separate from public text."""
 
         self._require_in_progress()
-        events: list[StreamChunk] = []
+        if not text:
+            return []
+        events = self.finish_active_text_part()
         reasoning_part_id = self.reasoning_part_id
         if reasoning_part_id is None:
-            reasoning_part_id = self._start_reasoning_part()
+            reasoning_part_id = self._start_reasoning_part(perf_counter())
             events.append(ReasoningStartChunk(id=reasoning_part_id))
         active_part = self._active_reasoning_part
         if active_part is None:
@@ -183,6 +210,7 @@ class AssistantStreamState:
         )
         if not started:
             return False
+        self._resume_activity()
         self._ordered_ui_parts.append(AssistantStepStartPart(type="step-start"))
         self._tool_part_indexes[tool_call_id] = len(self._ordered_ui_parts)
         self._ordered_ui_parts.append(
@@ -262,6 +290,7 @@ class AssistantStreamState:
                 raise RuntimeError(
                     "Assistant content parts must be finalized before completion."
                 )
+            self.settle_activity()
             persisted_ui_parts: list[AssistantUiPart] = []
             for part in self._ordered_ui_parts:
                 if isinstance(part, _PersistedContentPartBuilder):
@@ -274,6 +303,7 @@ class AssistantStreamState:
                 assistant_message_id=self.assistant_message_id,
                 emitted_text="".join(self._text_fragments),
                 persisted_ui_parts=tuple(persisted_ui_parts),
+                activity_duration_ms=self._activity_duration_ms,
             )
             self._ordered_ui_parts.clear()
             self._tool_part_indexes.clear()
@@ -283,6 +313,33 @@ class AssistantStreamState:
         """Close open content parts before step boundaries or final persistence."""
 
         self._require_in_progress()
+        events = self.finish_active_reasoning_part()
+        events.extend(self.finish_active_text_part())
+        return events
+
+    def finish_active_text_part(self) -> list[StreamChunk]:
+        """Close one visible-text part before reasoning or a step boundary."""
+
+        self._require_in_progress()
+        events: list[StreamChunk] = []
+        if self.text_part_id is not None:
+            active_part = self._active_text_part
+            if active_part is None:
+                raise RuntimeError(
+                    "Active text part is missing its durable accumulator."
+                )
+            active_part.close(finished_at=perf_counter())
+            self._active_text_part = None
+            events.append(TextEndChunk(id=self.text_part_id))
+            self.text_part_id = None
+        elif self._active_text_part is not None:
+            raise RuntimeError("Durable text part is missing its live lifecycle.")
+        return events
+
+    def finish_active_reasoning_part(self) -> list[StreamChunk]:
+        """Settle one active thought before a tool, answer, or terminal boundary."""
+
+        self._require_in_progress()
         events: list[StreamChunk] = []
         if self.reasoning_part_id is not None:
             active_part = self._active_reasoning_part
@@ -290,25 +347,44 @@ class AssistantStreamState:
                 raise RuntimeError(
                     "Active reasoning part is missing its durable accumulator."
                 )
-            active_part.close()
+            active_part.close(finished_at=perf_counter())
+            reasoning_duration_ms = active_part.duration_ms
+            if reasoning_duration_ms is None:
+                raise RuntimeError("Completed reasoning is missing its duration.")
             self._active_reasoning_part = None
-            events.append(ReasoningEndChunk(id=self.reasoning_part_id))
+            events.append(
+                ReasoningEndChunk(
+                    id=self.reasoning_part_id,
+                    providerMetadata=ReasoningProviderMetadata(
+                        mathReader=ReasoningTimingMetadata(
+                            durationMs=reasoning_duration_ms
+                        )
+                    ),
+                )
+            )
             self.reasoning_part_id = None
         elif self._active_reasoning_part is not None:
             raise RuntimeError("Durable reasoning part is missing its live lifecycle.")
-        if self.text_part_id is not None:
-            active_part = self._active_text_part
-            if active_part is None:
-                raise RuntimeError(
-                    "Active text part is missing its durable accumulator."
-                )
-            active_part.close()
-            self._active_text_part = None
-            events.append(TextEndChunk(id=self.text_part_id))
-            self.text_part_id = None
-        elif self._active_text_part is not None:
-            raise RuntimeError("Durable text part is missing its live lifecycle.")
         return events
+
+    def settle_activity(self) -> int | None:
+        """Freeze the aggregate work envelope once at its semantic boundary."""
+
+        self._require_in_progress()
+        if not self._activity_observed:
+            return None
+        if self._activity_duration_ms is None:
+            self._activity_duration_ms = _bounded_duration_ms(
+                self.execution_started_at,
+                perf_counter(),
+            )
+        return self._activity_duration_ms
+
+    def _resume_activity(self) -> None:
+        """Reopen timing when work continues after an earlier text boundary."""
+
+        self._activity_observed = True
+        self._activity_duration_ms = None
 
     def _start_text_part(self) -> str:
         self.text_part_count += 1
@@ -319,13 +395,17 @@ class AssistantStreamState:
         self._active_text_part = active_part
         return self.text_part_id
 
-    def _start_reasoning_part(self) -> str:
+    def _start_reasoning_part(self, started_at: float) -> str:
         self.reasoning_part_count += 1
         suffix = (
             "" if self.reasoning_part_count == 1 else f"-{self.reasoning_part_count}"
         )
         self.reasoning_part_id = f"reasoning-{self.assistant_message_id}{suffix}"
-        active_part = _PersistedContentPartBuilder(part_type="reasoning")
+        self._resume_activity()
+        active_part = _PersistedContentPartBuilder(
+            part_type="reasoning",
+            started_at=started_at,
+        )
         self._ordered_ui_parts.append(active_part)
         self._active_reasoning_part = active_part
         return self.reasoning_part_id
@@ -385,6 +465,7 @@ class StreamEventMapper:
             )
             title = tool_step_title(tool_name)
 
+            events.extend(self.state.finish_active_content_parts())
             started = self.state.start_tool_call(
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
@@ -440,7 +521,28 @@ class StreamEventMapper:
                 events.extend(self.state.append_reasoning_delta(content_part["text"]))
             elif content_part["type"] == "text":
                 events.extend(self.state.append_text_delta(content_part["text"]))
+        if _message_chunk_is_terminal(stream_data):
+            events.extend(self.state.finish_active_reasoning_part())
         return events
+
+
+def _message_chunk_is_terminal(stream_data: object) -> bool:
+    if not isinstance(stream_data, tuple | list) or not stream_data:
+        return False
+    message = stream_data[0]
+    return (
+        isinstance(message, AIMessage)
+        and getattr(message, "chunk_position", None) == "last"
+    )
+
+
+def _bounded_duration_ms(started_at: float, finished_at: float) -> int:
+    elapsed_ms = duration_ms(started_at, finished_at)
+    if elapsed_ms > MAX_ASSISTANT_ACTIVITY_DURATION_MS:
+        raise ValueError(
+            "Assistant activity duration exceeds the persisted timing bound."
+        )
+    return elapsed_ms
 
 
 def _required_tool_call_id(tool_call: ToolCall) -> str:

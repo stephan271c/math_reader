@@ -203,7 +203,7 @@ async def test_retained_run_persists_completed_tool_state(
             "type": "tool-read_file",
             "toolCallId": "call-read",
             "input": {"summary": "Starting at line 1, up to 200 lines"},
-            "title": "Reading PDF markdown",
+            "title": "Reading PDF text",
             **expected_completion,
         },
     ]

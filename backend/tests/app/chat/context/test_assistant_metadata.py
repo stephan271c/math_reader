@@ -100,7 +100,7 @@ def _tool_parts() -> list[dict[str, object]]:
             "tool-read_file",
             {"document_id": None},
             _read_output(),
-            "Reading PDF markdown",
+            "Reading PDF text",
         ),
         (
             "tool-statement_search",
@@ -334,6 +334,7 @@ def test_reference_exact_text_and_url_round_trip_without_corpus_lookup() -> None
                             "section_label_or_tag": "Definition",
                             "exact_model_visible_text": "Exact historical Wikipedia text.",
                             "canonical_text": "Exact historical Wikipedia text.",
+                            "display_markdown": "Exact historical Wikipedia text.",
                             "result_kind": "fetch",
                         }
                     ],
@@ -345,6 +346,37 @@ def test_reference_exact_text_and_url_round_trip_without_corpus_lookup() -> None
     hydrated = assistant_metadata_from_storage(raw, message_id=uuid4())
 
     assert assistant_metadata_to_storage(hydrated) == raw
+
+
+def test_pre_preview_local_reference_history_is_rejected() -> None:
+    raw = {
+        "ui_parts": [
+            {
+                "type": "data-external-source-tool-result",
+                "id": "legacy-local-reference",
+                "data": {
+                    "result_kind": "search",
+                    "source_statuses": [],
+                    "entries": [
+                        {
+                            "source": "nlab",
+                            "article_id": "nlab:pages%2Ffixture-sheaf.md",
+                            "upstream_source_key": "pages/fixture-sheaf.md",
+                            "title": "Sheaf",
+                            "canonical_url": "https://ncatlab.org/nlab/show/Fixture+sheaf",
+                            "section_label_or_tag": None,
+                            "exact_model_visible_text": "Legacy bounded text.",
+                            "canonical_text": "Legacy bounded text.",
+                            "result_kind": "search",
+                        }
+                    ],
+                },
+            }
+        ],
+    }
+
+    with pytest.raises(AssistantMetadataDecodeError):
+        assistant_metadata_from_storage(raw, message_id=uuid4())
 
 
 @pytest.mark.parametrize(

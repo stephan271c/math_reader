@@ -6,7 +6,14 @@ from collections.abc import Mapping, Sequence
 from typing import Annotated, Literal, cast
 from uuid import UUID
 
-from pydantic import Field, StrictStr, ValidationError, model_validator
+from pydantic import (
+    Field,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from app.chat.assistant_payloads import (
     AssistantCitationLineTarget,
@@ -48,6 +55,13 @@ class _CanonicalAssistantValue(AssistantPayload):
     """Immutable assistant-owned value embedding shared application payloads."""
 
 
+MAX_ASSISTANT_ACTIVITY_DURATION_MS = 7 * 24 * 60 * 60 * 1000
+AssistantDurationMs = Annotated[
+    StrictInt,
+    Field(ge=0, le=MAX_ASSISTANT_ACTIVITY_DURATION_MS),
+]
+
+
 class AssistantCitationContext(_CanonicalAssistantValue):
     current_pdf_document_id: StrictStr | None
 
@@ -66,6 +80,15 @@ class AssistantReasoningPart(_CanonicalAssistantValue):
     type: Literal["reasoning"]
     text: StrictStr
     state: Literal["done"]
+    # Optional only for duration-free rows written before activity timing existed.
+    duration_ms: AssistantDurationMs | None = None
+
+    @field_validator("duration_ms", mode="before")
+    @classmethod
+    def reject_explicit_null_duration(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("duration_ms must be omitted rather than null")
+        return value
 
 
 type AssistantToolPartType = Literal[
@@ -211,6 +234,8 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
     ui_parts: tuple[AssistantUiPart, ...] = Field(default=(), min_length=1)
     citation_context: AssistantCitationContext | None = None
     checkpoint_id: StrictStr | None = None
+    # Optional only for text-only responses and duration-free legacy rows.
+    activity_duration_ms: AssistantDurationMs | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -219,6 +244,7 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
             for name in (
                 "citation_context",
                 "checkpoint_id",
+                "activity_duration_ms",
             ):
                 if name in value and value[name] is None:
                     raise ValueError(f"{name} must be omitted rather than null")
@@ -232,7 +258,68 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
             ui_parts=self.ui_parts,
             citation_context=self.citation_context,
         )
+        _validate_activity_timing(
+            ui_parts=self.ui_parts,
+            activity_duration_ms=self.activity_duration_ms,
+        )
         return self
+
+
+def _validate_activity_timing(
+    *,
+    ui_parts: Sequence[AssistantUiPart],
+    activity_duration_ms: int | None,
+) -> None:
+    if activity_duration_ms is not None:
+        _validate_duration_value("activity_duration_ms", activity_duration_ms)
+    reasoning_parts = [
+        part for part in ui_parts if isinstance(part, AssistantReasoningPart)
+    ]
+    for part in reasoning_parts:
+        if part.duration_ms is not None:
+            _validate_duration_value("duration_ms", part.duration_ms)
+    timed_reasoning_parts = [
+        part for part in reasoning_parts if part.duration_ms is not None
+    ]
+    if activity_duration_ms is None:
+        if timed_reasoning_parts:
+            raise ValueError(
+                "reasoning duration requires an aggregate activity duration"
+            )
+        # All timing fields absent is the admitted duration-free legacy shape.
+        return
+
+    has_tool_activity = any(
+        isinstance(
+            part,
+            AssistantToolInputPart | AssistantToolOutputPart | AssistantToolErrorPart,
+        )
+        for part in ui_parts
+    )
+    has_reasoning_activity = any(part.text for part in reasoning_parts)
+    if not has_tool_activity and not has_reasoning_activity:
+        raise ValueError("activity duration requires reasoning or tool activity")
+    for part in reasoning_parts:
+        if not part.text:
+            continue
+        if part.duration_ms is None:
+            raise ValueError(
+                "timed assistant metadata requires every reasoning duration"
+            )
+        if part.duration_ms > activity_duration_ms:
+            raise ValueError(
+                "reasoning duration cannot exceed aggregate activity duration"
+            )
+
+
+def _validate_duration_value(name: str, value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer")
+    if value < 0 or value > MAX_ASSISTANT_ACTIVITY_DURATION_MS:
+        raise ValueError(
+            f"{name} must be between 0 and "
+            f"{MAX_ASSISTANT_ACTIVITY_DURATION_MS} milliseconds"
+        )
 
 
 type AssistantMetadataStorage = dict[str, object]
@@ -373,6 +460,7 @@ def assistant_message_metadata(
     ui_parts: Sequence[AssistantUiPart],
     citation_context: AssistantCitationContext | None,
     checkpoint_id: str,
+    activity_duration_ms: int | None = None,
 ) -> AssistantMessageMetadata:
     """Construct current canonical assistant metadata once before persistence."""
 
@@ -397,14 +485,21 @@ def assistant_message_metadata(
 
     if not checkpoint_id.strip():
         raise ValueError("Assistant checkpoint id must be nonblank.")
+    _validate_activity_timing(
+        ui_parts=ui_parts,
+        activity_duration_ms=activity_duration_ms,
+    )
     fields_set = {"checkpoint_id"}
     if ui_parts:
         fields_set.add("ui_parts")
     if citation_context is not None:
         fields_set.add("citation_context")
+    if activity_duration_ms is not None:
+        fields_set.add("activity_duration_ms")
     return AssistantMessageMetadata.model_construct(
         _fields_set=fields_set,
         ui_parts=tuple(ui_parts),
         citation_context=citation_context,
         checkpoint_id=checkpoint_id,
+        activity_duration_ms=activity_duration_ms,
     )

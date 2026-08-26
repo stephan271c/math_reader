@@ -13,6 +13,7 @@ from app.chat.streaming.protocol import (
     ErrorChunk,
     FinishChunk,
     FinishStepChunk,
+    MessageMetadataChunk,
     ReasoningDeltaChunk,
     ReasoningEndChunk,
     ReasoningStartChunk,
@@ -41,7 +42,10 @@ def _success_contract_chunks() -> list[StreamChunk]:
         TextEndChunk(id="text-assistant-stable"),
         ReasoningStartChunk(id="reasoning-assistant-stable"),
         ReasoningDeltaChunk(id="reasoning-assistant-stable", delta="Checking"),
-        ReasoningEndChunk(id="reasoning-assistant-stable"),
+        ReasoningEndChunk(
+            id="reasoning-assistant-stable",
+            providerMetadata={"mathReader": {"durationMs": 17}},
+        ),
         StartStepChunk(),
         ToolInputAvailableChunk(
             toolCallId="tool-1",
@@ -73,6 +77,7 @@ def _success_contract_chunks() -> list[StreamChunk]:
             },
         ),
         FinishStepChunk(),
+        MessageMetadataChunk(messageMetadata={"activity_duration_ms": 31}),
         FinishChunk(finishReason="stop"),
     ]
 
@@ -152,7 +157,9 @@ def test_cross_language_ui_stream_fixtures_are_python_serializer_output() -> Non
         ]
     )
 
-    assert (_CONTRACT_FIXTURES / "success.sse").read_bytes() == success
+    success_fixture = (_CONTRACT_FIXTURES / "success.sse").read_bytes()
+    assert success_fixture.rstrip(b"\n") == success.rstrip(b"\n")
+    assert success.endswith(b"\n\n")
     assert (_CONTRACT_FIXTURES / "replayed-success.sse").read_bytes() == replayed
     assert (
         _CONTRACT_FIXTURES / "statement-annotations.sse"

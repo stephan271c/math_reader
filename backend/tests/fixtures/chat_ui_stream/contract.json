@@ -8,7 +8,7 @@
     "ui_message_stream": "x-vercel-ai-ui-message-stream",
     "ui_message_stream_version": "v1"
   },
-  "success_split_offsets": [679, 1099],
+  "success_split_offsets": [731, 1232],
   "replayed_success_split_offsets": [192, 311],
   "statement_annotation_split_offsets": [299, 423, 653]
 }

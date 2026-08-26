@@ -706,4 +706,6 @@ def _serialize_public_message(
     values = {"id": message.id, "role": "ai", "parts": parts}
     if metadata is not None and "citation_context" in metadata.model_fields_set:
         values["citation_context"] = metadata.citation_context
+    if metadata is not None and "activity_duration_ms" in metadata.model_fields_set:
+        values["activity_duration_ms"] = metadata.activity_duration_ms
     return ChatAssistantHistoryMessageRead.model_construct(**values)

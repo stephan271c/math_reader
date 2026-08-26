@@ -59,7 +59,7 @@ from app.documents.regions import RegionGeometryContractError
 _TOOL_STEP_TITLES = {
     "retrieve_project_context": "Retrieving context",
     "statement_search": "Using statement search",
-    "read_file": "Reading PDF markdown",
+    "read_file": "Reading PDF text",
     "list_project_documents": "Listing documents",
     "external_source_search": "Searching external sources",
     "external_source_fetch": "Reading external source",
@@ -258,13 +258,19 @@ class ExternalSourcesArtifact:
             required_keys=frozenset(("entries",)),
         )
         try:
-            return cls(
-                data=AssistantExternalSourceToolArtifact.model_validate(artifact)
-            )
+            data = AssistantExternalSourceToolArtifact.model_validate(artifact)
         except ValidationError as exc:
             raise ChatStreamArtifactContractError(
                 f"{tool_name} artifact is malformed: {exc}"
             ) from exc
+        if tool_name in {"external_source_search", "external_source_fetch"} and any(
+            entry.source in {"nlab", "stacks"} and entry.source_ref is None
+            for entry in data.entries
+        ):
+            raise ChatStreamArtifactContractError(
+                f"{tool_name} local-source artifact is missing its citation locator."
+            )
+        return cls(data=data)
 
     def data_chunk(
         self,

@@ -460,7 +460,7 @@ def test_tool_output_result_rejects_missing_or_empty_tool_message_name(
 @pytest.mark.parametrize(
     ("tool_name", "expected_title"),
     [
-        ("read_file", "Reading PDF markdown"),
+        ("read_file", "Reading PDF text"),
         ("invalid_tool", "Tool error"),
     ],
 )

@@ -64,6 +64,15 @@ def _dump_parts(
     )
 
 
+def _without_durations(
+    parts: tuple[dict[str, object], ...],
+) -> tuple[dict[str, object], ...]:
+    return tuple(
+        {key: value for key, value in part.items() if key != "duration_ms"}
+        for part in parts
+    )
+
+
 def _message_events_from_content(content: object) -> list[dict | str]:
     state = AssistantStreamState()
     mapper = StreamEventMapper(state)
@@ -136,10 +145,71 @@ def test_assistant_stream_state_persists_ordered_reasoning_segments() -> None:
     state.finish_active_content_parts()
     completed = state.completed()
     assert completed.emitted_text == ""
-    assert _dump_parts(completed.persisted_ui_parts) == (
+    dumped = _dump_parts(completed.persisted_ui_parts)
+    assert _without_durations(dumped) == (
         {"type": "reasoning", "text": "plan more", "state": "done"},
         {"type": "reasoning", "text": "again", "state": "done"},
     )
+    assert all(isinstance(part["duration_ms"], int) for part in dumped)
+    assert completed.activity_duration_ms is not None
+
+
+def test_three_reasoning_blocks_have_independent_monotonic_durations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    readings = iter([1.0, 3.0, 5.0, 7.0, 9.0, 12.0, 13.0, 14.0])
+    monkeypatch.setattr(stream_mapper_module, "perf_counter", readings.__next__)
+    state = AssistantStreamState(execution_started_at=0.0)
+    no_input = canonicalize_pdf_chat_tool_input(
+        tool_name="list_project_documents",
+        tool_input={},
+    )
+    empty_output = ToolOutputResult(
+        status="success",
+        output=AssistantProjectDocumentsResult(documents=(), truncated=False),
+        tool_name="list_project_documents",
+    )
+
+    state.append_reasoning_delta("first")
+    first_end = state.finish_active_reasoning_part()
+    state.start_tool_call(
+        tool_call_id="call-1",
+        tool_name="list_project_documents",
+        tool_input=no_input,
+        title="Listing documents",
+    )
+    state.complete_tool_call(
+        tool_call_id="call-1",
+        output_result=empty_output,
+        data_chunks=(),
+    )
+    state.append_reasoning_delta("second")
+    second_end = state.finish_active_reasoning_part()
+    state.start_tool_call(
+        tool_call_id="call-2",
+        tool_name="list_project_documents",
+        tool_input=no_input,
+        title="Listing documents",
+    )
+    state.complete_tool_call(
+        tool_call_id="call-2",
+        output_result=empty_output,
+        data_chunks=(),
+    )
+    state.append_reasoning_delta("third")
+    answer_events = state.append_text_delta("answer")
+    state.finish_active_content_parts()
+
+    completed = state.completed()
+    reasoning_parts = [
+        part for part in completed.persisted_ui_parts if part.type == "reasoning"
+    ]
+    assert [part.text for part in reasoning_parts] == ["first", "second", "third"]
+    assert [part.duration_ms for part in reasoning_parts] == [2_000, 2_000, 3_000]
+    assert completed.activity_duration_ms == 13_000
+    assert first_end[0].provider_metadata.math_reader.duration_ms == 2_000
+    assert second_end[0].provider_metadata.math_reader.duration_ms == 2_000
+    assert answer_events[0].provider_metadata.math_reader.duration_ms == 3_000
 
 
 def test_assistant_stream_state_completed_assembles_streamed_text_once() -> None:
@@ -170,9 +240,11 @@ def test_assistant_stream_state_rejects_half_open_content_part() -> None:
         state.completed()
 
     state.finish_active_content_parts()
-    assert _dump_parts(state.completed().persisted_ui_parts) == (
+    dumped = _dump_parts(state.completed().persisted_ui_parts)
+    assert _without_durations(dumped) == (
         {"type": "reasoning", "text": "unfinished", "state": "done"},
     )
+    assert isinstance(dumped[0]["duration_ms"], int)
 
 
 def test_assistant_stream_state_omits_empty_content_parts() -> None:
@@ -188,7 +260,7 @@ def test_assistant_stream_state_omits_empty_content_parts() -> None:
     completed = state.completed()
 
     assert completed.emitted_text == "kept"
-    assert _dump_parts(completed.persisted_ui_parts) == (
+    assert _without_durations(_dump_parts(completed.persisted_ui_parts)) == (
         {"type": "text", "text": "kept", "state": "done"},
     )
     assert _dump_parts(completed.persisted_ui_parts) == (
@@ -196,58 +268,59 @@ def test_assistant_stream_state_omits_empty_content_parts() -> None:
     )
 
 
-def test_assistant_stream_state_content_switch_matches_live_part_lifecycle() -> None:
+def test_assistant_stream_state_allows_interleaved_text_and_reasoning() -> None:
     state = AssistantStreamState()
 
-    first_text_events = state.append_text_delta("before")
-    reasoning_events = state.append_reasoning_delta("trace")
-    second_text_events = state.append_text_delta("after")
-    finish_events = state.finish_active_content_parts()
     events = [
-        *first_text_events,
-        *reasoning_events,
-        *second_text_events,
-        *finish_events,
+        *state.append_text_delta("before"),
+        *state.append_reasoning_delta("trace"),
+        *state.append_text_delta("after"),
+        *state.finish_active_content_parts(),
     ]
 
-    assert [event.type for event in first_text_events] == [
+    assert [event.type for event in events] == [
         "text-start",
         "text-delta",
-    ]
-    assert [event.type for event in reasoning_events] == [
+        "text-end",
         "reasoning-start",
         "reasoning-delta",
+        "reasoning-end",
+        "text-start",
+        "text-delta",
+        "text-end",
     ]
-    assert [event.type for event in second_text_events] == ["text-delta"]
     completed = state.completed()
     assert completed.emitted_text == "beforeafter"
-    assert _dump_parts(completed.persisted_ui_parts) == (
-        {"type": "text", "text": "beforeafter", "state": "done"},
+    assert _without_durations(_dump_parts(completed.persisted_ui_parts)) == (
+        {"type": "text", "text": "before", "state": "done"},
         {"type": "reasoning", "text": "trace", "state": "done"},
+        {"type": "text", "text": "after", "state": "done"},
     )
-    assert _dump_parts(completed.persisted_ui_parts) == (
-        _completed_content_parts_from_live_events(events)
-    )
+    assert completed.activity_duration_ms is not None
 
 
-def test_assistant_stream_state_inverse_switch_matches_live_part_lifecycle() -> None:
+def test_reasoning_to_text_settles_reasoning_before_final_answer() -> None:
     state = AssistantStreamState()
 
     events = [
         *state.append_reasoning_delta("first"),
         *state.append_text_delta("answer"),
-        *state.append_reasoning_delta("second"),
         *state.finish_active_content_parts(),
     ]
 
+    assert [event.type for event in events] == [
+        "reasoning-start",
+        "reasoning-delta",
+        "reasoning-end",
+        "text-start",
+        "text-delta",
+        "text-end",
+    ]
     completed = state.completed()
     assert completed.emitted_text == "answer"
-    assert _dump_parts(completed.persisted_ui_parts) == (
-        {"type": "reasoning", "text": "firstsecond", "state": "done"},
+    assert _without_durations(_dump_parts(completed.persisted_ui_parts)) == (
+        {"type": "reasoning", "text": "first", "state": "done"},
         {"type": "text", "text": "answer", "state": "done"},
-    )
-    assert _dump_parts(completed.persisted_ui_parts) == (
-        _completed_content_parts_from_live_events(events)
     )
 
 
@@ -293,10 +366,12 @@ def test_completed_assistant_owns_detached_provider_input_and_seals_state() -> N
         state.append_text_delta("too late")
 
 
-def test_stream_event_mapper_maps_text_and_reasoning_message_parts() -> None:
+def test_stream_event_mapper_maps_interleaved_text_and_reasoning_parts() -> None:
     chunks = _message_events_from_content(
         [
             {"type": "reasoning", "text": "private thought"},
+            {"type": "text", "text": "Public preface"},
+            {"type": "reasoning", "text": "more thought"},
             {"type": "text", "text": "Public answer"},
         ]
     )
@@ -304,11 +379,20 @@ def test_stream_event_mapper_maps_text_and_reasoning_message_parts() -> None:
     assert [chunk["type"] for chunk in chunks if isinstance(chunk, dict)] == [
         "reasoning-start",
         "reasoning-delta",
+        "reasoning-end",
+        "text-start",
+        "text-delta",
+        "text-end",
+        "reasoning-start",
+        "reasoning-delta",
+        "reasoning-end",
         "text-start",
         "text-delta",
     ]
     assert chunks[1]["delta"] == "private thought"
-    assert chunks[3]["delta"] == "Public answer"
+    assert chunks[4]["delta"] == "Public preface"
+    assert chunks[7]["delta"] == "more thought"
+    assert chunks[10]["delta"] == "Public answer"
 
 
 def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None:
@@ -321,6 +405,13 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None
             "type": "messages",
             "data": (
                 AIMessageChunk(content=[{"type": "reasoning", "text": "plan"}]),
+                {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
+            ),
+        },
+        {
+            "type": "messages",
+            "data": (
+                AIMessageChunk(content=[{"type": "text", "text": "Checking"}]),
                 {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
             ),
         },
@@ -372,11 +463,14 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None
     assert [chunk["type"] for chunk in encoded_chunks if isinstance(chunk, dict)] == [
         "reasoning-start",
         "reasoning-delta",
+        "reasoning-end",
+        "text-start",
+        "text-delta",
+        "text-end",
         "start-step",
         "tool-input-available",
         "tool-output-available",
         "data-project-documents-result",
-        "reasoning-end",
         "finish-step",
         "reasoning-start",
         "reasoning-delta",

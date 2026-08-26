@@ -11,8 +11,11 @@ from app.chat.streaming.protocol import (
     DataStatementMentionAnnotationsChunk,
     DataStatementSearchSourceChunk,
     RagCitationSource,
+    MessageMetadataChunk,
+    ReasoningEndChunk,
     encode_ui_sse_chunk,
 )
+from app.chat.context.assistant_metadata import MAX_ASSISTANT_ACTIVITY_DURATION_MS
 
 
 def _line_target(**overrides: object) -> dict[str, object]:
@@ -66,6 +69,46 @@ def _statement_source_payload(**overrides: object) -> dict[str, object]:
     }
     payload.update(overrides)
     return payload
+
+
+@pytest.mark.parametrize(
+    "invalid_duration",
+    [True, 1.5, -1, MAX_ASSISTANT_ACTIVITY_DURATION_MS + 1],
+)
+def test_timing_stream_chunks_reject_noncanonical_durations(
+    invalid_duration: object,
+) -> None:
+    with pytest.raises(ValidationError):
+        ReasoningEndChunk.model_validate(
+            {
+                "id": "reasoning-1",
+                "providerMetadata": {"mathReader": {"durationMs": invalid_duration}},
+            }
+        )
+    with pytest.raises(ValidationError):
+        MessageMetadataChunk.model_validate(
+            {
+                "messageMetadata": {"activity_duration_ms": invalid_duration},
+            }
+        )
+
+
+def test_timing_stream_chunks_use_stable_reasoning_id_and_message_metadata() -> None:
+    reasoning_end = ReasoningEndChunk(
+        id="reasoning-stable",
+        providerMetadata={"mathReader": {"durationMs": 23}},
+    )
+    activity_end = MessageMetadataChunk(messageMetadata={"activity_duration_ms": 57})
+
+    assert reasoning_end.model_dump(mode="json", by_alias=True) == {
+        "type": "reasoning-end",
+        "id": "reasoning-stable",
+        "providerMetadata": {"mathReader": {"durationMs": 23}},
+    }
+    assert activity_end.model_dump(mode="json", by_alias=True) == {
+        "type": "message-metadata",
+        "messageMetadata": {"activity_duration_ms": 57},
+    }
 
 
 def test_rag_sources_chunk_serializes_compact_application_schema() -> None:

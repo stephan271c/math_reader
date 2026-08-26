@@ -37,6 +37,8 @@ from app.documents.models import Document, DocumentArtifact
 from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.db.types import PRODUCTION_EMBEDDING_DIMENSIONS
+from app.external_sources.citations import ExternalSourceCitationRefAllocator
+from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
 from app.rag.models import DocumentChunk
 from app.llm_registry.contracts import ApiKeySecret
 from app.llm_registry.task_routing import ResolvedLlmRoute
@@ -247,6 +249,8 @@ def _pdf_chat_model_call_context(
             correlation_chat_message_id
         ),
         "correlationChatTurnId": _correlation_uuid_or_default(correlation_chat_turn_id),
+        "externalSourceCitationRefs": ExternalSourceCitationRefAllocator(),
+        "readFileSources": ReadFileSourceRegistry(),
     }
     return context
 

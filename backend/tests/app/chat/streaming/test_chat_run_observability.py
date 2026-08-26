@@ -44,6 +44,7 @@ from app.chat.streaming.protocol import (
     encode_ui_done,
     encode_ui_sse_chunk,
 )
+from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.chat.streaming.response import stream_chat_run
 from app.core.config import PipelineDiagnosticDetail
 from app.observability.contracts import (
@@ -409,6 +410,55 @@ class _ProviderFailedBlockedCloseStream(_CompletedAgentStream):
         await asyncio.Event().wait()
 
 
+class _InterleavedTextReasoningStream(_CompletedAgentStream):
+    def __init__(self) -> None:
+        super().__init__()
+        self._chunks = iter(
+            (
+                _message_stream_part("final answer"),
+                {
+                    "type": "messages",
+                    "data": (
+                        AIMessage(
+                            content=[
+                                {
+                                    "type": "reasoning",
+                                    "reasoning": "late reasoning",
+                                }
+                            ]
+                        ),
+                        {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
+                    ),
+                },
+                _message_stream_part("continued answer"),
+            )
+        )
+
+    async def __anext__(self) -> dict:
+        try:
+            return next(self._chunks)
+        except StopIteration:
+            raise StopAsyncIteration from None
+
+
+class _InternalSystemMessageStream(_CompletedAgentStream):
+    def __init__(self) -> None:
+        super().__init__()
+        self._yielded = False
+
+    async def __anext__(self) -> dict:
+        if self._yielded:
+            raise StopAsyncIteration
+        self._yielded = True
+        return {
+            "type": "messages",
+            "data": (
+                SystemMessage(content="private generated context"),
+                {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
+            ),
+        }
+
+
 class _BlockingAgentStream(_CompletedAgentStream):
     def __init__(self) -> None:
         super().__init__()
@@ -507,17 +557,23 @@ class _TimingRecorder:
     async def record(
         self,
         record: DiagnosticEvent,
+        *,
+        exception: BaseException | None = None,
     ) -> None:
         self.attempts += 1
         self.records.append(record)
+        if exception is not None:
+            assert record.error_type == type(exception).__name__
 
 
 class _FailingTimingRecorder(_TimingRecorder):
     async def record(
         self,
         record: DiagnosticEvent,
+        *,
+        exception: BaseException | None = None,
     ) -> None:
-        del record
+        del record, exception
         self.attempts += 1
         raise RuntimeError("observability unavailable")
 
@@ -526,8 +582,10 @@ class _BlockedTimingRecorder(_TimingRecorder):
     async def record(
         self,
         record: DiagnosticEvent,
+        *,
+        exception: BaseException | None = None,
     ) -> None:
-        del record
+        del record, exception
         self.attempts += 1
         await asyncio.Event().wait()
 
@@ -801,6 +859,60 @@ def _assert_one_timing(
     assert not hasattr(timing, "error_message")
 
 
+@pytest.mark.parametrize(
+    ("stream", "expected_stage"),
+    (
+        (_ProviderFailedCloseCancelledStream(), "agent_iteration"),
+        (_InternalSystemMessageStream(), "agent_chunk_mapping"),
+    ),
+)
+async def test_provider_iteration_and_chunk_mapping_have_stable_identity(
+    stream: _CompletedAgentStream,
+    expected_stage: str,
+) -> None:
+    recorder = _TimingRecorder()
+    execution = RetainedChatRunExecution()
+    response = stream_chat_run(
+        agent=_ManagedAgent(stream),
+        diagnostic_recorder=recorder,
+        request_id="req-failure-stage",
+        prepared=_managed_prepared(),
+        checkpoint_history=_CheckpointHistoryRecorder(),
+        execution=execution,
+    )
+
+    with pytest.raises(RuntimeError):
+        _ = [chunk async for chunk in response]
+
+    assert recorder.attempts == 1
+    [event] = recorder.records
+    assert event.failure_stage == expected_stage
+    assert event.failure_code == "unexpected_exception"
+    assert event.error_type == "RuntimeError"
+    assert execution.failure is not None
+    assert execution.failure.failure_stage == expected_stage
+    assert execution.failure.failure_code == "unexpected_exception"
+
+
+async def test_interleaved_text_and_reasoning_stream_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _TimingRecorder()
+
+    streamed_bytes, _ = await _run_managed_timing_case(
+        stream=_InterleavedTextReasoningStream(),
+        recorder=recorder,
+        monkeypatch=monkeypatch,
+    )
+
+    _assert_completed_terminal_delivery(streamed_bytes)
+    _assert_one_timing(
+        recorder,
+        status="completed",
+        error_type=None,
+    )
+
+
 async def test_retained_buffer_failure_survives_nested_close_cancellation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -877,9 +989,11 @@ async def test_stop_during_cleanup_logs_provider_failure_safely(
         for record in response_caplog.records
         if record.getMessage().startswith("Retained chat lifecycle failed.")
     )
-    assert retained_failure.exc_info is None
-    assert "Traceback" not in response_caplog.text
-    assert "diagnostic sentinel" not in response_caplog.text
+    assert retained_failure.exc_info is not None
+    assert "Traceback" in response_caplog.text
+    assert "diagnostic sentinel" not in retained_failure.getMessage()
+    assert "failure_stage=agent_iteration" in retained_failure.getMessage()
+    assert "failure_code=unexpected_exception" in retained_failure.getMessage()
     assert "producer_request_id=req-managed-timing" in response_caplog.text
 
 

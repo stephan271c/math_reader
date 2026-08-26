@@ -31,6 +31,7 @@ from app.chat.assistant_payloads import (
     TOOL_ERROR_TEXT_MAX_CHARS,
 )
 from app.chat.context.message_metadata_types import StreamMessageMetadata
+from app.chat.context.assistant_metadata import MAX_ASSISTANT_ACTIVITY_DURATION_MS
 from app.chat.public_metadata import (
     project_public_external_source_data,
     project_public_rag_data,
@@ -86,9 +87,26 @@ class ReasoningDeltaChunk(StreamChunkModel):
     delta: str
 
 
+class ReasoningTimingMetadata(StreamChunkModel):
+    duration_ms: Annotated[
+        int,
+        Field(strict=True, ge=0, le=MAX_ASSISTANT_ACTIVITY_DURATION_MS),
+    ] = Field(alias="durationMs")
+
+
+class ReasoningProviderMetadata(StreamChunkModel):
+    math_reader: ReasoningTimingMetadata = Field(alias="mathReader")
+
+
 class ReasoningEndChunk(StreamChunkModel):
     type: Literal["reasoning-end"] = "reasoning-end"
     id: str
+    provider_metadata: ReasoningProviderMetadata = Field(alias="providerMetadata")
+
+
+class MessageMetadataChunk(StreamChunkModel):
+    type: Literal["message-metadata"] = "message-metadata"
+    message_metadata: StreamMessageMetadata = Field(alias="messageMetadata")
 
 
 class StartStepChunk(StreamChunkModel):
@@ -251,6 +269,7 @@ StreamChunk = Annotated[
     | ReasoningStartChunk
     | ReasoningDeltaChunk
     | ReasoningEndChunk
+    | MessageMetadataChunk
     | StartStepChunk
     | FinishStepChunk
     | ToolInputAvailableChunk

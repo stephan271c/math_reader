@@ -13,6 +13,8 @@ from app.chat.context.current_pdf import (
     CurrentPdfContextMetadata,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
+from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
+from app.external_sources.citations import ExternalSourceCitationRefAllocator
 from app.llm_registry.provenance import ModelExecutionRef
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
@@ -48,6 +50,8 @@ class PdfChatModelCallContext(PdfChatContext, PdfChatCorrelationContext):
     # is never serialized into SQL or a LangGraph checkpoint.
     runModel: NotRequired[BaseChatModel]
     runModelExecutionRef: NotRequired[ModelExecutionRef]
+    externalSourceCitationRefs: NotRequired[ExternalSourceCitationRefAllocator]
+    readFileSources: NotRequired[ReadFileSourceRegistry]
 
 
 @dataclass(frozen=True, slots=True)
