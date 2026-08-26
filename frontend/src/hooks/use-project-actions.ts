@@ -16,16 +16,12 @@ import { useSessionCleanup } from "@/sections/chat/runtime/session-chat-runtime"
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 
-interface ProjectActionOptions {
-  apiUrl?: string;
-}
-
-interface CreateProjectOptions extends ProjectActionOptions {
+interface CreateProjectOptions {
   preservePendingNewThreadSubmission?: boolean;
   select?: boolean;
 }
 
-export interface EnsureProjectByNameOptions extends ProjectActionOptions {
+export interface EnsureProjectByNameOptions {
   select?: boolean;
 }
 
@@ -75,21 +71,18 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
 
   const createProject = useCallback(
     (name: string, options?: CreateProjectOptions): Promise<ProjectRead> => {
-      const requestApiUrl = options?.apiUrl ?? apiUrl;
       const shouldSelect =
         options?.select && !options.preservePendingNewThreadSubmission;
       return mutateCreateProject(name, {
-        apiUrl: requestApiUrl,
         captureSelection: shouldSelect
           ? () =>
               captureProjectSelection({
-                requestApiUrl,
                 type: "select-created-project",
               })
           : undefined,
       });
     },
-    [apiUrl, captureProjectSelection, mutateCreateProject],
+    [captureProjectSelection, mutateCreateProject],
   );
 
   const ensureProjectByName = useCallback(
@@ -97,32 +90,29 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
       name: string,
       options?: EnsureProjectByNameOptions,
     ): Promise<ProjectRead> => {
-      const requestApiUrl = options?.apiUrl ?? apiUrl;
       return mutateEnsureProjectByName(name, {
-        apiUrl: requestApiUrl,
         captureSelection: options?.select
           ? () =>
               captureProjectSelection({
-                requestApiUrl,
                 type: "select-ensured-project",
               })
           : undefined,
       });
     },
-    [apiUrl, captureProjectSelection, mutateEnsureProjectByName],
+    [captureProjectSelection, mutateEnsureProjectByName],
   );
 
   const deleteProject = useCallback(
     async (projectId: string): Promise<void> => {
       await mutateDeleteProject(projectId, {
-        afterDeleteConfirmed: () => detachProjectReaders({ apiUrl, projectId }),
+        afterDeleteConfirmed: () => detachProjectReaders({ projectId }),
         captureDelete: () =>
           captureProjectDelete({
             deletedProjectId: projectId,
           }),
       });
     },
-    [apiUrl, captureProjectDelete, detachProjectReaders, mutateDeleteProject],
+    [captureProjectDelete, detachProjectReaders, mutateDeleteProject],
   );
 
   const actions = useMemo<ProjectActions>(

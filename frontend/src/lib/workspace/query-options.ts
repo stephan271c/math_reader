@@ -21,18 +21,21 @@ import { queryKeys } from "@/lib/query-keys";
 
 export const PROJECT_DOCUMENT_PAGE_SIZE = 50;
 
-export type WorkspaceQueryRequestOptions = Pick<RequestInit, "cache">;
+export type WorkspaceQueryRequestOptions = Pick<RequestInit, "cache"> & {
+  transportApiUrl?: string;
+};
 
 export function projectsQueryOptions(
   apiUrl: string,
   requestOptions: WorkspaceQueryRequestOptions = {},
 ) {
+  const { transportApiUrl = apiUrl, ...fetchOptions } = requestOptions;
   return queryOptions<ProjectRead[], Error>({
-    queryKey: queryKeys.projects(apiUrl),
+    queryKey: queryKeys.projects(),
     queryFn: ({ signal }) =>
       listProjects({
-        client: backendClient(apiUrl),
-        ...requestOptions,
+        client: backendClient(transportApiUrl),
+        ...fetchOptions,
         signal,
       }),
   });
@@ -43,32 +46,33 @@ export function projectDocumentsQueryOptions(
   projectId: string,
   requestOptions: WorkspaceQueryRequestOptions = {},
 ) {
+  const { transportApiUrl = apiUrl, ...fetchOptions } = requestOptions;
   return queryOptions<ProjectDocumentSummaryRead[], Error>({
-    queryKey: queryKeys.projectDocuments(apiUrl, projectId),
+    queryKey: queryKeys.projectDocuments(projectId),
     queryFn: async ({ client, signal }) => {
       const page = await listProjectDocuments({
-        client: backendClient(apiUrl),
+        client: backendClient(transportApiUrl),
         path: { project_id: projectId },
         query: { limit: PROJECT_DOCUMENT_PAGE_SIZE },
-        ...requestOptions,
+        ...fetchOptions,
         signal,
       });
       client.setQueryData(
-        queryKeys.projectDocumentsPagination(apiUrl, projectId),
+        queryKeys.projectDocumentsPagination(projectId),
         page.next_cursor ?? null,
       );
       const current = client.getQueryData<ProjectDocumentSummaryRead[]>(
-        queryKeys.projectDocuments(apiUrl, projectId),
+        queryKeys.projectDocuments(projectId),
       );
       if (!current) return page.items;
       const incomingIds = new Set(page.items.map((document) => document.id));
       const hydrationIds = new Set(
         client.getQueryData<string[]>(
-          queryKeys.projectDocumentHydrationIds(apiUrl, projectId),
+          queryKeys.projectDocumentHydrationIds(projectId),
         ) ?? [],
       );
       client.setQueryData(
-        queryKeys.projectDocumentHydrationIds(apiUrl, projectId),
+        queryKeys.projectDocumentHydrationIds(projectId),
         [...hydrationIds].filter((documentId) => !incomingIds.has(documentId)),
       );
       return [
@@ -92,6 +96,7 @@ export function projectThreadsInfiniteQueryOptions(
   profile: ProjectThreadPaginationProfile,
   requestOptions: WorkspaceQueryRequestOptions = {},
 ) {
+  const { transportApiUrl = apiUrl, ...fetchOptions } = requestOptions;
   return infiniteQueryOptions<
     ChatThreadSummary[],
     Error,
@@ -100,10 +105,10 @@ export function projectThreadsInfiniteQueryOptions(
     ProjectThreadPageParam
   >({
     initialPageParam: initialProjectThreadPageParam(profile.pagination),
-    queryKey: queryKeys.projectThreadsInfinite(apiUrl, projectId, profile.key),
+    queryKey: queryKeys.projectThreadsInfinite(projectId, profile.key),
     queryFn: ({ pageParam, signal }) =>
-      listProjectChatThreadsForApi(apiUrl, projectId, {
-        ...requestOptions,
+      listProjectChatThreadsForApi(transportApiUrl, projectId, {
+        ...fetchOptions,
         limit: pageParam.limit,
         offset: pageParam.offset,
         signal,

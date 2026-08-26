@@ -35,11 +35,12 @@ export function PdfViewerWorkspaceRuntime({
   const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const visibleScope = useMemo<VisibleWorkspaceScope>(
-    () => ({ apiUrl, projectId, threadId: threadId ?? null }),
-    [apiUrl, projectId, threadId],
+    () => ({ projectId, threadId: threadId ?? null }),
+    [projectId, threadId],
   );
   const { hydratedScope, hydrationFailure } = usePdfWorkspaceSync({
     activateDocument: documentFacade.activateDocument,
+    apiUrl,
     currentPageByDocument: documentFacade.currentPageByDocument,
     getViewerSnapshot: documentFacade.getViewerSnapshot,
     hasDocumentIdsQuery,
@@ -77,7 +78,6 @@ export function PdfViewerWorkspaceRuntime({
         error: projectDocumentsFailure.error,
         retry: projectDocumentsFailure.retry,
         targetKey: JSON.stringify([
-          projectDocumentsFailure.apiUrl,
           projectDocumentsFailure.projectId,
           "project-documents",
         ]),

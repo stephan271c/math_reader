@@ -110,5 +110,5 @@ entry module directly.
 - A workspace hydration failure takes precedence over the empty state and makes
   the underlying viewer interaction layer inert until retry or scope change.
 - Feature lifecycles are scope- and ownership-sensitive. Closing documents,
-  changing project/API scope, or replacing an operation must make stale async
+  changing project scope, or replacing an operation must make stale async
   completions and obsolete viewer events inert.

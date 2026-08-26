@@ -119,6 +119,7 @@ function harness({
   save?: AnnotationAutosaveSavePort;
 } = {}) {
   let backendId: string | null = "backend-1";
+  let transportApiUrl = "http://api.test";
   const applied: AnnotationSnapshot[] = [];
   const serialized: AnnotationSnapshot[] = [];
   const failures: Array<{ type: string }> = [];
@@ -163,7 +164,7 @@ function harness({
         getAutosaveHandle: () => handle,
         registerFlushHandler: () => () => undefined,
       },
-      apiUrl: "http://api.test",
+      transportApiUrl,
       viewerIdentity: identity,
     },
     initialOpenDocumentIds: ["viewer-1"],
@@ -211,7 +212,18 @@ function harness({
           getAutosaveHandle: () => handle,
           registerFlushHandler: () => () => undefined,
         },
-        apiUrl: "http://api.test",
+        transportApiUrl,
+        viewerIdentity: identity,
+      });
+    },
+    setTransportApiUrl: (value: string) => {
+      transportApiUrl = value;
+      coordinator.reconcileContext({
+        annotationAutosavePort: {
+          getAutosaveHandle: () => handle,
+          registerFlushHandler: () => () => undefined,
+        },
+        transportApiUrl,
         viewerIdentity: identity,
       });
     },
@@ -246,6 +258,21 @@ test("loaded viewer hydrates after a later backend identity remap", async () => 
   state.setBackendId("backend-2");
   await waitFor(() => assert.equal(state.applied.length, 1));
   assert.deepEqual(state.reads, [{ backendDocumentId: "backend-2" }]);
+});
+
+test("configured transport replacement does not create a new annotation session", async () => {
+  const state = harness();
+  state.coordinator.handleAnnotationEvent({
+    documentId: "viewer-1",
+    type: "loaded",
+  });
+  await waitFor(() => assert.equal(state.applied.length, 1));
+
+  state.setTransportApiUrl("http://replacement-transport.test");
+  await Promise.resolve();
+
+  assert.deepEqual(state.reads, [{ backendDocumentId: "backend-1" }]);
+  assert.equal(state.applied.length, 1);
 });
 
 test("autosave sends only the structured snapshot at the hydrated expected revision", async () => {

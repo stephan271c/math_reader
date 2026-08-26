@@ -9,7 +9,12 @@ import {
   selectionPdfBuffer,
   type SelectionPdfLine,
 } from "./fixtures/api-factories";
-import { corsHeaders, errorResponse, fulfillJson } from "./fixtures/api-core";
+import {
+  API_ORIGIN,
+  corsHeaders,
+  errorResponse,
+  fulfillJson,
+} from "./fixtures/api-core";
 import {
   dragPdfTextSelection,
   isPdfPageReady,
@@ -31,7 +36,6 @@ import {
 const ALPHA_FIRST = "ALPHA FIRST CONTEXT PHRASE";
 const ALPHA_SECOND = "ALPHA SECOND CONTEXT PHRASE";
 const BETA = "BETA CONTEXT PHRASE";
-const MOCK_API_ORIGIN = "http://math-reader-selection-e2e.invalid";
 const ALPHA_LINES = [
   { text: ALPHA_FIRST, x: 72, y: 640 },
   { text: ALPHA_SECOND, x: 72, y: 560 },
@@ -54,7 +58,6 @@ type SelectionFixture = {
 
 async function setupSelectionFixture(page: Page): Promise<SelectionFixture> {
   const log = await setupSidebarWorkflowMocks(page, {
-    apiOrigin: MOCK_API_ORIGIN,
     includeThreadRead: true,
     olderSecondThreadSelection: {
       documentId: DOC_INDEXED_ID,
@@ -71,7 +74,7 @@ async function setupSelectionFixture(page: Page): Promise<SelectionFixture> {
 
   for (const [documentId, pdf] of pdfs) {
     await page.route(
-      `${MOCK_API_ORIGIN}/api/v1/documents/${documentId}/pdf`,
+      `${API_ORIGIN}/api/v1/documents/${documentId}/pdf`,
       async (route) => {
         const method = route.request().method();
         if (method === "OPTIONS") {
@@ -97,7 +100,7 @@ async function setupSelectionFixture(page: Page): Promise<SelectionFixture> {
       },
     );
     await page.route(
-      `${MOCK_API_ORIGIN}/api/v1/documents/${documentId}/selection/resolve`,
+      `${API_ORIGIN}/api/v1/documents/${documentId}/selection/resolve`,
       async (route) => {
         const method = route.request().method();
         if (method === "OPTIONS") {
@@ -271,7 +274,7 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   test.setTimeout(60_000);
   const { log, resolveBodies } = await setupSelectionFixture(page);
   await page.goto(
-    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}&apiUrl=${encodeURIComponent(MOCK_API_ORIGIN)}`,
+    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
   );
   await enterFirstThread(page);
   await showDocuments(page);
@@ -478,7 +481,7 @@ test("two locations in one PDF append highlights and clear independently", async
   test.setTimeout(60_000);
   const { log } = await setupSelectionFixture(page);
   await page.goto(
-    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}&apiUrl=${encodeURIComponent(MOCK_API_ORIGIN)}`,
+    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
   );
   await enterFirstThread(page);
   await showDocuments(page);

@@ -8,7 +8,6 @@ import type {
 import { createWorkspaceNavigationRouteAdapter } from "./workspace-navigation-route-adapter";
 
 const route: WorkspaceRouteValues = {
-  apiUrl: "http://api.test",
   assistantId: "assistant",
   documentIds: [],
   projectId: "project-1",

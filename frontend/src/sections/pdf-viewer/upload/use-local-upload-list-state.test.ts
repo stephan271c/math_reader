@@ -149,7 +149,6 @@ test("deriveLocalUploadListStateByTempId returns display-only row state", () => 
 });
 
 test("useLocalUploadMutationDisplayInputs suppresses stale upload errors after newer attempts", async () => {
-  const apiUrl = "http://api.test";
   const queryClient = createTestQueryClient();
   const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
   const attempts = [
@@ -165,10 +164,10 @@ test("useLocalUploadMutationDisplayInputs suppresses stale upload errors after n
   let attemptIndex = 0;
 
   function Harness() {
-    displayInputs = useLocalUploadMutationDisplayInputs(apiUrl);
+    displayInputs = useLocalUploadMutationDisplayInputs();
     const mutation = useMutation<void, Error, UploadDocumentMutationVariables>({
       gcTime: Infinity,
-      mutationKey: mutationKeys.uploadDocument(apiUrl),
+      mutationKey: mutationKeys.uploadDocument(),
       mutationFn: () => attempts[attemptIndex++].promise,
     });
     startUpload = () => {

@@ -1,11 +1,16 @@
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Request as PlaywrightRequest } from "@playwright/test";
 
 import { expect, test, type Page } from "./fixtures/test";
 
 import { installMockApi } from "./fixtures/api-core";
 import { expectBrowserContractViolation } from "./fixtures/browser-contract";
+import {
+  PROJECT_ALPHA_ID,
+  setupSidebarWorkflowMocks,
+} from "./fixtures/sidebar-workflow";
 
 async function startContactProbe(): Promise<{
   close: () => Promise<void>;
@@ -108,4 +113,37 @@ test.describe("external request contract", () => {
       await probe.close();
     }
   });
+});
+
+test("a legacy apiUrl is canonicalized away without contacting its origin", async ({
+  page,
+}) => {
+  const probe = await startContactProbe();
+  const suppliedOriginRequests: string[] = [];
+  const recordSuppliedOriginRequest = (request: PlaywrightRequest) => {
+    if (new URL(request.url()).origin === probe.origin) {
+      suppliedOriginRequests.push(request.url());
+    }
+  };
+  page.on("request", recordSuppliedOriginRequest);
+  try {
+    await setupSidebarWorkflowMocks(page);
+    const legacyApiUrl = `${probe.origin}/navigation-controlled-backend`;
+
+    await page.goto(
+      `/?projectId=${PROJECT_ALPHA_ID}&apiUrl=${encodeURIComponent(legacyApiUrl)}`,
+    );
+
+    await expect
+      .poll(() => new URL(page.url()).searchParams.has("apiUrl"))
+      .toBe(false);
+    expect(new URL(page.url()).searchParams.get("projectId")).toBe(
+      PROJECT_ALPHA_ID,
+    );
+    expect(suppliedOriginRequests).toEqual([]);
+    expect(probe.contactCount()).toBe(0);
+  } finally {
+    page.off("request", recordSuppliedOriginRequest);
+    await probe.close();
+  }
 });

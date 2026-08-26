@@ -40,7 +40,6 @@ export function ProjectFolderSidebar({
     useState<Record<string, number>>({});
   const { beginProjectAction, deleteDialog, renameAction, requestDelete } =
     useProjectManagementActions({
-      apiUrl,
       projectActions,
       projects,
     });
@@ -52,10 +51,10 @@ export function ProjectFolderSidebar({
       select: true,
     });
   const createDraft = useCreateProjectDraft({
-    apiUrl,
     createAndSelectProject,
     createPending: projectActions.isCreatingProject,
     requiresProject,
+    resetKey: activeProjectId,
   });
 
   useEffect(() => {

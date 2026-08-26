@@ -13,6 +13,10 @@ const NEXT_IMAGE_STUB_URL = `data:text/javascript,${encodeURIComponent(
 const CSS_MODULE_STUB_URL = `data:text/javascript,${encodeURIComponent(
   "export default {};",
 )}`;
+const SERVER_ONLY_SPECIFIER = "server-only";
+const SERVER_ONLY_STUB_URL = `data:text/javascript,${encodeURIComponent(
+  "export {};",
+)}`;
 const SYNTAX_HIGHLIGHTER_SPECIFIER =
   "@/sections/chat/thread/syntax-highlighter";
 const SYNTAX_HIGHLIGHTER_STUB_URL = new URL(
@@ -22,6 +26,7 @@ const SYNTAX_HIGHLIGHTER_STUB_URL = new URL(
 
 export interface TestModuleStubOptions {
   nextImage?: boolean;
+  serverOnly?: boolean;
   syntaxHighlighter?: boolean;
 }
 
@@ -62,6 +67,13 @@ export function createTestModuleHooks(
           url: NEXT_IMAGE_STUB_URL,
         };
       }
+      if (options.serverOnly && specifier === SERVER_ONLY_SPECIFIER) {
+        return {
+          format: "module",
+          shortCircuit: true,
+          url: SERVER_ONLY_STUB_URL,
+        };
+      }
       if (
         options.syntaxHighlighter &&
         specifier === SYNTAX_HIGHLIGHTER_SPECIFIER
@@ -94,5 +106,6 @@ export function registerTestModuleStubs(
 export const testModuleStubUrls = {
   css: CSS_MODULE_STUB_URL,
   nextImage: NEXT_IMAGE_STUB_URL,
+  serverOnly: SERVER_ONLY_STUB_URL,
   syntaxHighlighter: SYNTAX_HIGHLIGHTER_STUB_URL,
 } as const;

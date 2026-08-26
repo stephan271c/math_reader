@@ -33,7 +33,6 @@ import {
 } from "./project-mutation-contracts";
 
 export interface ProjectMutationOptions {
-  apiUrl?: string;
   captureSelection?: () => ProjectSelectionCapture | null;
 }
 
@@ -140,7 +139,7 @@ export function useProjectMutations({
         });
       }
 
-      const projectsKey = queryKeys.projects(variables.apiUrl);
+      const projectsKey = queryKeys.projects();
       const cachedProjects =
         queryClient.getQueryData<ProjectRead[]>(projectsKey);
       const projects =
@@ -182,7 +181,7 @@ export function useProjectMutations({
     },
     onSuccess: async (project, variables) => {
       queryClient.setQueryData<ProjectRead[]>(
-        queryKeys.projects(variables.apiUrl),
+        queryKeys.projects(),
         (projects) => projectAtTop(projects, project),
       );
       if (variables.selectionCapture) {
@@ -219,7 +218,7 @@ export function useProjectMutations({
       variables.afterDeleteConfirmed?.();
     },
     onSuccess: async (_result, variables) => {
-      const projectsKey = queryKeys.projects(variables.apiUrl);
+      const projectsKey = queryKeys.projects();
       const currentProjects =
         queryClient.getQueryData<ProjectRead[]>(projectsKey);
       const remainingProjects = removeProjectFromList(
@@ -235,7 +234,6 @@ export function useProjectMutations({
       });
       try {
         removeDeletedProjectFromCache(queryClient, {
-          apiUrl: variables.apiUrl,
           projectId: variables.projectId,
         });
       } catch {
@@ -272,13 +270,12 @@ export function useProjectMutations({
 
   const createProject = useCallback(
     async (name: string, options?: ProjectMutationOptions) => {
-      const requestApiUrl = options?.apiUrl ?? apiUrl;
       const normalizedName = normalizeProjectName(name);
       return await admitRequest(
-        `create\u0000${requestApiUrl}\u0000${normalizedName}\u0000${options?.captureSelection ? "select" : "none"}`,
+        `create\u0000${normalizedName}\u0000${options?.captureSelection ? "select" : "none"}`,
         () =>
           mutateCreateProject({
-            apiUrl: requestApiUrl,
+            apiUrl,
             kind: "create",
             name: normalizedName,
             selectionCapture: options?.captureSelection?.() ?? null,
@@ -290,13 +287,12 @@ export function useProjectMutations({
 
   const ensureProjectByName = useCallback(
     async (name: string, options?: ProjectMutationOptions) => {
-      const requestApiUrl = options?.apiUrl ?? apiUrl;
       const normalizedName = normalizeProjectName(name);
       return await admitRequest(
-        `ensure\u0000${requestApiUrl}\u0000${normalizedName}\u0000${options?.captureSelection ? "select" : "none"}`,
+        `ensure\u0000${normalizedName}\u0000${options?.captureSelection ? "select" : "none"}`,
         () =>
           mutateCreateProject({
-            apiUrl: requestApiUrl,
+            apiUrl,
             kind: "ensure",
             name: normalizedName,
             selectionCapture: options?.captureSelection?.() ?? null,
@@ -313,11 +309,11 @@ export function useProjectMutations({
         name: normalizeProjectName(name),
         projectId,
       };
-      const ownerKey = `${variables.apiUrl}\u0000${variables.projectId}`;
+      const ownerKey = variables.projectId;
       const predecessor = renameTailsRef.current.get(ownerKey);
       const request = (predecessor ?? Promise.resolve()).then(async () => {
         const project = await mutateRenameProject(variables);
-        const projectsKey = queryKeys.projects(variables.apiUrl);
+        const projectsKey = queryKeys.projects();
         const currentProjects =
           queryClient.getQueryData<ProjectRead[]>(projectsKey);
         if (currentProjects === undefined) {
@@ -350,7 +346,7 @@ export function useProjectMutations({
 
   const deleteProject = useCallback(
     (projectId: string, options?: ProjectDeleteMutationOptions) => {
-      return admitRequest(`delete\u0000${apiUrl}\u0000${projectId}`, () =>
+      return admitRequest(`delete\u0000${projectId}`, () =>
         mutateDeleteProject({
           afterDeleteConfirmed: options?.afterDeleteConfirmed,
           apiUrl,
@@ -395,26 +391,24 @@ export function useProjectMutations({
         return isProjectDeleteMutationVariables(variables) ? variables : null;
       },
     });
-  const isCreatingProject = pendingCreateVariables.some(
-    (variables) => variables?.apiUrl === apiUrl,
-  );
+  const isCreatingProject = pendingCreateVariables.some(Boolean);
   const renamingProjectIds = useMemo(
     () =>
       new Set(
         pendingRenameVariables.flatMap((variables) =>
-          variables?.apiUrl === apiUrl ? [variables.projectId] : [],
+          variables ? [variables.projectId] : [],
         ),
       ),
-    [apiUrl, pendingRenameVariables],
+    [pendingRenameVariables],
   );
   const deletingProjectIds = useMemo(
     () =>
       new Set(
         pendingDeleteVariables.flatMap((variables) =>
-          variables?.apiUrl === apiUrl ? [variables.projectId] : [],
+          variables ? [variables.projectId] : [],
         ),
       ),
-    [apiUrl, pendingDeleteVariables],
+    [pendingDeleteVariables],
   );
   const isRenamingProject = useCallback(
     (projectId: string) => renamingProjectIds.has(projectId),

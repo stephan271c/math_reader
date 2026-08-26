@@ -20,9 +20,9 @@ function autosaveAttempt(
   backendDocumentId = "backend-doc-1",
 ): AnnotationAutosaveAttempt {
   return {
-    apiUrl: "http://api.test",
     backendDocumentId,
     controller: new AbortController(),
+    transportApiUrl: "http://api.test",
   };
 }
 

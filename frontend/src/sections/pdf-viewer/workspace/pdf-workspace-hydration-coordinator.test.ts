@@ -59,7 +59,6 @@ function hydrationTarget({
 }
 
 const DEFAULT_SCOPE: VisibleWorkspaceScope = {
-  apiUrl: "http://api.test",
   projectId: "project-1",
   threadId: "thread",
 };
@@ -399,7 +398,7 @@ test("a pending newest scope invalidates an awaited old target", async () => {
   );
 });
 
-test("a project and API replacement leaves an obsolete open completion inert", async () => {
+test("a project replacement leaves an obsolete open completion inert", async () => {
   const pendingOpen = deferred();
   const harness = createHarness(
     undefined,
@@ -419,7 +418,6 @@ test("a project and API replacement leaves an obsolete open completion inert", a
       activeDocumentId: "old-doc",
       documentIds: ["old-doc"],
       scope: {
-        apiUrl: "http://old-api.test",
         projectId: "old-project",
         threadId: "old-scope",
       },
@@ -430,7 +428,6 @@ test("a project and API replacement leaves an obsolete open completion inert", a
     activeDocumentId: "new-doc",
     documentIds: ["new-doc"],
     scope: {
-      apiUrl: "http://new-api.test",
       projectId: "new-project",
       threadId: "new-scope",
     },

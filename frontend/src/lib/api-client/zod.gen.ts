@@ -581,6 +581,7 @@ export const zPublicCitationContext = z.strictObject({
 export const zPublicExternalSourceArtifactEntry = z.strictObject({
     canonical_url: z.string().min(1),
     content: z.string(),
+    previewMarkdown: z.string().min(1).max(50000),
     section: z.string().optional(),
     source: z.enum([
         'nlab',
@@ -588,6 +589,7 @@ export const zPublicExternalSourceArtifactEntry = z.strictObject({
         'wikipedia',
         'arxiv'
     ]),
+    sourceRef: z.string().min(1).optional(),
     source_key: z.string().min(1),
     title: z.string()
 });
@@ -683,7 +685,8 @@ export const zPublicReadFileResultPart = z.strictObject({
  * PublicReasoningPart
  */
 export const zPublicReasoningPart = z.strictObject({
-    state: z.literal('done').default('done'),
+    duration_ms: z.int().gte(0).lte(604800000).optional(),
+    state: z.literal('done'),
     text: z.string(),
     type: z.literal('reasoning')
 });
@@ -957,6 +960,7 @@ export const zPublicStatementSearchSourcePart = z.strictObject({
  * Consumer-shaped assistant history row with ordered UI parts only.
  */
 export const zChatAssistantHistoryMessageRead = z.strictObject({
+    activity_duration_ms: z.int().gte(0).lte(604800000).optional(),
     citation_context: zPublicCitationContext.optional(),
     id: z.uuid(),
     parts: z.array(z.union([

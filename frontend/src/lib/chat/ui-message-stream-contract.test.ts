@@ -117,10 +117,7 @@ function splitBytes(bytes: Uint8Array, splitOffsets: number[]): Uint8Array[] {
 test("pinned AI SDK parser accepts de-duplicated tool and finalization splits", async () => {
   const { bodyChunks, bytes, chunks } = await parsedChunks("success");
 
-  assert.equal(
-    new TextDecoder().decode(bytes).endsWith("data: [DONE]\n\n"),
-    true,
-  );
+  assert.match(new TextDecoder().decode(bytes), /data: \[DONE\]\n+$/);
   assert.equal(bodyChunks.length, 3);
   assert.equal(
     new TextDecoder().decode(bodyChunks[0]).endsWith("tool-output"),
@@ -157,7 +154,11 @@ test("pinned AI SDK parser accepts de-duplicated tool and finalization splits", 
       id: "reasoning-assistant-stable",
       delta: "Checking",
     },
-    { type: "reasoning-end", id: "reasoning-assistant-stable" },
+    {
+      type: "reasoning-end",
+      id: "reasoning-assistant-stable",
+      providerMetadata: { mathReader: { durationMs: 17 } },
+    },
   ]);
   assert.deepEqual(
     chunks.filter(
@@ -201,9 +202,12 @@ test("pinned AI SDK parser accepts de-duplicated tool and finalization splits", 
   });
   assert.equal(citation?.id, "tool-1");
   assert.deepEqual(chunks.at(-1), { type: "finish", finishReason: "stop" });
-  assert.equal(
-    chunks.some((chunk) => chunk.type === "message-metadata"),
-    false,
+  assert.deepEqual(
+    chunks.find((chunk) => chunk.type === "message-metadata"),
+    {
+      type: "message-metadata",
+      messageMetadata: { activity_duration_ms: 31 },
+    },
   );
 });
 

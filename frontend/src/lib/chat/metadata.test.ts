@@ -135,6 +135,25 @@ test("compact public UI parts adapt without exposing tool payloads", () => {
   ]);
 });
 
+test("history reasoning durations map into the live provider metadata shape", () => {
+  const adapted = adaptPublicUiParts([
+    {
+      type: "reasoning",
+      text: "Timed reasoning",
+      state: "done",
+      duration_ms: 7_000,
+    },
+  ]);
+  assert.deepEqual(adapted, [
+    {
+      type: "reasoning",
+      text: "Timed reasoning",
+      state: "done",
+      providerMetadata: { mathReader: { durationMs: 7_000 } },
+    },
+  ]);
+});
+
 test("malformed citation data is rejected at history ingestion", () => {
   assert.throws(
     () =>
@@ -412,11 +431,12 @@ test("external-source history adaptation uses the renderer allowlist", () => {
         entries: [
           {
             source: "wikipedia",
-            source_key: "A/Zeta_widget_(fixture)",
-            title: "Zeta widget (fixture)",
-            canonical_url: "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
-            section: "Definition",
+            source_key: "Synthetic_test_entry",
+            title: "Synthetic Wikipedia Entry",
+            canonical_url: "https://en.wikipedia.org/wiki/Synthetic_test_entry",
+            section: "Synthetic section",
             content: "Exact historical Wikipedia text.",
+            previewMarkdown: "Exact historical Wikipedia text.",
           },
         ],
       },
@@ -431,7 +451,11 @@ test("external-source history adaptation uses the renderer allowlist", () => {
     );
     assert.equal(
       adapted[0].data.entries[0]?.canonical_url,
-      "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+      "https://en.wikipedia.org/wiki/Synthetic_test_entry",
+    );
+    assert.equal(
+      adapted[0].data.entries[0]?.previewMarkdown,
+      "Exact historical Wikipedia text.",
     );
   }
 });

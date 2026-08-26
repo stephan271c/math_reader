@@ -547,7 +547,6 @@ export function useEmbedPdfAdapter({
 
   const { ensureViewerReady, resetViewerStartup, viewerMount } =
     useEmbedPdfViewerStartup({
-      apiUrl,
       docManagerRef,
       initializeViewerRegistry,
       isRunTokenActive: runState.isRunTokenActive,
@@ -684,7 +683,7 @@ export function useEmbedPdfAdapter({
   useLayoutEffect(() => {
     // This reset must finish before descendant hydration passive effects run.
     obsoleteAdapterRun();
-  }, [apiUrl, obsoleteAdapterRun, projectId]);
+  }, [obsoleteAdapterRun, projectId]);
 
   useEffect(() => () => obsoleteAdapterRun(), [obsoleteAdapterRun]);
 

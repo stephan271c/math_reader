@@ -147,7 +147,7 @@ function renderThreadDeleteHarness(
 
 test("useThreadDelete exposes pending id, patches cache, clears active thread, and shows success", async () => {
   const queryClient = createQueryClient();
-  const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  const key = queryKeys.projectThreads(request.projectId);
   const calls: RecordedFetchRequest[] = [];
   const response = createDeferred<Response>();
   let clearedActiveThread = false;
@@ -304,14 +304,11 @@ test("useThreadDelete reports and throws backend failures", async (t) => {
   assert.equal(lastToast().description, "The thread could not be deleted.");
 });
 
-test("API navigation with the same project id hides pending state and suppresses stale failure presentation", async (t) => {
+test("transport replacement keeps pending state and failure presentation in the same project", async (t) => {
   const calls: RecordedFetchRequest[] = [];
   const response = createDeferred<Response>();
   const queryClient = createQueryClient();
-  const replacementKey = queryKeys.projectThreads(
-    "http://api-b.test",
-    request.projectId,
-  );
+  const replacementKey = queryKeys.projectThreads(request.projectId);
   const replacementThreads = [
     { ...threadFixture("thread-b"), project_id: request.projectId },
   ];
@@ -341,7 +338,7 @@ test("API navigation with the same project id hides pending state and suppresses
       });
 
       rerender({ apiUrl: "http://api-b.test" });
-      assert.equal(controls.current!.deletingThreadId, null);
+      assert.equal(controls.current!.deletingThreadId, "thread-1");
 
       await act(async () => {
         response.resolve(
@@ -371,8 +368,8 @@ test("API navigation with the same project id hides pending state and suppresses
       thread_id: "thread-1",
     })}`,
   );
-  assert.equal(toast.getToasts().length, toastCount);
-  assert.equal(consoleError.mock.calls.length, 0);
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(consoleError.mock.calls.length, 1);
   assert.equal(clearActiveThreadCalls, 0);
   assert.deepEqual(
     queryClient.getQueryData(replacementKey),
@@ -389,8 +386,8 @@ test("new project can delete the same thread id while prior captured cleanup set
   const firstResponse = createDeferred<Response>();
   const secondResponse = createDeferred<Response>();
   const queryClient = createQueryClient();
-  const firstKey = queryKeys.projectThreads(request.apiUrl, request.projectId);
-  const secondKey = queryKeys.projectThreads(request.apiUrl, "project-2");
+  const firstKey = queryKeys.projectThreads(request.projectId);
+  const secondKey = queryKeys.projectThreads("project-2");
   const secondThreads = [
     { ...threadFixture("thread-1"), project_id: "project-2" },
     { ...threadFixture("thread-3"), project_id: "project-2" },

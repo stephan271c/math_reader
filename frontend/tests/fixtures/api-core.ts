@@ -2,7 +2,9 @@ import type { Page, Request, Route } from "@playwright/test";
 
 import { reportBrowserContractViolation } from "./browser-contract";
 
-export const API_ORIGIN = "http://localhost:8000";
+export const API_ORIGIN = new URL(
+  process.env.PLAYWRIGHT_API_ORIGIN ?? "http://localhost:8000",
+).origin;
 
 export const corsHeaders = {
   "access-control-allow-headers": "content-type, if-none-match",

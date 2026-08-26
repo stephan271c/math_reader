@@ -187,7 +187,7 @@ function WorkspaceScopeHarness({
         { value: searchParams },
         createElement(
           WorkspaceScopeProvider,
-          null,
+          { apiUrl: API_URL },
           createElement(WorkspaceNavigationProvider, null, children),
         ),
       ),
@@ -293,11 +293,10 @@ function PdfWorkspaceScopeProbe({
   const scope = useWorkspaceScope();
   const visibleScope = useMemo<VisibleWorkspaceScope>(
     () => ({
-      apiUrl: scope.apiUrl,
       projectId: scope.activeProjectId,
       threadId: scope.threadId,
     }),
-    [scope.activeProjectId, scope.apiUrl, scope.threadId],
+    [scope.activeProjectId, scope.threadId],
   );
   const viewerState = useMemo(() => viewerStateWithOpenThreadDocuments(), []);
   const viewerIdentity = useMemo(
@@ -311,6 +310,7 @@ function PdfWorkspaceScopeProbe({
 
   usePdfWorkspaceSync({
     activateDocument: () => undefined,
+    apiUrl: scope.apiUrl,
     currentPageByDocument: {
       "backend-doc": 2,
       "local-viewer-doc": 10,
@@ -397,6 +397,7 @@ function DeferredPdfDocumentRouteSyncProbe({
 
   usePdfWorkspaceSync({
     activateDocument: () => undefined,
+    apiUrl: scope.apiUrl,
     currentPageByDocument: {},
     getViewerSnapshot: () => ({
       viewerState,

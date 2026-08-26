@@ -46,7 +46,7 @@ export function useUploadDocument(options: {
     UploadDocumentMutationVariables
   >({
     gcTime: LOCAL_UPLOAD_MUTATION_GC_TIME_MS,
-    mutationKey: mutationKeys.uploadDocument(options.apiUrl),
+    mutationKey: mutationKeys.uploadDocument(),
     mutationFn: ({ file, projectId }) =>
       uploadProjectDocument(
         options.apiUrl,
@@ -56,7 +56,6 @@ export function useUploadDocument(options: {
       ),
     onSuccess: (document, variables) => {
       const projectDocumentsKey = queryKeys.projectDocuments(
-        options.apiUrl,
         variables.projectId,
       );
       queryClient.setQueryData<ProjectDocumentSummaryRead[]>(

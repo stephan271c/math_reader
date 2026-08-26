@@ -1,4 +1,5 @@
 import { ApiError } from "@/lib/api/errors";
+import { chatStreamErrorValue } from "@/lib/chat/chat-stream-error";
 
 type ErrorLogMetadata = {
   code?: string;
@@ -6,6 +7,7 @@ type ErrorLogMetadata = {
   error_name: string;
   request_id?: string;
   stack?: string;
+  stream_id?: string;
 };
 
 const SENSITIVE_ASSIGNMENT_PATTERN =
@@ -21,6 +23,15 @@ function sanitizeLogText(text: string): string {
 }
 
 function errorMetadata(error: unknown): ErrorLogMetadata {
+  const chatStreamError = chatStreamErrorValue(error);
+  if (chatStreamError) {
+    return {
+      error_name: "ChatStreamError",
+      error_message: chatStreamError.message,
+      stream_id: chatStreamError.streamId,
+    };
+  }
+
   if (error instanceof ApiError) {
     return {
       error_name: error.name,

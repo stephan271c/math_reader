@@ -38,8 +38,8 @@ export function useThreadRename({
   projectId: string;
 }) {
   const queryClient = useQueryClient();
-  const scopeKey = `${apiUrl}\u0000${projectId}`;
-  const latestScopeRef = useLatestRef({ apiUrl, projectId });
+  const scopeKey = projectId;
+  const latestProjectIdRef = useLatestRef(projectId);
   const [renameDraft, setRenameDraft] = useState<ThreadRenameDraft | null>(
     null,
   );
@@ -59,12 +59,11 @@ export function useThreadRename({
     onSuccess: async (receipt, request) => {
       await publishProjectThreadRename(
         queryClient,
-        { apiUrl: request.apiUrl, projectId: request.projectId },
+        { projectId: request.projectId },
         receipt,
       );
-      const requestScopeKey = `${request.apiUrl}\u0000${request.projectId}`;
       setRenameDraft((current) =>
-        current?.scopeKey === requestScopeKey &&
+        current?.scopeKey === request.projectId &&
         current.threadId === request.threadId
           ? null
           : current,
@@ -72,11 +71,7 @@ export function useThreadRename({
     },
     onError: (error, request) => {
       logApiError("Failed to rename thread", error);
-      const latestScope = latestScopeRef.current;
-      if (
-        latestScope.apiUrl === request.apiUrl &&
-        latestScope.projectId === request.projectId
-      ) {
+      if (latestProjectIdRef.current === request.projectId) {
         toast.error("Could not rename thread", {
           description: error.message || "Thread rename failed.",
         });

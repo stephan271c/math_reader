@@ -25,7 +25,6 @@ export function ProjectDocumentsContent({
   projectId: string;
 }) {
   const [pendingRemoval, setPendingRemoval] = useState<{
-    apiUrl: string;
     document: ProjectDocumentSummaryRead;
     projectId: string;
   } | null>(null);
@@ -42,7 +41,7 @@ export function ProjectDocumentsContent({
   const { localUploadRowStateByViewerId, openLocalDocument, retryUpload } =
     usePdfViewerUpload();
   const extractionSettings = useExtractionSettings();
-  const pendingArxivImports = usePendingArxivImports(apiUrl, projectId);
+  const pendingArxivImports = usePendingArxivImports(projectId);
   const { retryingDocumentIds, retryProcessing } = useDocumentProcessingRetry({
     apiUrl,
     extractionSettings,
@@ -55,9 +54,7 @@ export function ProjectDocumentsContent({
     projectId,
   });
   const visiblePendingRemoval =
-    pendingRemoval?.apiUrl === apiUrl && pendingRemoval.projectId === projectId
-      ? pendingRemoval
-      : null;
+    pendingRemoval?.projectId === projectId ? pendingRemoval : null;
 
   const confirmRemoval = async () => {
     if (!visiblePendingRemoval || removingDocumentId) return;
@@ -65,7 +62,7 @@ export function ProjectDocumentsContent({
     const document = submittedRemoval.document;
     try {
       await removeDocument({
-        apiUrl: submittedRemoval.apiUrl,
+        apiUrl,
         documentId: document.id,
         documentTitle: document.title,
         projectId: submittedRemoval.projectId,
@@ -111,7 +108,7 @@ export function ProjectDocumentsContent({
           projectDocuments={projectDocuments}
           removingDocumentId={removingDocumentId}
           requestRemoveDocument={(document) =>
-            setPendingRemoval({ apiUrl, document, projectId })
+            setPendingRemoval({ document, projectId })
           }
           retryingDocumentIds={retryingDocumentIds}
           retryUpload={retryUpload}

@@ -28,7 +28,6 @@ const API_URL = "http://api.test";
 const PROJECT_ID = "project-1";
 const THREAD_ID = "thread-1";
 const PROJECT_SCOPE: VisibleWorkspaceScope = {
-  apiUrl: API_URL,
   projectId: PROJECT_ID,
   threadId: null,
 };
@@ -152,6 +151,7 @@ function SyncHarness({
       viewerStateRef.current = nextState;
       setViewerState(nextState);
     },
+    apiUrl: API_URL,
     currentPageByDocument: currentPageByDocumentForSync,
     getViewerSnapshot: () => ({
       viewerState: viewerStateOverride ?? viewerStateRef.current,
@@ -252,6 +252,7 @@ function HydrationDesiredStateProbe({
 }: HydrationDesiredStateHarnessProps) {
   const { desiredState, summaryLookupFailure } =
     usePdfWorkspaceHydrationDesiredState({
+      apiUrl: API_URL,
       hasDocumentIdsQuery,
       projectDocuments,
       projectDocumentsReadyForWorkspaceSync,

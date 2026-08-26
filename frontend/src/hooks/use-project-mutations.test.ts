@@ -162,7 +162,7 @@ test("project mutations create trims, validates, and updates the captured projec
     activeProjectId: "project-1",
     apiUrl,
   });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [projectOne]);
+  harness.queryClient.setQueryData(queryKeys.projects(), [projectOne]);
   const createNames: string[] = [];
   const originalFetch = globalThis.fetch;
 
@@ -189,10 +189,10 @@ test("project mutations create trims, validates, and updates the captured projec
     });
 
     assert.deepEqual(createNames, ["Created Project"]);
-    assert.deepEqual(
-      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
-      [createdProject, projectOne],
-    );
+    assert.deepEqual(harness.queryClient.getQueryData(queryKeys.projects()), [
+      createdProject,
+      projectOne,
+    ]);
     await assert.rejects(
       () => harness.controls.createProject("   "),
       /Project name is required/,
@@ -211,7 +211,7 @@ test("ensureProjectByName selects cached exact project without creating", async 
     activeProjectId: "project-1",
     apiUrl,
   });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
+  harness.queryClient.setQueryData(queryKeys.projects(), [
     projectOne,
     existingProject,
   ]);
@@ -237,10 +237,10 @@ test("ensureProjectByName selects cached exact project without creating", async 
 
     assert.deepEqual(project, existingProject);
     assert.equal(fetchCalls, 0);
-    assert.deepEqual(
-      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
-      [existingProject, projectOne],
-    );
+    assert.deepEqual(harness.queryClient.getQueryData(queryKeys.projects()), [
+      existingProject,
+      projectOne,
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();
@@ -289,10 +289,9 @@ test("ensureProjectByName loads projects before creating a missing project", asy
       "GET /api/v1/projects",
       "POST /api/v1/projects",
     ]);
-    assert.deepEqual(
-      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
-      [createdProject],
-    );
+    assert.deepEqual(harness.queryClient.getQueryData(queryKeys.projects()), [
+      createdProject,
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();
@@ -305,7 +304,7 @@ test("ensureProjectByName recovers project name conflicts from the projects quer
     "project-conflicting",
     "Conflict Upload",
   );
-  const projectsKey = queryKeys.projects(apiUrl);
+  const projectsKey = queryKeys.projects();
   const harness = renderProjectMutationsHarness({
     activeProjectId: "",
     apiUrl,
@@ -388,7 +387,7 @@ test("project rename updates cached projects and invalidates the exact projects 
   const projectTwo = projectFixture("project-2");
   const renamedOne = projectFixture("project-1", "Renamed One");
   const renamedTwo = projectFixture("project-2", "Renamed Two");
-  const projectsKey = queryKeys.projects(apiUrl);
+  const projectsKey = queryKeys.projects();
   const harness = renderProjectMutationsHarness({
     activeProjectId: "project-1",
     apiUrl,
@@ -481,7 +480,7 @@ test("cleanup failure still removes project state and continues navigation", asy
       outcomes.push("workspace");
     },
   });
-  const projectsKey = queryKeys.projects(apiUrl);
+  const projectsKey = queryKeys.projects();
   harness.queryClient.setQueryData(projectsKey, [projectOne, projectTwo]);
   t.mock.method(harness.queryClient, "getQueriesData", () => {
     outcomes.push("cleanup-failed");
@@ -616,7 +615,7 @@ test("project renames serialize request and cache publication in intent order", 
     activeProjectId: "project-1",
     apiUrl,
   });
-  const projectsKey = queryKeys.projects(apiUrl);
+  const projectsKey = queryKeys.projects();
   harness.queryClient.setQueryData(projectsKey, [
     projectFixture("project-1", "Original Name"),
   ]);
@@ -685,7 +684,7 @@ test("a failed project rename does not poison the owner's queue", async () => {
     activeProjectId: "project-1",
     apiUrl,
   });
-  const projectsKey = queryKeys.projects(apiUrl);
+  const projectsKey = queryKeys.projects();
   harness.queryClient.setQueryData(projectsKey, [
     projectFixture("project-1", "Original Name"),
   ]);
@@ -742,59 +741,59 @@ test("a failed project rename does not poison the owner's queue", async () => {
   }
 });
 
-test("project rename queues remain independent across API scopes", async () => {
-  const apiUrlA = "http://api-a.test";
-  const apiUrlB = "http://api-b.test";
-  const projectId = "shared-project-id";
+test("project rename queues remain independent across project identities", async () => {
+  const apiUrl = "http://api.test";
+  const projectIdA = "project-a";
+  const projectIdB = "project-b";
   const renameA = createDeferred<ProjectRead>();
   const renameB = createDeferred<ProjectRead>();
-  const submittedScopes: string[] = [];
+  const submittedProjectIds: string[] = [];
   const harness = renderProjectMutationsHarness({
-    activeProjectId: projectId,
-    apiUrl: apiUrlA,
+    activeProjectId: projectIdA,
+    apiUrl,
   });
+  harness.queryClient.setQueryData(queryKeys.projects(), [
+    projectFixture(projectIdA, "Original A"),
+    projectFixture(projectIdB, "Original B"),
+  ]);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
-    submittedScopes.push(url.origin);
+    const projectId = url.pathname.split("/").at(-1);
+    assert.ok(projectId);
+    submittedProjectIds.push(projectId);
     return Response.json(
-      await (url.origin === apiUrlA ? renameA.promise : renameB.promise),
+      await (projectId === projectIdA ? renameA.promise : renameB.promise),
     );
   };
 
   try {
     await waitFor(() => assert.ok(harness.controls));
-    const controlsA = harness.controls;
     let requestA!: Promise<ProjectRead>;
-    await act(async () => {
-      requestA = controlsA.renameProject(projectId, "Scope A");
-    });
-    await waitFor(() => assert.deepEqual(submittedScopes, [apiUrlA]));
-
-    await act(async () => {
-      harness.rerenderMutations({
-        activeProjectId: projectId,
-        apiUrl: apiUrlB,
-      });
-    });
-    await waitFor(() => assert.notEqual(harness.controls, controlsA));
     let requestB!: Promise<ProjectRead>;
-    await act(async () => {
-      requestB = harness.controls.renameProject(projectId, "Scope B");
+    act(() => {
+      requestA = harness.controls.renameProject(projectIdA, "Renamed A");
+      requestB = harness.controls.renameProject(projectIdB, "Renamed B");
     });
-    await waitFor(() => assert.deepEqual(submittedScopes, [apiUrlA, apiUrlB]));
+    await waitFor(() =>
+      assert.deepEqual(submittedProjectIds, [projectIdA, projectIdB]),
+    );
 
-    const projectB = projectFixture(projectId, "Scope B");
+    const projectB = projectFixture(projectIdB, "Renamed B");
     await act(async () => {
       renameB.resolve(projectB);
       assert.deepEqual(await requestB, projectB);
     });
-    const projectA = projectFixture(projectId, "Scope A");
+    const projectA = projectFixture(projectIdA, "Renamed A");
     await act(async () => {
       renameA.resolve(projectA);
       assert.deepEqual(await requestA, projectA);
     });
+    assert.deepEqual(harness.queryClient.getQueryData(queryKeys.projects()), [
+      projectA,
+      projectB,
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();
@@ -852,7 +851,7 @@ test("project rename pending state is target-specific", async () => {
   }
 });
 
-const pendingScopeCases = [
+const pendingIdentityCases = [
   {
     name: "create",
     pendingKey: "isCreatingProject",
@@ -876,12 +875,11 @@ const pendingScopeCases = [
   },
 ] as const;
 
-for (const pendingScopeCase of pendingScopeCases) {
-  test(`project mutations hide stale ${pendingScopeCase.name} pending state after api url switch`, async () => {
+for (const pendingIdentityCase of pendingIdentityCases) {
+  test(`project mutations preserve pending ${pendingIdentityCase.name} identity across transport rerenders`, async () => {
     const apiUrlA = "http://api-a.test";
     const apiUrlB = "http://api-b.test";
     const projectOne = projectFixture("project-1");
-    const projectB = projectFixture("project-b");
     const mutationSnapshots: ProjectMutationSnapshot[] = [];
     const pendingMutation = createDeferred<ProjectRead | void>();
     const harness = renderProjectMutationsHarness({
@@ -891,8 +889,7 @@ for (const pendingScopeCase of pendingScopeCases) {
         mutationSnapshots.push(snapshot);
       },
     });
-    harness.queryClient.setQueryData(queryKeys.projects(apiUrlA), [projectOne]);
-    harness.queryClient.setQueryData(queryKeys.projects(apiUrlB), [projectB]);
+    harness.queryClient.setQueryData(queryKeys.projects(), [projectOne]);
     const originalFetch = globalThis.fetch;
 
     globalThis.fetch = async (input, init) => {
@@ -928,18 +925,18 @@ for (const pendingScopeCase of pendingScopeCases) {
 
       let request: Promise<unknown> | undefined;
       await act(async () => {
-        request = pendingScopeCase.startMutation(harness.controls);
+        request = pendingIdentityCase.startMutation(harness.controls);
       });
       await waitFor(() => {
         assert.equal(mutationSnapshots.at(-1)?.apiUrl, apiUrlA);
         assert.equal(
-          mutationSnapshots.at(-1)?.[pendingScopeCase.pendingKey],
+          mutationSnapshots.at(-1)?.[pendingIdentityCase.pendingKey],
           true,
         );
       });
 
       harness.rerenderMutations({
-        activeProjectId: projectB.id,
+        activeProjectId: projectOne.id,
         apiUrl: apiUrlB,
         onSnapshot: (snapshot) => {
           mutationSnapshots.push(snapshot);
@@ -949,13 +946,13 @@ for (const pendingScopeCase of pendingScopeCases) {
       await waitFor(() => {
         assert.equal(mutationSnapshots.at(-1)?.apiUrl, apiUrlB);
         assert.equal(
-          mutationSnapshots.at(-1)?.[pendingScopeCase.pendingKey],
-          false,
+          mutationSnapshots.at(-1)?.[pendingIdentityCase.pendingKey],
+          true,
         );
       });
 
       await act(async () => {
-        pendingMutation.resolve(pendingScopeCase.resolveWith);
+        pendingMutation.resolve(pendingIdentityCase.resolveWith);
         assert.ok(request);
         await request;
       });
@@ -966,7 +963,7 @@ for (const pendingScopeCase of pendingScopeCases) {
   });
 }
 
-test("stale create callback remains scoped to its captured API", async () => {
+test("stale create callback keeps its captured transport and shared cache", async () => {
   const apiUrlA = "http://api-a.test";
   const apiUrlB = "http://api-b.test";
   const createdProject = projectFixture("project-created", "Created Project");
@@ -975,8 +972,7 @@ test("stale create callback remains scoped to its captured API", async () => {
     activeProjectId: "project-a",
     apiUrl: apiUrlA,
   });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrlA), []);
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrlB), []);
+  harness.queryClient.setQueryData(queryKeys.projects(), []);
   const originalFetch = globalThis.fetch;
   const requestOrigins: string[] = [];
   globalThis.fetch = async (input, init) => {
@@ -998,20 +994,15 @@ test("stale create callback remains scoped to its captured API", async () => {
       creation = staleApiAControls.createProject("Created Project");
     });
     await waitFor(() => assert.deepEqual(requestOrigins, [apiUrlA]));
-    assert.equal(harness.controls.isCreatingProject, false);
+    assert.equal(harness.controls.isCreatingProject, true);
 
     await act(async () => {
       pendingMutation.resolve(createdProject);
       await creation;
     });
-    assert.deepEqual(
-      harness.queryClient.getQueryData(queryKeys.projects(apiUrlA)),
-      [createdProject],
-    );
-    assert.deepEqual(
-      harness.queryClient.getQueryData(queryKeys.projects(apiUrlB)),
-      [],
-    );
+    assert.deepEqual(harness.queryClient.getQueryData(queryKeys.projects()), [
+      createdProject,
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
     await act(async () => {

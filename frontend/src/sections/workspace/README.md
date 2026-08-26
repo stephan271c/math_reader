@@ -85,14 +85,14 @@ reader entry point. There is no directory barrel export.
 - Scope and navigation hooks must be rendered under their matching providers,
   with the navigation provider nested inside the scope provider.
 - The route is authoritative for visible project, thread, and document IDs.
-  Query results become authoritative only for the API URL and canonical ID that
-  produced them.
+  Query results become authoritative only for the matching resource identity
+  within the configured backend.
 - A selected thread contributes saved workspace state only after it has loaded
   and its `project_id` matches the active project.
-- Async navigation captures are issuer-, intent-, API-, and visible-scope
-  specific. Stale completions must not overwrite a newer route.
-- Project-document retries are scoped to the API URL and project that failed;
-  a retry captured for an older scope is rejected.
+- Async navigation captures are issuer-, intent-, and visible-scope specific.
+  Stale completions must not overwrite a newer route.
+- Project-document retries are scoped to the project that failed; a retry
+  captured for an older project scope is rejected.
 - Panel widths always preserve the minimum center width and panel bounds.
   Collapsing the left panel changes its rendered column width without discarding
   the stored expanded width.

@@ -31,7 +31,6 @@ export interface ViewerSelectionDraft {
 }
 
 export type SelectionResolutionContext = Readonly<{
-  apiUrl: string;
   projectId: string;
   clearNativeSelection: (viewerDocumentId: string) => boolean;
   clearTransientHighlightOwner: (
@@ -61,6 +60,7 @@ export type SelectionResolutionContext = Readonly<{
       selection: PendingSelection;
     },
   ) => PendingSelectionResolutionResult;
+  transportApiUrl: string;
   viewerIdentity: SelectionViewerIdentity;
 }>;
 
@@ -96,10 +96,10 @@ export type SelectionResolutionReport =
     }>;
 
 export type SelectionResolutionBackendPort = (input: {
-  apiUrl: string;
   backendDocumentId: string;
   rawSelection: PendingSelection;
   signal: AbortSignal;
+  transportApiUrl: string;
 }) => Promise<ResolvedSelection>;
 
 export type SelectionResolutionController = Readonly<{
@@ -119,14 +119,14 @@ type DraftCapture = Readonly<{
 }>;
 
 type EntryAttempt = Readonly<{
-  apiUrl: string;
   contextKey: string;
   controller: AbortController;
   entry: PendingSelectionEntry;
+  transportApiUrl: string;
 }>;
 
 function contextKey(context: SelectionResolutionContext): string {
-  return JSON.stringify([context.apiUrl, context.projectId]);
+  return context.projectId;
 }
 
 export function createSelectionResolutionController({
@@ -269,10 +269,10 @@ export function createSelectionResolutionController({
       let resolved: ResolvedSelection;
       try {
         resolved = await resolveSelection({
-          apiUrl: attempt.apiUrl,
           backendDocumentId: attempt.entry.backendDocumentId,
           rawSelection: attempt.entry.rawSelection,
           signal: attempt.controller.signal,
+          transportApiUrl: attempt.transportApiUrl,
         });
       } catch (error) {
         if (attemptCurrent(attempt)) {
@@ -417,10 +417,10 @@ export function createSelectionResolutionController({
       publishDraft(null);
 
       const attempt: EntryAttempt = {
-        apiUrl: currentContext.apiUrl,
         contextKey: contextKey(currentContext),
         controller: new AbortController(),
         entry: result.entry,
+        transportApiUrl: currentContext.transportApiUrl,
       };
       attempts.set(result.entry.id, attempt);
       void resolveEntry(attempt);

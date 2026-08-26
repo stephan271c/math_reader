@@ -24,12 +24,8 @@ export const SELECTED_PROJECT_THREAD_HISTORY_PROFILE = {
   pagination: SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,
 } satisfies ProjectThreadPaginationProfile;
 
-export function selectedProjectThreadHistoryInfiniteKey(
-  apiUrl: string,
-  projectId: string,
-) {
+export function selectedProjectThreadHistoryInfiniteKey(projectId: string) {
   return queryKeys.projectThreadsInfinite(
-    apiUrl,
     projectId,
     SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
   );

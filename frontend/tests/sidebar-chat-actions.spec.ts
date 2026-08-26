@@ -122,9 +122,7 @@ test("a failed first response hydrates its canonical human tail and Retry regene
   await seedExtractionSettings(page);
 
   try {
-    await page.goto(
-      `/?projectId=${PROJECT_ALPHA_ID}&apiUrl=${encodeURIComponent(fixture.apiOrigin)}`,
-    );
+    await page.goto(`/?projectId=${PROJECT_ALPHA_ID}`);
     const composer = page.getByPlaceholder("Ask about the open PDFs...");
     await composer.fill(failedQuestion);
     await page.getByRole("button", { name: "Send" }).click();

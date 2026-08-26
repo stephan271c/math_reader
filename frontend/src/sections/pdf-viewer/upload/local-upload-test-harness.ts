@@ -41,35 +41,29 @@ export function createUploadTestQueryClient(): QueryClient {
 
 export function seedProjectDocumentsQuery(
   queryClient: QueryClient,
-  apiUrl: string,
   projectId: string,
   documents: ProjectDocumentSummaryRead[] = [],
 ): void {
-  queryClient.setQueryData(
-    queryKeys.projectDocuments(apiUrl, projectId),
-    documents,
-  );
+  queryClient.setQueryData(queryKeys.projectDocuments(projectId), documents);
 }
 
 export function isProjectDocumentsQueryInvalidated(
   queryClient: QueryClient,
-  apiUrl: string,
   projectId: string,
 ): boolean {
   return (
-    queryClient.getQueryState(queryKeys.projectDocuments(apiUrl, projectId))
+    queryClient.getQueryState(queryKeys.projectDocuments(projectId))
       ?.isInvalidated ?? false
   );
 }
 
 export function projectDocumentIds(
   queryClient: QueryClient,
-  apiUrl: string,
   projectId: string,
 ): string[] | undefined {
   return queryClient
     .getQueryData<ProjectDocumentSummaryRead[]>(
-      queryKeys.projectDocuments(apiUrl, projectId),
+      queryKeys.projectDocuments(projectId),
     )
     ?.map((document) => document.id);
 }
@@ -128,14 +122,11 @@ function previewStateToViewerState(
   };
 }
 
-const uploadMutationDisplayInputs = (
-  queryClient: QueryClient,
-  apiUrl: string,
-) =>
+const uploadMutationDisplayInputs = (queryClient: QueryClient) =>
   deriveUploadDisplayInputs(
     queryClient
       .getMutationCache()
-      .findAll({ mutationKey: mutationKeys.uploadDocument(apiUrl) })
+      .findAll({ mutationKey: mutationKeys.uploadDocument() })
       .map((mutation) => mutation.state),
   );
 
@@ -163,10 +154,10 @@ export function renderLocalUploadActionsHarness(options: {
   let currentProjectId = options.initialProjectId;
   const queryClient = createUploadTestQueryClient();
   const seedProjectDocuments = (projectId: string) => {
-    seedProjectDocumentsQuery(queryClient, currentApiUrl, projectId);
+    seedProjectDocumentsQuery(queryClient, projectId);
   };
   const projectDocumentsInvalidated = (projectId: string) =>
-    isProjectDocumentsQueryInvalidated(queryClient, currentApiUrl, projectId);
+    isProjectDocumentsQueryInvalidated(queryClient, projectId);
   const extractionSettings: ExtractionPipelineSettings = {};
   let previewState = createEmptyPreviewState();
   let viewerReady = options.initialViewerReady !== false;
@@ -177,11 +168,11 @@ export function renderLocalUploadActionsHarness(options: {
   };
   const localUploadDraftStore = new LocalUploadDraftStore();
   const localUploadOpenOperationOwner = new LocalUploadOpenOperationOwner();
-  localUploadDraftStore.reconcileScope(currentApiUrl, currentProjectId);
+  localUploadDraftStore.reconcileScope(currentProjectId);
   const getLocalUploadListState = (): LocalUploadListStateByTempId =>
     deriveLocalUploadListStateByTempId({
       localUploadDraftsByTempId: localUploadDraftStore.getSnapshot(),
-      ...uploadMutationDisplayInputs(queryClient, currentApiUrl),
+      ...uploadMutationDisplayInputs(queryClient),
       viewerState: previewStateToViewerState(previewState),
     });
   const localUploadAdapter: LocalUploadAdapterPort = {
@@ -223,7 +214,7 @@ export function renderLocalUploadActionsHarness(options: {
         // same-turn resolver continuation can record its own target first.
         await Promise.resolve();
         currentProjectId = targetProjectId;
-        localUploadDraftStore.reconcileScope(currentApiUrl, currentProjectId);
+        localUploadDraftStore.reconcileScope(currentProjectId);
         view.rerender(
           createElement(
             QueryClientProvider,
@@ -265,7 +256,7 @@ export function renderLocalUploadActionsHarness(options: {
     getPreviewState: () => previewState,
     reconcileProjectScope: (projectId: string) => {
       currentProjectId = projectId;
-      localUploadDraftStore.reconcileScope(currentApiUrl, currentProjectId);
+      localUploadDraftStore.reconcileScope(currentProjectId);
       view.rerender(
         createElement(
           QueryClientProvider,
@@ -275,7 +266,7 @@ export function renderLocalUploadActionsHarness(options: {
       );
     },
     projectDocumentIds: (projectId: string) =>
-      projectDocumentIds(queryClient, currentApiUrl, projectId),
+      projectDocumentIds(queryClient, projectId),
     projectDocumentsInvalidated,
     queryClient,
     seedProjectDocuments,
@@ -301,15 +292,15 @@ export function renderRetryUploadHarness(options: {
     projectId = "project-1",
     documents: ProjectDocumentSummaryRead[] = [],
   ) => {
-    seedProjectDocumentsQuery(queryClient, apiUrl, projectId, documents);
+    seedProjectDocumentsQuery(queryClient, projectId, documents);
   };
   const projectDocumentsInvalidated = (projectId = "project-1") =>
-    isProjectDocumentsQueryInvalidated(queryClient, apiUrl, projectId);
+    isProjectDocumentsQueryInvalidated(queryClient, projectId);
   const extractionSettings: ExtractionPipelineSettings = {};
   const localUploadDraftStore = new LocalUploadDraftStore();
   const localUploadOpenOperationOwner = new LocalUploadOpenOperationOwner();
   const draftProjectId = options.draftProjectId ?? "project-1";
-  localUploadDraftStore.reconcileScope(apiUrl, draftProjectId);
+  localUploadDraftStore.reconcileScope(draftProjectId);
   if (retryDraftFile !== null) {
     localUploadDraftStore.remember(previewId, {
       file: retryDraftFile,
@@ -351,7 +342,7 @@ export function renderRetryUploadHarness(options: {
   const getLocalUploadListState = (): LocalUploadListStateByTempId =>
     deriveLocalUploadListStateByTempId({
       localUploadDraftsByTempId: localUploadDraftStore.getSnapshot(),
-      ...uploadMutationDisplayInputs(queryClient, apiUrl),
+      ...uploadMutationDisplayInputs(queryClient),
       viewerState: previewStateToViewerState(previewState),
     });
 
@@ -393,7 +384,7 @@ export function renderRetryUploadHarness(options: {
     getRetainedRetryFile: (viewerDocumentId = previewId) =>
       localUploadDraftStore.getDraft(viewerDocumentId)?.file,
     projectDocumentIds: (projectId = "project-1") =>
-      projectDocumentIds(queryClient, apiUrl, projectId),
+      projectDocumentIds(queryClient, projectId),
     projectDocumentsInvalidated,
     queryClient,
     replaceDraftRequestOwnership: (uploadRequestId: string) => {

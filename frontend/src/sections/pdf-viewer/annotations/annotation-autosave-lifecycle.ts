@@ -1,7 +1,7 @@
 export interface AnnotationAutosaveAttempt {
-  apiUrl: string;
   backendDocumentId: string;
   controller: AbortController;
+  transportApiUrl: string;
 }
 
 interface CleanAnnotationAutosaveState {

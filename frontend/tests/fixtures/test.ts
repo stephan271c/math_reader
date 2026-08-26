@@ -5,6 +5,7 @@ import {
   reportBrowserContractViolation,
   removeBrowserContractState,
 } from "./browser-contract";
+import { API_ORIGIN } from "./api-core";
 
 export type ExpectedBrowserError =
   | string
@@ -50,9 +51,7 @@ export const test = base.extend<BrowserContractOptions>({
   expectedBrowserErrors: [{ entries: [] }, { option: true }],
   page: async ({ baseURL, browserName, expectedBrowserErrors, page }, use) => {
     if (!baseURL) throw new Error("Playwright baseURL is required.");
-    const allowedOrigins = [new URL(baseURL).origin];
-    const apiOrigin = process.env.PLAYWRIGHT_API_ORIGIN;
-    if (apiOrigin) allowedOrigins.push(new URL(apiOrigin).origin);
+    const allowedOrigins = [new URL(baseURL).origin, API_ORIGIN];
     const state = installBrowserContractState(page, allowedOrigins);
     const remainingExpectedErrors = [...expectedBrowserErrors.entries];
     const captureBrowserError = (detail: string, sourceUrl?: string) => {

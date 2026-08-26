@@ -53,7 +53,6 @@ export type ChatThreadNavigationPort = (
 type ProjectSelectionIntentInput =
   | { type: "none" }
   | {
-      requestApiUrl: string;
       type: "select-created-project" | "select-ensured-project";
     };
 
@@ -133,11 +132,10 @@ export function WorkspaceNavigationProvider({
   const { setProjectScopedRouteState } = useWorkspaceRouteState();
   const visibleRoute = useMemo<VisibleWorkspaceScope>(
     () => ({
-      apiUrl,
       projectId: requestedProjectId,
       threadId: threadId ?? null,
     }),
-    [apiUrl, requestedProjectId, threadId],
+    [requestedProjectId, threadId],
   );
   const pruneWorkspaceProjects = useWorkspaceStateStore(
     (state) => state.pruneProjects,
@@ -161,27 +159,26 @@ export function WorkspaceNavigationProvider({
       commitRoute: routeAdapter.commit,
       logFailure: logApiError,
       readLatestRoute: () => visibleRoute,
-      resolveThreadProjectId: async (requestApiUrl, requestThreadId) => {
+      resolveThreadProjectId: async (requestThreadId) => {
         const canonicalId = canonicalThreadId(requestThreadId);
         const cachedThread = findCachedProjectThreadSummary(
           queryClient,
-          requestApiUrl,
           canonicalId,
         );
         if (cachedThread) {
           return cachedThread.project_id;
         }
         const thread = await queryClient.fetchQuery({
-          queryKey: queryKeys.chatThread(requestApiUrl, canonicalId),
+          queryKey: queryKeys.chatThread(canonicalId),
           queryFn: ({ signal }) =>
-            getChatThreadForApi(requestApiUrl, canonicalId, { signal }),
+            getChatThreadForApi(apiUrl, canonicalId, { signal }),
           staleTime: 0,
         });
         return thread.project_id;
       },
       transitionPresentation: dispatchPresentation,
     }),
-    [queryClient, routeAdapter.commit, visibleRoute],
+    [apiUrl, queryClient, routeAdapter.commit, visibleRoute],
   );
   const [coordinator] = useState(
     () => new WorkspaceNavigationCoordinator(coordinatorPorts),
@@ -202,7 +199,6 @@ export function WorkspaceNavigationProvider({
           ? null
           : coordinator.captureProjectSelection({
               kind: input.type,
-              requestApiUrl: input.requestApiUrl,
             }),
       clearThreadForCurrentProject: async () => {
         await coordinator.clearThreadForCurrentProject();

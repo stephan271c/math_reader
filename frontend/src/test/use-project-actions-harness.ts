@@ -146,9 +146,8 @@ function UploadRuntimeProjectProbe({
   onGetUploadProjectId: (getUploadProjectId: GetUploadProjectId) => void;
 }) {
   const { ensureProjectByName } = useProjectActions();
-  const { activeProjectId, apiUrl } = useWorkspaceScope();
+  const { activeProjectId } = useWorkspaceScope();
   const getUploadProjectId = useUploadTargetProject({
-    apiUrl,
     ensureProjectByName,
     projectId: activeProjectId,
   });
@@ -161,11 +160,9 @@ function UploadRuntimeProjectProbe({
 
 function searchParamsForProps({
   activeProjectId,
-  apiUrl,
   projectId,
 }: ProjectActionHarnessProps) {
   const searchParams = new URLSearchParams();
-  searchParams.set("apiUrl", apiUrl);
   const requestedProjectId = projectId ?? activeProjectId;
   if (requestedProjectId) {
     searchParams.set("projectId", requestedProjectId);
@@ -249,7 +246,7 @@ export function renderProjectActionsHarness(
           { searchParams },
           createElement(
             WorkspaceScopeProvider,
-            null,
+            { apiUrl: props.apiUrl },
             createElement(
               WorkspaceNavigationProvider,
               null,

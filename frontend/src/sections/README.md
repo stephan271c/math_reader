@@ -70,9 +70,9 @@ unless their README identifies a specific cross-feature contract.
 
 ## Key invariants
 
-- Workspace identity is scoped by API URL, project, thread, and selected
-  documents. Async work must verify that captured scope before publishing
-  results or changing the route.
+- Within the one configured backend, workspace identity is scoped by project,
+  thread, and selected documents. Async work must verify that captured scope
+  before publishing results or changing the route.
 - Route state is authoritative for the visible workspace. Query data and
   persisted reader state become authoritative only after their matching scope
   is loaded and validated.

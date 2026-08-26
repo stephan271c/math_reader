@@ -5,6 +5,7 @@ import {
   createElement,
   use,
   useCallback,
+  useEffect,
   useMemo,
   type ReactNode,
 } from "react";
@@ -12,12 +13,13 @@ import { useSearchParams } from "next/navigation";
 import {
   createParser,
   parseAsString,
+  useQueryState,
   useQueryStates,
   type Options as QueryStateOptions,
   type Values,
 } from "nuqs";
 
-import { DEFAULT_API_URL, DEFAULT_ASSISTANT_ID } from "@/lib/chat/config";
+import { DEFAULT_ASSISTANT_ID } from "@/lib/chat/config";
 import { parseDocumentIds, serializeDocumentIds } from "@/lib/chat/scope";
 
 const parseAsDocumentIds = createParser({
@@ -29,7 +31,6 @@ const parseAsDocumentIds = createParser({
 }).withDefault([]);
 
 const workspaceRouteParsers = {
-  apiUrl: parseAsString.withDefault(DEFAULT_API_URL),
   assistantId: parseAsString.withDefault(DEFAULT_ASSISTANT_ID),
   projectId: parseAsString.withDefault(""),
   threadId: parseAsString,
@@ -68,9 +69,20 @@ export function WorkspaceRouteStateProvider({
   children: ReactNode;
 }) {
   const [routeState, setRouteState] = useQueryStates(workspaceRouteParsers);
+  const [legacyApiUrl, setLegacyApiUrl] = useQueryState(
+    "apiUrl",
+    parseAsString,
+  );
   const searchParams = useSearchParams();
   const hasProjectIdQuery = searchParams.has("projectId");
   const hasDocumentIdsQuery = searchParams.has("documentIds");
+
+  useEffect(() => {
+    if (legacyApiUrl === null) {
+      return;
+    }
+    void setLegacyApiUrl(null, { history: "replace" });
+  }, [legacyApiUrl, setLegacyApiUrl]);
 
   const setProjectScopedRouteState = useCallback(
     (next: ProjectScopedRouteStateUpdate, options?: QueryStateOptions) =>
@@ -80,7 +92,6 @@ export function WorkspaceRouteStateProvider({
 
   const value = useMemo<WorkspaceRouteState>(
     () => ({
-      apiUrl: routeState.apiUrl,
       assistantId: routeState.assistantId,
       projectId: routeState.projectId,
       threadId: routeState.threadId,
@@ -92,7 +103,6 @@ export function WorkspaceRouteStateProvider({
     [
       hasDocumentIdsQuery,
       hasProjectIdQuery,
-      routeState.apiUrl,
       routeState.assistantId,
       routeState.documentIds,
       routeState.projectId,

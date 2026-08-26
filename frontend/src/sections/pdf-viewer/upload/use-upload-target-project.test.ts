@@ -15,21 +15,18 @@ function projectFixture(id: string, name = id): ProjectRead {
 }
 
 function UploadTargetProjectProbe({
-  apiUrl,
   ensureProjectByName,
   onGetUploadProjectId,
   projectId,
 }: {
-  apiUrl: string;
   ensureProjectByName: (
     name: string,
-    options?: { apiUrl?: string; select?: boolean },
+    options?: { select?: boolean },
   ) => Promise<ProjectRead>;
   onGetUploadProjectId: (getUploadProjectId: GetUploadProjectId) => void;
   projectId: string;
 }) {
   const getUploadProjectId = useUploadTargetProject({
-    apiUrl,
     ensureProjectByName,
     projectId,
   });
@@ -42,21 +39,18 @@ function UploadTargetProjectProbe({
 }
 
 function renderUploadTargetProjectHarness({
-  apiUrl = "http://api.test",
   ensureProjectByName,
   projectId,
 }: {
-  apiUrl?: string;
   ensureProjectByName: (
     name: string,
-    options?: { apiUrl?: string; select?: boolean },
+    options?: { select?: boolean },
   ) => Promise<ProjectRead>;
   projectId: string;
 }) {
   let getUploadProjectId: GetUploadProjectId | null = null;
   const view = render(
     createElement(UploadTargetProjectProbe, {
-      apiUrl,
       ensureProjectByName,
       onGetUploadProjectId: (nextGetUploadProjectId) => {
         getUploadProjectId = nextGetUploadProjectId;
@@ -105,11 +99,10 @@ test("upload target resolver returns the active project without lookup", async (
 test("upload target resolver derives a project name without selecting it", async () => {
   const ensureCalls: Array<{
     name: string;
-    options?: { apiUrl?: string; select?: boolean };
+    options?: { select?: boolean };
   }> = [];
   const ensuredProject = projectFixture("project-derived", "Derived Upload");
   const harness = renderUploadTargetProjectHarness({
-    apiUrl: "http://api.upload.test",
     ensureProjectByName: async (name, options) => {
       ensureCalls.push({ name, options });
       return ensuredProject;
@@ -134,7 +127,7 @@ test("upload target resolver derives a project name without selecting it", async
     assert.deepEqual(ensureCalls, [
       {
         name: "Derived Upload",
-        options: { apiUrl: "http://api.upload.test", select: false },
+        options: { select: false },
       },
     ]);
   } finally {

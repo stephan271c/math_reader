@@ -16,7 +16,6 @@ import {
 
 type PendingThreadDelete = {
   scope: {
-    apiUrl: string;
     projectId: string;
     threadId: CanonicalThreadId;
   };
@@ -56,8 +55,7 @@ export function ProjectThreadHistory({
   const rename = useThreadRename({ apiUrl, projectId });
 
   const visibleThreadPendingDelete =
-    threadPendingDelete?.scope.apiUrl === apiUrl &&
-    threadPendingDelete.scope.projectId === projectId
+    threadPendingDelete?.scope.projectId === projectId
       ? threadPendingDelete
       : null;
 
@@ -88,7 +86,7 @@ export function ProjectThreadHistory({
   const handleDeleteThread = async () => {
     if (!visibleThreadPendingDelete || deletingThreadId) return;
     try {
-      await deleteThread(visibleThreadPendingDelete.scope);
+      await deleteThread({ apiUrl, ...visibleThreadPendingDelete.scope });
       setThreadPendingDelete(null);
     } catch {
       // useThreadDelete owns user-visible failure handling.
@@ -119,7 +117,6 @@ export function ProjectThreadHistory({
           onDeleteThread={(thread) =>
             setThreadPendingDelete({
               scope: {
-                apiUrl,
                 projectId,
                 threadId: thread.id,
               },

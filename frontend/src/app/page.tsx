@@ -1,9 +1,11 @@
 import React, { Suspense } from "react";
+import { redirect } from "next/navigation";
 import { WorkspacePage } from "@/views/WorkspacePage";
 import {
   loadInitialWorkspaceQueryState,
   type WorkspaceSearchParams,
 } from "@/lib/workspace/initial-data";
+import { serverBackendUrl } from "@/lib/server/backend-url";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +15,9 @@ export default async function DemoPage({
   searchParams: Promise<WorkspaceSearchParams>;
 }): Promise<React.ReactNode> {
   const resolvedSearchParams = await searchParams;
+  if (Object.hasOwn(resolvedSearchParams, "apiUrl")) {
+    redirect(canonicalWorkspacePath(resolvedSearchParams));
+  }
 
   return (
     <Suspense fallback={<WorkspaceLoading />}>
@@ -21,12 +26,26 @@ export default async function DemoPage({
   );
 }
 
+function canonicalWorkspacePath(searchParams: WorkspaceSearchParams): string {
+  const canonical = new URLSearchParams();
+  for (const [key, value] of Object.entries(searchParams)) {
+    if (key === "apiUrl" || value === undefined) continue;
+    const values = Array.isArray(value) ? value : [value];
+    for (const item of values) canonical.append(key, item);
+  }
+  const query = canonical.toString();
+  return query ? `/?${query}` : "/";
+}
+
 async function WorkspaceWithInitialData({
   searchParams,
 }: {
   searchParams: WorkspaceSearchParams;
 }) {
-  const dehydratedState = await loadInitialWorkspaceQueryState(searchParams);
+  const dehydratedState = await loadInitialWorkspaceQueryState(
+    searchParams,
+    serverBackendUrl(),
+  );
 
   return <WorkspacePage dehydratedState={dehydratedState} />;
 }

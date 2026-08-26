@@ -40,29 +40,13 @@ function anchorFixture(id: string, threadId: string): ChatAnchorOverlayRead {
 
 test("deleteThreadWithCache deletes with captured scope and removes from that cache key", async () => {
   const queryClient = new QueryClient();
-  const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
-  const singleThreadKey = queryKeys.chatThread(
-    request.apiUrl,
-    request.threadId,
-  );
-  const otherKey = queryKeys.projectThreads(request.apiUrl, "project-2");
-  const anchorsKey = queryKeys.documentChatAnchors(
-    request.apiUrl,
-    "doc-1",
-    0,
-    0,
-  );
-  const messagesKey = queryKeys.threadMessages(
-    request.apiUrl,
-    request.threadId,
-  );
+  const key = queryKeys.projectThreads(request.projectId);
+  const singleThreadKey = queryKeys.chatThread(request.threadId);
+  const otherKey = queryKeys.projectThreads("project-2");
+  const anchorsKey = queryKeys.documentChatAnchors("doc-1", 0, 0);
+  const messagesKey = queryKeys.threadMessages(request.threadId);
   const otherThreadMessagesKey = queryKeys.threadMessages(
-    request.apiUrl,
     canonicalThreadId("thread-2"),
-  );
-  const otherApiMessagesKey = queryKeys.threadMessages(
-    "http://other-api.test",
-    request.threadId,
   );
   const otherThread = threadFixture("thread-other", "project-2");
   const deleteCalls: Array<[string, string, string]> = [];
@@ -81,7 +65,6 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   ]);
   queryClient.setQueryData(messagesKey, [{ id: "message-remove" }]);
   queryClient.setQueryData(otherThreadMessagesKey, [{ id: "message-keep" }]);
-  queryClient.setQueryData(otherApiMessagesKey, [{ id: "message-other-api" }]);
   await deleteThreadWithCache({
     clearThreadId: () => {
       operations.push("clear");
@@ -110,9 +93,6 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   assert.deepEqual(queryClient.getQueryData(otherThreadMessagesKey), [
     { id: "message-keep" },
   ]);
-  assert.deepEqual(queryClient.getQueryData(otherApiMessagesKey), [
-    { id: "message-other-api" },
-  ]);
   assert.equal(clearedThreadId, true);
 });
 
@@ -140,7 +120,7 @@ test("deleteThreadWithCache invalidates only captured key on error", async (t) =
 
   assert.deepEqual(invalidations, [
     {
-      queryKey: queryKeys.projectThreadsRoot(request.apiUrl, request.projectId),
+      queryKey: queryKeys.projectThreadsRoot(request.projectId),
     },
   ]);
 });
@@ -149,7 +129,7 @@ test("deleteThreadWithCache rethrows backend delete error when error invalidatio
   const queryClient = new QueryClient();
   const deleteError = new Error("delete failed");
   const invalidationError = new Error("invalidation failed");
-  const queryKey = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  const queryKey = queryKeys.projectThreads(request.projectId);
   queryClient.setQueryData(queryKey, [threadFixture("thread-1")]);
   const observer = new QueryObserver(queryClient, {
     queryFn: async () => {
@@ -182,7 +162,7 @@ test("deleteThreadWithCache rethrows backend delete error when error invalidatio
 
 test("deleteThreadWithCache attempts a failed post-delete refetch only once", async () => {
   const queryClient = new QueryClient();
-  const queryKey = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  const queryKey = queryKeys.projectThreads(request.projectId);
   const refetchError = new Error("refetch failed");
   let deleteCalls = 0;
   let refetchCalls = 0;
@@ -299,14 +279,14 @@ test("deleteThreadWithCache clears current route after successful delete even wh
   assert.equal(clearedThreadId, true);
   assert.deepEqual(invalidations, [
     {
-      queryKey: queryKeys.projectThreadsRoot(request.apiUrl, request.projectId),
+      queryKey: queryKeys.projectThreadsRoot(request.projectId),
     },
   ]);
 });
 
 test("deleteThreadWithCache swallows route clear failure after cache invalidation", async (t) => {
   const queryClient = new QueryClient();
-  const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  const key = queryKeys.projectThreads(request.projectId);
   const invalidations: unknown[] = [];
   queryClient.setQueryData(key, [threadFixture("thread-1")]);
   t.mock.method(queryClient, "invalidateQueries", (filters: unknown) => {
@@ -327,14 +307,14 @@ test("deleteThreadWithCache swallows route clear failure after cache invalidatio
   assert.deepEqual(queryClient.getQueryData(key), []);
   assert.deepEqual(invalidations, [
     {
-      queryKey: queryKeys.projectThreadsRoot(request.apiUrl, request.projectId),
+      queryKey: queryKeys.projectThreadsRoot(request.projectId),
     },
   ]);
 });
 
 test("deleteThreadWithCache patches captured cache without clearing route after scope changes", async () => {
   const queryClient = new QueryClient();
-  const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  const key = queryKeys.projectThreads(request.projectId);
   queryClient.setQueryData(key, [
     threadFixture("thread-1"),
     threadFixture("thread-2"),

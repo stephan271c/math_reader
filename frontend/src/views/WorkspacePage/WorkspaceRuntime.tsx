@@ -11,12 +11,13 @@ import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navi
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import { ChatRuntimeProvider } from "@/sections/chat/runtime/chat-runtime-provider";
 import { WorkspaceSelectionScope } from "./workspace-selection-scope";
+import { DEFAULT_API_URL } from "@/lib/chat/config";
 
 export function WorkspaceRuntime() {
   return (
     <>
       <Toaster />
-      <WorkspaceScopeProvider>
+      <WorkspaceScopeProvider apiUrl={DEFAULT_API_URL}>
         <ScopedWorkspaceRuntime />
       </WorkspaceScopeProvider>
     </>
@@ -24,12 +25,12 @@ export function WorkspaceRuntime() {
 }
 
 function ScopedWorkspaceRuntime() {
-  const { activeProjectId: projectId, apiUrl } = useWorkspaceScope();
+  const { activeProjectId: projectId } = useWorkspaceScope();
 
   return (
     <WorkspaceNavigationProvider>
       <ChatRuntimeProvider>
-        <WorkspaceSelectionScope apiUrl={apiUrl} projectId={projectId}>
+        <WorkspaceSelectionScope projectId={projectId}>
           <ProjectActionsProvider>
             <PdfViewerProvider>
               <ReaderWorkspace />

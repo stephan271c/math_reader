@@ -170,7 +170,6 @@ function HydrationHarness({
 
 test("an empty workspace becomes a hydration target without viewer readiness", () => {
   const scope: VisibleWorkspaceScope = {
-    apiUrl: "http://api.test",
     projectId: "project-empty",
     threadId: null,
   };
@@ -197,7 +196,6 @@ test("an empty workspace becomes a hydration target without viewer readiness", (
 
 test("complete target identity changes with supported hydration inputs", () => {
   const scope: VisibleWorkspaceScope = {
-    apiUrl: "http://api.test",
     projectId: "project-1",
     threadId: "thread-1",
   };
@@ -228,7 +226,7 @@ test("complete target identity changes with supported hydration inputs", () => {
   const initial = deriveTarget(scope, 2);
   const replacementPage = deriveTarget({ ...scope }, 3);
   const replacementScope = deriveTarget(
-    { ...scope, apiUrl: "http://replacement-api.test" },
+    { ...scope, projectId: "project-2" },
     2,
   );
 

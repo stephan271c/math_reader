@@ -29,6 +29,7 @@ import {
   canonicalThreadId,
   type CanonicalThreadId,
 } from "@/lib/chat/canonical-thread-id";
+import { DEFAULT_API_URL } from "@/lib/chat/config";
 
 export type WorkspaceScopeThreadWorkspace =
   | {
@@ -41,7 +42,6 @@ export type WorkspaceScopeThreadWorkspace =
     };
 
 export type WorkspaceProjectDocumentsFailure = Readonly<{
-  apiUrl: string;
   error: unknown;
   projectId: string;
   retry: () => boolean;
@@ -70,24 +70,37 @@ const WorkspaceScopeContext = createContext<WorkspaceScope | undefined>(
   undefined,
 );
 
-export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
+export function WorkspaceScopeProvider({
+  apiUrl = DEFAULT_API_URL,
+  children,
+}: {
+  apiUrl?: string;
+  children?: ReactNode;
+}) {
   return (
     <WorkspaceRouteStateProvider>
-      <WorkspaceScopeStateProvider>{children}</WorkspaceScopeStateProvider>
+      <WorkspaceScopeStateProvider apiUrl={apiUrl}>
+        {children}
+      </WorkspaceScopeStateProvider>
     </WorkspaceRouteStateProvider>
   );
 }
 
-function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
+function WorkspaceScopeStateProvider({
+  apiUrl,
+  children,
+}: {
+  apiUrl: string;
+  children: ReactNode;
+}) {
   const routeState = useWorkspaceRouteState();
   const {
     activeProjectId,
-    apiUrl,
     loading,
     projects,
     projectsLoaded,
     requestedProjectId,
-  } = useActiveProject(routeState);
+  } = useActiveProject(apiUrl, routeState);
   const { documentIds, hasDocumentIdsQuery, threadId } = routeState;
   const selectedCanonicalThreadId = threadId
     ? canonicalThreadId(threadId)
@@ -100,10 +113,7 @@ function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
     pollStatuses: true,
   });
   const { refetch: refetchProjectDocuments } = projectDocumentsQuery;
-  const projectDocumentsScopeRef = useLatestRef({
-    apiUrl,
-    projectId: activeProjectId,
-  });
+  const projectDocumentsScopeRef = useLatestRef(activeProjectId);
   const projectDocuments = useMemo(
     () => projectDocumentsQuery.data ?? [],
     [projectDocumentsQuery.data],
@@ -111,12 +121,8 @@ function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
   const projectDocumentsReadyForWorkspaceSync =
     !activeProjectId || projectDocumentsQuery.isSuccess;
   const retryProjectDocuments = useCallback(
-    (expectedApiUrl: string, expectedProjectId: string) => {
-      const currentScope = projectDocumentsScopeRef.current;
-      if (
-        currentScope.apiUrl !== expectedApiUrl ||
-        currentScope.projectId !== expectedProjectId
-      ) {
+    (expectedProjectId: string) => {
+      if (projectDocumentsScopeRef.current !== expectedProjectId) {
         return false;
       }
       void refetchProjectDocuments();
@@ -129,15 +135,13 @@ function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
       () =>
         activeProjectId && projectDocumentsQuery.isError
           ? {
-              apiUrl,
               error: projectDocumentsQuery.error,
               projectId: activeProjectId,
-              retry: () => retryProjectDocuments(apiUrl, activeProjectId),
+              retry: () => retryProjectDocuments(activeProjectId),
             }
           : null,
       [
         activeProjectId,
-        apiUrl,
         projectDocumentsQuery.error,
         projectDocumentsQuery.isError,
         retryProjectDocuments,

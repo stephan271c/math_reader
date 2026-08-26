@@ -23,9 +23,7 @@ import { usePdfWorkspaceCaptureRegistration } from "./use-pdf-workspace-capture-
 
 const API_URL = "http://api.test";
 const PROJECT_ID = "project-1";
-const NOW = "2026-07-15T12:00:00.000Z";
 const DEFAULT_SCOPE: VisibleWorkspaceScope = {
-  apiUrl: API_URL,
   projectId: PROJECT_ID,
   threadId: null,
 };

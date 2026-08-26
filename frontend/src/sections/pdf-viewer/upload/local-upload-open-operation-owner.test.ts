@@ -106,7 +106,6 @@ test("current-project open skips selection and completes independently", async (
   const secondFile = fileFixture("Second.pdf");
   const firstOpen = owner.open(
     {
-      apiUrl: "http://api.test",
       file: firstFile,
       projectId: "project-1",
     },
@@ -114,7 +113,6 @@ test("current-project open skips selection and completes independently", async (
   );
   const secondOpen = owner.open(
     {
-      apiUrl: "http://api.test",
       file: secondFile,
       projectId: "project-1",
     },
@@ -169,7 +167,6 @@ test("empty-project open records its target before explicit selection", async ()
   });
   const opened = owner.open(
     {
-      apiUrl: "http://api.test",
       file: fileFixture("Created.pdf"),
       projectId: "",
     },
@@ -219,7 +216,6 @@ test("route publication alone never authorizes an unresolved attempt", async () 
   });
   const opened = owner.open(
     {
-      apiUrl: "http://api.test",
       file: fileFixture("Unresolved.pdf"),
       projectId: "",
     },
@@ -236,9 +232,8 @@ test("route publication alone never authorizes an unresolved attempt", async () 
   assert.deepEqual(harness.events, []);
 });
 
-test("API or project replacement makes provisioning success and failure inert", async () => {
+test("project replacement makes provisioning success and failure inert", async () => {
   for (const replacement of [
-    { apiUrl: "http://api-next.test", projectId: "" },
     { apiUrl: "http://api.test", projectId: "project-unrelated" },
   ]) {
     for (const outcome of ["resolve", "reject"] as const) {
@@ -256,7 +251,6 @@ test("API or project replacement makes provisioning success and failure inert", 
       });
       const opened = owner.open(
         {
-          apiUrl: "http://api.test",
           file: fileFixture(`${outcome}.pdf`),
           projectId: "",
         },
@@ -288,7 +282,6 @@ test("current provisioning failure is reported", async () => {
   });
   const opened = owner.open(
     {
-      apiUrl: "http://api.test",
       file: fileFixture("Failure.pdf"),
       projectId: "",
     },
@@ -322,7 +315,6 @@ test("missing and mismatched project IDs stop before selection or preview", asyn
     });
     const opened = owner.open(
       {
-        apiUrl: "http://api.test",
         file: fileFixture("Invalid.pdf"),
         projectId: scenario.capturedProjectId,
       },
@@ -352,7 +344,6 @@ test("unrelated replacement during selection makes success and failure inert", a
     });
     const opened = owner.open(
       {
-        apiUrl: "http://api.test",
         file: fileFixture(`Selection ${outcome}.pdf`),
         projectId: "",
       },
@@ -394,7 +385,6 @@ test("overlapping empty opens independently continue to the same resolved target
   });
   const firstOpen = owner.open(
     {
-      apiUrl: "http://api.test",
       file: fileFixture("First.pdf"),
       projectId: "",
     },
@@ -402,7 +392,6 @@ test("overlapping empty opens independently continue to the same resolved target
   );
   const secondOpen = owner.open(
     {
-      apiUrl: "http://api.test",
       file: fileFixture("Second.pdf"),
       projectId: "",
     },
@@ -461,7 +450,6 @@ test("overlapping different targets only continue against the latest exact route
   });
   const firstOpen = owner.open(
     {
-      apiUrl: "http://api.test",
       file: fileFixture("First Target.pdf"),
       projectId: "",
     },
@@ -469,7 +457,6 @@ test("overlapping different targets only continue against the latest exact route
   );
   const secondOpen = owner.open(
     {
-      apiUrl: "http://api.test",
       file: fileFixture("Second Target.pdf"),
       projectId: "",
     },
@@ -515,7 +502,6 @@ test("project replacement during preview makes success and failure inert", async
     });
     const opened = owner.open(
       {
-        apiUrl: "http://api.test",
         file: fileFixture(`Preview ${outcome}.pdf`),
         projectId: "project-1",
       },
@@ -557,7 +543,6 @@ test("dispose at every awaited boundary leaves old attempts inert after activati
     });
     const opened = owner.open(
       {
-        apiUrl: "http://api.test",
         file: fileFixture(`${boundary}.pdf`),
         projectId: currentScope.current.projectId,
       },

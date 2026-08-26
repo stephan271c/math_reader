@@ -31,7 +31,6 @@ function renderStartupHarness(projectId = "project-a") {
   const hook = renderHook(
     (props: { apiUrl: string; projectId: string }) =>
       useEmbedPdfViewerStartup({
-        apiUrl: props.apiUrl,
         docManagerRef,
         initializeViewerRegistry,
         isRunTokenActive,
@@ -63,7 +62,7 @@ test("viewer startup stays dormant and shares one first-readiness handoff", asyn
   assert.equal(harness.hook.result.current.viewerMount.enabled, false);
   assert.equal(
     harness.hook.result.current.viewerMount.mountKey,
-    JSON.stringify([JSON.stringify(["http://api.test", "project-a"]), null]),
+    JSON.stringify(["project-a", null]),
   );
 
   let firstReady!: Promise<DocumentManagerCapability | null>;

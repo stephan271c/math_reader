@@ -392,7 +392,7 @@ test("task routes expose only statement extraction and its reasoning control", a
 
 test("manual connections use manual models without manual remote refresh", async (t) => {
   const client = createQueryClient();
-  const composerCatalogKey = queryKeys.llmChatModelCatalog(apiUrl);
+  const composerCatalogKey = queryKeys.llmChatModelCatalog();
   client.setQueryData(composerCatalogKey, {
     defaultOptionKey: null,
     options: [],
@@ -1180,12 +1180,12 @@ test("external source mutation stays pending across settings tab navigation", as
   await waitFor(() => assert.equal(view.queryByRole("dialog"), null));
 });
 
-test("a pending OCR save for another API URL does not block ordinary close", async (t) => {
+test("a pending OCR save blocks close with the shared mutation key", async (t) => {
   const client = createQueryClient();
   const pendingOtherSave = deferred<void>();
   const otherMutation = client.getMutationCache().build(client, {
     mutationFn: () => pendingOtherSave.promise,
-    mutationKey: mutationKeys.ocrSettings("http://other-backend.test"),
+    mutationKey: mutationKeys.ocrSettings(),
   });
   const otherExecution = otherMutation.execute(undefined);
   const originalFetch = globalThis.fetch;
@@ -1212,10 +1212,12 @@ test("a pending OCR save for another API URL does not block ordinary close", asy
   assert.ok(view.getByRole("dialog"));
 
   await user.click(view.getByRole("button", { name: "Close" }));
-  await waitFor(() => assert.equal(view.queryByRole("dialog"), null));
+  assert.ok(view.getByRole("dialog"));
 
   await act(async () => {
     pendingOtherSave.resolve();
     await otherExecution;
   });
+  await user.click(view.getByRole("button", { name: "Close" }));
+  await waitFor(() => assert.equal(view.queryByRole("dialog"), null));
 });

@@ -16,7 +16,6 @@ import { LocalUploadOpenOperationOwner } from "./local-upload-open-operation-own
 import { useUploadTargetProject } from "./use-upload-target-project";
 
 interface UseLocalUploadRuntimeOptions {
-  apiUrl: string;
   projectId: string;
   viewerState: ViewerState;
 }
@@ -25,7 +24,7 @@ interface UseLocalUploadActionsRuntimeOptions {
   apiUrl: string;
   ensureProjectByName: (
     name: string,
-    options?: { apiUrl?: string; select?: boolean },
+    options?: { select?: boolean },
   ) => Promise<ProjectRead>;
   openLocalBuffer: (input: {
     file: File;
@@ -39,7 +38,6 @@ interface UseLocalUploadActionsRuntimeOptions {
 }
 
 export function useLocalUploadDraftRuntime({
-  apiUrl,
   projectId,
   viewerState,
 }: UseLocalUploadRuntimeOptions) {
@@ -56,13 +54,11 @@ export function useLocalUploadDraftRuntime({
     return () => localUploadOpenOperationOwner.dispose();
   }, [localUploadOpenOperationOwner]);
   const localUploadListStateByTempId = useLocalUploadListState({
-    apiUrl,
     localUploadDraftsByTempId,
     viewerState,
   });
 
   useLocalUploadDraftCleanup({
-    apiUrl,
     localUploadDraftStore,
     localUploadDraftsByTempId,
     openViewerDocumentIds: viewerState.openDocumentIds,
@@ -88,7 +84,6 @@ export function useLocalUploadActionsRuntime({
 }: UseLocalUploadActionsRuntimeOptions) {
   const extractionSettings = useExtractionSettings();
   const getUploadProjectId = useUploadTargetProject({
-    apiUrl,
     ensureProjectByName,
     projectId,
   });

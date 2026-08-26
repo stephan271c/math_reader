@@ -7,22 +7,14 @@ import {
 } from "./visible-scope";
 
 const sourceScope: VisibleWorkspaceScope = {
-  apiUrl: "http://api.test",
   projectId: "project-1",
   threadId: "thread-1",
 };
 
-test("sameVisibleWorkspaceScope requires exact API, project, and thread identity", () => {
+test("sameVisibleWorkspaceScope requires exact project and thread identity", () => {
   assert.equal(
     sameVisibleWorkspaceScope(sourceScope, { ...sourceScope }),
     true,
-  );
-  assert.equal(
-    sameVisibleWorkspaceScope(sourceScope, {
-      ...sourceScope,
-      apiUrl: "http://other-api.test",
-    }),
-    false,
   );
   assert.equal(
     sameVisibleWorkspaceScope(sourceScope, {

@@ -28,7 +28,6 @@ const regionB: DrawableHighlightRegion = {
   bbox_2d: [5, 6, 7, 8],
 };
 const scopeA: ActiveThreadHighlightScope = {
-  apiUrl: "http://api.test",
   backendDocumentId: "backend-document-a",
   pageEnd: 8,
   pageStart: 0,
@@ -187,7 +186,6 @@ test("thread deletion publishes empty query data before removal clears installed
   });
   const threadId = canonicalThreadId(scopeA.threadId);
   const highlightsKey = queryKeys.threadSelectionHighlights(
-    scopeA.apiUrl,
     scopeA.projectId,
     threadId,
     scopeA.backendDocumentId,
@@ -257,7 +255,6 @@ test("thread deletion publishes empty query data before removal clears installed
   const replacementsBeforeDeletion = replacements.length;
   await act(async () => {
     removeDeletedThreadFromCache(queryClient, {
-      apiUrl: scopeA.apiUrl,
       projectId: scopeA.projectId,
       threadId,
     });

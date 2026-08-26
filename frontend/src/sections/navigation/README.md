@@ -76,9 +76,9 @@ for tests. There is intentionally no barrel export for the directory.
 - The workspace navigation presentation is authoritative for which pane and tab
   are visible; local components keep only ephemeral UI state such as expanded
   folders, drafts, dialogs, and pagination visibility.
-- Every query and mutation is scoped by the current `apiUrl` and project ID.
-  Async rename/delete handlers guard against applying a completion to a newer
-  visible scope.
+- Every query and mutation is scoped by its backend resource identity, including
+  project ID where applicable. Async rename/delete handlers guard against
+  applying a completion to a newer visible project or thread scope.
 - Thread deletion must reconcile list/detail caches and detach the chat reader;
   deleting the active thread must also clear it through workspace navigation.
 - Backend document IDs and viewer document IDs are distinct identities. A

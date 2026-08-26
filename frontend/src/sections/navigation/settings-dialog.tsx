@@ -38,16 +38,16 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
   const isSavingOcr =
     useIsMutating({
       exact: true,
-      mutationKey: mutationKeys.ocrSettings(apiUrl),
+      mutationKey: mutationKeys.ocrSettings(),
     }) > 0;
   const isSavingExternalSource =
     useIsMutating({
-      mutationKey: mutationKeys.externalSourceSettings(apiUrl),
+      mutationKey: mutationKeys.externalSourceSettings(),
     }) > 0;
   const isSavingVectorEmbeddings =
     useIsMutating({
       exact: true,
-      mutationKey: mutationKeys.vectorEmbeddingSettings(apiUrl),
+      mutationKey: mutationKeys.vectorEmbeddingSettings(),
     }) > 0;
 
   useEffect(() => {
@@ -156,14 +156,14 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
                 value="ocr-service"
                 className="mt-0 h-full overflow-y-auto data-[state=inactive]:hidden"
               >
-                <OcrSettingsPanel key={apiUrl} apiUrl={apiUrl} />
+                <OcrSettingsPanel apiUrl={apiUrl} />
               </TabsContent>
               <TabsContent
                 forceMount
                 value="vector-embeddings"
                 className="mt-0 h-full overflow-y-auto data-[state=inactive]:hidden"
               >
-                <VectorEmbeddingSettingsPanel key={apiUrl} apiUrl={apiUrl} />
+                <VectorEmbeddingSettingsPanel apiUrl={apiUrl} />
               </TabsContent>
               <TabsContent
                 forceMount

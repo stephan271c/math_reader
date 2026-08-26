@@ -17,7 +17,6 @@ type ProjectDeleteDraft = ProjectNavigationProject & {
 };
 
 interface UseProjectDeleteDialogOptions {
-  apiUrl: string;
   onDeleteSuccess?: (project: ProjectNavigationProject) => void;
   projectActions: Pick<ProjectActions, "deleteProject" | "isDeletingProject">;
   projects: readonly ProjectActionTarget[];
@@ -25,13 +24,12 @@ interface UseProjectDeleteDialogOptions {
 }
 
 export function useProjectDeleteDialog({
-  apiUrl,
   onDeleteSuccess,
   projectActions,
   projects,
   resetKey = null,
 }: UseProjectDeleteDialogOptions) {
-  const scope = useMemo(() => ({ apiUrl, resetKey }), [apiUrl, resetKey]);
+  const scope = useMemo(() => ({ resetKey }), [resetKey]);
   const [draft, setDraft] = useState<ProjectDeleteDraft | null>(null);
   const draftInScope = draft?.scope === scope ? draft : null;
   const draftProjectExists =

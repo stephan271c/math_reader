@@ -43,7 +43,7 @@ export function PdfViewerAdapterProvider({
   children,
   value,
 }: {
-  children: ReactNode;
+  children?: ReactNode;
   value: PdfViewerAdapterRuntimeValue;
 }) {
   const documentValue = useMemo<PdfAdapterDocumentSlice>(

@@ -18,7 +18,6 @@ export interface ProjectDeleteDialogView {
 }
 
 interface UseProjectManagementActionsOptions {
-  apiUrl: string;
   onDeleteSuccess?: (project: ProjectNavigationProject) => void;
   projectActions: Pick<
     ProjectActions,
@@ -32,20 +31,17 @@ interface UseProjectManagementActionsOptions {
 }
 
 export function useProjectManagementActions({
-  apiUrl,
   onDeleteSuccess,
   projectActions,
   projects,
   resetKey = null,
 }: UseProjectManagementActionsOptions) {
   const renameAction = useProjectRenameAction({
-    apiUrl,
     projectActions,
     projects,
     resetKey,
   });
   const rawDeleteDialog = useProjectDeleteDialog({
-    apiUrl,
     onDeleteSuccess,
     projectActions,
     projects,

@@ -13,7 +13,6 @@ import {
 } from "./transient-highlights";
 
 export type ActiveThreadHighlightScope = Readonly<{
-  apiUrl: string;
   backendDocumentId: string;
   pageEnd: number;
   pageStart: number;
@@ -62,7 +61,6 @@ export function projectActiveThreadSelectionHandoff(
   if (
     !scope ||
     !handoff ||
-    handoff.apiUrl !== scope.apiUrl ||
     handoff.projectId !== scope.projectId ||
     handoff.threadId !== scope.threadId
   ) {

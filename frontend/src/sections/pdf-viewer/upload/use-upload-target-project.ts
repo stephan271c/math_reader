@@ -3,16 +3,14 @@ import type { ProjectRead } from "@/lib/api/backend";
 import { projectNameFromFileName } from "@/lib/projects";
 
 interface UseUploadTargetProjectOptions {
-  apiUrl: string;
   ensureProjectByName: (
     name: string,
-    options?: { apiUrl?: string; select?: boolean },
+    options?: { select?: boolean },
   ) => Promise<ProjectRead>;
   projectId: string;
 }
 
 export function useUploadTargetProject({
-  apiUrl,
   ensureProjectByName,
   projectId,
 }: UseUploadTargetProjectOptions) {
@@ -24,11 +22,10 @@ export function useUploadTargetProject({
 
       const desiredName = projectNameFromFileName(file.name);
       const project = await ensureProjectByName(desiredName, {
-        apiUrl,
         select: false,
       });
       return project.id;
     },
-    [apiUrl, ensureProjectByName, projectId],
+    [ensureProjectByName, projectId],
   );
 }

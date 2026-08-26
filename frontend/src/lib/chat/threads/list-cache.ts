@@ -27,9 +27,12 @@ import {
   PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY,
 } from "@/sections/navigation/thread-pagination-profile";
 
-export type ProjectThreadScope = {
-  apiUrl: string;
+export type ProjectThreadCacheScope = {
   projectId: string;
+};
+
+export type ProjectThreadScope = ProjectThreadCacheScope & {
+  apiUrl: string;
 };
 
 type ProjectThreadDirectorySourcePage = Readonly<{
@@ -50,8 +53,8 @@ type ProjectThreadDirectorySource = Readonly<{
   readPage: (pageIndex: number) => ProjectThreadDirectorySourcePage | undefined;
 }>;
 
-function hasProjectThreadScope(scope: ProjectThreadScope): boolean {
-  return Boolean(scope.apiUrl && scope.projectId);
+function hasProjectThreadCacheScope(scope: ProjectThreadCacheScope): boolean {
+  return Boolean(scope.projectId);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -264,26 +267,22 @@ export function projectThreadsFromCachedQueryData(
 
 export function findCachedChatThread(
   queryClient: QueryClient,
-  apiUrl: string,
   threadId: CanonicalThreadId,
 ): ChatThread | undefined {
-  return queryClient.getQueryData<ChatThread>(
-    queryKeys.chatThread(apiUrl, threadId),
-  );
+  return queryClient.getQueryData<ChatThread>(queryKeys.chatThread(threadId));
 }
 
 export function findCachedProjectThreadSummary(
   queryClient: QueryClient,
-  apiUrl: string,
   threadId: CanonicalThreadId,
 ): ChatThreadSummary | undefined {
-  const singleThread = findCachedChatThread(queryClient, apiUrl, threadId);
+  const singleThread = findCachedChatThread(queryClient, threadId);
   if (singleThread) return singleThread;
 
   for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
-    queryKey: ["backend", apiUrl],
+    queryKey: ["backend", "projects"],
   })) {
-    if (queryKey[2] !== "projects" || queryKey[4] !== "threads") {
+    if (queryKey[1] !== "projects" || queryKey[3] !== "threads") {
       continue;
     }
     const thread = projectThreadsFromCachedQueryData(cachedData).find(
@@ -298,19 +297,19 @@ export function findCachedProjectThreadSummary(
 
 export function removeProjectThread(
   queryClient: QueryClient,
-  scope: ProjectThreadScope,
+  scope: ProjectThreadCacheScope,
   threadId: CanonicalThreadId,
 ): void {
-  if (!hasProjectThreadScope(scope)) {
+  if (!hasProjectThreadCacheScope(scope)) {
     return;
   }
 
   queryClient.removeQueries({
     exact: true,
-    queryKey: queryKeys.chatThread(scope.apiUrl, threadId),
+    queryKey: queryKeys.chatThread(threadId),
   });
 
-  const rootKey = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
+  const rootKey = queryKeys.projectThreadsRoot(scope.projectId);
   for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
     queryKey: rootKey,
   })) {
@@ -337,14 +336,14 @@ export function removeProjectThread(
 
 export function upsertProjectThread(
   queryClient: QueryClient,
-  scope: ProjectThreadScope,
+  scope: ProjectThreadCacheScope,
   thread: ChatThread,
 ): void {
-  if (!hasProjectThreadScope(scope)) {
+  if (!hasProjectThreadCacheScope(scope)) {
     return;
   }
 
-  const rootKey = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
+  const rootKey = queryKeys.projectThreadsRoot(scope.projectId);
   const summary: ChatThreadSummary = {
     id: thread.id,
     project_id: thread.project_id,
@@ -404,13 +403,13 @@ function renamedThreadSummary(
 /** Patch rename consumers without replacing cached workspace detail. */
 export async function publishProjectThreadRename(
   queryClient: QueryClient,
-  scope: ProjectThreadScope,
+  scope: ProjectThreadCacheScope,
   receipt: ChatThreadRenameReceipt,
 ): Promise<void> {
-  if (!hasProjectThreadScope(scope)) return;
+  if (!hasProjectThreadCacheScope(scope)) return;
 
-  const rootKey = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
-  const detailKey = queryKeys.chatThread(scope.apiUrl, receipt.id);
+  const rootKey = queryKeys.projectThreadsRoot(scope.projectId);
+  const detailKey = queryKeys.chatThread(receipt.id);
   await Promise.all([
     queryClient.cancelQueries({ queryKey: rootKey }),
     queryClient.cancelQueries({ exact: true, queryKey: detailKey }),
@@ -447,45 +446,43 @@ export async function publishProjectThreadRename(
     );
   }
 
-  queryClient.setQueryData<ChatThread>(
-    detailKey,
-    (current) =>
-      current
-        ? {
-            ...current,
-            title: receipt.title,
-            updated_at: receipt.updated_at,
-          }
-        : current,
+  queryClient.setQueryData<ChatThread>(detailKey, (current) =>
+    current
+      ? {
+          ...current,
+          title: receipt.title,
+          updated_at: receipt.updated_at,
+        }
+      : current,
   );
 }
 
 export async function publishProjectThread(
   queryClient: QueryClient,
-  scope: ProjectThreadScope,
+  scope: ProjectThreadCacheScope,
   thread: ChatThread,
 ): Promise<void> {
-  if (!hasProjectThreadScope(scope)) {
+  if (!hasProjectThreadCacheScope(scope)) {
     return;
   }
 
   await queryClient.cancelQueries({
-    queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
+    queryKey: queryKeys.projectThreadsRoot(scope.projectId),
   });
   upsertProjectThread(queryClient, scope, thread);
 }
 
 export function invalidateProjectThreads(
   queryClient: QueryClient,
-  scope: ProjectThreadScope,
+  scope: ProjectThreadCacheScope,
 ): Promise<void> {
-  if (!hasProjectThreadScope(scope)) {
+  if (!hasProjectThreadCacheScope(scope)) {
     return Promise.resolve();
   }
 
   return queryClient.invalidateQueries(
     {
-      queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
+      queryKey: queryKeys.projectThreadsRoot(scope.projectId),
     },
     { throwOnError: true },
   );

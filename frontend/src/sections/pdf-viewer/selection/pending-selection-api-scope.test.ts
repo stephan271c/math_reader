@@ -19,31 +19,28 @@ function rawSelection(viewerDocumentId: string) {
   });
 }
 
-test("pending collection survives thread/tab changes but resets with API/project scope", () => {
+test("pending collection survives thread changes but resets with project scope", () => {
   let controls: Controls | undefined;
   function Probe() {
     controls = useSelection();
     return null;
   }
   function ScopedHarness({
-    apiUrl,
     projectId,
     threadId: _threadId,
   }: {
-    apiUrl: string;
     projectId: string;
     threadId: string;
   }) {
     return createElement(
       WorkspaceSelectionScope,
-      { apiUrl, projectId },
+      { projectId },
       createElement(Probe),
     );
   }
 
   const view = render(
     createElement(ScopedHarness, {
-      apiUrl: "http://api-a.test",
       projectId: "project-1",
       threadId: "thread-1",
     }),
@@ -60,7 +57,6 @@ test("pending collection survives thread/tab changes but resets with API/project
 
   view.rerender(
     createElement(ScopedHarness, {
-      apiUrl: "http://api-a.test",
       projectId: "project-1",
       threadId: "thread-2",
     }),
@@ -69,7 +65,6 @@ test("pending collection survives thread/tab changes but resets with API/project
 
   view.rerender(
     createElement(ScopedHarness, {
-      apiUrl: "http://api-a.test",
       projectId: "project-2",
       threadId: "thread-2",
     }),
@@ -84,12 +79,4 @@ test("pending collection survives thread/tab changes but resets with API/project
     });
   });
   assert.equal(controls.pendingSelections.length, 1);
-  view.rerender(
-    createElement(ScopedHarness, {
-      apiUrl: "http://api-b.test",
-      projectId: "project-2",
-      threadId: "thread-2",
-    }),
-  );
-  assert.deepEqual(controls.pendingSelections, []);
 });

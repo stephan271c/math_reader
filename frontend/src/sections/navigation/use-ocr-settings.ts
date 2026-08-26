@@ -57,13 +57,13 @@ export function useOcrSettings({ apiUrl }: { apiUrl: string }) {
   const draftIsDirtyRef = useRef(false);
 
   const ocrQuery = useQuery({
-    queryKey: queryKeys.ocrSettings(apiUrl),
+    queryKey: queryKeys.ocrSettings(),
     queryFn: ({ signal }) =>
       getOcrSettings({ client: backendClient(apiUrl), signal }),
     retry: false,
   });
   const mutation = useMutation({
-    mutationKey: mutationKeys.ocrSettings(apiUrl),
+    mutationKey: mutationKeys.ocrSettings(),
     mutationFn: (submittedDraft: OcrSettingsDraft) => {
       if (
         submittedDraft.provider === "mineru" &&
@@ -78,7 +78,7 @@ export function useOcrSettings({ apiUrl }: { apiUrl: string }) {
       });
     },
     onSuccess: (status, submittedDraft) => {
-      queryClient.setQueryData(queryKeys.ocrSettings(apiUrl), status);
+      queryClient.setQueryData(queryKeys.ocrSettings(), status);
       setDraft((currentDraft) => {
         if (currentDraft !== submittedDraft) {
           return currentDraft;

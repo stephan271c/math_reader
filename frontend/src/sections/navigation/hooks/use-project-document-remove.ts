@@ -15,13 +15,10 @@ import {
 } from "@/sections/navigation/remove-project-document";
 
 function visibleScopeMatchesRequest(
-  visibleScope: { apiUrl: string; projectId: string },
+  visibleScope: { projectId: string },
   request: RemoveProjectDocumentRequest,
 ): boolean {
-  return (
-    visibleScope.apiUrl === request.apiUrl &&
-    visibleScope.projectId === request.projectId
-  );
+  return visibleScope.projectId === request.projectId;
 }
 
 export function useProjectDocumentRemove({
@@ -36,13 +33,13 @@ export function useProjectDocumentRemove({
   projectId: string;
 }) {
   const queryClient = useQueryClient();
-  const latestVisibleScopeRef = useLatestRef({ apiUrl, projectId });
+  const latestVisibleScopeRef = useLatestRef({ projectId });
   const { isPending, mutateAsync, variables } = useMutation<
     void,
     Error,
     RemoveProjectDocumentRequest
   >({
-    mutationKey: mutationKeys.removeProjectDocument(apiUrl),
+    mutationKey: mutationKeys.removeProjectDocument(),
     mutationFn: (request) =>
       removeProjectDocumentWithCache({
         closeDocument,
@@ -80,7 +77,7 @@ export function useProjectDocumentRemove({
     removingDocumentId:
       isPending &&
       variables &&
-      visibleScopeMatchesRequest({ apiUrl, projectId }, variables)
+      visibleScopeMatchesRequest({ projectId }, variables)
         ? variables.documentId
         : null,
   };

@@ -135,11 +135,9 @@ export function deriveLocalUploadListStateByTempId(options: {
   return result;
 }
 
-export function useLocalUploadMutationDisplayInputs(
-  apiUrl: string,
-): LocalUploadMutationDisplayInputs {
+export function useLocalUploadMutationDisplayInputs(): LocalUploadMutationDisplayInputs {
   const states = useMutationState<UploadMutationStateSnapshot>({
-    filters: { mutationKey: mutationKeys.uploadDocument(apiUrl) },
+    filters: { mutationKey: mutationKeys.uploadDocument() },
     select: (mutation) => ({
       status: mutation.state.status,
       submittedAt: mutation.state.submittedAt,
@@ -151,12 +149,11 @@ export function useLocalUploadMutationDisplayInputs(
 }
 
 export function useLocalUploadListState(options: {
-  apiUrl: string;
   localUploadDraftsByTempId: Readonly<Record<string, LocalUploadDraft>>;
   viewerState: ViewerState;
 }): LocalUploadListStateByTempId {
   const { pendingUploadTempIds, uploadErrorTempIds } =
-    useLocalUploadMutationDisplayInputs(options.apiUrl);
+    useLocalUploadMutationDisplayInputs();
 
   return useMemo(
     () =>

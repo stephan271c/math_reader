@@ -201,7 +201,6 @@ test("real selection controller consumes the adapter event backed by the runtime
   const drafts: Array<{ revision: number; viewerDocumentId: string }> = [];
   const controller = createSelectionResolutionController({
     context: {
-      apiUrl: "http://api.test",
       projectId: "project-1",
       clearNativeSelection: () => true,
       clearTransientHighlightOwner: () => true,
@@ -217,6 +216,7 @@ test("real selection controller consumes the adapter event backed by the runtime
       replaceTransientHighlightOwner: () => ({ status: "applied" }),
       reservePendingSelection: () => ({ ok: false, reason: "count-limit" }),
       resolvePendingSelection: () => "missing",
+      transportApiUrl: "http://api.test",
       viewerIdentity: {
         backendDocumentIdForViewerId: (viewerDocumentId) => viewerDocumentId,
         openViewerDocumentIdForBackendId: (backendDocumentId) =>

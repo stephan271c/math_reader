@@ -122,28 +122,28 @@ test("commands preserve temp and project id validation", () => {
   );
 });
 
-test("scope reconciliation retains the visible project and clears replacements", () => {
+test("scope reconciliation retains only drafts owned by the visible project", () => {
   const store = new LocalUploadDraftStore();
   const createdDraft = draftFixture("created", "project-created");
   const otherDraft = draftFixture("other", "project-other");
 
-  store.reconcileScope("http://api.test", "");
+  store.reconcileScope("");
   store.remember("created", createdDraft);
   store.remember("other", otherDraft);
-  store.reconcileScope("http://api.test", "project-created");
+  store.reconcileScope("project-created");
   assert.deepEqual(Object.keys(store.getSnapshot()), ["created"]);
   assert.equal(store.getDraft("created")?.file, createdDraft.file);
 
   store.remember("other", otherDraft);
-  store.reconcileScope("http://api.test", "project-other");
+  store.reconcileScope("project-other");
   assert.deepEqual(Object.keys(store.getSnapshot()), ["other"]);
 
-  store.reconcileScope("http://api.test", "");
+  store.reconcileScope("");
   assert.equal(store.getSnapshot(), EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT);
 
   store.remember("created", createdDraft);
-  store.reconcileScope("http://api-next.test", "project-created");
-  assert.equal(store.getSnapshot(), EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT);
+  store.reconcileScope("project-created");
+  assert.deepEqual(Object.keys(store.getSnapshot()), ["created"]);
 });
 
 test("preview reconciliation forgets closed drafts in one snapshot", () => {

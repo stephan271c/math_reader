@@ -49,7 +49,7 @@ function ImportHarness({
   onImported?: (document: ProjectDocumentSummaryRead) => void;
   projectId: string;
 }) {
-  const pendingImports = usePendingArxivImports(API_URL, projectId);
+  const pendingImports = usePendingArxivImports(projectId);
 
   return (
     <>
@@ -297,7 +297,7 @@ test("a successful PDF import tolerates source fallback and closes the dialog", 
   await waitFor(() => assert.equal(view.queryByRole("dialog"), null));
   assert.deepEqual(
     client.getQueryData<ProjectDocumentSummaryRead[]>(
-      queryKeys.projectDocuments(API_URL, "project-original"),
+      queryKeys.projectDocuments("project-original"),
     ),
     [imported],
   );
@@ -313,11 +313,11 @@ test("pending import settles the exact submitted project after project changes",
   const originalDocuments = [documentFixture("existing-original")];
   const activeDocuments = [documentFixture("existing-active")];
   client.setQueryData(
-    queryKeys.projectDocuments(API_URL, "project-original"),
+    queryKeys.projectDocuments("project-original"),
     originalDocuments,
   );
   client.setQueryData(
-    queryKeys.projectDocuments(API_URL, "project-active"),
+    queryKeys.projectDocuments("project-active"),
     activeDocuments,
   );
   t.after(async () => {
@@ -351,14 +351,14 @@ test("pending import settles the exact submitted project after project changes",
   await waitFor(() => {
     assert.deepEqual(
       client.getQueryData<ProjectDocumentSummaryRead[]>(
-        queryKeys.projectDocuments(API_URL, "project-original"),
+        queryKeys.projectDocuments("project-original"),
       ),
       [imported, ...originalDocuments],
     );
   });
   assert.deepEqual(
     client.getQueryData<ProjectDocumentSummaryRead[]>(
-      queryKeys.projectDocuments(API_URL, "project-active"),
+      queryKeys.projectDocuments("project-active"),
     ),
     activeDocuments,
   );

@@ -51,6 +51,21 @@ test("test module hooks resolve the next/image stub", () => {
   assert.equal(resolveCalls, 0);
 });
 
+test("test module hooks resolve the server-only marker", () => {
+  const hooks = createTestModuleHooks({ serverOnly: true });
+  let resolveCalls = 0;
+  const resolved = hooks.resolve?.("server-only", resolveContext, () => {
+    resolveCalls += 1;
+    return { url: "file:///unexpected" };
+  });
+  assert.deepEqual(resolved, {
+    format: "module",
+    shortCircuit: true,
+    url: testModuleStubUrls.serverOnly,
+  });
+  assert.equal(resolveCalls, 0);
+});
+
 test("test module hooks resolve the scoped syntax-highlighter stub", () => {
   const hooks = createTestModuleHooks({ syntaxHighlighter: true });
   let nextCalls = 0;
@@ -74,6 +89,7 @@ test("test module hooks resolve the scoped syntax-highlighter stub", () => {
 test("test module hooks delegate unmatched resolves exactly once", () => {
   const hooks = createTestModuleHooks({
     nextImage: true,
+    serverOnly: true,
     syntaxHighlighter: true,
   });
   const delegatedResolve = {

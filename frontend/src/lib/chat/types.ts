@@ -8,11 +8,10 @@ import type {
   PublicReadFileDisplayData,
   PublicChatSelection,
   PublicCitationContext,
-  PublicExternalSourceArtifactEntry,
-  PublicExternalSourceToolDisplayData,
 } from "@/lib/api-client/types.gen";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type {
+  externalSourceToolDisplayDataSchema,
   ragSourcesDataSchema,
   statementMentionAnnotationsDataSchema,
   statementSearchSourceDataSchema,
@@ -29,6 +28,7 @@ export type ChatThreadRenameReceipt = Omit<ChatThreadRenameRead, "id"> & {
   id: CanonicalThreadId;
 };
 export interface PdfChatMetadata {
+  activity_duration_ms?: number;
   edit_target_message_id?: string;
   local_submission_id?: string;
   selections?: ChatMessageSelection[];
@@ -41,8 +41,11 @@ export type StatementSearchSourceData = output<
 export type RagSourcesData = output<typeof ragSourcesDataSchema>;
 export type RagSourceData = RagSourcesData["sources"][number];
 export type RagSourceCompanionData = RagSourceData["companions"][number];
-export type ExternalSourceArtifactEntryData = PublicExternalSourceArtifactEntry;
-export type ExternalSourceToolResultData = PublicExternalSourceToolDisplayData;
+export type ExternalSourceToolResultData = output<
+  typeof externalSourceToolDisplayDataSchema
+>;
+export type ExternalSourceArtifactEntryData =
+  ExternalSourceToolResultData["entries"][number];
 
 export type ReadFileDisplayData = PublicReadFileDisplayData;
 export type ProjectDocumentsDisplayData = PublicProjectDocumentsDisplayData;

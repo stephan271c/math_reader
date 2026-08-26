@@ -82,7 +82,6 @@ test("handoff acknowledgement removes only proven regions and retires the comple
     bbox_2d: [5, 6, 7, 8],
   };
   const handoff = {
-    apiUrl: "http://api.test",
     entries: [
       pendingSelectionEntry("entry-a", [regionA, regionB]),
       pendingSelectionEntry("entry-b", [regionB]),
@@ -119,7 +118,6 @@ test("handoff acknowledgement removes only proven regions and retires the comple
 
 test("submission settlement consumes only an admitted exact handoff", () => {
   const handoff = {
-    apiUrl: "http://api.test",
     entries: [pendingSelectionEntry("captured-entry", [])],
     localThreadId: "local-thread",
     projectId: "project-1",
@@ -128,7 +126,6 @@ test("submission settlement consumes only an admitted exact handoff", () => {
     threadId: canonicalThreadId("thread-1"),
   } satisfies ActiveThreadSelectionHandoff;
   const rejection = {
-    apiUrl: "http://api.test",
     outcome: "rejected" as const,
     projectId: "project-1",
     submissionId: "submission-1",
@@ -190,7 +187,6 @@ test("retirement preserves the captured highlight owner while admission removes 
   await harness.waitForAttemptSettlement(admittedB.entry.id);
 
   const handoff = {
-    apiUrl: "http://api.test",
     entries: [harness.entries[0]!],
     localThreadId: "local-thread",
     projectId: "project-1",
@@ -199,7 +195,6 @@ test("retirement preserves the captured highlight owner while admission removes 
     threadId: canonicalThreadId("thread-1"),
   } satisfies ActiveThreadSelectionHandoff;
   const settlement = {
-    apiUrl: handoff.apiUrl,
     outcome: "retired" as const,
     projectId: handoff.projectId,
     submissionId: handoff.submissionId,
@@ -252,7 +247,6 @@ test("retirement preserves the captured highlight owner while admission removes 
 
 test("threadless handoff matching requires the initiating local draft", () => {
   const handoffScope = {
-    apiUrl: "http://api.test",
     localThreadId: "local-a",
     projectId: "project-1",
     threadId: canonicalThreadId("thread-a"),
@@ -294,7 +288,6 @@ test("StrictMode replay leaves one live handler and selection end publishes only
   const drafts: ViewerSelectionDraft[] = [];
   let reserveCount = 0;
   const selectionContext = {
-    apiUrl: "http://api.test",
     projectId: "project-1",
     clearNativeSelection: () => true,
     clearTransientHighlightOwner: () => true,
@@ -310,6 +303,7 @@ test("StrictMode replay leaves one live handler and selection end publishes only
       return { ok: false as const, reason: "count-limit" as const };
     },
     resolvePendingSelection: () => "missing" as const,
+    transportApiUrl: "http://api.test",
     viewerIdentity: {
       backendDocumentIdForViewerId: () => "backend-doc",
       openViewerDocumentIdForBackendId: () => "backend-doc",

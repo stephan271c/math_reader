@@ -48,7 +48,9 @@ independently.
    `playwright.production.config.ts` builds and starts production Next.js plus a
    disposable real FastAPI/PostgreSQL server without that shortcut.
 2. A spec imports `test` and `expect` from `./fixtures/test`, then installs the
-   smallest scenario fixture needed before navigating.
+   smallest scenario fixture needed before navigating. Mocked browser requests
+   use the application's single configured public API origin; scenarios do not
+   select a backend through workspace URLs.
 3. Playwright drives the real UI while fixture handlers return backend-shaped
    data, mutate isolated scenario state, and record relevant requests.
 4. Assertions cover visible behavior and, where the UI cannot expose a contract
@@ -106,6 +108,9 @@ unfiltered cross-browser command remains an optional human investigation path.
 
 - Install route handlers and browser initialization before `page.goto`; the
   harness deliberately aborts unmatched backend and external requests.
+- Keep workspace URLs limited to resource selection. The compatibility contract
+  verifies that legacy `apiUrl` parameters are removed without contacting the
+  supplied origin.
 - Interact through the rendered UI for behavior under test. Use fixture logs or
   probes only for boundaries that cannot be observed reliably from the page.
 - Each scenario setup returns fresh mutable state. Do not share pages, request

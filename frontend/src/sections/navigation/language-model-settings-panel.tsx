@@ -95,15 +95,15 @@ async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
 function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
   const queryClient = useQueryClient();
   const selections = useQuery({
-    queryKey: queryKeys.llmTaskSelections(apiUrl),
+    queryKey: queryKeys.llmTaskSelections(),
     queryFn: () => listLlmTaskSelections(apiUrl),
   });
   const routes = useQuery({
-    queryKey: [...queryKeys.llmTaskSelections(apiUrl), "route-options"],
+    queryKey: [...queryKeys.llmTaskSelections(), "route-options"],
     queryFn: () => loadRouteOptions(apiUrl),
   });
   const updateSelection = useMutation({
-    mutationKey: mutationKeys.llmTaskSelection(apiUrl),
+    mutationKey: mutationKeys.llmTaskSelection(),
     mutationFn: ({
       taskKind,
       route,
@@ -119,8 +119,8 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
         ...(reasoningEffort ? { reasoningEffort } : {}),
       }),
     onSuccess: async () => {
-      await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmTaskSelections(apiUrl),
+      await invalidateLlmCatalogsBestEffort(queryClient, [
+        queryKeys.llmTaskSelections(),
       ]);
     },
     onError: () => toast.error("Unable to update the model selection."),
@@ -282,18 +282,18 @@ function ConnectionRow({
   const queryClient = useQueryClient();
   const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false);
   const catalog = useQuery({
-    queryKey: queryKeys.llmModels(apiUrl, provider.slug),
+    queryKey: queryKeys.llmModels(provider.slug),
     queryFn: () => listLlmModels(apiUrl, provider.slug),
   });
   const invalidate = async () => {
-    await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-      queryKeys.llmConnection(apiUrl, provider.slug),
-      queryKeys.llmModels(apiUrl, provider.slug),
-      queryKeys.llmTaskSelections(apiUrl),
+    await invalidateLlmCatalogsBestEffort(queryClient, [
+      queryKeys.llmConnection(provider.slug),
+      queryKeys.llmModels(provider.slug),
+      queryKeys.llmTaskSelections(),
     ]);
   };
   const remove = useMutation({
-    mutationKey: mutationKeys.llmConnection(apiUrl),
+    mutationKey: mutationKeys.llmConnection(),
     mutationFn: () => deleteLlmProviderConnection(apiUrl, provider.slug),
     onSuccess: async () => {
       setDeleteConfirmationOpen(false);
@@ -306,7 +306,7 @@ function ConnectionRow({
       }),
   });
   const refresh = useMutation({
-    mutationKey: mutationKeys.llmModelCatalog(apiUrl),
+    mutationKey: mutationKeys.llmModelCatalog(),
     mutationFn: () => refreshLlmModels(apiUrl, provider.slug),
     onSuccess: invalidate,
     onError: () =>
@@ -440,15 +440,15 @@ function ManualModelNameEditor({
   const queryClient = useQueryClient();
   const [displayName, setDisplayName] = useState(model.display_name);
   const update = useMutation({
-    mutationKey: mutationKeys.llmModelCatalog(apiUrl),
+    mutationKey: mutationKeys.llmModelCatalog(),
     mutationFn: () =>
       updateManualLlmModel(apiUrl, provider.slug, model.remote_model_id, {
         display_name: displayName.trim(),
       }),
     onSuccess: async () => {
-      await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmModels(apiUrl, provider.slug),
-        queryKeys.llmTaskSelections(apiUrl),
+      await invalidateLlmCatalogsBestEffort(queryClient, [
+        queryKeys.llmModels(provider.slug),
+        queryKeys.llmTaskSelections(),
       ]);
     },
     onError: () => toast.error("Unable to update the model name."),
@@ -514,7 +514,7 @@ function ManualModelManager({
   const [remoteModelId, setRemoteModelId] = useState("");
   const [displayName, setDisplayName] = useState("");
   const create = useMutation({
-    mutationKey: mutationKeys.llmModelCatalog(apiUrl),
+    mutationKey: mutationKeys.llmModelCatalog(),
     mutationFn: () =>
       createManualLlmModel(apiUrl, provider.slug, {
         remote_model_id: remoteModelId.trim(),
@@ -523,9 +523,9 @@ function ManualModelManager({
     onSuccess: async () => {
       setRemoteModelId("");
       setDisplayName("");
-      await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmModels(apiUrl, provider.slug),
-        queryKeys.llmTaskSelections(apiUrl),
+      await invalidateLlmCatalogsBestEffort(queryClient, [
+        queryKeys.llmModels(provider.slug),
+        queryKeys.llmTaskSelections(),
       ]);
     },
     onError: () => toast.error("Unable to add the model."),
@@ -606,7 +606,7 @@ function ManualModelManager({
 function ConnectionManager({ apiUrl }: { apiUrl: string }) {
   const queryClient = useQueryClient();
   const providers = useQuery({
-    queryKey: queryKeys.llmProviders(apiUrl),
+    queryKey: queryKeys.llmProviders(),
     queryFn: () => listLlmProviders(apiUrl),
   });
   const enabledProviders = useMemo(
@@ -619,7 +619,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
     enabledProviders[0];
   const selectedProviderSlug = selectedProvider?.slug ?? "";
   const connection = useQuery({
-    queryKey: queryKeys.llmConnection(apiUrl, selectedProviderSlug || "none"),
+    queryKey: queryKeys.llmConnection(selectedProviderSlug || "none"),
     queryFn: () => getLlmProviderConnection(apiUrl, selectedProviderSlug),
     enabled: selectedProvider !== undefined,
   });
@@ -701,10 +701,10 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
       }
       clearDraft(selectedProvider.slug);
       setEditingProviderSlug(null);
-      await invalidateLlmCatalogsBestEffort(queryClient, apiUrl, [
-        queryKeys.llmConnection(apiUrl, selectedProvider.slug),
-        queryKeys.llmModels(apiUrl, selectedProvider.slug),
-        queryKeys.llmTaskSelections(apiUrl),
+      await invalidateLlmCatalogsBestEffort(queryClient, [
+        queryKeys.llmConnection(selectedProvider.slug),
+        queryKeys.llmModels(selectedProvider.slug),
+        queryKeys.llmTaskSelections(),
       ]);
     } catch {
       toast.error("Unable to save the connection.", {
@@ -877,7 +877,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
 
 function ExtractionOptions({ apiUrl }: { apiUrl: string }) {
   const backendSettings = useQuery({
-    queryKey: queryKeys.extractionSettings(apiUrl),
+    queryKey: queryKeys.extractionSettings(),
     queryFn: () => getExtractionSettings(apiUrl),
   });
   const chunkLimit = useSettingsStore((state) => state.extractionChunkLimit);

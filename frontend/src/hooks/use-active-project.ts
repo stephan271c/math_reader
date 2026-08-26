@@ -13,7 +13,6 @@ export interface ActiveProjectIdentity {
 }
 
 export interface ActiveProjectState extends ActiveProjectIdentity {
-  apiUrl: string;
   loading: boolean;
   projects: ProjectRead[];
   projectsLoaded: boolean;
@@ -21,16 +20,10 @@ export interface ActiveProjectState extends ActiveProjectIdentity {
 }
 
 export function useActiveProject(
-  routeState: Pick<
-    WorkspaceRouteState,
-    "apiUrl" | "hasProjectIdQuery" | "projectId"
-  >,
+  apiUrl: string,
+  routeState: Pick<WorkspaceRouteState, "hasProjectIdQuery" | "projectId">,
 ): ActiveProjectState {
-  const {
-    apiUrl,
-    hasProjectIdQuery,
-    projectId: requestedProjectId,
-  } = routeState;
+  const { hasProjectIdQuery, projectId: requestedProjectId } = routeState;
   const persistedProjectId = useWorkspaceStateStore(
     (state) => state.activeProjectId,
   );
@@ -51,7 +44,6 @@ export function useActiveProject(
   );
   return {
     activeProjectId,
-    apiUrl,
     loading:
       projectsQuery.isLoading ||
       (projectsQuery.isFetching && projects.length === 0),

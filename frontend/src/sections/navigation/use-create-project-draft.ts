@@ -15,10 +15,10 @@ import { logApiError } from "@/lib/frontend-logger";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 
 interface UseCreateProjectDraftOptions {
-  apiUrl: string;
   createAndSelectProject: (name: string) => Promise<ProjectRead>;
   createPending: boolean;
   requiresProject: boolean;
+  resetKey?: string | null;
 }
 
 type CreateProjectDraft = {
@@ -33,13 +33,13 @@ function normalizeProjectNameDraft(value: string): string | null {
 }
 
 export function useCreateProjectDraft({
-  apiUrl,
   createAndSelectProject,
   createPending,
   requiresProject,
+  resetKey = null,
 }: UseCreateProjectDraftOptions) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const scope = useMemo(() => ({ apiUrl }), [apiUrl]);
+  const scope = useMemo(() => ({ resetKey }), [resetKey]);
   const [draft, setDraft] = useState<CreateProjectDraft | null>(null);
   const visibleDraft = draft?.scope === scope ? draft : null;
   const latestDraftRef = useLatestRef(draft);

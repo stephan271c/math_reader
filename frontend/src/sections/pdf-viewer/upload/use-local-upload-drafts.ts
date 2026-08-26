@@ -71,21 +71,19 @@ export function useLocalUploadDrafts() {
 }
 
 export function useLocalUploadDraftCleanup({
-  apiUrl,
   localUploadDraftStore,
   localUploadDraftsByTempId,
   openViewerDocumentIds,
   projectId,
 }: {
-  apiUrl: string;
   localUploadDraftStore: LocalUploadDraftStore;
   localUploadDraftsByTempId: Readonly<Record<string, LocalUploadDraft>>;
   openViewerDocumentIds: readonly string[];
   projectId: string;
 }) {
   useEffect(() => {
-    localUploadDraftStore.reconcileScope(apiUrl, projectId);
-  }, [apiUrl, localUploadDraftStore, projectId]);
+    localUploadDraftStore.reconcileScope(projectId);
+  }, [localUploadDraftStore, projectId]);
 
   useEffect(() => {
     localUploadDraftStore.reconcileOpenPreviews(openViewerDocumentIds);

@@ -79,10 +79,10 @@ through the adapter bridge rather than invoking controller methods directly.
 - A viewer-to-backend document mapping is required before a draft can enter chat
   context. Unsynced local PDFs keep a draft and show guidance instead of
   creating a pending entry.
-- Each resolution attempt is owned by its API URL, project, pending-entry ID,
-  and open document. Results from aborted or stale attempts are inert.
+- Each resolution attempt is owned by its project, pending-entry ID, and open
+  document. Results from aborted or stale attempts are inert.
 - Backend results must identify the backend document that was requested before
   their text or geometry can replace the raw selection.
 - Ready pending entries can survive chat-thread changes and controller teardown;
   active attempts are retired on teardown, and the provider resets at the
-  API/project scope boundary.
+  project scope boundary.

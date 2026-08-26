@@ -108,6 +108,50 @@ test("workspace hooks consume dehydrated data without manual cache seeding", asy
   }
 });
 
+test("empty hydration leaves the ordinary browser projects query active", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const projects = [{ id: "project-browser", name: "Browser project" }];
+  const browserQueryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  let fetchCalls = 0;
+  let observedProjects: ProjectRead[] | undefined;
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    return Response.json(projects);
+  };
+
+  const emptyState = dehydrate(new QueryClient());
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client: browserQueryClient },
+      createElement(
+        HydrationBoundary,
+        { state: emptyState },
+        createElement(ProjectsProbe, {
+          apiUrl: DEFAULT_API_URL,
+          onProjects: (value) => {
+            observedProjects = value;
+          },
+        }),
+      ),
+    ),
+  );
+
+  try {
+    await waitFor(() => assert.deepEqual(observedProjects, projects));
+    assert.equal(fetchCalls, 1);
+  } finally {
+    view.unmount();
+    browserQueryClient.clear();
+  }
+});
+
 test("production provider remount preserves newer browser cache data", async (t) => {
   const originalFetch = globalThis.fetch;
   const apiUrl = "http://newer-browser-cache.test";

@@ -56,7 +56,6 @@ export function ActiveThreadSelectionHighlightRuntime() {
     () =>
       threadId && viewerDocumentId && backendDocumentId && projectId
         ? {
-            apiUrl,
             backendDocumentId,
             pageEnd,
             pageStart,
@@ -66,7 +65,6 @@ export function ActiveThreadSelectionHighlightRuntime() {
           }
         : null,
     [
-      apiUrl,
       backendDocumentId,
       pageEnd,
       pageStart,

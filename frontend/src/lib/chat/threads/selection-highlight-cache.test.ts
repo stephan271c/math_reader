@@ -10,7 +10,6 @@ test("exact highlight freshness cancels before invalidating only intersecting ra
   const queryClient = new QueryClient();
   const threadId = canonicalThreadId("thread-1");
   const overlapping = queryKeys.threadSelectionHighlights(
-    "http://api.test",
     "project-1",
     threadId,
     "document-1",
@@ -18,7 +17,6 @@ test("exact highlight freshness cancels before invalidating only intersecting ra
     8,
   );
   const disjoint = queryKeys.threadSelectionHighlights(
-    "http://api.test",
     "project-1",
     threadId,
     "document-1",
@@ -26,7 +24,6 @@ test("exact highlight freshness cancels before invalidating only intersecting ra
     17,
   );
   const foreignThread = queryKeys.threadSelectionHighlights(
-    "http://api.test",
     "project-1",
     canonicalThreadId("thread-2"),
     "document-1",
@@ -49,7 +46,6 @@ test("exact highlight freshness cancels before invalidating only intersecting ra
   };
 
   await invalidateThreadSelectionHighlightMutationScope(queryClient, {
-    apiUrl: "http://api.test",
     projectId: "project-1",
     scope: {
       kind: "exact",
@@ -68,7 +64,6 @@ test("unknown edit freshness clears then invalidates the selected thread root on
   const queryClient = new QueryClient();
   const threadId = canonicalThreadId("thread-1");
   const selected = queryKeys.threadSelectionHighlights(
-    "http://api.test",
     "project-1",
     threadId,
     "document-1",
@@ -76,7 +71,6 @@ test("unknown edit freshness clears then invalidates the selected thread root on
     8,
   );
   const foreignProject = queryKeys.threadSelectionHighlights(
-    "http://api.test",
     "project-2",
     threadId,
     "document-1",
@@ -87,7 +81,6 @@ test("unknown edit freshness clears then invalidates the selected thread root on
   queryClient.setQueryData(foreignProject, [{ page_index: 2 }]);
 
   await invalidateThreadSelectionHighlightMutationScope(queryClient, {
-    apiUrl: "http://api.test",
     projectId: "project-1",
     scope: { kind: "unknown" },
     threadId,

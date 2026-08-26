@@ -34,7 +34,6 @@ export {
 export async function setupSidebarWorkflowMocks(
   page: Page,
   options: {
-    apiOrigin?: string;
     completedDisclosure?: boolean;
     delayedSubmit?: Readonly<{
       text: string;
@@ -92,7 +91,6 @@ export async function setupSidebarWorkflowMocks(
       ...settingsHandlers(),
     ],
     undefined,
-    options.apiOrigin,
   );
 
   return state.log;

@@ -71,11 +71,7 @@ function seedExactInvalidationGuardQueries(
   targetProjectId: string,
 ): QueryKey[] {
   const guardKeys = [
-    queryKeys.projectDocuments(
-      "http://api.test",
-      `${targetProjectId}-unrelated`,
-    ),
-    queryKeys.projectDocuments("http://api.unrelated.test", targetProjectId),
+    queryKeys.projectDocuments(`${targetProjectId}-unrelated`),
   ];
   for (const key of guardKeys) {
     queryClient.setQueryData(key, []);
@@ -167,7 +163,7 @@ for (const acceptedPdf of [
     ]);
     const cachedDocuments = harness.queryClient.getQueryData<
       ProjectDocumentSummaryRead[]
-    >(queryKeys.projectDocuments("http://api.test", "project-resolved"));
+    >(queryKeys.projectDocuments("project-resolved"));
     assert.deepEqual(
       cachedDocuments?.map((document) => document.id),
       [acceptedPdf.backendDocumentId],
@@ -454,7 +450,7 @@ test("overlapping local uploads from one hook resolve out of order independently
   );
   const cachedDocuments = harness.queryClient.getQueryData<
     ProjectDocumentSummaryRead[]
-  >(queryKeys.projectDocuments("http://api.test", "project-active"));
+  >(queryKeys.projectDocuments("project-active"));
   assert.deepEqual(
     cachedDocuments?.map((document) => document.id),
     ["backend-first", "backend-second"],
@@ -532,7 +528,7 @@ test("overlapping local uploads still invalidate when one preview is stale", asy
   assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
   const cachedDocuments = harness.queryClient.getQueryData<
     ProjectDocumentSummaryRead[]
-  >(queryKeys.projectDocuments("http://api.test", "project-active"));
+  >(queryKeys.projectDocuments("project-active"));
   assert.deepEqual(
     cachedDocuments?.map((document) => document.id),
     ["backend-first", "backend-second"],
@@ -549,10 +545,7 @@ test("openLocalDocument leaves a retryable local upload error when backend sync 
   const harness = renderLocalUploadActionsHarness({
     initialProjectId: "project-active",
   });
-  const projectDocumentsKey = queryKeys.projectDocuments(
-    "http://api.test",
-    "project-active",
-  );
+  const projectDocumentsKey = queryKeys.projectDocuments("project-active");
   harness.queryClient.setQueryData(projectDocumentsKey, []);
   const file = new File(["pdf"], "Failed Upload.pdf", {
     type: "application/pdf",

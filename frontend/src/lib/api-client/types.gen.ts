@@ -149,6 +149,10 @@ export type ChatAnchorOverlayTargetRead = {
  */
 export type ChatAssistantHistoryMessageRead = {
     /**
+     * Activity Duration Ms
+     */
+    activity_duration_ms?: number;
+    /**
      * Citation Context
      */
     citation_context?: PublicCitationContext;
@@ -1046,6 +1050,10 @@ export type PublicExternalSourceArtifactEntry = {
      */
     content: string;
     /**
+     * Previewmarkdown
+     */
+    previewMarkdown: string;
+    /**
      * Section
      */
     section?: string;
@@ -1053,6 +1061,10 @@ export type PublicExternalSourceArtifactEntry = {
      * Source
      */
     source: 'nlab' | 'stacks' | 'wikipedia' | 'arxiv';
+    /**
+     * Sourceref
+     */
+    sourceRef?: string;
     /**
      * Source Key
      */
@@ -1299,6 +1311,10 @@ export type PublicReadFileResultPart = {
  * PublicReasoningPart
  */
 export type PublicReasoningPart = {
+    /**
+     * Duration Ms
+     */
+    duration_ms?: number;
     /**
      * State
      */

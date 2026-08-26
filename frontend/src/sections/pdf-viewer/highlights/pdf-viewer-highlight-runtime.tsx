@@ -62,7 +62,7 @@ export function PdfViewerHighlightRuntime({
   const { clearCitationFocusHighlights } = transientHighlights;
   useLayoutEffect(() => {
     clearCitationFocusHighlights();
-  }, [apiUrl, clearCitationFocusHighlights, projectId, threadId]);
+  }, [clearCitationFocusHighlights, projectId, threadId]);
   const ensureBackendDocumentOpen = useCallback(
     (backendDocumentId: string) =>
       ensureBackendDocumentOpenById({

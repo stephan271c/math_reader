@@ -42,7 +42,6 @@ export interface PendingSelectionEntry {
 }
 
 export interface PendingSelectionScope {
-  apiUrl: string;
   projectId: string;
 }
 

@@ -25,6 +25,7 @@ import { useSelectedDocumentIdsSync } from "./use-selected-document-ids-sync";
 
 interface UsePdfWorkspaceSyncOptions {
   activateDocument: (documentId: string) => void;
+  apiUrl: string;
   currentPageByDocument: Readonly<Record<string, number>>;
   getViewerSnapshot: () => PdfWorkspaceHydrationViewerSnapshot;
   hasDocumentIdsQuery: boolean;
@@ -53,6 +54,7 @@ export type PdfWorkspaceSyncState = Readonly<{
 }>;
 
 export function usePdfWorkspaceHydrationDesiredState({
+  apiUrl,
   hasDocumentIdsQuery,
   projectDocuments,
   projectDocumentsReadyForWorkspaceSync,
@@ -62,6 +64,7 @@ export function usePdfWorkspaceHydrationDesiredState({
   threadWorkspaceLoaded,
 }: Pick<
   UsePdfWorkspaceSyncOptions,
+  | "apiUrl"
   | "hasDocumentIdsQuery"
   | "projectDocuments"
   | "projectDocumentsReadyForWorkspaceSync"
@@ -89,6 +92,7 @@ export function usePdfWorkspaceHydrationDesiredState({
     projectDocumentsReadyForWorkspaceSync &&
     (!hasSelectedThread || threadWorkspaceLoaded);
   const requiredSummaries = useRequiredProjectDocumentSummaries({
+    apiUrl,
     enabled: baseDocumentsLoaded,
     hasDocumentIdsQuery: selectedHasDocumentIdsQuery,
     persistedWorkspace: hydrationWorkspace,
@@ -126,6 +130,7 @@ export function usePdfWorkspaceHydrationDesiredState({
 
 export function usePdfWorkspaceSync({
   activateDocument,
+  apiUrl,
   currentPageByDocument,
   getViewerSnapshot,
   hasDocumentIdsQuery,
@@ -143,6 +148,7 @@ export function usePdfWorkspaceSync({
   const { projectId, threadId } = scope;
   const { desiredState: hydrationDesiredState, summaryLookupFailure } =
     usePdfWorkspaceHydrationDesiredState({
+      apiUrl,
       hasDocumentIdsQuery,
       projectDocuments,
       projectDocumentsReadyForWorkspaceSync,

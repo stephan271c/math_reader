@@ -64,8 +64,8 @@ document-wide theme classes are available to both application and portal UI.
 `WorkspaceQueryClientProvider`. Query consumers should use the shared query
 hooks and options instead of creating another client or duplicating cache keys.
 
-`WorkspaceSelectionScope` mounts `SelectionProvider` for the current API URL and
-project, keyed by that pair so switching workspace scope starts with an empty
+`WorkspaceSelectionScope` mounts `SelectionProvider` for the current project,
+keyed by that project so switching workspace scope starts with an empty
 collection. PDF selection code uses `useSelection()` to reserve and resolve
 entries; chat reads the same entries for message submission. User-facing entry
 removal should go through the PDF viewer selection facade when highlight and
@@ -78,7 +78,7 @@ hooks beneath the app layout.
 ## Key invariants
 
 - `useSelection()` is valid only beneath `SelectionProvider`; its `scope`
-  identifies the API/project owner of every entry in that provider instance.
+  identifies the project owner of every entry in that provider instance.
 - Pending entries preserve admission order. An issued entry ID is never reused
   during the provider lifetime, even after its entry is removed.
 - Admission is atomic and capped at 32 entries and 50,000 Unicode code points

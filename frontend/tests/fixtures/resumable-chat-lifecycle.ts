@@ -15,7 +15,12 @@ import type {
   ChatStreamRequest,
 } from "../../src/lib/api-client/types.gen";
 import type { ChatAnchorOverlayRead } from "../../src/lib/api/backend";
-import { fulfillJson, fulfillNoContent, installMockApi } from "./api-core";
+import {
+  API_ORIGIN,
+  fulfillJson,
+  fulfillNoContent,
+  installMockApi,
+} from "./api-core";
 import { apiRoutes, matchApiRoute } from "./api-routes";
 import {
   canonicalHistoryFixtureRevision,
@@ -79,7 +84,6 @@ export type ResumableChatLifecycleLog = {
 };
 
 export type ResumableChatLifecycleFixture = {
-  apiOrigin: string;
   close: () => Promise<void>;
   complete: (threadId: string) => void;
   completeDuringNextDetach: (threadId: string) => void;
@@ -513,7 +517,7 @@ export async function setupResumableChatLifecycleMocks(
   const apiOrigin = `http://127.0.0.1:${address.port}`;
   const onPageResponse = (pageResponse: PlaywrightResponse) => {
     const url = new URL(pageResponse.url());
-    if (url.origin !== apiOrigin) return;
+    if (url.origin !== API_ORIGIN && url.origin !== apiOrigin) return;
     const observationMatch =
       /^\/api\/v1\/chat\/threads\/([^/]+)\/observation$/.exec(url.pathname);
     if (!observationMatch) return;
@@ -666,7 +670,12 @@ export async function setupResumableChatLifecycleMocks(
             matchApiRoute(context, apiRoutes.stopActiveChatResponseStream) ||
             matchApiRoute(context, apiRoutes.observeChatThread)
           ) {
-            await context.route.continue();
+            await context.route.continue({
+              url: new URL(
+                `${context.url.pathname}${context.url.search}`,
+                apiOrigin,
+              ).href,
+            });
             return true;
           }
           const deleteMatch = matchApiRoute(
@@ -687,7 +696,6 @@ export async function setupResumableChatLifecycleMocks(
         ...settingsHandlers(),
       ],
       undefined,
-      apiOrigin,
     );
   } catch (error) {
     page.off("response", onPageResponse);
@@ -696,7 +704,6 @@ export async function setupResumableChatLifecycleMocks(
   }
 
   return {
-    apiOrigin,
     async close() {
       page.off("response", onPageResponse);
       for (const run of runsByThread.values()) {

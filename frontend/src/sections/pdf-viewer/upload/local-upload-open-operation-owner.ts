@@ -1,5 +1,4 @@
 interface LocalUploadOpenScope {
-  readonly apiUrl: string;
   readonly projectId: string;
 }
 
@@ -36,7 +35,6 @@ export interface LocalUploadOpenOperationPorts {
 }
 
 export interface LocalUploadOpenInput {
-  apiUrl: string;
   file: File;
   projectId: string;
 }
@@ -58,7 +56,7 @@ export class LocalUploadOpenOperationOwner {
     input: LocalUploadOpenInput,
     ports: LocalUploadOpenOperationPorts,
   ): Promise<void> => {
-    let attempt = this.admit(input.apiUrl, input.projectId, ports);
+    let attempt = this.admit(input.projectId, ports);
     if (!attempt) return;
 
     let targetProjectId: string | null;
@@ -142,18 +140,15 @@ export class LocalUploadOpenOperationOwner {
   };
 
   private admit(
-    apiUrl: string,
     projectId: string,
     ports: LocalUploadOpenOperationPorts,
   ): LocalUploadOpenAttempt | null {
     const scope = Object.freeze({
-      apiUrl,
       projectId: normalizeProjectId(projectId),
     });
     const currentScope = ports.readCurrentScope();
     if (
       !this.active ||
-      currentScope.apiUrl !== scope.apiUrl ||
       normalizeProjectId(currentScope.projectId) !== scope.projectId
     ) {
       return null;
@@ -192,10 +187,7 @@ export class LocalUploadOpenOperationOwner {
       return false;
     }
     const currentScope = ports.readCurrentScope();
-    if (
-      currentScope.apiUrl === attempt.scope.apiUrl &&
-      normalizeProjectId(currentScope.projectId) === projectId
-    ) {
+    if (normalizeProjectId(currentScope.projectId) === projectId) {
       return true;
     }
     this.retire(attempt);

@@ -27,7 +27,6 @@ function scope(
   overrides: Partial<ActiveThreadHighlightScope> = {},
 ): ActiveThreadHighlightScope {
   return {
-    apiUrl: "http://api.test",
     backendDocumentId: "backend-document-1",
     pageEnd: 8,
     pageStart: 0,
@@ -168,7 +167,6 @@ test("region merging retains optimistic geometry until the durable response catc
 
 test("handoff projection is document and page scoped without acknowledging empty or partial views", () => {
   const handoff = {
-    apiUrl: "http://api.test",
     entries: [
       {
         backendDocumentId: "backend-document-1",

@@ -146,7 +146,6 @@ test("useProjectThreadsInfinite updates rendered rows after same-page cache chan
     await act(async () => {
       queryClient.setQueryData<ProjectThreadInfiniteData>(
         queryKeys.projectThreadsInfinite(
-          "http://api.test",
           "project-1",
           PROJECT_FOLDER_THREAD_PREVIEW_PROFILE.key,
         ),

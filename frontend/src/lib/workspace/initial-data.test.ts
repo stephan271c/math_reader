@@ -11,17 +11,14 @@ import type {
   ProjectRead,
 } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import { DEFAULT_API_URL } from "@/lib/chat/config";
 import type { ChatThreadSummary } from "@/lib/chat/types";
-import {
-  SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
-  selectedProjectThreadHistoryInfiniteKey,
-} from "@/lib/chat/threads/history-cache";
+import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import type { ProjectThreadInfiniteData } from "@/lib/chat/threads/pagination";
 import { queryKeys } from "@/lib/query-keys";
 import {
-  canServerLoadInitialWorkspaceApi,
+  INITIAL_WORKSPACE_PREFETCH_BUDGET_MS,
   loadInitialWorkspaceQueryState,
+  resolveInitialWorkspaceRequest,
 } from "@/lib/workspace/initial-data";
 
 const now = "2026-06-22T12:00:00.000Z";
@@ -70,6 +67,56 @@ function installFetchMock(
     handler(input instanceof Request ? input : new Request(input, init));
 }
 
+function stalledResponse(
+  request: Request,
+  onAbort: () => void,
+): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    const rejectForAbort = () => {
+      onAbort();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    if (request.signal.aborted) {
+      rejectForAbort();
+      return;
+    }
+    request.signal.addEventListener("abort", rejectForAbort, { once: true });
+  });
+}
+
+async function withSafetyTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs = 1_000,
+): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error("Prefetch exceeded the test safety timeout.")),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+test("initial workspace identity ignores legacy apiUrl search state", () => {
+  assert.deepEqual(
+    resolveInitialWorkspaceRequest({
+      apiUrl: "http://navigation-controlled.invalid",
+      projectId: ["project-1", "project-2"],
+    }),
+    {
+      hasProjectIdQuery: true,
+      requestedProjectId: "project-1",
+    },
+  );
+});
+
 test("prefetches explicit project resources in projects-first order with no-store requests", async (t) => {
   const projects = [projectFixture("project-1"), projectFixture("project-2")];
   const documents = [documentFixture("doc-1")];
@@ -95,7 +142,6 @@ test("prefetches explicit project resources in projects-first order with no-stor
   });
 
   const state = await loadInitialWorkspaceQueryState({
-    apiUrl: DEFAULT_API_URL,
     assistantId: "assistant-a",
     projectId: "project-2",
   });
@@ -117,19 +163,17 @@ test("prefetches explicit project resources in projects-first order with no-stor
       ),
     ),
   );
+  assert.deepEqual(queryClient.getQueryData(queryKeys.projects()), projects);
   assert.deepEqual(
-    queryClient.getQueryData(queryKeys.projects(DEFAULT_API_URL)),
-    projects,
-  );
-  assert.deepEqual(
-    queryClient.getQueryData(
-      queryKeys.projectDocuments(DEFAULT_API_URL, "project-2"),
-    ),
+    queryClient.getQueryData(queryKeys.projectDocuments("project-2")),
     documents,
   );
   assert.deepEqual(
     queryClient.getQueryData<ProjectThreadInfiniteData>(
-      selectedProjectThreadHistoryInfiniteKey(DEFAULT_API_URL, "project-2"),
+      queryKeys.projectThreadsInfinite(
+        "project-2",
+        SELECTED_PROJECT_THREAD_HISTORY_PROFILE.key,
+      ),
     ),
     {
       pageParams: [
@@ -144,19 +188,50 @@ test("prefetches explicit project resources in projects-first order with no-stor
   );
 });
 
-test("rejects untrusted custom API URLs without issuing a server request", async (t) => {
-  let requests = 0;
+test("uses internal transport while dehydrating public query keys", async (t) => {
+  const internalApiUrl = "http://backend.internal:8000";
+  const projects = [projectFixture("project-1")];
+  const documents = [documentFixture("doc-1")];
+  const threads = [threadFixture("thread-1", "project-1")];
+  const origins: string[] = [];
+
   installFetchMock(t, (request) => {
-    requests += 1;
+    const url = new URL(request.url);
+    origins.push(url.origin);
+    if (url.pathname === "/api/v1/projects") return Response.json(projects);
+    if (url.pathname.endsWith("/documents")) {
+      return Response.json({ items: documents, next_cursor: null });
+    }
+    if (url.pathname.endsWith("/chat/threads")) {
+      return Response.json(threads);
+    }
     assert.fail(`Unexpected request: ${request.method} ${request.url}`);
   });
 
-  const state = await loadInitialWorkspaceQueryState({
-    apiUrl: "http://custom-api.test",
-  });
+  const state = await loadInitialWorkspaceQueryState(
+    {
+      apiUrl: "http://navigation-controlled.invalid",
+      projectId: "project-1",
+    },
+    internalApiUrl,
+  );
+  const queryClient = hydratedClient(state);
 
-  assert.equal(requests, 0);
-  assert.deepEqual(state.queries, []);
+  assert.deepEqual(origins, [internalApiUrl, internalApiUrl, internalApiUrl]);
+  assert.deepEqual(queryClient.getQueryData(queryKeys.projects()), projects);
+  assert.deepEqual(
+    queryClient.getQueryData(queryKeys.projectDocuments("project-1")),
+    documents,
+  );
+  assert.deepEqual(
+    queryClient.getQueryData<ProjectThreadInfiniteData>(
+      queryKeys.projectThreadsInfinite(
+        "project-1",
+        SELECTED_PROJECT_THREAD_HISTORY_PROFILE.key,
+      ),
+    )?.pages,
+    [threads],
+  );
 });
 
 test("keeps E2E server hydration empty for browser-owned API mocks", async (t) => {
@@ -176,70 +251,11 @@ test("keeps E2E server hydration empty for browser-owned API mocks", async (t) =
   });
 
   const state = await loadInitialWorkspaceQueryState({
-    apiUrl: DEFAULT_API_URL,
     projectId: "live-project",
   });
 
   assert.equal(requests, 0);
   assert.deepEqual(state.queries, []);
-});
-
-test("allows explicitly allowlisted API URL origins", async (t) => {
-  const previousAllowlist = process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST;
-  const apiUrl = "http://allowed-api.test";
-  const projects = [projectFixture("project-1")];
-  process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST = apiUrl;
-  t.after(() => {
-    if (previousAllowlist === undefined) {
-      delete process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST;
-    } else {
-      process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST = previousAllowlist;
-    }
-  });
-  installFetchMock(t, (request) => {
-    assert.equal(request.method, "GET");
-    assert.equal(new URL(request.url).pathname, "/api/v1/projects");
-    return Response.json(projects);
-  });
-
-  const state = await loadInitialWorkspaceQueryState({ apiUrl });
-  const queryClient = hydratedClient(state);
-
-  assert.deepEqual(
-    queryClient.getQueryData(queryKeys.projects(apiUrl)),
-    projects,
-  );
-});
-
-test("requires an exact credential-free HTTP(S) allowlist origin", (t) => {
-  const previousAllowlist = process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST;
-  process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST =
-    "https://allowed-api.test:8443";
-  t.after(() => {
-    if (previousAllowlist === undefined) {
-      delete process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST;
-    } else {
-      process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST = previousAllowlist;
-    }
-  });
-
-  assert.equal(
-    canServerLoadInitialWorkspaceApi("https://allowed-api.test:8443/v1"),
-    true,
-  );
-  for (const rejectedUrl of [
-    "https://allowed-api.test.evil.test:8443",
-    "https://user:password@allowed-api.test:8443",
-    "http://allowed-api.test:8443",
-    "ftp://allowed-api.test:8443",
-    "https://allowed-api.test:9443",
-  ]) {
-    assert.equal(
-      canServerLoadInitialWorkspaceApi(rejectedUrl),
-      false,
-      rejectedUrl,
-    );
-  }
 });
 
 test("keeps a URL without a project query projects-only", async (t) => {
@@ -257,19 +273,14 @@ test("keeps a URL without a project query projects-only", async (t) => {
   const queryClient = hydratedClient(state);
 
   assert.deepEqual(paths, ["/api/v1/projects"]);
-  assert.deepEqual(
-    queryClient.getQueryData(queryKeys.projects(DEFAULT_API_URL)),
-    projects,
-  );
+  assert.deepEqual(queryClient.getQueryData(queryKeys.projects()), projects);
   assert.equal(
-    queryClient.getQueryData(
-      queryKeys.projectDocuments(DEFAULT_API_URL, "project-1"),
-    ),
+    queryClient.getQueryData(queryKeys.projectDocuments("project-1")),
     undefined,
   );
 });
 
-test("normalizes an invalid explicit project before resource prefetch", async (t) => {
+test("keeps an invalid explicit project selection projects-only", async (t) => {
   const projects = [projectFixture("project-1"), projectFixture("project-2")];
   const resourcePaths: string[] = [];
   installFetchMock(t, (request) => {
@@ -279,21 +290,201 @@ test("normalizes an invalid explicit project before resource prefetch", async (t
       return Response.json(projects);
     }
     resourcePaths.push(path);
-    if (path === "/api/v1/projects/project-1/documents") {
-      return Response.json({ items: [], next_cursor: null });
+    assert.fail(
+      `Unexpected resource request: ${request.method} ${request.url}`,
+    );
+  });
+
+  const state = await loadInitialWorkspaceQueryState({
+    projectId: "missing-project",
+  });
+  const queryClient = hydratedClient(state);
+
+  assert.deepEqual(resourcePaths, []);
+  assert.deepEqual(queryClient.getQueryData(queryKeys.projects()), projects);
+  assert.equal(
+    queryClient.getQueryData(queryKeys.projectDocuments("project-1")),
+    undefined,
+  );
+});
+
+test("keeps a blank explicit project selection projects-only", async (t) => {
+  const projects = [projectFixture("project-1")];
+  const paths: string[] = [];
+  installFetchMock(t, (request) => {
+    const path = new URL(request.url).pathname;
+    paths.push(path);
+    assert.equal(path, "/api/v1/projects");
+    return Response.json(projects);
+  });
+
+  const state = await loadInitialWorkspaceQueryState({ projectId: "   " });
+  const queryClient = hydratedClient(state);
+
+  assert.deepEqual(paths, ["/api/v1/projects"]);
+  assert.deepEqual(queryClient.getQueryData(queryKeys.projects()), projects);
+});
+
+test("a stalled projects request settles at the total prefetch deadline", async (t) => {
+  installFetchMock(t, (request) => stalledResponse(request, () => {}));
+
+  const budgetMs = 60;
+  const state = await withSafetyTimeout(
+    loadInitialWorkspaceQueryState(
+      { projectId: "project-1" },
+      "http://backend.internal:8000",
+      { budgetMs },
+    ),
+  );
+  assert.deepEqual(state.queries, []);
+});
+
+test("a stalled optional query times out while successful siblings remain dehydrated", async (t) => {
+  const projects = [projectFixture("project-1")];
+  const threads = [threadFixture("thread-1", "project-1")];
+  let documentsAborted = false;
+  installFetchMock(t, (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/v1/projects") return Response.json(projects);
+    if (path.endsWith("/documents")) {
+      return stalledResponse(request, () => {
+        documentsAborted = true;
+      });
     }
-    if (path === "/api/v1/projects/project-1/chat/threads") {
-      return Response.json([]);
-    }
+    if (path.endsWith("/chat/threads")) return Response.json(threads);
     assert.fail(`Unexpected request: ${request.method} ${request.url}`);
   });
 
-  await loadInitialWorkspaceQueryState({ projectId: "missing-project" });
+  const state = await loadInitialWorkspaceQueryState(
+    { projectId: "project-1" },
+    "http://backend.internal:8000",
+    { budgetMs: 60 },
+  );
+  const queryClient = hydratedClient(state);
 
-  assert.deepEqual(resourcePaths.sort(), [
-    "/api/v1/projects/project-1/chat/threads",
-    "/api/v1/projects/project-1/documents",
-  ]);
+  assert.equal(documentsAborted, true);
+  assert.deepEqual(queryClient.getQueryData(queryKeys.projects()), projects);
+  assert.equal(
+    queryClient.getQueryData(queryKeys.projectDocuments("project-1")),
+    undefined,
+  );
+  assert.deepEqual(
+    queryClient.getQueryData<ProjectThreadInfiniteData>(
+      queryKeys.projectThreadsInfinite(
+        "project-1",
+        SELECTED_PROJECT_THREAD_HISTORY_PROFILE.key,
+      ),
+    )?.pages,
+    [threads],
+  );
+});
+
+test("optional work uses the time remaining from one shared deadline", async (t) => {
+  const projects = [projectFixture("project-1")];
+  const budgetMs = 120;
+  let passedFreshPerPhaseDeadline = false;
+  const freshPerPhaseMarker = setTimeout(() => {
+    passedFreshPerPhaseDeadline = true;
+  }, 165);
+  t.after(() => clearTimeout(freshPerPhaseMarker));
+  installFetchMock(t, (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/v1/projects") {
+      return new Promise<Response>((resolve) => {
+        setTimeout(() => resolve(Response.json(projects)), 75);
+      });
+    }
+    if (path.endsWith("/documents")) {
+      return stalledResponse(request, () => {});
+    }
+    if (path.endsWith("/chat/threads")) return Response.json([]);
+    assert.fail(`Unexpected request: ${request.method} ${request.url}`);
+  });
+
+  const state = await withSafetyTimeout(
+    loadInitialWorkspaceQueryState(
+      { projectId: "project-1" },
+      "http://backend.internal:8000",
+      { budgetMs },
+    ),
+  );
+  const queryClient = hydratedClient(state);
+
+  assert.equal(passedFreshPerPhaseDeadline, false);
+  assert.deepEqual(queryClient.getQueryData(queryKeys.projects()), projects);
+  assert.equal(
+    queryClient.getQueryData(queryKeys.projectDocuments("project-1")),
+    undefined,
+  );
+});
+
+test("caller cancellation reaches an in-flight prefetch request", async (t) => {
+  const controller = new AbortController();
+  let aborted = false;
+  installFetchMock(t, (request) =>
+    stalledResponse(request, () => {
+      aborted = true;
+    }),
+  );
+
+  const statePromise = loadInitialWorkspaceQueryState(
+    { projectId: "project-1" },
+    "http://backend.internal:8000",
+    {
+      budgetMs: INITIAL_WORKSPACE_PREFETCH_BUDGET_MS,
+      signal: controller.signal,
+    },
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  controller.abort();
+  const state = await statePromise;
+
+  assert.equal(aborted, true);
+  assert.deepEqual(state.queries, []);
+});
+
+test("prefetch timing evidence has fixed outcomes and excludes transport and payload data", async (t) => {
+  const internalApiUrl = "http://backend.internal:8000";
+  const secretPayload = "secret-document-body";
+  const projects = [projectFixture("project-1")];
+  const logs: unknown[][] = [];
+  const originalInfo = console.info;
+  console.info = (...args: unknown[]) => {
+    logs.push(args);
+  };
+  t.after(() => {
+    console.info = originalInfo;
+  });
+  installFetchMock(t, (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/v1/projects") return Response.json(projects);
+    if (path.endsWith("/documents")) {
+      return new Response(secretPayload, { status: 500 });
+    }
+    if (path.endsWith("/chat/threads")) return Response.json([]);
+    assert.fail(`Unexpected request: ${request.method} ${request.url}`);
+  });
+
+  await loadInitialWorkspaceQueryState(
+    { projectId: "project-1" },
+    internalApiUrl,
+  );
+
+  assert.equal(logs.length, 1);
+  assert.deepEqual(
+    (
+      logs[0]?.[0] as { queries: Array<{ name: string; outcome: string }> }
+    ).queries.map(({ name, outcome }) => ({ name, outcome })),
+    [
+      { name: "projects", outcome: "success" },
+      { name: "documents", outcome: "failure" },
+      { name: "threads", outcome: "success" },
+    ],
+  );
+  const serialized = JSON.stringify(logs);
+  assert.doesNotMatch(serialized, /backend\.internal|secret-document-body/);
+  assert.match(serialized, /duration_ms/);
+  assert.match(serialized, /budget_ms/);
 });
 
 test("projects failure stops project resource prefetch and dehydrates no failed query", async (t) => {
@@ -319,14 +510,10 @@ test("projects failure stops project resource prefetch and dehydrates no failed 
 
   assert.deepEqual(paths, ["/api/v1/projects", "/api/v1/projects"]);
   assert.deepEqual(state.queries, []);
-  assert.equal(
-    queryClient.getQueryData(queryKeys.projects(DEFAULT_API_URL)),
-    undefined,
-  );
-  assert.deepEqual(
-    subsequentClient.getQueryData(queryKeys.projects(DEFAULT_API_URL)),
-    [projectFixture("project-after-failure")],
-  );
+  assert.equal(queryClient.getQueryData(queryKeys.projects()), undefined);
+  assert.deepEqual(subsequentClient.getQueryData(queryKeys.projects()), [
+    projectFixture("project-after-failure"),
+  ]);
 });
 
 test("document prefetch failure preserves projects and successful thread history", async (t) => {
@@ -350,19 +537,17 @@ test("document prefetch failure preserves projects and successful thread history
   });
   const queryClient = hydratedClient(state);
 
-  assert.deepEqual(
-    queryClient.getQueryData(queryKeys.projects(DEFAULT_API_URL)),
-    projects,
-  );
+  assert.deepEqual(queryClient.getQueryData(queryKeys.projects()), projects);
   assert.equal(
-    queryClient.getQueryData(
-      queryKeys.projectDocuments(DEFAULT_API_URL, "project-1"),
-    ),
+    queryClient.getQueryData(queryKeys.projectDocuments("project-1")),
     undefined,
   );
   assert.deepEqual(
     queryClient.getQueryData<ProjectThreadInfiniteData>(
-      selectedProjectThreadHistoryInfiniteKey(DEFAULT_API_URL, "project-1"),
+      queryKeys.projectThreadsInfinite(
+        "project-1",
+        SELECTED_PROJECT_THREAD_HISTORY_PROFILE.key,
+      ),
     )?.pages,
     [threads],
   );
@@ -389,19 +574,17 @@ test("thread prefetch failure preserves projects and successful documents", asyn
   });
   const queryClient = hydratedClient(state);
 
+  assert.deepEqual(queryClient.getQueryData(queryKeys.projects()), projects);
   assert.deepEqual(
-    queryClient.getQueryData(queryKeys.projects(DEFAULT_API_URL)),
-    projects,
-  );
-  assert.deepEqual(
-    queryClient.getQueryData(
-      queryKeys.projectDocuments(DEFAULT_API_URL, "project-1"),
-    ),
+    queryClient.getQueryData(queryKeys.projectDocuments("project-1")),
     documents,
   );
   assert.equal(
     queryClient.getQueryData(
-      selectedProjectThreadHistoryInfiniteKey(DEFAULT_API_URL, "project-1"),
+      queryKeys.projectThreadsInfinite(
+        "project-1",
+        SELECTED_PROJECT_THREAD_HISTORY_PROFILE.key,
+      ),
     ),
     undefined,
   );
@@ -421,12 +604,10 @@ test("each server load uses an isolated QueryClient", async (t) => {
   const firstClient = hydratedClient(firstState);
   const secondClient = hydratedClient(secondState);
 
-  assert.deepEqual(
-    firstClient.getQueryData(queryKeys.projects(DEFAULT_API_URL)),
-    [projectFixture("project-1")],
-  );
-  assert.deepEqual(
-    secondClient.getQueryData(queryKeys.projects(DEFAULT_API_URL)),
-    [projectFixture("project-2")],
-  );
+  assert.deepEqual(firstClient.getQueryData(queryKeys.projects()), [
+    projectFixture("project-1"),
+  ]);
+  assert.deepEqual(secondClient.getQueryData(queryKeys.projects()), [
+    projectFixture("project-2"),
+  ]);
 });

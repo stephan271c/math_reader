@@ -249,11 +249,7 @@ export async function assertProjectThreadsInfiniteProfile(
   const latestSnapshot: { current: ProjectThreadsInfiniteSnapshot | null } = {
     current: null,
   };
-  const queryKey = queryKeys.projectThreadsInfinite(
-    "http://api.test",
-    "project-1",
-    profile.key,
-  );
+  const queryKey = queryKeys.projectThreadsInfinite("project-1", profile.key);
 
   t.after(() => {
     globalThis.fetch = originalFetch;

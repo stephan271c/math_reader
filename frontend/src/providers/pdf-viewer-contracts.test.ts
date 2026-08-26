@@ -27,7 +27,6 @@ import { PdfViewerHighlightRuntime } from "@/sections/pdf-viewer/highlights/pdf-
 import type { PdfViewerUploadContextValue } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import { PdfViewerUploadRuntimeProviders } from "@/sections/pdf-viewer/upload/pdf-viewer-upload-runtime";
 import {
-  API_URL,
   WorkspaceScopeHarness,
   createQueryClient,
   documentFixture,
@@ -165,7 +164,7 @@ test("production identity and highlight runtimes follow adapter document state",
     createElement(
       WorkspaceScopeHarness,
       {
-        initialSearchParams: `apiUrl=${encodeURIComponent(API_URL)}&projectId=${PROJECT_ID}`,
+        initialSearchParams: `projectId=${PROJECT_ID}`,
         queryClient,
       },
       createElement(

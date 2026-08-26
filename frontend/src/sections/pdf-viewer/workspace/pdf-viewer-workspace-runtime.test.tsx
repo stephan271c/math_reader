@@ -58,12 +58,10 @@ const THREAD_A = canonicalThreadId("thread-a");
 const THREAD_B = canonicalThreadId("thread-b");
 const NOW = "2026-07-19T12:00:00.000Z";
 const SCOPE_A: VisibleWorkspaceScope = {
-  apiUrl: API_URL,
   projectId: PROJECT_ID,
   threadId: THREAD_A,
 };
 const SCOPE_B: VisibleWorkspaceScope = {
-  apiUrl: API_URL,
   projectId: PROJECT_ID,
   threadId: THREAD_B,
 };
@@ -83,10 +81,10 @@ function createQueryClient(): QueryClient {
       queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
     },
   });
-  queryClient.setQueryData(queryKeys.projects(API_URL), [
+  queryClient.setQueryData(queryKeys.projects(), [
     { id: PROJECT_ID, name: "Project 1" },
   ]);
-  queryClient.setQueryData(queryKeys.projectDocuments(API_URL, PROJECT_ID), [
+  queryClient.setQueryData(queryKeys.projectDocuments(PROJECT_ID), [
     documentFixture("doc-a"),
     documentFixture("doc-a-stale"),
     documentFixture("doc-b"),
@@ -428,7 +426,7 @@ test("runtime publishes capture only for its current hydrated workspace scope", 
 
   act(() => {
     queryClient.setQueryData(
-      queryKeys.chatThread(API_URL, THREAD_A),
+      queryKeys.chatThread(THREAD_A),
       replacementThreadA,
     );
   });

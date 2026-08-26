@@ -35,7 +35,7 @@ for (const mutationKind of ["create", "ensure", "delete"] as const) {
       `project-${mutationKind}`,
       `${mutationKind} project`,
     );
-    const projectsKey = queryKeys.projects(apiUrl);
+    const projectsKey = queryKeys.projects();
     const backendCompletion = createDeferred<void>();
     useWorkspaceStateStore.setState({
       activeProjectId: projectA.id,
@@ -197,7 +197,7 @@ test("createProject composes mutation cache updates with optional route selectio
     activeProjectId: "project-1",
     apiUrl,
   });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [projectOne]);
+  harness.queryClient.setQueryData(queryKeys.projects(), [projectOne]);
   const originalFetch = globalThis.fetch;
 
   globalThis.fetch = async (input, init) => {
@@ -224,10 +224,10 @@ test("createProject composes mutation cache updates with optional route selectio
     });
 
     assert.deepEqual(project, createdProject);
-    assert.deepEqual(
-      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
-      [createdProject, projectOne],
-    );
+    assert.deepEqual(harness.queryClient.getQueryData(queryKeys.projects()), [
+      createdProject,
+      projectOne,
+    ]);
     await waitFor(() => {
       assert.equal(harness.routeState.projectId, "project-created");
       assert.equal(harness.routeState.threadId, null);
@@ -247,7 +247,7 @@ test("createProject can preserve pending new-thread submission workspace by skip
     activeProjectId: "project-1",
     apiUrl,
   });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [projectOne]);
+  harness.queryClient.setQueryData(queryKeys.projects(), [projectOne]);
   const originalFetch = globalThis.fetch;
 
   globalThis.fetch = async (input, init) => {
@@ -273,10 +273,10 @@ test("createProject can preserve pending new-thread submission workspace by skip
       });
     });
 
-    assert.deepEqual(
-      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
-      [createdProject, projectOne],
-    );
+    assert.deepEqual(harness.queryClient.getQueryData(queryKeys.projects()), [
+      createdProject,
+      projectOne,
+    ]);
     assert.equal(harness.routeState.projectId, "project-1");
   } finally {
     globalThis.fetch = originalFetch;
@@ -296,8 +296,7 @@ test("ensureProjectByName composes creation with the stale route guard", async (
     activeProjectId: "project-a",
     apiUrl: apiUrlA,
   });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrlA), [projectA]);
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrlB), [projectB]);
+  harness.queryClient.setQueryData(queryKeys.projects(), [projectA]);
   let createRequestStarted = false;
   const originalFetch = globalThis.fetch;
 
@@ -342,14 +341,10 @@ test("ensureProjectByName composes creation with the stale route guard", async (
     });
 
     assert.deepEqual(project, createdProject);
-    assert.deepEqual(
-      harness.queryClient.getQueryData(queryKeys.projects(apiUrlA)),
-      [createdProject, projectA],
-    );
-    assert.deepEqual(
-      harness.queryClient.getQueryData(queryKeys.projects(apiUrlB)),
-      [projectB],
-    );
+    assert.deepEqual(harness.queryClient.getQueryData(queryKeys.projects()), [
+      createdProject,
+      projectB,
+    ]);
     assert.notEqual(harness.routeState.projectId, "project-created");
     assert.equal(harness.urlUpdates.length, urlUpdateCountBeforeRequest);
     assert.equal(
@@ -366,23 +361,39 @@ test("deleteProject removes visible project state and persists fallback workspac
   const apiUrl = "http://api.test";
   const projectA = projectFixture("project-a");
   const projectB = projectFixture("project-b");
-  const projectsKey = queryKeys.projects(apiUrl);
-  const projectADocumentsKey = queryKeys.projectDocuments(apiUrl, "project-a");
-  const projectAThreadsKey = queryKeys.projectThreads(apiUrl, "project-a");
-  const projectBDocumentsKey = queryKeys.projectDocuments(apiUrl, "project-b");
-  const projectBThreadsKey = queryKeys.projectThreads(apiUrl, "project-b");
+  const projectsKey = queryKeys.projects();
+  const projectADocumentsKey = queryKeys.projectDocuments("project-a");
+  const projectAThreadsKey = queryKeys.projectThreads("project-a");
+  const projectBDocumentsKey = queryKeys.projectDocuments("project-b");
+  const projectBThreadsKey = queryKeys.projectThreads("project-b");
+  const documentA = {
+    id: "document-a",
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: "ready",
+      total: null,
+    },
+    status: "indexed",
+  };
+  const documentB = {
+    id: "document-b",
+    processing_status: {
+      completed: 0,
+      failure: null,
+      phase: "ready",
+      total: null,
+    },
+    status: "indexed",
+  };
   const harness = renderProjectActionsHarness({
     activeProjectId: "project-a",
     apiUrl,
   });
   harness.queryClient.setQueryData(projectsKey, [projectA, projectB]);
-  harness.queryClient.setQueryData(projectADocumentsKey, [
-    { id: "document-a", status: "indexed" },
-  ]);
+  harness.queryClient.setQueryData(projectADocumentsKey, [documentA]);
   harness.queryClient.setQueryData(projectAThreadsKey, [{ id: "thread-a" }]);
-  harness.queryClient.setQueryData(projectBDocumentsKey, [
-    { id: "document-b", status: "indexed" },
-  ]);
+  harness.queryClient.setQueryData(projectBDocumentsKey, [documentB]);
   harness.queryClient.setQueryData(projectBThreadsKey, [{ id: "thread-b" }]);
   useWorkspaceStateStore.setState({
     activeProjectId: "project-a",
@@ -435,7 +446,7 @@ test("deleteProject removes visible project state and persists fallback workspac
       undefined,
     );
     assert.deepEqual(harness.queryClient.getQueryData(projectBDocumentsKey), [
-      { id: "document-b", status: "indexed" },
+      documentB,
     ]);
     assert.deepEqual(harness.queryClient.getQueryData(projectBThreadsKey), [
       { id: "thread-b" },
@@ -480,7 +491,7 @@ test("deleteProject detaches only the requested project after backend deletion",
       detachThreadReader: () => undefined,
     },
   });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [projectA]);
+  harness.queryClient.setQueryData(queryKeys.projects(), [projectA]);
   const originalFetch = globalThis.fetch;
 
   globalThis.fetch = async (input, init) => {
@@ -504,7 +515,7 @@ test("deleteProject detaches only the requested project after backend deletion",
     await act(async () => {
       await deletion;
     });
-    assert.deepEqual(cancelledProjects, [{ apiUrl, projectId: projectA.id }]);
+    assert.deepEqual(cancelledProjects, [{ projectId: projectA.id }]);
     assert.deepEqual(events, ["delete", "detach"]);
   } finally {
     globalThis.fetch = originalFetch;
@@ -524,7 +535,7 @@ test("deleteProject preserves readers when backend deletion fails", async () => 
       detachThreadReader: () => undefined,
     },
   });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [project]);
+  harness.queryClient.setQueryData(queryKeys.projects(), [project]);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
@@ -547,10 +558,9 @@ test("deleteProject preserves readers when backend deletion fails", async () => 
       await assert.rejects(() => harness.controls.deleteProject(project.id));
     });
     assert.deepEqual(detachedProjects, []);
-    assert.deepEqual(
-      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
-      [project],
-    );
+    assert.deepEqual(harness.queryClient.getQueryData(queryKeys.projects()), [
+      project,
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();
@@ -560,7 +570,7 @@ test("deleteProject preserves readers when backend deletion fails", async () => 
 test("deleteProject clears visible project and durable preference when deleting the only project", async () => {
   const apiUrl = "http://api.test";
   const projectA = projectFixture("project-a");
-  const projectsKey = queryKeys.projects(apiUrl);
+  const projectsKey = queryKeys.projects();
   const harness = renderProjectActionsHarness({
     activeProjectId: "project-a",
     apiUrl,
@@ -627,7 +637,7 @@ test("same-tick selected create calls share the admitted navigation capture", as
     activeProjectId: "project-1",
     apiUrl,
   });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
+  harness.queryClient.setQueryData(queryKeys.projects(), [
     projectFixture("project-1"),
   ]);
   const originalFetch = globalThis.fetch;
@@ -678,7 +688,7 @@ test("same-tick selected ensure calls share the admitted navigation capture", as
     activeProjectId: "project-1",
     apiUrl,
   });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), []);
+  harness.queryClient.setQueryData(queryKeys.projects(), []);
   const originalFetch = globalThis.fetch;
   let createCalls = 0;
   globalThis.fetch = async (input, init) => {
@@ -727,10 +737,7 @@ test("same-tick current-project delete calls preserve the admitted fallback", as
     activeProjectId: projectA.id,
     apiUrl,
   });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
-    projectA,
-    projectB,
-  ]);
+  harness.queryClient.setQueryData(queryKeys.projects(), [projectA, projectB]);
   const originalFetch = globalThis.fetch;
   let deleteCalls = 0;
   globalThis.fetch = async (input, init) => {
@@ -771,27 +778,32 @@ test("same-tick current-project delete calls preserve the admitted fallback", as
   }
 });
 
-test("API override is tracked and settled by mutation variables", async () => {
-  const apiUrlA = "http://api-a.test";
-  const apiUrlB = "http://api-b.test";
-  const createdProject = projectFixture("project-a-created", "API A Project");
-  const request = createDeferred<ProjectRead>();
+test("different project names are admitted independently into the shared cache", async () => {
+  const apiUrl = "http://api.test";
+  const projectA = projectFixture("project-a", "Project A");
+  const projectB = projectFixture("project-b", "Project B");
+  const requestA = createDeferred<ProjectRead>();
+  const requestB = createDeferred<ProjectRead>();
   const harness = renderProjectActionsHarness({
-    activeProjectId: "project-b",
-    apiUrl: apiUrlB,
+    activeProjectId: "project-existing",
+    apiUrl,
   });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrlA), []);
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrlB), [
-    projectFixture("project-b"),
+  harness.queryClient.setQueryData(queryKeys.projects(), [
+    projectFixture("project-existing"),
   ]);
   const originalFetch = globalThis.fetch;
-  const requestOrigins: string[] = [];
+  const submittedNames: string[] = [];
   globalThis.fetch = async (input, init) => {
     const fetchRequest =
       input instanceof Request ? input : new Request(input, init);
     if (fetchRequest.method === "POST") {
-      requestOrigins.push(new URL(fetchRequest.url).origin);
-      return Response.json(await request.promise);
+      const body = (await fetchRequest.json()) as { name: string };
+      submittedNames.push(body.name);
+      return Response.json(
+        await (body.name === projectA.name
+          ? requestA.promise
+          : requestB.promise),
+      );
     }
     throw new Error(
       `Unexpected ${fetchRequest.method} request to ${fetchRequest.url}`,
@@ -800,27 +812,28 @@ test("API override is tracked and settled by mutation variables", async () => {
 
   try {
     await waitFor(() => assert.ok(harness.controls));
-    let creation!: Promise<ProjectRead>;
+    let creationA!: Promise<ProjectRead>;
+    let creationB!: Promise<ProjectRead>;
     act(() => {
-      creation = harness.controls.createProject("API A Project", {
-        apiUrl: apiUrlA,
-      });
+      creationA = harness.controls.createProject(projectA.name);
+      creationB = harness.controls.createProject(projectB.name);
     });
-    await waitFor(() => assert.deepEqual(requestOrigins, [apiUrlA]));
-    assert.equal(harness.controls.isCreatingProject, false);
+    await waitFor(() =>
+      assert.deepEqual(submittedNames, [projectA.name, projectB.name]),
+    );
+    assert.equal(harness.controls.isCreatingProject, true);
 
     await act(async () => {
-      request.resolve(createdProject);
-      await creation;
+      requestB.resolve(projectB);
+      assert.deepEqual(await creationB, projectB);
+      requestA.resolve(projectA);
+      assert.deepEqual(await creationA, projectA);
     });
-    assert.deepEqual(
-      harness.queryClient.getQueryData(queryKeys.projects(apiUrlA)),
-      [createdProject],
-    );
-    assert.deepEqual(
-      harness.queryClient.getQueryData(queryKeys.projects(apiUrlB)),
-      [projectFixture("project-b")],
-    );
+    assert.deepEqual(harness.queryClient.getQueryData(queryKeys.projects()), [
+      projectA,
+      projectB,
+      projectFixture("project-existing"),
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();
@@ -833,7 +846,7 @@ test("upload auto-project provisioning returns before explicit selection", async
   const ensuredProject = projectFixture("project-upload", "Upload Project");
   const request = createDeferred<ProjectRead>();
   const harness = renderProjectActionsHarness({ activeProjectId: "", apiUrl });
-  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), []);
+  harness.queryClient.setQueryData(queryKeys.projects(), []);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const fetchRequest =

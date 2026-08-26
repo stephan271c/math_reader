@@ -46,10 +46,25 @@ function compactToolPart(part: PublicToolPart): PdfChatPart {
 function toPdfChatPart(part: PublicUiPart): PdfChatPart {
   switch (part.type) {
     case "text":
-    case "reasoning":
       switch (part.state) {
         case "done":
           return part;
+        default:
+          return impossiblePublicUiPart(part);
+      }
+    case "reasoning":
+      switch (part.state) {
+        case "done":
+          return part.duration_ms === undefined
+            ? { type: "reasoning", text: part.text, state: "done" }
+            : {
+                type: "reasoning",
+                text: part.text,
+                state: "done",
+                providerMetadata: {
+                  mathReader: { durationMs: part.duration_ms },
+                },
+              };
         default:
           return impossiblePublicUiPart(part);
       }

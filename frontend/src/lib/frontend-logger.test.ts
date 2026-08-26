@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { ApiError } from "@/lib/api/errors";
+import { ChatStreamError } from "@/lib/chat/chat-stream-error";
+import { parseResumableChatStreamId } from "@/sections/chat/runtime/resumable-chat";
 import { logApiError } from "./frontend-logger";
 
 type ConsoleErrorCall = Parameters<typeof console.error>;
@@ -51,6 +53,40 @@ test("logApiError logs errors without request ids normally", () => {
   assert.equal(calls[0][1]?.error_name, "Error");
   assert.equal(calls[0][1]?.error_message, "Network failed");
   assert.equal("request_id" in calls[0][1], false);
+});
+
+test("logApiError includes only a validated chat stream reference", () => {
+  const streamId = parseResumableChatStreamId(
+    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  );
+  assert.ok(streamId);
+  const calls = captureConsoleError(() => {
+    logApiError("Assistant response failed", new ChatStreamError(streamId));
+  });
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "Assistant response failed");
+  assert.deepEqual(calls[0][1], {
+    error_name: "ChatStreamError",
+    error_message: "The assistant response failed.",
+    stream_id: streamId,
+  });
+  assert.equal("request_id" in calls[0][1], false);
+  assert.equal("code" in calls[0][1], false);
+});
+
+test("logApiError does not promote malformed chat references", () => {
+  const calls = captureConsoleError(() => {
+    logApiError("Assistant response failed", {
+      kind: "chat_stream_error",
+      message: "The assistant response failed.",
+      streamId: "provider traceback",
+    });
+  });
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1]?.error_name, "UnknownError");
+  assert.equal("stream_id" in calls[0][1], false);
 });
 
 test("logApiError does not log cause payloads or sensitive values", () => {

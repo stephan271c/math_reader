@@ -66,15 +66,9 @@ test("removal closes the viewer before deleting and reconciles document caches",
   const queryClient = queryClientFixture();
   t.after(() => queryClient.clear());
   const request = requestFixture();
-  const projectKey = queryKeys.projectDocuments(API_URL, PROJECT_ID);
-  const hydrationKey = queryKeys.projectDocumentHydrationIds(
-    API_URL,
-    PROJECT_ID,
-  );
-  const paginationKey = queryKeys.projectDocumentsPagination(
-    API_URL,
-    PROJECT_ID,
-  );
+  const projectKey = queryKeys.projectDocuments(PROJECT_ID);
+  const hydrationKey = queryKeys.projectDocumentHydrationIds(PROJECT_ID);
+  const paginationKey = queryKeys.projectDocumentsPagination(PROJECT_ID);
   queryClient.setQueryData(projectKey, [
     documentFixture("doc-1"),
     documentFixture("doc-2"),
@@ -82,7 +76,7 @@ test("removal closes the viewer before deleting and reconciles document caches",
   queryClient.setQueryData(hydrationKey, ["doc-1", "doc-2"]);
   queryClient.setQueryData(paginationKey, "next-page");
   queryClient.setQueryData(
-    queryKeys.documentStatementCitationTargetsRoot(API_URL, "doc-1"),
+    queryKeys.documentStatementCitationTargetsRoot("doc-1"),
     { cached: true },
   );
 
@@ -112,7 +106,7 @@ test("removal closes the viewer before deleting and reconciles document caches",
   assert.equal(queryClient.getQueryData(paginationKey), null);
   assert.equal(
     queryClient.getQueryData(
-      queryKeys.documentStatementCitationTargetsRoot(API_URL, "doc-1"),
+      queryKeys.documentStatementCitationTargetsRoot("doc-1"),
     ),
     undefined,
   );
@@ -273,7 +267,7 @@ test("request without a viewer document removes directly", async (t) => {
 test("failed API removal after observed close preserves the cache and backend error", async (t) => {
   const queryClient = queryClientFixture();
   t.after(() => queryClient.clear());
-  const projectKey = queryKeys.projectDocuments(API_URL, PROJECT_ID);
+  const projectKey = queryKeys.projectDocuments(PROJECT_ID);
   queryClient.setQueryData(projectKey, [documentFixture("doc-1")]);
   const backendError = new Error("delete failed");
   const events: string[] = [];

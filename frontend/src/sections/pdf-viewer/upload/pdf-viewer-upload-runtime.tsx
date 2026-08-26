@@ -31,7 +31,6 @@ export function PdfViewerUploadRuntime({ children }: { children: ReactNode }) {
   const { ensureProjectByName } = useProjectActions();
   const { selectProject } = useWorkspaceNavigation();
   const uploadDrafts = useLocalUploadDraftRuntime({
-    apiUrl,
     projectId,
     viewerState: pdfAdapter.viewerState,
   });

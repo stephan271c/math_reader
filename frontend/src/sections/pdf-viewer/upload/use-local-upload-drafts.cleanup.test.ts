@@ -12,28 +12,23 @@ import {
 } from "./use-local-upload-drafts";
 
 function renderLocalUploadDraftCleanupHarness({
-  apiUrl = "http://api.test",
   initialDrafts,
   openViewerDocumentIds,
   projectId = "project-1",
 }: {
-  apiUrl?: string;
   initialDrafts: Record<string, LocalUploadDraft>;
   openViewerDocumentIds: string[];
   projectId?: string;
 }) {
   let draftsByTempId: Record<string, LocalUploadDraft> = {};
-  let currentApiUrl = apiUrl;
   let currentOpenViewerDocumentIds = openViewerDocumentIds;
   let currentProjectId = projectId;
   let seeded = false;
 
   function Harness({
-    nextApiUrl,
     nextOpenViewerDocumentIds,
     nextProjectId,
   }: {
-    nextApiUrl: string;
     nextOpenViewerDocumentIds: string[];
     nextProjectId: string;
   }) {
@@ -49,7 +44,6 @@ function renderLocalUploadDraftCleanupHarness({
     }, [drafts.localUploadDraftStore]);
 
     useLocalUploadDraftCleanup({
-      apiUrl: nextApiUrl,
       localUploadDraftStore: drafts.localUploadDraftStore,
       localUploadDraftsByTempId: drafts.localUploadDraftsByTempId,
       openViewerDocumentIds: nextOpenViewerDocumentIds,
@@ -60,7 +54,6 @@ function renderLocalUploadDraftCleanupHarness({
 
   const view = render(
     createElement(Harness, {
-      nextApiUrl: apiUrl,
       nextOpenViewerDocumentIds: openViewerDocumentIds,
       nextProjectId: projectId,
     }),
@@ -69,18 +62,15 @@ function renderLocalUploadDraftCleanupHarness({
     getDrafts: () => draftsByTempId,
     rerender: (
       next: {
-        apiUrl?: string;
         openViewerDocumentIds?: string[];
         projectId?: string;
       } = {},
     ) => {
-      currentApiUrl = next.apiUrl ?? currentApiUrl;
       currentOpenViewerDocumentIds =
         next.openViewerDocumentIds ?? currentOpenViewerDocumentIds;
       currentProjectId = next.projectId ?? currentProjectId;
       view.rerender(
         createElement(Harness, {
-          nextApiUrl: currentApiUrl,
           nextOpenViewerDocumentIds: currentOpenViewerDocumentIds,
           nextProjectId: currentProjectId,
         }),
@@ -165,29 +155,6 @@ test("project scope retains only drafts for the visible project", async () => {
   });
 
   harness.rerender({ projectId: "project-other" });
-
-  await waitFor(() => {
-    assert.deepEqual(harness.getDrafts(), {});
-  });
-});
-
-test("api url changes clear all local upload drafts", async () => {
-  const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
-  const harness = renderLocalUploadDraftCleanupHarness({
-    initialDrafts: {
-      "viewer-temp": {
-        projectId: "project-1",
-        file,
-      },
-    },
-    openViewerDocumentIds: ["viewer-temp"],
-  });
-
-  await waitFor(() => {
-    assert.equal(harness.getDrafts()["viewer-temp"]?.file, file);
-  });
-
-  harness.rerender({ apiUrl: "http://api-next.test" });
 
   await waitFor(() => {
     assert.deepEqual(harness.getDrafts(), {});

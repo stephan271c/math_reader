@@ -32,7 +32,7 @@ navigation layers, and chat runtime.
 
 ## How it works
 
-1. `PdfViewerWorkspaceRuntime` combines the visible API/project/thread scope
+1. `PdfViewerWorkspaceRuntime` combines the visible project/thread scope
    with loaded project documents and the appropriate saved workspace.
 2. Desired state comes from the selected thread workspace, or, when no thread
    is selected, from an explicit route document query before falling back to

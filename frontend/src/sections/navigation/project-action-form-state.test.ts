@@ -22,18 +22,18 @@ function createDeferred<T>() {
 
 const project = { id: "project-1", name: "Project 1" };
 
-test("project create draft closes declaratively and ignores stale API failure", async () => {
+test("project create draft closes declaratively and ignores stale project failure", async () => {
   const request = createDeferred<ProjectRead>();
   const toastCount = toast.getToasts().length;
   const hook = renderHook(
-    ({ apiUrl }) =>
+    ({ resetKey }) =>
       useCreateProjectDraft({
-        apiUrl,
         createAndSelectProject: () => request.promise,
         createPending: false,
         requiresProject: false,
+        resetKey,
       }),
-    { initialProps: { apiUrl: "http://api-a.test" } },
+    { initialProps: { resetKey: "project-a" } },
   );
 
   act(() => {
@@ -46,7 +46,7 @@ test("project create draft closes declaratively and ignores stale API failure", 
       preventDefault: () => undefined,
     });
   });
-  hook.rerender({ apiUrl: "http://api-b.test" });
+  hook.rerender({ resetKey: "project-b" });
   assert.equal(hook.result.current.showingCreate, false);
   assert.equal(hook.result.current.name, "");
 
@@ -57,20 +57,20 @@ test("project create draft closes declaratively and ignores stale API failure", 
   assert.equal(toast.getToasts().length, toastCount);
 });
 
-test("project rename draft closes declaratively and ignores stale API failure", async () => {
+test("project rename draft closes declaratively and ignores stale project failure", async () => {
   const request = createDeferred<ProjectRead>();
   const toastCount = toast.getToasts().length;
   const hook = renderHook(
-    ({ apiUrl }) =>
+    ({ resetKey }) =>
       useProjectRenameAction({
-        apiUrl,
         projectActions: {
           isRenamingProject: () => false,
           renameProject: () => request.promise,
         },
         projects: [project],
+        resetKey,
       }),
-    { initialProps: { apiUrl: "http://api-a.test" } },
+    { initialProps: { resetKey: "project-a" } },
   );
 
   act(() => {
@@ -78,7 +78,7 @@ test("project rename draft closes declaratively and ignores stale API failure", 
     hook.result.current.setRenameName("Renamed Project");
   });
   act(() => hook.result.current.submitRename(project));
-  hook.rerender({ apiUrl: "http://api-b.test" });
+  hook.rerender({ resetKey: "project-b" });
   assert.equal(hook.result.current.renamingProjectId, null);
   assert.equal(hook.result.current.renameName, "");
 
@@ -94,9 +94,8 @@ test("project delete dialog closes declaratively and ignores stale success", asy
   const toastCount = toast.getToasts().length;
   const deletedProjects: string[] = [];
   const hook = renderHook(
-    ({ apiUrl }) =>
+    ({ resetKey }) =>
       useProjectDeleteDialog({
-        apiUrl,
         onDeleteSuccess: (deletedProject) => {
           deletedProjects.push(deletedProject.id);
         },
@@ -105,13 +104,14 @@ test("project delete dialog closes declaratively and ignores stale success", asy
           isDeletingProject: () => false,
         },
         projects: [project],
+        resetKey,
       }),
-    { initialProps: { apiUrl: "http://api-a.test" } },
+    { initialProps: { resetKey: "project-a" } },
   );
 
   act(() => hook.result.current.startDelete(project));
   act(() => hook.result.current.confirmDelete());
-  hook.rerender({ apiUrl: "http://api-b.test" });
+  hook.rerender({ resetKey: "project-b" });
   assert.equal(hook.result.current.pendingDeleteProject, null);
 
   await act(async () => {
@@ -129,7 +129,6 @@ test("project delete success closes once, toasts once, and reports the deleted p
   let deleteCalls = 0;
   const hook = renderHook(() =>
     useProjectDeleteDialog({
-      apiUrl: "http://api.test",
       onDeleteSuccess: (deletedProject) => {
         deletedProjects.push(deletedProject);
       },
@@ -170,38 +169,38 @@ test("project delete success closes once, toasts once, and reports the deleted p
 
 test("project form drafts do not resurrect after an API round trip", () => {
   const createHook = renderHook(
-    ({ apiUrl }) =>
+    ({ resetKey }) =>
       useCreateProjectDraft({
-        apiUrl,
         createAndSelectProject: async () => project,
         createPending: false,
         requiresProject: false,
+        resetKey,
       }),
-    { initialProps: { apiUrl: "http://api-a.test" } },
+    { initialProps: { resetKey: "project-a" } },
   );
   const renameHook = renderHook(
-    ({ apiUrl }) =>
+    ({ resetKey }) =>
       useProjectRenameAction({
-        apiUrl,
         projectActions: {
           isRenamingProject: () => false,
           renameProject: async () => project,
         },
         projects: [project],
+        resetKey,
       }),
-    { initialProps: { apiUrl: "http://api-a.test" } },
+    { initialProps: { resetKey: "project-a" } },
   );
   const deleteHook = renderHook(
-    ({ apiUrl }) =>
+    ({ resetKey }) =>
       useProjectDeleteDialog({
-        apiUrl,
         projectActions: {
           deleteProject: async () => undefined,
           isDeletingProject: () => false,
         },
         projects: [project],
+        resetKey,
       }),
-    { initialProps: { apiUrl: "http://api-a.test" } },
+    { initialProps: { resetKey: "project-a" } },
   );
 
   act(() => {
@@ -210,12 +209,12 @@ test("project form drafts do not resurrect after an API round trip", () => {
     renameHook.result.current.startRename(project);
     deleteHook.result.current.startDelete(project);
   });
-  createHook.rerender({ apiUrl: "http://api-b.test" });
-  renameHook.rerender({ apiUrl: "http://api-b.test" });
-  deleteHook.rerender({ apiUrl: "http://api-b.test" });
-  createHook.rerender({ apiUrl: "http://api-a.test" });
-  renameHook.rerender({ apiUrl: "http://api-a.test" });
-  deleteHook.rerender({ apiUrl: "http://api-a.test" });
+  createHook.rerender({ resetKey: "project-b" });
+  renameHook.rerender({ resetKey: "project-b" });
+  deleteHook.rerender({ resetKey: "project-b" });
+  createHook.rerender({ resetKey: "project-a" });
+  renameHook.rerender({ resetKey: "project-a" });
+  deleteHook.rerender({ resetKey: "project-a" });
 
   assert.equal(createHook.result.current.showingCreate, false);
   assert.equal(createHook.result.current.name, "");
@@ -228,7 +227,6 @@ test("project create completion does not close a newer same-scope draft", async 
   const request = createDeferred<ProjectRead>();
   const hook = renderHook(() =>
     useCreateProjectDraft({
-      apiUrl: "http://api.test",
       createAndSelectProject: () => request.promise,
       createPending: false,
       requiresProject: false,
@@ -263,7 +261,6 @@ test("project rename failure does not toast over a newer same-target draft", asy
   const toastCount = toast.getToasts().length;
   const hook = renderHook(() =>
     useProjectRenameAction({
-      apiUrl: "http://api.test",
       projectActions: {
         isRenamingProject: () => false,
         renameProject: () => request.promise,
@@ -297,7 +294,6 @@ test("project delete success does not affect a newer same-target dialog", async 
   const deletedProjects: string[] = [];
   const hook = renderHook(() =>
     useProjectDeleteDialog({
-      apiUrl: "http://api.test",
       onDeleteSuccess: (deletedProject) => {
         deletedProjects.push(deletedProject.id);
       },

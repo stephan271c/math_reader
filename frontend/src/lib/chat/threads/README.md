@@ -73,7 +73,7 @@ Import the focused module directly; there is no directory-level barrel.
 - After confirmed deletion, use the destructive-cache entry points rather than
   independently clearing individual thread representations.
 - Anchor-producing flows can use exact document scopes; use an `unknown` scope
-  only when every cached document-anchor query for that API must be invalidated.
+  only when every cached document-anchor query must be invalidated.
 - Selection-handoff flows should invalidate exact document/page ranges when
   known and use the `unknown` selection-highlight scope only when every cached
   range for the thread must be refreshed.
@@ -83,8 +83,9 @@ These helpers do not make mutation requests themselves.
 
 ## Key invariants
 
-- Cache operations are scoped by `apiUrl` and, for lists, `projectId`; data from
-  another backend or project must remain untouched.
+- Cache operations use one configured backend and are scoped by the relevant
+  project, document, and canonical thread identities. The transport origin is
+  deliberately absent from cache identity.
 - Thread identities at this boundary are canonical IDs. List summaries may be
   used for navigation placeholders but never masquerade as full thread detail.
 - Pagination profile keys are stable cache contracts. Any new profile that can

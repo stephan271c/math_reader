@@ -269,7 +269,6 @@ test("settled ineffective adapter restore reaches the coordinator failure surfac
       kind: "target",
       targetKey: "ineffective-restore",
       scope: {
-        apiUrl: "http://api.test",
         projectId: "project-1",
         threadId: "thread-1",
       },
@@ -593,7 +592,7 @@ test("PDF adapter replaces a cold pending restore with the newest page", async (
   );
 });
 
-test("API and project reset makes an outstanding restore inert and permits replacement convergence", async (t) => {
+test("project reset makes an outstanding restore inert and permits replacement convergence", async (t) => {
   installPdfFetch(t);
   const scroll = createScrollHarness();
   const initialManager = createStatefulDocumentManager();
@@ -626,7 +625,6 @@ test("API and project reset makes an outstanding restore inert and permits repla
   });
 
   harness.rerender({
-    apiUrl: "http://replacement-api.test",
     projectId: "project-2",
   });
   await act(async () => obsoleteOpen);

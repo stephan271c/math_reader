@@ -121,7 +121,7 @@ export function useProjectDocuments(
 ) {
   const { pollStatuses = false, ...queryOptions } = options ?? {};
   const queryClient = useQueryClient();
-  const scopeKey = `${apiUrl}\u0000${projectId}`;
+  const scopeKey = projectId;
   const currentScopeRef = useRef(scopeKey);
   // eslint-disable-next-line react-hooks/refs -- the latest committed scope fences stale async continuations.
   currentScopeRef.current = scopeKey;
@@ -133,7 +133,7 @@ export function useProjectDocuments(
     ...projectDocumentsQueryOptions(apiUrl, projectId),
     enabled: queryEnabled([apiUrl, projectId], queryOptions.enabled),
   });
-  const paginationKey = queryKeys.projectDocumentsPagination(apiUrl, projectId);
+  const paginationKey = queryKeys.projectDocumentsPagination(projectId);
   const paginationQuery = useQuery<string | null>({
     queryKey: paginationKey,
     queryFn: () => null,
@@ -144,11 +144,7 @@ export function useProjectDocuments(
     [documentsQuery.data],
   );
   const statusQuery = useQuery<ProjectDocumentStatusRead[], Error>({
-    queryKey: queryKeys.projectDocumentStatuses(
-      apiUrl,
-      projectId,
-      activeDocumentIds,
-    ),
+    queryKey: queryKeys.projectDocumentStatuses(projectId, activeDocumentIds),
     queryFn: async ({ signal }) => {
       return getProjectDocumentStatuses({
         client: backendClient(apiUrl),
@@ -170,10 +166,10 @@ export function useProjectDocuments(
   useEffect(() => {
     if (!pollStatuses || !statusQuery.data) return;
     queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
-      queryKeys.projectDocuments(apiUrl, projectId),
+      queryKeys.projectDocuments(projectId),
       (current) => patchProjectDocumentStatuses(current, statusQuery.data),
     );
-  }, [apiUrl, pollStatuses, projectId, queryClient, statusQuery.data]);
+  }, [pollStatuses, projectId, queryClient, statusQuery.data]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- a scope change must synchronously hide stale pagination state.
@@ -193,14 +189,11 @@ export function useProjectDocuments(
         path: { project_id: projectId },
         query: { cursor, limit: PROJECT_DOCUMENT_PAGE_SIZE },
       });
-      const hydrationIdsKey = queryKeys.projectDocumentHydrationIds(
-        apiUrl,
-        projectId,
-      );
+      const hydrationIdsKey = queryKeys.projectDocumentHydrationIds(projectId);
       const hydrationIds =
         queryClient.getQueryData<string[]>(hydrationIdsKey) ?? [];
       queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
-        queryKeys.projectDocuments(apiUrl, projectId),
+        queryKeys.projectDocuments(projectId),
         (current) =>
           mergeProjectDocumentPage(current, page.items, hydrationIds),
       );
@@ -298,7 +291,7 @@ export function useChatThread(
     ...options,
     ...(threadId === null
       ? {
-          queryKey: ["backend", apiUrl, "threads", null] as const,
+          queryKey: ["backend", "threads", null] as const,
           queryFn: () => {
             throw new Error("No canonical chat thread is selected.");
           },
@@ -308,7 +301,7 @@ export function useChatThread(
     placeholderData: () =>
       threadId === null
         ? undefined
-        : findCachedChatThread(queryClient, apiUrl, threadId),
+        : findCachedChatThread(queryClient, threadId),
   });
 }
 
@@ -317,7 +310,7 @@ export function chatThreadQueryOptions(
   threadId: CanonicalThreadId,
 ) {
   return queryOptions<ChatThread, Error, ChatThread, readonly unknown[]>({
-    queryKey: queryKeys.chatThread(apiUrl, threadId),
+    queryKey: queryKeys.chatThread(threadId),
     queryFn: ({ signal }) => getChatThreadForApi(apiUrl, threadId, { signal }),
   });
 }
@@ -341,13 +334,9 @@ export function isSelectedThreadQueryAuthoritative(
 
 export function setChatThreadDetailCache(
   queryClient: QueryClient,
-  apiUrl: string,
   thread: ChatThread,
 ): void {
-  queryClient.setQueryData<ChatThread>(
-    queryKeys.chatThread(apiUrl, thread.id),
-    thread,
-  );
+  queryClient.setQueryData<ChatThread>(queryKeys.chatThread(thread.id), thread);
 }
 
 export function useThreadMessages(
@@ -359,8 +348,8 @@ export function useThreadMessages(
   const { requiredCanonicalRevision, ...queryOptions } = options ?? {};
   const queryKey =
     threadId === null
-      ? (["backend", apiUrl, "threads", null, "messages"] as const)
-      : queryKeys.threadMessages(apiUrl, threadId);
+      ? (["backend", "threads", null, "messages"] as const)
+      : queryKeys.threadMessages(threadId);
   return useQuery<CanonicalChatHistory, Error>({
     ...queryOptions,
     queryKey,
@@ -388,7 +377,7 @@ export async function loadOlderChatThreadMessages(
   threadId: CanonicalThreadId,
   signal?: AbortSignal,
 ): Promise<CanonicalChatHistory> {
-  const key = queryKeys.threadMessages(apiUrl, threadId);
+  const key = queryKeys.threadMessages(threadId);
   const current = queryClient.getQueryData<CanonicalChatHistory>(key);
   const cursor = current?.olderCursor;
   if (!current || !cursor) {
@@ -419,12 +408,7 @@ export function documentChatAnchorRangeQueryOptions(
   enabled = true,
 ) {
   return queryOptions<ChatAnchorOverlayRead[], Error>({
-    queryKey: queryKeys.documentChatAnchors(
-      apiUrl,
-      documentId,
-      pageStart,
-      pageEnd,
-    ),
+    queryKey: queryKeys.documentChatAnchors(documentId, pageStart, pageEnd),
     queryFn: async ({ signal }) => {
       const pages: ChatAnchorOverlayPageRead[] = [];
       const seenCursors = new Set<string>();
@@ -487,7 +471,6 @@ export function threadSelectionHighlightRangeQueryOptions(
 ) {
   return queryOptions<ThreadSelectionHighlightRead[], Error>({
     queryKey: queryKeys.threadSelectionHighlights(
-      apiUrl,
       projectId,
       threadId,
       documentId,
@@ -562,7 +545,6 @@ export function documentStatementCitationTargetQueryOptions(
 ) {
   return queryOptions<DocumentStatementCitationTargetRead, Error>({
     queryKey: queryKeys.documentStatementCitationTarget(
-      apiUrl,
       documentId,
       statementIndex,
     ),

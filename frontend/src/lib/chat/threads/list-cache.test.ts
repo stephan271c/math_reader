@@ -117,12 +117,9 @@ test("projectThreadsFromCachedQueryData reads list and infinite thread caches", 
 test("publishProjectThreadRename patches list and detail caches without replacing workspace state", async () => {
   const queryClient = new QueryClient();
   const detail = fullThreadFixture("thread-1");
-  const listKey = queryKeys.projectThreads(scope.apiUrl, scope.projectId);
+  const listKey = queryKeys.projectThreads(scope.projectId);
   queryClient.setQueryData(listKey, [threadFixture("thread-1")]);
-  queryClient.setQueryData(
-    queryKeys.chatThread(scope.apiUrl, detail.id),
-    detail,
-  );
+  queryClient.setQueryData(queryKeys.chatThread(detail.id), detail);
 
   await publishProjectThreadRename(queryClient, scope, {
     id: detail.id,
@@ -138,9 +135,7 @@ test("publishProjectThreadRename patches list and detail caches without replacin
     },
   ]);
   assert.deepEqual(
-    queryClient.getQueryData<ChatThread>(
-      queryKeys.chatThread(scope.apiUrl, detail.id),
-    ),
+    queryClient.getQueryData<ChatThread>(queryKeys.chatThread(detail.id)),
     {
       ...detail,
       title: "Renamed",
@@ -155,7 +150,7 @@ test("publishProjectThreadRename fences a stale detail read before applying the 
     defaultOptions: { queries: { retry: false, staleTime: 0 } },
   });
   const detail = fullThreadFixture("thread-1");
-  const detailKey = queryKeys.chatThread(scope.apiUrl, detail.id);
+  const detailKey = queryKeys.chatThread(detail.id);
   queryClient.setQueryData(detailKey, detail);
 
   let staleSignal: AbortSignal | undefined;
@@ -195,38 +190,27 @@ test("publishProjectThreadRename fences a stale detail read before applying the 
 test("list summaries never masquerade as full cached thread detail", () => {
   const queryClient = new QueryClient();
   const summary = threadFixture("thread-1");
-  queryClient.setQueryData(
-    queryKeys.projectThreads(scope.apiUrl, scope.projectId),
-    [summary],
-  );
+  queryClient.setQueryData(queryKeys.projectThreads(scope.projectId), [
+    summary,
+  ]);
 
+  assert.equal(findCachedChatThread(queryClient, summary.id), undefined);
   assert.equal(
-    findCachedChatThread(queryClient, scope.apiUrl, summary.id),
-    undefined,
-  );
-  assert.equal(
-    findCachedProjectThreadSummary(queryClient, scope.apiUrl, summary.id),
+    findCachedProjectThreadSummary(queryClient, summary.id),
     summary,
   );
 
   const detail = fullThreadFixture("thread-1");
-  queryClient.setQueryData(
-    queryKeys.chatThread(scope.apiUrl, detail.id),
-    detail,
-  );
-  assert.equal(
-    findCachedChatThread(queryClient, scope.apiUrl, detail.id),
-    detail,
-  );
+  queryClient.setQueryData(queryKeys.chatThread(detail.id), detail);
+  assert.equal(findCachedChatThread(queryClient, detail.id), detail);
 });
 
 test("removeProjectThread updates matching caches without mutating source data", () => {
   const queryClient = new QueryClient();
-  const key = queryKeys.projectThreads(scope.apiUrl, scope.projectId);
+  const key = queryKeys.projectThreads(scope.projectId);
   const threadId = canonicalThreadId("thread-1");
-  const singleThreadKey = queryKeys.chatThread(scope.apiUrl, threadId);
+  const singleThreadKey = queryKeys.chatThread(threadId);
   const infiniteKey = queryKeys.projectThreadsInfinite(
-    scope.apiUrl,
     scope.projectId,
     "folderPreview",
   );
@@ -272,9 +256,7 @@ test("removeProjectThread leaves missing cache entries missing", () => {
   removeProjectThread(queryClient, scope, canonicalThreadId("thread-1"));
 
   assert.equal(
-    queryClient.getQueryData(
-      queryKeys.projectThreads(scope.apiUrl, scope.projectId),
-    ),
+    queryClient.getQueryData(queryKeys.projectThreads(scope.projectId)),
     undefined,
   );
 });
@@ -296,7 +278,7 @@ test("invalidateProjectThreads targets the scoped query prefix", async (t) => {
   assert.deepEqual(invalidations, [
     [
       {
-        queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
+        queryKey: queryKeys.projectThreadsRoot(scope.projectId),
       },
       { throwOnError: true },
     ],
@@ -307,7 +289,7 @@ test("invalidateProjectThreads rejects a failed active refetch", async () => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
-  const queryKey = queryKeys.projectThreads(scope.apiUrl, scope.projectId);
+  const queryKey = queryKeys.projectThreads(scope.projectId);
   const failure = new Error("Project thread refetch failed.");
   queryClient.setQueryData(queryKey, [threadFixture("thread-1")]);
   const observer = new QueryObserver(queryClient, {
@@ -336,7 +318,6 @@ test("project thread directory hydrates every cached page and loads one bounded 
     initialVisibleCount: 2,
   };
   const key = queryKeys.projectThreadsInfinite(
-    scope.apiUrl,
     scope.projectId,
     "directory-test",
   );
@@ -419,7 +400,6 @@ test("project thread directory publishes a page loaded by the shared cache exact
   const first = threadFixture("thread-1");
   const second = threadFixture("thread-2");
   const key = queryKeys.projectThreadsInfinite(
-    scope.apiUrl,
     scope.projectId,
     "shared-page-test",
   );
@@ -523,11 +503,7 @@ test("query-backed directory reuses hydrated data and requests only bounded cont
   const first = threadFixture("thread-1");
   const second = threadFixture("thread-2");
   const third = threadFixture("thread-3");
-  const key = queryKeys.projectThreadsInfinite(
-    scope.apiUrl,
-    scope.projectId,
-    profile.key,
-  );
+  const key = queryKeys.projectThreadsInfinite(scope.projectId, profile.key);
   const serverQueryClient = new QueryClient();
   serverQueryClient.setQueryData<ProjectThreadInfiniteData>(key, {
     pageParams: [{ limit: 2, offset: 0 }],
@@ -586,11 +562,7 @@ test("query-backed directory advances offsets from page parameters across duplic
   const second = threadFixture("b");
   const third = threadFixture("c");
   const fourth = threadFixture("d");
-  const key = queryKeys.projectThreadsInfinite(
-    scope.apiUrl,
-    scope.projectId,
-    profile.key,
-  );
+  const key = queryKeys.projectThreadsInfinite(scope.projectId, profile.key);
   const queryClient = new QueryClient();
   queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
     pageParams: [{ limit: 3, offset: 0 }],
@@ -674,7 +646,6 @@ test("project thread directory keeps moved duplicates and replacement sentinels 
   const fifth = threadFixture("e");
   const sixth = threadFixture("f");
   const key = queryKeys.projectThreadsInfinite(
-    scope.apiUrl,
     scope.projectId,
     "replacement-rewind-test",
   );
@@ -750,11 +721,7 @@ test("canonical refetch after deletion uses query-owned continuation offsets", a
       initialVisibleCount: 50,
     },
   };
-  const key = queryKeys.projectThreadsInfinite(
-    scope.apiUrl,
-    scope.projectId,
-    profile.key,
-  );
+  const key = queryKeys.projectThreadsInfinite(scope.projectId, profile.key);
   const serverThreads = Array.from({ length: 62 }, (_, index) =>
     threadFixture(`thread-${index.toString().padStart(2, "0")}`),
   );
@@ -1056,12 +1023,10 @@ test("pagination-aware publication retains a terminal directory exactly once", (
 test("upsertProjectThread reflows production profiles and boundary duplicates", () => {
   const queryClient = new QueryClient();
   const selectedKey = queryKeys.projectThreadsInfinite(
-    scope.apiUrl,
     scope.projectId,
     "selectedHistory",
   );
   const previewKey = queryKeys.projectThreadsInfinite(
-    scope.apiUrl,
     scope.projectId,
     "folderPreview",
   );
@@ -1132,17 +1097,14 @@ test("publishProjectThread fences stale list reads before publishing every loade
     defaultOptions: { queries: { retry: false, staleTime: 0 } },
   });
   const selectedKey = queryKeys.projectThreadsInfinite(
-    scope.apiUrl,
     scope.projectId,
     "selectedHistory",
   );
   const previewKey = queryKeys.projectThreadsInfinite(
-    scope.apiUrl,
     scope.projectId,
     "folderPreview",
   );
   const unrelatedKey = queryKeys.projectThreadsInfinite(
-    scope.apiUrl,
     "project-2",
     "selectedHistory",
   );

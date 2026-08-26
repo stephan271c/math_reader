@@ -36,7 +36,7 @@ export function derivePdfWorkspaceHydrationDesiredState({
   scope: VisibleWorkspaceScope;
   selectedDocumentIds: string[];
 }): PdfWorkspaceHydrationDesiredState {
-  const { apiUrl, projectId, threadId } = scope;
+  const { projectId, threadId } = scope;
   if (!projectDocumentsLoaded) {
     return { kind: "pending", scope };
   }
@@ -77,7 +77,6 @@ export function derivePdfWorkspaceHydrationDesiredState({
     ? (workspace.openDocumentIds.at(-1) ?? null)
     : workspace.activeDocumentId;
   const targetKey = JSON.stringify({
-    apiUrl,
     projectId,
     threadId,
     source,
@@ -137,6 +136,7 @@ export function missingWorkspaceDocumentIds(
 }
 
 export function useRequiredProjectDocumentSummaries({
+  apiUrl,
   enabled,
   hasDocumentIdsQuery,
   persistedWorkspace,
@@ -144,6 +144,7 @@ export function useRequiredProjectDocumentSummaries({
   scope,
   selectedDocumentIds,
 }: {
+  apiUrl: string;
   enabled: boolean;
   hasDocumentIdsQuery: boolean;
   persistedWorkspace: PersistedProjectWorkspaceState | undefined;
@@ -175,14 +176,10 @@ export function useRequiredProjectDocumentSummaries({
     [projectDocuments, requiredIds],
   );
   const summariesQuery = useQuery<ProjectDocumentSummaryRead[], Error>({
-    queryKey: queryKeys.projectDocumentSummaries(
-      scope.apiUrl,
-      scope.projectId,
-      missingIds,
-    ),
+    queryKey: queryKeys.projectDocumentSummaries(scope.projectId, missingIds),
     queryFn: ({ signal }) =>
       getProjectDocumentSummaries({
-        client: backendClient(scope.apiUrl),
+        client: backendClient(apiUrl),
         body: { document_ids: missingIds },
         path: { project_id: scope.projectId },
         signal,
@@ -204,7 +201,7 @@ export function useRequiredProjectDocumentSummaries({
     if (fetchedSummaries.length === 0) return;
     let addedIds: string[] = [];
     queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
-      queryKeys.projectDocuments(scope.apiUrl, scope.projectId),
+      queryKeys.projectDocuments(scope.projectId),
       (current) => {
         const documents = current ?? [];
         const loadedIds = new Set(documents.map((document) => document.id));
@@ -217,11 +214,11 @@ export function useRequiredProjectDocumentSummaries({
     );
     if (addedIds.length > 0) {
       queryClient.setQueryData<string[]>(
-        queryKeys.projectDocumentHydrationIds(scope.apiUrl, scope.projectId),
+        queryKeys.projectDocumentHydrationIds(scope.projectId),
         (currentIds = []) => [...new Set([...currentIds, ...addedIds])],
       );
     }
-  }, [fetchedSummaries, queryClient, scope.apiUrl, scope.projectId]);
+  }, [fetchedSummaries, queryClient, scope.projectId]);
 
   return {
     failure: summariesQuery.isError
@@ -231,7 +228,6 @@ export function useRequiredProjectDocumentSummaries({
             void summariesQuery.refetch();
           },
           targetKey: JSON.stringify([
-            scope.apiUrl,
             scope.projectId,
             "required-document-summaries",
             missingIds,

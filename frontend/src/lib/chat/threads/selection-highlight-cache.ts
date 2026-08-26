@@ -42,14 +42,12 @@ function exactRangePredicate(
 export async function invalidateThreadSelectionHighlightMutationScope(
   queryClient: QueryClient,
   input: Readonly<{
-    apiUrl: string;
     projectId: string;
     scope: ThreadSelectionHighlightMutationScope;
     threadId: CanonicalThreadId;
   }>,
 ): Promise<void> {
   const root = queryKeys.threadSelectionHighlightsRoot(
-    input.apiUrl,
     input.projectId,
     input.threadId,
   );

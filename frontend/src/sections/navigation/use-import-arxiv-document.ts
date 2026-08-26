@@ -70,7 +70,7 @@ export function useImportArxivDocument(
     Error,
     ImportArxivDocumentMutationVariables
   >({
-    mutationKey: mutationKeys.importArxivDocument(apiUrl),
+    mutationKey: mutationKeys.importArxivDocument(),
     mutationFn: (variables) =>
       importArxivProjectDocument(
         variables.apiUrl,
@@ -86,7 +86,6 @@ export function useImportArxivDocument(
     },
     onSuccess: (document, variables) => {
       const projectDocumentsKey = queryKeys.projectDocuments(
-        variables.apiUrl,
         variables.projectId,
       );
       queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
@@ -103,14 +102,13 @@ export function useImportArxivDocument(
 }
 
 export function usePendingArxivImports(
-  apiUrl: string,
   projectId: string,
 ): PendingArxivImport[] {
   const pendingImports = useMutationState<
     PendingArxivImport & { projectId: string }
   >({
     filters: {
-      mutationKey: mutationKeys.importArxivDocument(apiUrl),
+      mutationKey: mutationKeys.importArxivDocument(),
       status: "pending",
     },
     select: (mutation) => {

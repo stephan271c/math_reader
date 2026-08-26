@@ -13,7 +13,7 @@ and development scripts live at the `frontend/` root rather than here.
 ## Structure
 
 - [`app/`](./app/README.md): Next.js App Router entry points, global styles,
-  initial server prefetch, and the same-origin document PDF route.
+  and initial server prefetch.
 - `views/WorkspacePage/`: the page-level composition boundary. It hydrates the
   shared query client and mounts the ordered workspace provider stack before
   rendering the reader workspace.

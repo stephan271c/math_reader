@@ -138,21 +138,18 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
     const invalidations: unknown[] = [];
     const { controls, queryClient } = renderRetryHarness({
       configureQueryClient: (queryClient) => {
-        queryClient.setQueryData(
-          queryKeys.projectDocuments("http://api.test", "project-1"),
-          [
-            {
-              id: retryCase.intent.documentId,
-              processing_status: {
-                completed: 0,
-                failure: "failed",
-                phase: "ocr",
-                total: null,
-              },
-              title: "Doc",
+        queryClient.setQueryData(queryKeys.projectDocuments("project-1"), [
+          {
+            id: retryCase.intent.documentId,
+            processing_status: {
+              completed: 0,
+              failure: "failed",
+              phase: "ocr",
+              total: null,
             },
-          ],
-        );
+            title: "Doc",
+          },
+        ]);
         t.mock.method(queryClient, "invalidateQueries", (filters: unknown) => {
           invalidations.push(filters);
           return Promise.resolve();
@@ -199,11 +196,11 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
     assert.deepEqual(invalidations, [
       {
         exact: true,
-        queryKey: queryKeys.projectDocuments("http://api.test", "project-1"),
+        queryKey: queryKeys.projectDocuments("project-1"),
       },
     ]);
     const cached = queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
-      queryKeys.projectDocuments("http://api.test", "project-1"),
+      queryKeys.projectDocuments("project-1"),
     );
     assert.equal(cached?.[0].processing_status.phase, retryCase.expectedPhase);
     assert.deepEqual(activeProjectDocumentIds(cached), [
@@ -237,14 +234,13 @@ test("successful retry patches a continuation-tail summary in place for polling"
   const otherProjectDocument = { ...tail, title: "Other project tail" };
   const { controls, queryClient } = renderRetryHarness({
     configureQueryClient: (client) => {
-      client.setQueryData(
-        queryKeys.projectDocuments("http://api.test", "project-1"),
-        [...firstPage, tail],
-      );
-      client.setQueryData(
-        queryKeys.projectDocuments("http://api.test", "project-2"),
-        [otherProjectDocument],
-      );
+      client.setQueryData(queryKeys.projectDocuments("project-1"), [
+        ...firstPage,
+        tail,
+      ]);
+      client.setQueryData(queryKeys.projectDocuments("project-2"), [
+        otherProjectDocument,
+      ]);
     },
   });
 
@@ -277,7 +273,7 @@ test("successful retry patches a continuation-tail summary in place for polling"
   );
 
   const cached = queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
-    queryKeys.projectDocuments("http://api.test", "project-1"),
+    queryKeys.projectDocuments("project-1"),
   );
   assert.deepEqual(
     cached?.map((document) => document.id),
@@ -286,9 +282,7 @@ test("successful retry patches a continuation-tail summary in place for polling"
   assert.equal(cached?.at(-1)?.processing_status.phase, "ocr");
   assert.deepEqual(activeProjectDocumentIds(cached), [tail.id]);
   assert.deepEqual(
-    queryClient.getQueryData(
-      queryKeys.projectDocuments("http://api.test", "project-2"),
-    ),
+    queryClient.getQueryData(queryKeys.projectDocuments("project-2")),
     [otherProjectDocument],
   );
 });
@@ -452,10 +446,9 @@ test("useDocumentProcessingRetry shows a failure toast and clears the pending do
   };
   const { controls, queryClient } = renderRetryHarness({
     configureQueryClient: (client) => {
-      client.setQueryData(
-        queryKeys.projectDocuments("http://api.test", "project-1"),
-        [failedSummary],
-      );
+      client.setQueryData(queryKeys.projectDocuments("project-1"), [
+        failedSummary,
+      ]);
     },
   });
   t.mock.method(console, "error", () => undefined);
@@ -489,9 +482,7 @@ test("useDocumentProcessingRetry shows a failure toast and clears the pending do
 
   assert.equal(calls.length, 1);
   assert.deepEqual(
-    queryClient.getQueryData(
-      queryKeys.projectDocuments("http://api.test", "project-1"),
-    ),
+    queryClient.getQueryData(queryKeys.projectDocuments("project-1")),
     [failedSummary],
   );
   assert.equal(toast.getToasts().length, toastCount + 1);

@@ -16,15 +16,12 @@ import {
 import { resumableChatStorageKey } from "../src/sections/chat/runtime/resumable-chat";
 import { canonicalThreadId } from "../src/lib/chat/canonical-thread-id";
 
-function workspaceUrl(
-  fixture: ResumableChatLifecycleFixture,
-  threadId: string,
-) {
-  return `/?projectId=${PROJECT_ALPHA_ID}&threadId=${threadId}&apiUrl=${encodeURIComponent(fixture.apiOrigin)}`;
+function workspaceUrl(threadId: string) {
+  return `/?projectId=${PROJECT_ALPHA_ID}&threadId=${threadId}`;
 }
 
-function projectUrl(fixture: ResumableChatLifecycleFixture) {
-  return `/?projectId=${PROJECT_ALPHA_ID}&apiUrl=${encodeURIComponent(fixture.apiOrigin)}`;
+function projectUrl() {
+  return `/?projectId=${PROJECT_ALPHA_ID}`;
 }
 
 async function selectAlphaThread(page: Page, title: string) {
@@ -118,7 +115,6 @@ async function submitControlledQuestion(
     await (await streamResponse).headerValue("x-resumable-stream-id"),
   ).toBe(run!.streamId);
   const storageKey = resumableChatStorageKey({
-    apiUrl: fixture.apiOrigin,
     threadId: canonicalThreadId(threadId),
   });
   await expect
@@ -136,7 +132,7 @@ test("hard refresh resumes the exact active stream and publishes one canonical c
   const question = "Refresh lifecycle";
   const answer = `Retained answer for ${question}`;
   try {
-    await page.goto(projectUrl(fixture));
+    await page.goto(projectUrl());
     await selectAlphaThread(page, "First thread");
     await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
     await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
@@ -147,7 +143,6 @@ test("hard refresh resumes the exact active stream and publishes one canonical c
       question,
     );
     const storageKey = resumableChatStorageKey({
-      apiUrl: fixture.apiOrigin,
       threadId: canonicalThreadId(THREAD_FIRST_ID),
     });
     await expect
@@ -229,7 +224,7 @@ test("completion in the refresh gap returns 204 and canonical history wins once"
   const question = "Complete in the gap";
   const answer = `Retained answer for ${question}`;
   try {
-    await page.goto(workspaceUrl(fixture, THREAD_FIRST_ID));
+    await page.goto(workspaceUrl(THREAD_FIRST_ID));
     const run = await submitControlledQuestion(
       page,
       fixture,
@@ -275,7 +270,7 @@ test("a lost process stream clears resume state and leaves the admitted human re
   const fixture = await setupResumableChatLifecycleMocks(page);
   const question = "Lost retained stream";
   try {
-    await page.goto(workspaceUrl(fixture, THREAD_FIRST_ID));
+    await page.goto(workspaceUrl(THREAD_FIRST_ID));
     const run = await submitControlledQuestion(
       page,
       fixture,
@@ -316,7 +311,7 @@ test("concurrent threads retain distinct stream IDs across refresh and navigatio
 }) => {
   const fixture = await setupResumableChatLifecycleMocks(page);
   try {
-    await page.goto(workspaceUrl(fixture, THREAD_FIRST_ID));
+    await page.goto(workspaceUrl(THREAD_FIRST_ID));
     const first = await submitControlledQuestion(
       page,
       fixture,
@@ -374,7 +369,7 @@ test.describe("stale post-Stop and post-delete settlement", () => {
   }) => {
     const fixture = await setupResumableChatLifecycleMocks(page);
     try {
-      await page.goto(workspaceUrl(fixture, THREAD_FIRST_ID));
+      await page.goto(workspaceUrl(THREAD_FIRST_ID));
       const first = await submitControlledQuestion(
         page,
         fixture,

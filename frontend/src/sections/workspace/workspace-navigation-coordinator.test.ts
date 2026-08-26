@@ -57,7 +57,6 @@ interface ControlledCommit {
 
 function coordinatorHarness({ holdCommits = false } = {}) {
   let route: WorkspaceRouteValues = {
-    apiUrl: "http://api.test",
     assistantId: "assistant",
     documentIds: ["doc-1"],
     projectId: "project-1",
@@ -107,7 +106,6 @@ function coordinatorHarness({ holdCommits = false } = {}) {
     },
     logFailure: (message) => failures.push(message),
     readLatestRoute: () => ({
-      apiUrl: route.apiUrl,
       projectId: route.projectId,
       threadId: route.threadId,
     }),
@@ -166,7 +164,6 @@ interface AsyncCommandCase {
 }
 
 const visibleScope = {
-  apiUrl: "http://api.test",
   projectId: "project-1",
   threadId: "thread-1",
 };
@@ -266,7 +263,6 @@ const asyncCommandCases: AsyncCommandCase[] = [
     start: (harness) => {
       const capture = harness.coordinator.captureProjectSelection({
         kind: "select-created-project",
-        requestApiUrl: "http://api.test",
       });
       return harness.coordinator.completeProjectSelection(
         { id: "project-result", name: "Result" },
@@ -284,7 +280,6 @@ const asyncCommandCases: AsyncCommandCase[] = [
     start: (harness) => {
       const capture = harness.coordinator.captureProjectSelection({
         kind: "select-ensured-project",
-        requestApiUrl: "http://api.test",
       });
       return harness.coordinator.completeProjectSelection(
         { id: "project-result", name: "Result" },
@@ -327,7 +322,6 @@ for (const commandCase of asyncCommandCases) {
     assert.equal(harness.commits[0]?.settle(), "committed");
     assert.equal(await pending, "committed");
     assert.deepEqual(harness.route, {
-      apiUrl: "http://api.test",
       assistantId: "assistant",
       documentIds: ["doc-1"],
       projectId: "project-1",
@@ -537,40 +531,10 @@ for (const kind of [
   "select-created-project",
   "select-ensured-project",
 ] as const) {
-  test(`${kind} capture enforces request API and full visible scope`, async () => {
-    const wrongRequestApi = coordinatorHarness();
-    const wrongApiCapture = wrongRequestApi.coordinator.captureProjectSelection(
-      {
-        kind,
-        requestApiUrl: "http://other-api.test",
-      },
-    );
-    assert.equal(
-      await wrongRequestApi.coordinator.completeProjectSelection(
-        { id: "project-result", name: "Result" },
-        wrongApiCapture,
-      ),
-      "rejected",
-    );
-
-    const replacedApi = coordinatorHarness();
-    const apiCapture = replacedApi.coordinator.captureProjectSelection({
-      kind,
-      requestApiUrl: "http://api.test",
-    });
-    replacedApi.setRoute({ apiUrl: "http://replacement.test" });
-    assert.equal(
-      await replacedApi.coordinator.completeProjectSelection(
-        { id: "project-result", name: "Result" },
-        apiCapture,
-      ),
-      "stale",
-    );
-
+  test(`${kind} capture enforces full visible product scope`, async () => {
     const changedThread = coordinatorHarness();
     const threadCapture = changedThread.coordinator.captureProjectSelection({
       kind,
-      requestApiUrl: "http://api.test",
     });
     changedThread.setRoute({ threadId: "thread-external" });
     assert.equal(
@@ -633,7 +597,6 @@ const mutationCompletionCases: MutationCompletionCase[] = [
       capture: (harness) =>
         harness.coordinator.captureProjectSelection({
           kind,
-          requestApiUrl: "http://api.test",
         }),
       complete: (harness, capture) =>
         harness.coordinator.completeProjectSelection(
@@ -685,7 +648,6 @@ test("capture completion rejects structurally forged and foreign captures", asyn
   const foreignHarness = coordinatorHarness();
   const foreignSelection = foreignHarness.coordinator.captureProjectSelection({
     kind: "select-created-project",
-    requestApiUrl: "http://api.test",
   });
   const forgedDelete = {
     current: () => true,

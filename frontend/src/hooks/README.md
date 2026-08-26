@@ -72,9 +72,11 @@ same keys and semantics as the declarative hooks.
 
 ## Key invariants
 
-- Query identity includes the backend `apiUrl` and the relevant project,
-  document, or canonical thread identity. Missing required identities disable a
-  query instead of issuing a partial request.
+- Query identity includes only the relevant project, document, canonical
+  thread, and pagination-profile identities. Browser and server transports use
+  the same logical keys, so dehydrated data hydrates without encoding an API
+  origin. Missing required identities disable a query instead of issuing a
+  partial request.
 - Chat-anchor overlay queries use one bounded active-page window. Each HTTP
   response contains at most 100 anchors, while the hook follows opaque cursors
   and exposes the complete local `ChatAnchorOverlayRead[]` collection.
@@ -83,8 +85,8 @@ same keys and semantics as the declarative hooks.
 - Canonical message history is revision-monotonic: an older backend response
   must not replace a newer cached revision or satisfy a newer required revision.
 - Equivalent in-flight creates, ensures, and deletes share one admitted request;
-  renames are serialized per backend/project pair. Pending flags are derived
-  from shared mutation state and scoped to the active backend.
+  renames are serialized per project. Pending flags are derived from shared
+  mutation state for the application's configured backend.
 - Project names are trimmed and empty names are rejected before a request.
   Successful writes reconcile the project list cache, while deletion also
   removes dependent thread state and local workspace state.

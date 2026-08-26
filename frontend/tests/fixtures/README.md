@@ -43,7 +43,8 @@ spec files or their adjacent test-support modules.
    console, page-error, and external-request checks for the page lifetime.
 2. The spec installs a scenario mock, usually through a top-level `setup...Mocks`
    function. That function creates isolated state and registers ordered API
-   handlers through `installMockApi`.
+   handlers through `installMockApi` at the application's configured browser API
+   origin.
 3. The application runs normally against those intercepted routes. Handlers
    match the method and generated API path, mutate scenario state when needed,
    and return deterministic backend-shaped responses.
@@ -78,6 +79,9 @@ fixture state.
   test. Expected failures must be registered explicitly and must actually occur.
 - Scenario data uses stable IDs and timestamps so URL state, persistence, and
   request-log assertions stay reproducible across browsers and retries.
+- Product URLs never override the API origin. Transport-specific fixtures keep
+  any controlled server address internal and intercept requests at the one
+  configured browser origin.
 - Each setup call creates fresh mutable scenario state. Do not share returned
   logs, probes, pages, or controlled servers between tests.
 - Handler ordering is significant when routes overlap. Keep general transport

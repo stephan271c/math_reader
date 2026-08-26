@@ -98,7 +98,7 @@ export function useDocumentProcessingRetry(
   const queryClient = useQueryClient();
   const pendingDocumentIds = useMutationState<string | null>({
     filters: {
-      mutationKey: mutationKeys.documentProcessingRetry(apiUrl),
+      mutationKey: mutationKeys.documentProcessingRetry(),
       status: "pending",
     },
     select: (mutation) => {
@@ -127,7 +127,7 @@ export function useDocumentProcessingRetry(
     Error,
     DocumentProcessingRetryMutationVariables
   >({
-    mutationKey: mutationKeys.documentProcessingRetry(apiUrl),
+    mutationKey: mutationKeys.documentProcessingRetry(),
     mutationFn: ({ apiUrl, extractionSettings, intent }) =>
       dispatchRetryIntent(apiUrl, extractionSettings, intent),
     onError: (error, variables) => {
@@ -148,10 +148,7 @@ export function useDocumentProcessingRetry(
       }
       await queryClient.invalidateQueries({
         exact: true,
-        queryKey: queryKeys.projectDocuments(
-          variables.apiUrl,
-          variables.projectId,
-        ),
+        queryKey: queryKeys.projectDocuments(variables.projectId),
       });
       const successToast = retrySuccessToast(variables.intent);
       toast.success(successToast.title, {
@@ -203,7 +200,7 @@ export async function refreshRetriedProjectDocumentStatus(
     path: { project_id: variables.projectId },
   });
   queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
-    queryKeys.projectDocuments(variables.apiUrl, variables.projectId),
+    queryKeys.projectDocuments(variables.projectId),
     (current) => patchProjectDocumentStatuses(current, statuses),
   );
 }

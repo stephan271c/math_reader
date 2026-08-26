@@ -93,7 +93,6 @@ export function settleActiveThreadSelectionHandoff(
 ): ActiveThreadSelectionHandoff | null {
   if (
     !current ||
-    current.apiUrl !== settlement.apiUrl ||
     current.projectId !== settlement.projectId ||
     current.threadId !== settlement.threadId ||
     current.submissionId !== settlement.submissionId
@@ -109,20 +108,17 @@ export function settleActiveThreadSelectionHandoff(
 
 export function selectionHandoffMatchesVisibleScope(
   visibleScope: Readonly<{
-    apiUrl: string;
     localThreadId: string;
     projectId: string;
     threadId: CanonicalThreadId | null;
   }>,
   handoffScope: Readonly<{
-    apiUrl: string;
     localThreadId: string;
     projectId: string;
     threadId: CanonicalThreadId;
   }>,
 ): boolean {
   return (
-    visibleScope.apiUrl === handoffScope.apiUrl &&
     visibleScope.projectId === handoffScope.projectId &&
     (visibleScope.threadId === null
       ? visibleScope.localThreadId === handoffScope.localThreadId
@@ -138,7 +134,7 @@ export function useActiveThreadSelectionHandoffRuntime(
   | "activeThreadSelectionHandoff"
   | "handoffPendingEntries"
 > {
-  const { activeProjectId: projectId, apiUrl, threadId } = useWorkspaceScope();
+  const { activeProjectId: projectId, threadId } = useWorkspaceScope();
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const { registerSubmissionSettlementHandler } = useMathReaderChatRuntime();
   const [activeThreadSelectionHandoff, setActiveThreadSelectionHandoff] =
@@ -148,7 +144,6 @@ export function useActiveThreadSelectionHandoffRuntime(
   const activeThreadSelectionHandoffRef = useRef(activeThreadSelectionHandoff);
   const activeThreadSelectionHandoffRevisionRef = useRef(0);
   const visibleScopeRef = useRef({
-    apiUrl,
     localThreadId,
     projectId,
     threadId,
@@ -208,10 +203,9 @@ export function useActiveThreadSelectionHandoffRuntime(
 
   useLayoutEffect(() => {
     const previous = visibleScopeRef.current;
-    const current = { apiUrl, localThreadId, projectId, threadId };
+    const current = { localThreadId, projectId, threadId };
     visibleScopeRef.current = current;
     if (
-      previous.apiUrl === apiUrl &&
       previous.localThreadId === localThreadId &&
       previous.projectId === projectId &&
       previous.threadId === threadId
@@ -224,13 +218,7 @@ export function useActiveThreadSelectionHandoffRuntime(
         ? handoff
         : null,
     );
-  }, [
-    apiUrl,
-    localThreadId,
-    projectId,
-    publishActiveThreadSelectionHandoff,
-    threadId,
-  ]);
+  }, [localThreadId, projectId, publishActiveThreadSelectionHandoff, threadId]);
 
   useLayoutEffect(
     () =>
@@ -259,14 +247,14 @@ export function useActiveThreadSelectionHandoffRuntime(
 }
 
 const resolveSelection: SelectionResolutionBackendPort = ({
-  apiUrl,
   backendDocumentId,
   rawSelection,
   signal,
+  transportApiUrl,
 }) =>
   resolveDocumentSelection({
     body: { pages: rawSelection.pages, text: rawSelection.text },
-    client: backendClient(apiUrl),
+    client: backendClient(transportApiUrl),
     path: { document_id: backendDocumentId },
     signal,
   });
@@ -400,7 +388,6 @@ export function PdfViewerSelectionRuntime({
 
   const selectionContext = useMemo<SelectionResolutionContext>(
     () => ({
-      apiUrl,
       projectId,
       clearNativeSelection: selectionAdapter.selectionPort.clearNativeSelection,
       clearTransientHighlightOwner: (viewerDocumentId, ownerKey) =>
@@ -418,6 +405,7 @@ export function PdfViewerSelectionRuntime({
         }),
       reservePendingSelection,
       resolvePendingSelection,
+      transportApiUrl: apiUrl,
       viewerIdentity,
     }),
     [

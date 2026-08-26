@@ -411,7 +411,7 @@ test("query cache refreshes a pristine draft but preserves newer edits", async (
   await view.findByRole("radio", { name: /^GLM-OCR/ });
 
   act(() => {
-    client.setQueryData(queryKeys.ocrSettings(apiUrl), {
+    client.setQueryData(queryKeys.ocrSettings(), {
       ...glmStatus(),
       configured: {
         provider: "mineru",
@@ -425,7 +425,7 @@ test("query cache refreshes a pristine draft but preserves newer edits", async (
   await user.clear(input);
   await user.type(input, "/newer/user/input");
   act(() => {
-    client.setQueryData(queryKeys.ocrSettings(apiUrl), {
+    client.setQueryData(queryKeys.ocrSettings(), {
       ...glmStatus(),
       configured: {
         provider: "mineru",
@@ -471,7 +471,7 @@ test("reopening refreshes a pristine draft from the canonical GET", async (t) =>
   assert.equal(getCount, 2);
 });
 
-test("an obsolete response updates only its original API URL query", async (t) => {
+test("an obsolete response updates the shared OCR cache and pristine draft", async (t) => {
   const backendAUrl = "http://ocr-panel-a.test";
   const backendBUrl = "http://ocr-panel-b.test";
   const pendingBackendAPut = deferredResponse();
@@ -525,14 +525,23 @@ test("an obsolete response updates only its original API URL query", async (t) =
 
   await waitFor(() => {
     assert.deepEqual(
-      client.getQueryData(queryKeys.ocrSettings(backendAUrl)),
+      client.getQueryData(queryKeys.ocrSettings()),
       backendAStatus,
     );
   });
-  assert.deepEqual(
-    client.getQueryData(queryKeys.ocrSettings(backendBUrl)),
-    glmStatus(),
+  assert.equal((backendBRadio as HTMLInputElement).checked, false);
+  assert.equal(
+    (
+      view.getByRole("radio", {
+        name: /^MinerU/,
+      }) as HTMLInputElement
+    ).checked,
+    true,
   );
-  assert.equal((backendBRadio as HTMLInputElement).checked, true);
-  assert.equal(view.queryByText(/Please restart the app/), null);
+  assert.ok(view.getByText(/Please restart the app/));
+  await act(async () => {
+    view.unmount();
+    client.clear();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
 });

@@ -94,6 +94,9 @@ function toMessage(message: ValidatedChatHistoryMessage): PdfChatMessage {
     id: message.id,
     role: "assistant",
     metadata: {
+      ...(message.activity_duration_ms !== undefined
+        ? { activity_duration_ms: message.activity_duration_ms }
+        : {}),
       ...(assistantCitationContext
         ? { citation_context: assistantCitationContext }
         : {}),

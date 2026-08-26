@@ -229,11 +229,22 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
             text: "Question",
           },
           {
+            activity_duration_ms: 18_000,
             id: assistantMessageId,
             parts: [
-              { type: "reasoning", text: "Plan.", state: "done" },
+              {
+                type: "reasoning",
+                text: "Plan.",
+                state: "done",
+                duration_ms: 5_000,
+              },
               compactCompletedToolPart,
-              { type: "reasoning", text: "Checked.", state: "done" },
+              {
+                type: "reasoning",
+                text: "Checked.",
+                state: "done",
+                duration_ms: 3_000,
+              },
               { type: "text", text: "Answer", state: "done" },
             ],
             role: "ai",
@@ -270,7 +281,12 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
     ],
   );
   assert.deepEqual(page.messages[1].parts, [
-    { type: "reasoning", text: "Plan.", state: "done" },
+    {
+      type: "reasoning",
+      text: "Plan.",
+      state: "done",
+      providerMetadata: { mathReader: { durationMs: 5_000 } },
+    },
     {
       type: "tool-list_project_documents",
       toolCallId: "list-1",
@@ -279,7 +295,12 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
       output: null,
       title: "Listing documents",
     },
-    { type: "reasoning", text: "Checked.", state: "done" },
+    {
+      type: "reasoning",
+      text: "Checked.",
+      state: "done",
+      providerMetadata: { mathReader: { durationMs: 3_000 } },
+    },
     { type: "text", text: "Answer", state: "done" },
   ]);
   assert.deepEqual(page.messages[2].parts, [
@@ -299,7 +320,9 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
     },
   ]);
   assert.equal(page.messages[1].metadata?.citation_context, undefined);
-  assert.deepEqual(page.messages[1].metadata, {});
+  assert.deepEqual(page.messages[1].metadata, {
+    activity_duration_ms: 18_000,
+  });
 });
 
 test("canonical reads reject an invalid server revision", async () => {

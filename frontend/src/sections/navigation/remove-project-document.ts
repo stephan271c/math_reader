@@ -37,22 +37,19 @@ function removeProjectDocumentFromCache(
   queryClient: QueryClient,
   request: RemoveProjectDocumentRequest,
 ): void {
-  const projectKey = queryKeys.projectDocuments(
-    request.apiUrl,
-    request.projectId,
-  );
+  const projectKey = queryKeys.projectDocuments(request.projectId);
   queryClient.setQueryData(
     projectKey,
     (documents: ProjectDocumentSummaryRead[] | undefined) =>
       documents?.filter((document) => document.id !== request.documentId),
   );
   queryClient.setQueryData(
-    queryKeys.projectDocumentHydrationIds(request.apiUrl, request.projectId),
+    queryKeys.projectDocumentHydrationIds(request.projectId),
     (documentIds: string[] | undefined) =>
       documentIds?.filter((documentId) => documentId !== request.documentId),
   );
   queryClient.setQueryData(
-    queryKeys.projectDocumentsPagination(request.apiUrl, request.projectId),
+    queryKeys.projectDocumentsPagination(request.projectId),
     null,
   );
   queryClient.removeQueries({
@@ -61,7 +58,7 @@ function removeProjectDocumentFromCache(
       query.queryKey.length > projectKey.length &&
       query.queryKey.includes(request.documentId),
   });
-  removeDocumentCaches(queryClient, request.apiUrl, request.documentId);
+  removeDocumentCaches(queryClient, request.documentId);
 }
 
 async function requestProjectDocumentRemoval(
@@ -115,10 +112,7 @@ export async function removeProjectDocumentWithCache({
     }
   }
 
-  const projectKey = queryKeys.projectDocuments(
-    request.apiUrl,
-    request.projectId,
-  );
+  const projectKey = queryKeys.projectDocuments(request.projectId);
   try {
     await queryClient.cancelQueries({ queryKey: projectKey });
   } catch {

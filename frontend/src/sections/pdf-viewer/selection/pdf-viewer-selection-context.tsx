@@ -10,7 +10,6 @@ import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ViewerSelectionDraft } from "./selection-resolution-controller";
 
 export type ActiveThreadSelectionHandoff = Readonly<{
-  apiUrl: string;
   entries: readonly PendingSelectionEntry[];
   localThreadId: string;
   projectId: string;
@@ -36,7 +35,6 @@ export interface PdfViewerSelectionContextValue {
   ) => PendingSelectionAdmissionResult | null;
   handoffPendingEntries: (
     scope: Readonly<{
-      apiUrl: string;
       localThreadId: string;
       projectId: string;
       submissionId: string;

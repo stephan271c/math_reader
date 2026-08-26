@@ -81,7 +81,7 @@ function createHarness({
   resolveSelection?: SelectionResolutionBackendPort;
 } = {}) {
   let activeDocumentId = Object.keys(backendIds)[0] ?? null;
-  let apiUrl = "http://api.test";
+  let transportApiUrl = "http://api.test";
   let projectId = "project-1";
   let entries: PendingSelectionEntry[] = [];
   let rejectAdmission = false;
@@ -142,7 +142,6 @@ function createHarness({
   });
 
   const makeContext = (): SelectionResolutionContext => ({
-    apiUrl,
     projectId,
     clearNativeSelection: (viewerDocumentId) => {
       clearedNative.push(viewerDocumentId);
@@ -218,6 +217,7 @@ function createHarness({
       entries = next;
       return "resolved";
     },
+    transportApiUrl,
     viewerIdentity: {
       backendDocumentIdForViewerId: (viewerDocumentId) =>
         backendIds[viewerDocumentId] ?? null,
@@ -258,7 +258,7 @@ function createHarness({
     installedHighlights,
     operations,
     reconcileScope(nextApiUrl: string, nextProjectId: string) {
-      apiUrl = nextApiUrl;
+      transportApiUrl = nextApiUrl;
       projectId = nextProjectId;
       controller.reconcileContext(makeContext());
     },

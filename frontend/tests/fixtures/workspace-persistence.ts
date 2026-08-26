@@ -661,6 +661,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         canonicalBase = messages.slice(0, humanIndex + 1);
       }
       const assistantId = `workspace-assistant-message-${state.log.startBodies.length + state.log.editBodies.length + state.log.regenerateBodies.length}`;
+      const streamId = crypto.randomUUID();
       state.messagesByThread[streamMatch.threadId] = [
         ...canonicalBase,
         {
@@ -681,7 +682,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         headers: {
           ...corsHeaders,
           "content-type": "text/event-stream",
-          "x-resumable-stream-id": `stream-${assistantId}`,
+          "x-resumable-stream-id": streamId,
           "x-vercel-ai-ui-message-stream": "v1",
         },
         status: 200,

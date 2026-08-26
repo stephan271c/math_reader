@@ -45,10 +45,10 @@ test("refreshing the first document page preserves a loaded continuation tail", 
   const options = projectDocumentsQueryOptions("http://api.test", "project-1");
   await queryClient.fetchQuery(options);
   queryClient.setQueryData(options.queryKey, [first, tail]);
-  queryClient.setQueryData(
-    queryKeys.projectDocumentHydrationIds("http://api.test", "project-1"),
-    [first.id, tail.id],
-  );
+  queryClient.setQueryData(queryKeys.projectDocumentHydrationIds("project-1"), [
+    first.id,
+    tail.id,
+  ]);
   await queryClient.fetchQuery({ ...options, staleTime: 0 });
   assert.deepEqual(queryClient.getQueryData(options.queryKey), [
     refreshed,
@@ -56,7 +56,7 @@ test("refreshing the first document page preserves a loaded continuation tail", 
   ]);
   assert.deepEqual(
     queryClient.getQueryData(
-      queryKeys.projectDocumentHydrationIds("http://api.test", "project-1"),
+      queryKeys.projectDocumentHydrationIds("project-1"),
     ),
     [tail.id],
   );
@@ -127,13 +127,8 @@ test("load more preserves its cursor across failure and advances after retry", a
 const paginationScopeChanges = [
   {
     label: "project ID change",
-    next: { apiUrl: "http://old-api.test", projectId: "project-b" },
-    old: { apiUrl: "http://old-api.test", projectId: "project-a" },
-  },
-  {
-    label: "API URL change",
-    next: { apiUrl: "http://new-api.test", projectId: "project-a" },
-    old: { apiUrl: "http://old-api.test", projectId: "project-a" },
+    next: { apiUrl: "http://api.test", projectId: "project-b" },
+    old: { apiUrl: "http://api.test", projectId: "project-a" },
   },
 ] as const;
 
@@ -332,7 +327,7 @@ test("status polling patches completion into the canonical cache and stops obser
   );
   await waitFor(() => {
     const cached = queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
-      queryKeys.projectDocuments("http://api.test", "project-1"),
+      queryKeys.projectDocuments("project-1"),
     );
     assert.ok(cached);
     assert.equal(cached[0].processing_status.phase, "ready");

@@ -40,7 +40,6 @@ test("a settled explicit project route projects to workspace preference", async 
   render(
     createElement(WorkspaceScopeHarness, {
       initialSearchParams: new URLSearchParams({
-        apiUrl: API_URL,
         assistantId: "assistant",
         projectId: "project-2",
       }).toString(),
@@ -74,7 +73,6 @@ test("an unresolved newer project navigation is not overwritten by old preferenc
       {
         applyUrlUpdates: false,
         initialSearchParams: new URLSearchParams({
-          apiUrl: API_URL,
           assistantId: "assistant",
           projectId: "project-1",
         }).toString(),
@@ -124,7 +122,6 @@ test("deleted preference is retained while fallback route settlement is unresolv
       {
         applyUrlUpdates: false,
         initialSearchParams: new URLSearchParams({
-          apiUrl: API_URL,
           assistantId: "assistant",
           projectId: "project-1",
         }).toString(),
@@ -191,7 +188,6 @@ test("a valid selected thread repairs an invalid explicit project route", async 
       WorkspaceScopeHarness,
       {
         initialSearchParams: new URLSearchParams({
-          apiUrl: API_URL,
           assistantId: "assistant",
           projectId: "missing-project",
           threadId: "thread-cross",
@@ -233,7 +229,6 @@ test("workspace scope exposes project, document, and selected-thread load state"
       WorkspaceScopeHarness,
       {
         initialSearchParams: new URLSearchParams({
-          apiUrl: API_URL,
           assistantId: "assistant",
           documentIds: "doc-active",
           projectId: "project-1",
@@ -297,7 +292,6 @@ test("project route normalization waits for authoritative projects", async (t) =
   render(
     createElement(WorkspaceScopeHarness, {
       initialSearchParams: new URLSearchParams({
-        apiUrl: API_URL,
         assistantId: "assistant",
         projectId: "project-missing",
       }).toString(),
@@ -374,7 +368,6 @@ test("user thread selection and selected-thread repair never publish partial pro
       WorkspaceScopeHarness,
       {
         initialSearchParams: new URLSearchParams({
-          apiUrl: API_URL,
           assistantId: "assistant",
           projectId: "project-1",
         }).toString(),
@@ -413,7 +406,6 @@ test("user thread selection and selected-thread repair never publish partial pro
       WorkspaceScopeHarness,
       {
         initialSearchParams: new URLSearchParams({
-          apiUrl: API_URL,
           assistantId: "assistant",
           projectId: "project-1",
           threadId: "thread-repair",
@@ -440,11 +432,11 @@ test("user thread selection and selected-thread repair never publish partial pro
 test("cached selected-thread data waits for authoritative fetch before route normalization", async (t) => {
   const cachedThread = threadFixture("thread-cross", "project-2");
   const queryClient = createQueryClient(initialData());
-  queryClient.setQueryData(queryKeys.projectThreads(API_URL, "project-2"), [
+  queryClient.setQueryData(queryKeys.projectThreads("project-2"), [
     cachedThread,
   ]);
   queryClient.setQueryData(
-    selectedProjectThreadHistoryInfiniteKey(API_URL, "project-2"),
+    selectedProjectThreadHistoryInfiniteKey("project-2"),
     selectedProjectThreadHistoryInfiniteData([cachedThread]),
   );
   let resolveThreadFetch: (response: Response) => void = () => undefined;
@@ -472,7 +464,6 @@ test("cached selected-thread data waits for authoritative fetch before route nor
       WorkspaceScopeHarness,
       {
         initialSearchParams: new URLSearchParams({
-          apiUrl: API_URL,
           assistantId: "assistant",
           documentIds: "doc-a",
           projectId: "project-1",
@@ -544,7 +535,6 @@ test("switching selected-thread keys prevents a late prior result from becoming 
       WorkspaceScopeHarness,
       {
         initialSearchParams: new URLSearchParams({
-          apiUrl: API_URL,
           assistantId: "assistant",
           projectId: "project-1",
           threadId: "thread-a",
@@ -609,11 +599,11 @@ test("switching selected-thread keys prevents a late prior result from becoming 
 test("cached cross-project selected-thread data does not normalize route after server error", async (t) => {
   const cachedThread = threadFixture("thread-cross", "project-2");
   const queryClient = createQueryClient(initialData());
-  queryClient.setQueryData(queryKeys.projectThreads(API_URL, "project-2"), [
+  queryClient.setQueryData(queryKeys.projectThreads("project-2"), [
     cachedThread,
   ]);
   queryClient.setQueryData(
-    selectedProjectThreadHistoryInfiniteKey(API_URL, "project-2"),
+    selectedProjectThreadHistoryInfiniteKey("project-2"),
     selectedProjectThreadHistoryInfiniteData([cachedThread]),
   );
   const urlUpdates: string[] = [];
@@ -635,7 +625,6 @@ test("cached cross-project selected-thread data does not normalize route after s
       WorkspaceScopeHarness,
       {
         initialSearchParams: new URLSearchParams({
-          apiUrl: API_URL,
           assistantId: "assistant",
           projectId: "project-1",
           threadId: "thread-cross",
@@ -684,7 +673,6 @@ test("workspace scope clears stale thread only for authoritative not-found error
       WorkspaceScopeHarness,
       {
         initialSearchParams: new URLSearchParams({
-          apiUrl: API_URL,
           assistantId: "assistant",
           projectId: "project-1",
           threadId: "missing-thread",
@@ -727,7 +715,6 @@ test("workspace scope keeps thread route on transient selected-thread errors", a
       WorkspaceScopeHarness,
       {
         initialSearchParams: new URLSearchParams({
-          apiUrl: API_URL,
           assistantId: "assistant",
           projectId: "project-1",
           threadId: "server-error-thread",

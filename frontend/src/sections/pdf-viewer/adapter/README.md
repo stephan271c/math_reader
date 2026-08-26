@@ -77,7 +77,7 @@ enters through `openLocalBuffer` with a temporary viewer document ID.
 - Viewer document IDs are the adapter-wide identity. Backend documents normally
   use their backend ID, while local previews use a temporary ID that remains
   stable through viewer load and upload reconciliation.
-- Changing `apiUrl` or `projectId` invalidates the current run before descendant
+- Changing `projectId` invalidates the current run before descendant
   hydration effects execute, aborts owned work, removes subscriptions, and
   resets viewer state. Late work from an obsolete run must not update the new
   scope.

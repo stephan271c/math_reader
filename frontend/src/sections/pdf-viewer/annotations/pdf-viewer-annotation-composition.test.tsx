@@ -28,7 +28,6 @@ import { WorkspaceScopeHarness } from "@/sections/workspace/workspace-scope-test
 import type { AnnotationSnapshot } from "./annotation-snapshot";
 import { PdfViewerAnnotationRuntime } from "./pdf-viewer-annotation-runtime";
 
-const API_URL = "http://api.test";
 const PROJECT_ID = "project-1";
 const DOCUMENT_ID = "document-1";
 const EMPTY_SNAPSHOT: AnnotationSnapshot = {
@@ -155,10 +154,10 @@ test("adapter annotation events and Close flush reach the coordinator network bo
       queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
     },
   });
-  queryClient.setQueryData(queryKeys.projects(API_URL), [
+  queryClient.setQueryData(queryKeys.projects(), [
     { id: PROJECT_ID, name: "Project 1" },
   ]);
-  queryClient.setQueryData(queryKeys.projectDocuments(API_URL, PROJECT_ID), [
+  queryClient.setQueryData(queryKeys.projectDocuments(PROJECT_ID), [
     documentFixture(DOCUMENT_ID),
   ]);
   const appliedSnapshots: AnnotationSnapshot[] = [];
@@ -206,7 +205,7 @@ test("adapter annotation events and Close flush reach the coordinator network bo
       };
     },
   });
-  const initialSearchParams = `apiUrl=${encodeURIComponent(API_URL)}&projectId=${PROJECT_ID}`;
+  const initialSearchParams = `projectId=${PROJECT_ID}`;
   const uploadFacade: PdfViewerUploadContextValue = {
     localUploadRowStateByViewerId: {},
     openLocalDocument: async () => undefined,
@@ -223,9 +222,10 @@ test("adapter annotation events and Close flush reach the coordinator network bo
             eventRuntime = runtime;
           },
         },
-        createElement(PdfViewerAdapterProvider, {
-          value: adapter,
-          children: createElement(
+        createElement(
+          PdfViewerAdapterProvider,
+          { value: adapter },
+          createElement(
             PdfViewerUploadRuntimeProviders,
             {
               localUploadBackendDocumentIds: {},
@@ -237,7 +237,7 @@ test("adapter annotation events and Close flush reach the coordinator network bo
               createElement(PdfViewerAnnotationRuntime),
             ),
           ),
-        }),
+        ),
       ),
     ),
   );

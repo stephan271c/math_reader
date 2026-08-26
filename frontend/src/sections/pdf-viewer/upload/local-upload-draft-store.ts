@@ -57,7 +57,7 @@ function freezeSnapshot(
 export class LocalUploadDraftStore {
   private active = true;
   private listeners = new Set<StoreListener>();
-  private scope: { apiUrl: string; projectId: string } | null = null;
+  private projectId: string | null = null;
   private snapshot: LocalUploadDraftSnapshot =
     EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT;
 
@@ -135,12 +135,12 @@ export class LocalUploadDraftStore {
     this.install({});
   };
 
-  reconcileScope = (apiUrl: string, projectId: string): void => {
+  reconcileScope = (projectId: string): void => {
     if (!this.active) return;
     const normalizedProjectId = hasText(projectId) ? projectId.trim() : "";
-    const previousScope = this.scope;
-    this.scope = { apiUrl, projectId: normalizedProjectId };
-    if (!previousScope) {
+    const previousProjectId = this.projectId;
+    this.projectId = normalizedProjectId;
+    if (previousProjectId === null) {
       if (normalizedProjectId) {
         this.retainForProject(normalizedProjectId);
       } else {
@@ -148,11 +148,7 @@ export class LocalUploadDraftStore {
       }
       return;
     }
-    if (previousScope.apiUrl !== apiUrl) {
-      this.clear();
-      return;
-    }
-    if (previousScope.projectId === normalizedProjectId) return;
+    if (previousProjectId === normalizedProjectId) return;
     if (normalizedProjectId) {
       this.retainForProject(normalizedProjectId);
       return;
@@ -174,7 +170,7 @@ export class LocalUploadDraftStore {
     if (!this.active) return;
     this.active = false;
     this.snapshot = EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT;
-    this.scope = null;
+    this.projectId = null;
     this.listeners.clear();
   };
 

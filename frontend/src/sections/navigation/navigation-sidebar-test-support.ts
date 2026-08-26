@@ -181,7 +181,7 @@ function SidebarHarness({
   );
   const navigationContent = createElement(
     SelectionProvider,
-    { scope: { apiUrl: "http://api.test", projectId: "project-1" } },
+    { scope: { projectId: "project-1" } },
     createElement(
       WorkspaceScopeProvider,
       null,

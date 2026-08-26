@@ -6,13 +6,12 @@ import { queryKeys } from "@/lib/query-keys";
 /** Invalidate registry-derived UI data after a committed backend mutation. */
 export async function invalidateLlmCatalogsBestEffort(
   queryClient: QueryClient,
-  apiUrl: string,
   additionalKeys: readonly QueryKey[] = [],
 ): Promise<void> {
   const results = await Promise.allSettled([
     queryClient.invalidateQueries({
       exact: true,
-      queryKey: queryKeys.llmChatModelCatalog(apiUrl),
+      queryKey: queryKeys.llmChatModelCatalog(),
     }),
     ...additionalKeys.map((queryKey) =>
       queryClient.invalidateQueries({ queryKey }),

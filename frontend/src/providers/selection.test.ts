@@ -51,7 +51,7 @@ function renderHarness(ids: string[] = []): () => Controls {
       SelectionProvider,
       {
         idFactory: () => ids[nextId++] ?? `entry-${nextId}`,
-        scope: { apiUrl: "http://api.test", projectId: "project-1" },
+        scope: { projectId: "project-1" },
       },
       createElement(Probe),
     ),

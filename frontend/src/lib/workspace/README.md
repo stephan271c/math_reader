@@ -12,9 +12,9 @@ respective hooks and `sections/` modules.
   documents, and paginated project threads. These options are shared by browser
   hooks, cache utilities, mutations, and server prefetching.
 - `initial-data.ts`: resolves workspace search parameters and produces dehydrated
-  query state for the app entry point. It prefetches projects first, then resources
-  for the normalized project when `projectId` is explicitly present; an invalid
-  requested ID falls back to the first available project.
+  query state for the app entry point. Its fixed inventory is projects, then the
+  selected project's documents and first thread page only when `projectId`
+  explicitly names a project returned by the first query.
 - `project-document-cache.ts`: patches status/progress snapshots into the
   canonical project-document list without replacing unchanged objects.
 - `state-store.ts`: the public Zustand store for the active project preference and
@@ -24,15 +24,20 @@ respective hooks and `sections/` modules.
   workspace code.
 - `thread-state.ts`: converts live viewer state and backend thread workspace state
   into stable backend-document snapshots for chat creation and restoration.
-- `visible-scope.ts`: identifies the currently visible workspace by API URL,
-  project, and optional thread so asynchronous work cannot be applied to a stale
+- `visible-scope.ts`: identifies the currently visible workspace by project and
+  optional thread so asynchronous work cannot be applied to a stale
   route.
 
 ## How it works
 
 At page load, `initial-data.ts` uses the query options to seed React Query. Browser
 hooks reuse the same query keys and functions, so hydrated and client-fetched data
-share one cache. When status polling is requested, the component hook polls a
+share one cache. The server uses one 1.5-second total budget with retries disabled;
+on a query failure, cancellation, or deadline it dehydrates only successful data
+and the ordinary browser hooks remain the recovery path. One structured timing
+event records only the total duration, budget, and fixed project/document/thread
+outcomes—never IDs, payloads, errors, credentials, or transport URLs. When status
+polling is requested, the component hook polls a
 focused status endpoint every five seconds only for documents still processing,
 then patches those snapshots into the document-list cache.
 
@@ -74,6 +79,12 @@ crosses an asynchronous boundary.
 - Thread payloads contain backend project document IDs only. Local viewer IDs are
   resolved through the viewer identity adapter, and unresolved or non-project
   documents are omitted.
-- Visible scope equality is exact across API URL, project ID, and thread ID.
-- Server prefetch accepts the default API origin or an explicitly allowlisted
-  origin, uses `no-store`, and stays empty during mocked E2E runs.
+- Visible scope equality is exact across project ID and thread ID.
+- Server prefetch always uses the configured internal transport, uses
+  origin-independent logical query keys with `no-store`, and stays empty during
+  mocked E2E runs. Navigation parameters cannot select a request origin.
+- Initial prefetch is request-local and read-only: it has no retries, mutations,
+  durable state, or post-deadline background query work. TanStack Query deadline
+  cancellation reaches consumed fetch signals. The current App Router Server
+  Component API does not expose the incoming HTTP request's abort signal; callers
+  that do have a signal can pass it to the loader.

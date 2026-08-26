@@ -65,10 +65,9 @@ test("useChatThread waits for full detail when only a list summary is cached", a
     resolveFetch = resolve;
   });
 
-  queryClient.setQueryData(
-    queryKeys.projectThreads("http://api.test", "project-1"),
-    [previewThread],
-  );
+  queryClient.setQueryData(queryKeys.projectThreads("project-1"), [
+    previewThread,
+  ]);
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
@@ -127,7 +126,7 @@ test("useChatThread waits for an after-mount update when detail data is already 
   });
 
   queryClient.setQueryData(
-    queryKeys.chatThread("http://api.test", canonicalThreadId("thread-2")),
+    queryKeys.chatThread(canonicalThreadId("thread-2")),
     cachedThread,
   );
   t.after(() => {
@@ -171,10 +170,7 @@ test("useChatThread waits for an after-mount update when detail data is already 
 test("imperative thread detail fetch refreshes stale data and deduplicates", async (t) => {
   const originalFetch = globalThis.fetch;
   const queryClient = createTestQueryClient();
-  const queryKey = queryKeys.chatThread(
-    "http://api.test",
-    canonicalThreadId("thread-3"),
-  );
+  const queryKey = queryKeys.chatThread(canonicalThreadId("thread-3"));
   const staleThread = { ...threadFixture(3), title: "Stale detail" };
   const freshThread = { ...staleThread, title: "Fresh detail" };
   let fetchCount = 0;

@@ -21,7 +21,6 @@ import {
 } from "@/sections/pdf-viewer/test-utils";
 import { useProjectWorkspacePersistence } from "./use-project-workspace-persistence";
 
-const API_URL = "http://api.test";
 const PROJECT_A_ID = "project-a";
 const PROJECT_B_ID = "project-b";
 
@@ -170,10 +169,7 @@ test("selected-thread viewer changes update only the project preference", async 
   });
   const queryClient = new QueryClient();
   const cachedThread = threadFixture("thread-a");
-  queryClient.setQueryData(
-    queryKeys.chatThread(API_URL, cachedThread.id),
-    cachedThread,
-  );
+  queryClient.setQueryData(queryKeys.chatThread(cachedThread.id), cachedThread);
   const firstState = viewerState(["doc-a"], "doc-a");
   const secondState = viewerState(["doc-a", "doc-b"], "doc-b");
   const view = render(
@@ -222,7 +218,7 @@ test("selected-thread viewer changes update only the project preference", async 
   });
   assert.deepEqual(requests, []);
   assert.strictEqual(
-    queryClient.getQueryData(queryKeys.chatThread(API_URL, cachedThread.id)),
+    queryClient.getQueryData(queryKeys.chatThread(cachedThread.id)),
     cachedThread,
   );
   queryClient.clear();
@@ -243,8 +239,8 @@ test("changing only the selected thread does not write thread snapshots", async 
   const queryClient = new QueryClient();
   const threadA = threadFixture("thread-a");
   const threadB = threadFixture("thread-b");
-  queryClient.setQueryData(queryKeys.chatThread(API_URL, threadA.id), threadA);
-  queryClient.setQueryData(queryKeys.chatThread(API_URL, threadB.id), threadB);
+  queryClient.setQueryData(queryKeys.chatThread(threadA.id), threadA);
+  queryClient.setQueryData(queryKeys.chatThread(threadB.id), threadB);
   const state = viewerState(["doc-a"], "doc-a");
   const renderHarness = (threadId: string) =>
     createElement(
@@ -278,11 +274,11 @@ test("changing only the selected thread does not write thread snapshots", async 
     projectPreference,
   );
   assert.strictEqual(
-    queryClient.getQueryData(queryKeys.chatThread(API_URL, threadA.id)),
+    queryClient.getQueryData(queryKeys.chatThread(threadA.id)),
     threadA,
   );
   assert.strictEqual(
-    queryClient.getQueryData(queryKeys.chatThread(API_URL, threadB.id)),
+    queryClient.getQueryData(queryKeys.chatThread(threadB.id)),
     threadB,
   );
   queryClient.clear();

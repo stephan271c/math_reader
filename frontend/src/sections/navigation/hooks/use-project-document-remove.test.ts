@@ -134,7 +134,7 @@ async function settleHarness(
 
 test("current document removal reconciles its cache and shows one success toast", async (t) => {
   const queryClient = createQueryClient();
-  const projectKey = queryKeys.projectDocuments(API_URL, PROJECT_ID);
+  const projectKey = queryKeys.projectDocuments(PROJECT_ID);
   queryClient.setQueryData(projectKey, [
     documentFixture("doc-1"),
     documentFixture("doc-2"),
@@ -221,8 +221,8 @@ test("current document removal failure logs and shows the converted backend erro
 
 test("project navigation suppresses stale success presentation without replaying or skipping captured cache cleanup", async (t) => {
   const queryClient = createQueryClient();
-  const projectKey = queryKeys.projectDocuments(API_URL, PROJECT_ID);
-  const replacementKey = queryKeys.projectDocuments(API_URL, "project-2");
+  const projectKey = queryKeys.projectDocuments(PROJECT_ID);
+  const replacementKey = queryKeys.projectDocuments("project-2");
   queryClient.setQueryData(projectKey, [
     documentFixture("doc-1"),
     documentFixture("doc-2"),
@@ -272,8 +272,8 @@ test("project navigation suppresses stale success presentation without replaying
 
 test("new project can remove the same document id while the prior removal is pending", async (t) => {
   const queryClient = createQueryClient();
-  const firstKey = queryKeys.projectDocuments(API_URL, PROJECT_ID);
-  const secondKey = queryKeys.projectDocuments(API_URL, "project-2");
+  const firstKey = queryKeys.projectDocuments(PROJECT_ID);
+  const secondKey = queryKeys.projectDocuments("project-2");
   queryClient.setQueryData(firstKey, [
     documentFixture("doc-1"),
     documentFixture("doc-2"),
@@ -354,9 +354,10 @@ for (const replacement of [
     scope: { apiUrl: API_URL, projectId: "project-2" },
   },
 ] as const) {
-  test(`${replacement.label} navigation suppresses stale failure logging and toast presentation`, async (t) => {
+  const transportOnly = replacement.label === "API";
+  test(`${replacement.label} navigation ${transportOnly ? "retains" : "suppresses"} failure presentation for the product scope`, async (t) => {
     const queryClient = createQueryClient();
-    const projectKey = queryKeys.projectDocuments(API_URL, PROJECT_ID);
+    const projectKey = queryKeys.projectDocuments(PROJECT_ID);
     queryClient.setQueryData(projectKey, [documentFixture("doc-1")]);
     const harness = renderProjectDocumentRemoveHarness(queryClient);
     t.after(() => settleHarness(harness));
@@ -382,7 +383,10 @@ for (const replacement of [
         await waitFor(() => assert.equal(calls.length, 1));
 
         harness.rerender(replacement.scope);
-        assert.equal(harness.controls.current!.removingDocumentId, null);
+        assert.equal(
+          harness.controls.current!.removingDocumentId,
+          transportOnly ? "doc-1" : null,
+        );
 
         await act(async () => {
           response.resolve(
@@ -410,7 +414,10 @@ for (const replacement of [
     assert.deepEqual(queryClient.getQueryData(projectKey), [
       documentFixture("doc-1"),
     ]);
-    assert.equal(consoleError.mock.calls.length, 0);
-    assert.equal(toast.getToasts().length, toastCount);
+    assert.equal(consoleError.mock.calls.length, transportOnly ? 1 : 0);
+    assert.equal(
+      toast.getToasts().length,
+      transportOnly ? toastCount + 1 : toastCount,
+    );
   });
 }

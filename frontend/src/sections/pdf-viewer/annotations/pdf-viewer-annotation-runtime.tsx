@@ -169,7 +169,7 @@ export function PdfViewerAnnotationRuntime() {
   const autosaveContext = useMemo<AnnotationAutosaveContext>(
     () => ({
       annotationAutosavePort: pdfAdapter.annotationAutosavePort,
-      apiUrl,
+      transportApiUrl: apiUrl,
       viewerIdentity,
     }),
     [apiUrl, pdfAdapter.annotationAutosavePort, viewerIdentity],

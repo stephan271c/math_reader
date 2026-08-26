@@ -45,11 +45,14 @@ app / hooks / feature sections
 
 Server reads generally begin with query definitions in `workspace/query-options`
 or hooks in `hooks/use-server-state`, which use `query-keys.ts` and generated
-operations through the configured client. Semantic requests use handwritten API
-adapters. Mutations explicitly update or invalidate their relevant caches. PDF,
-workspace, and chat helpers exchange
-validated plain data so feature runtimes can coordinate without duplicating
-identity and normalization rules.
+operations through the configured client. The application has one configured
+backend: `NEXT_PUBLIC_API_URL` is the build-time browser transport and
+`MATH_READER_INTERNAL_API_URL` is the server-only runtime transport used for
+SSR. Both transports address the same logical resources and therefore hydrate
+the same cache entries. Semantic requests use handwritten API adapters.
+Mutations explicitly update or invalidate their relevant caches. PDF, workspace,
+and chat helpers exchange validated plain data so feature runtimes can
+coordinate without duplicating identity and normalization rules.
 
 ## Usage
 
@@ -65,8 +68,10 @@ React-specific composition should remain outside `lib`.
 
 ## Key invariants
 
-- The API URL is part of every backend cache identity, preventing data from
-  different backend origins from sharing a TanStack Query cache entry.
+- Backend cache identity is the actual resource identity within the one
+  configured backend. Projects, documents, canonical threads, history pages,
+  and pagination profiles remain distinct without embedding a public or
+  internal transport origin in their TanStack Query keys.
 - Canonical chat IDs, PDF document identities, and workspace snapshots must pass
   through their domain refinements before crossing subsystem boundaries.
 - Generated files under `api-client` are regenerated from the backend OpenAPI

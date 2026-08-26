@@ -91,7 +91,6 @@ test("empty-viewer hydration opens and focuses the active PDF without background
       kind: "target",
       targetKey: "cold-thread",
       scope: {
-        apiUrl: "http://api.test",
         projectId: "project-1",
         threadId: "thread-1",
       },

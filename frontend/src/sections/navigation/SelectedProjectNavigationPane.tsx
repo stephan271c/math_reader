@@ -79,7 +79,6 @@ export function SelectedProjectNavigationPane({
     projects.find((project) => project.id === selectedProjectId) ?? null;
   const { beginProjectAction, deleteDialog, renameAction, requestDelete } =
     useProjectManagementActions({
-      apiUrl,
       onDeleteSuccess: onBack,
       projectActions,
       projects,

@@ -21,7 +21,7 @@ document identity live in neighboring subsystems.
   selected file, resolve or create its target project, open the preview, start
   uploads, and retry failed synchronization.
 - `local-upload-open-operation-owner.ts`: owns asynchronous open attempts and
-  prevents work from an obsolete API/project scope from committing.
+  prevents work from an obsolete project scope from committing.
 - `local-upload-draft-store.ts` and `use-local-upload-drafts.ts`: retain the
   browser `File`, target project, request ownership, and eventual backend ID for
   each open temporary viewer document.
@@ -66,9 +66,9 @@ shared project-document query cache.
 ## Key invariants
 
 - Drafts are in-memory capabilities keyed by the temporary viewer document ID;
-  they are not persisted. Closing the preview, changing API scope, leaving the
-  project, or unmounting the runtime releases the retained browser files.
-- An open attempt may commit only while its exact API/project scope remains
+  they are not persisted. Closing the preview, leaving the project, or
+  unmounting the runtime releases the retained browser files.
+- An open attempt may commit only while its exact project scope remains
   current. Disposed or superseded asynchronous work becomes inert.
 - At most one upload mutation for a temporary ID is started at a time. Each
   attempt receives a request ID, and stale results cannot replace a newer

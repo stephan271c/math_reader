@@ -32,7 +32,7 @@ const ANNOTATION_AUTOSAVE_DELAY_MS = 900;
 
 export type AnnotationAutosaveContext = Readonly<{
   annotationAutosavePort: AnnotationAutosaveAdapterPort;
-  apiUrl: string;
+  transportApiUrl: string;
   viewerIdentity: ViewerDocumentIdentityResolver;
 }>;
 
@@ -92,9 +92,9 @@ type CachedAnnotations = Readonly<{
 }>;
 
 type HydrationAttempt = Readonly<{
-  apiUrl: string;
   backendDocumentId: string;
   controller: AbortController;
+  transportApiUrl: string;
 }>;
 
 type SnapshotEntry =
@@ -311,7 +311,7 @@ export class AnnotationAutosaveCoordinator {
       }
       return;
     }
-    const session = this.sessionKey(this.context.apiUrl, backendDocumentId);
+    const session = this.sessionKey(backendDocumentId);
     if (this.hydratedSessions.get(viewerDocumentId) !== session) {
       await this.hydrateDocument(viewerDocumentId);
     }
@@ -328,8 +328,7 @@ export class AnnotationAutosaveCoordinator {
     }
 
     while (!this.disposed && this.openDocumentIds.has(viewerDocumentId)) {
-      const pendingHydration =
-        this.hydrationSettlements.get(viewerDocumentId);
+      const pendingHydration = this.hydrationSettlements.get(viewerDocumentId);
       if (pendingHydration) {
         await pendingHydration;
         if (this.hydratedSessions.get(viewerDocumentId) !== session) {
@@ -357,17 +356,12 @@ export class AnnotationAutosaveCoordinator {
 
   reconcileContext(context: AnnotationAutosaveContext): void {
     if (this.disposed) return;
-    const previousApiUrl = this.context.apiUrl;
     this.context = context;
     for (const [viewerDocumentId, state] of [...this.documentStates]) {
       const attempt = autosaveAttempt(state);
       const backendDocumentId =
         context.viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
-      if (
-        attempt &&
-        (attempt.apiUrl !== context.apiUrl ||
-          attempt.backendDocumentId !== backendDocumentId)
-      ) {
+      if (attempt && attempt.backendDocumentId !== backendDocumentId) {
         this.commitDocumentState(
           viewerDocumentId,
           retireAutosaveAttempt(state, attempt),
@@ -381,30 +375,21 @@ export class AnnotationAutosaveCoordinator {
     for (const [viewerDocumentId, attempt] of this.hydrationAttempts) {
       const currentBackendDocumentId =
         context.viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
-      if (
-        previousApiUrl !== context.apiUrl ||
-        attempt.apiUrl !== context.apiUrl ||
-        attempt.backendDocumentId !== currentBackendDocumentId
-      ) {
+      if (attempt.backendDocumentId !== currentBackendDocumentId) {
         this.hydrationAttempts.delete(viewerDocumentId);
         this.hydrationSettlements.delete(viewerDocumentId);
         attempt.controller.abort();
       }
     }
-    if (previousApiUrl !== context.apiUrl) {
-      this.hydratedSessions.clear();
-      this.conflictReplayIds.clear();
-    } else {
-      for (const viewerDocumentId of this.viewerReadyIds) {
-        const backendDocumentId =
-          context.viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
-        if (
-          !backendDocumentId ||
-          this.hydratedSessions.get(viewerDocumentId) !==
-            this.sessionKey(context.apiUrl, backendDocumentId)
-        ) {
-          this.conflictReplayIds.delete(viewerDocumentId);
-        }
+    for (const viewerDocumentId of this.viewerReadyIds) {
+      const backendDocumentId =
+        context.viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
+      if (
+        !backendDocumentId ||
+        this.hydratedSessions.get(viewerDocumentId) !==
+          this.sessionKey(backendDocumentId)
+      ) {
+        this.conflictReplayIds.delete(viewerDocumentId);
       }
     }
     for (const viewerDocumentId of this.viewerReadyIds)
@@ -466,12 +451,12 @@ export class AnnotationAutosaveCoordinator {
     this.openDocumentIds.clear();
   }
 
-  private cacheKey(apiUrl: string, backendDocumentId: string): string {
-    return `${apiUrl}\n${backendDocumentId}`;
+  private cacheKey(backendDocumentId: string): string {
+    return backendDocumentId;
   }
 
-  private sessionKey(apiUrl: string, backendDocumentId: string): string {
-    return this.cacheKey(apiUrl, backendDocumentId);
+  private sessionKey(backendDocumentId: string): string {
+    return this.cacheKey(backendDocumentId);
   }
 
   private hydrateDocument(
@@ -507,33 +492,33 @@ export class AnnotationAutosaveCoordinator {
         viewerDocumentId,
       );
     if (!handle || !backendDocumentId) return;
-    const apiUrl = this.context.apiUrl;
-    const session = this.sessionKey(apiUrl, backendDocumentId);
+    const transportApiUrl = this.context.transportApiUrl;
+    const session = this.sessionKey(backendDocumentId);
     if (!force && this.hydratedSessions.get(viewerDocumentId) === session)
       return;
     const existingAttempt = this.hydrationAttempts.get(viewerDocumentId);
     if (existingAttempt) return;
     const attempt: HydrationAttempt = {
-      apiUrl,
       backendDocumentId,
       controller: new AbortController(),
+      transportApiUrl,
     };
     this.hydrationAttempts.set(viewerDocumentId, attempt);
-    const cacheKey = this.cacheKey(apiUrl, backendDocumentId);
+    const cacheKey = this.cacheKey(backendDocumentId);
     const cached = this.annotationCache.get(cacheKey);
     const mutationGeneration =
       this.mutationGenerations.get(viewerDocumentId) ?? 0;
     try {
       await handle.captureSourceAnnotations(viewerDocumentId);
       let result = await this.readAnnotations({
-        apiUrl,
+        apiUrl: transportApiUrl,
         backendDocumentId,
         ...(force ? {} : cached ? { etag: cached.etag } : {}),
         signal: attempt.controller.signal,
       });
       if (result.status === "not-modified" && !cached) {
         result = await this.readAnnotations({
-          apiUrl,
+          apiUrl: transportApiUrl,
           backendDocumentId,
           signal: attempt.controller.signal,
         });
@@ -594,7 +579,6 @@ export class AnnotationAutosaveCoordinator {
       !this.disposed &&
       this.openDocumentIds.has(viewerDocumentId) &&
       this.hydrationAttempts.get(viewerDocumentId) === attempt &&
-      this.context.apiUrl === attempt.apiUrl &&
       this.context.viewerIdentity.viewerDocumentMatchesBackendDocumentId(
         viewerDocumentId,
         attempt.backendDocumentId,
@@ -638,7 +622,7 @@ export class AnnotationAutosaveCoordinator {
         viewerDocumentId,
       );
     if (!backendDocumentId) return;
-    const session = this.sessionKey(this.context.apiUrl, backendDocumentId);
+    const session = this.sessionKey(backendDocumentId);
     if (this.hydratedSessions.get(viewerDocumentId) !== session) {
       void this.hydrateDocument(viewerDocumentId);
       return;
@@ -666,7 +650,6 @@ export class AnnotationAutosaveCoordinator {
       !this.disposed &&
       this.openDocumentIds.has(viewerDocumentId) &&
       isCurrentAutosaveAttempt(this.documentState(viewerDocumentId), attempt) &&
-      this.context.apiUrl === attempt.apiUrl &&
       this.context.viewerIdentity.viewerDocumentMatchesBackendDocumentId(
         viewerDocumentId,
         attempt.backendDocumentId,
@@ -695,16 +678,16 @@ export class AnnotationAutosaveCoordinator {
         viewerDocumentId,
       );
     if (!handle || !backendDocumentId) return;
-    const cacheKey = this.cacheKey(this.context.apiUrl, backendDocumentId);
+    const cacheKey = this.cacheKey(backendDocumentId);
     const cached = this.annotationCache.get(cacheKey);
     if (!cached) {
       void this.hydrateDocument(viewerDocumentId);
       return;
     }
     const attempt: AnnotationAutosaveAttempt = {
-      apiUrl: this.context.apiUrl,
       backendDocumentId,
       controller: new AbortController(),
+      transportApiUrl: this.context.transportApiUrl,
     };
     const savingState = startAutosaveAttempt(state, attempt);
     if (!isCurrentAutosaveAttempt(savingState, attempt)) return;
@@ -718,7 +701,7 @@ export class AnnotationAutosaveCoordinator {
       if (!this.attemptIsCurrent(viewerDocumentId, attempt))
         throw new Error("Annotation autosave became stale.");
       const saved = await this.saveAnnotations({
-        apiUrl: attempt.apiUrl,
+        apiUrl: attempt.transportApiUrl,
         backendDocumentId,
         expectedRevision: cached.revision,
         signal: attempt.controller.signal,
@@ -792,7 +775,7 @@ export class AnnotationAutosaveCoordinator {
     if (!handle) return "failed";
     try {
       const result = await this.readAnnotations({
-        apiUrl: attempt.apiUrl,
+        apiUrl: attempt.transportApiUrl,
         backendDocumentId: attempt.backendDocumentId,
         signal: attempt.controller.signal,
       });
@@ -814,14 +797,11 @@ export class AnnotationAutosaveCoordinator {
         this.hydrationSuppression.delete(viewerDocumentId);
       }
       if (!this.attemptIsCurrent(viewerDocumentId, attempt)) return "stale";
-      this.annotationCache.set(
-        this.cacheKey(attempt.apiUrl, attempt.backendDocumentId),
-        {
-          etag: result.etag,
-          revision: result.value.revision,
-          snapshot: result.value.snapshot,
-        },
-      );
+      this.annotationCache.set(this.cacheKey(attempt.backendDocumentId), {
+        etag: result.etag,
+        revision: result.value.revision,
+        snapshot: result.value.snapshot,
+      });
       this.reportFailure({
         error,
         type: "revision-conflict",

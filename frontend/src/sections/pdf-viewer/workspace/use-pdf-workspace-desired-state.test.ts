@@ -316,7 +316,7 @@ test("summary lookup waits for a resolved project scope", async (t) => {
         desiredState = state;
       },
       projectDocuments: [],
-      scope: { apiUrl: "http://api.test", projectId: "", threadId: null },
+      scope: { projectId: "", threadId: null },
       selectedDocumentIds: ["route-doc"],
     }),
   );

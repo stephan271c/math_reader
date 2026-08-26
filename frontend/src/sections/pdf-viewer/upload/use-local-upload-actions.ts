@@ -47,14 +47,13 @@ function isPdfFile(file: File): boolean {
 
 export function hasPendingLocalUploadMutation(
   queryClient: QueryClient,
-  apiUrl: string,
   tempId: string,
 ): boolean {
   return queryClient
     .getMutationCache()
     .findAll({
       exact: true,
-      mutationKey: mutationKeys.uploadDocument(apiUrl),
+      mutationKey: mutationKeys.uploadDocument(),
       status: "pending",
     })
     .some((mutation) => {
@@ -77,7 +76,7 @@ export function useLocalUploadActions({
   selectProject,
 }: UseLocalUploadActionsOptions) {
   const queryClient = useQueryClient();
-  const currentScopeRef = useLatestRef({ apiUrl, projectId });
+  const currentScopeRef = useLatestRef({ projectId });
 
   const uploadDocumentMutation = useUploadDocument({
     apiUrl,
@@ -110,11 +109,7 @@ export function useLocalUploadActions({
       // React publication can lag a same-turn second command. TanStack has
       // already installed the authoritative pending mutation synchronously.
       if (
-        hasPendingLocalUploadMutation(
-          queryClient,
-          apiUrl,
-          options.viewerDocumentId,
-        )
+        hasPendingLocalUploadMutation(queryClient, options.viewerDocumentId)
       ) {
         return;
       }
@@ -139,7 +134,7 @@ export function useLocalUploadActions({
         tempId: options.viewerDocumentId,
       });
     },
-    [apiUrl, localUploadDraftStore, queryClient, uploadDocumentMutation],
+    [localUploadDraftStore, queryClient, uploadDocumentMutation],
   );
 
   const openLocalDocument = useCallback(
@@ -150,7 +145,7 @@ export function useLocalUploadActions({
       }
 
       await localUploadOpenOperationOwner.open(
-        { apiUrl, file, projectId },
+        { file, projectId },
         {
           createTempId: () => crypto.randomUUID(),
           getUploadProjectId,
@@ -191,7 +186,6 @@ export function useLocalUploadActions({
     },
     [
       adapter,
-      apiUrl,
       currentScopeRef,
       getUploadProjectId,
       localUploadDraftStore,

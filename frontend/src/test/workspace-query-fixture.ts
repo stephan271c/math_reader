@@ -1,6 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import type { ProjectDocumentSummaryRead, ProjectRead } from "@/lib/api/backend";
+import type {
+  ProjectDocumentSummaryRead,
+  ProjectRead,
+} from "@/lib/api/backend";
 import type { ChatThreadSummary } from "@/lib/chat/types";
 import {
   selectedProjectThreadHistoryInfiniteData,
@@ -20,24 +23,18 @@ export function installWorkspaceQueryFixture(
   queryClient: QueryClient,
   fixture: WorkspaceQueryFixture,
 ): void {
-  queryClient.setQueryData(
-    queryKeys.projects(fixture.apiUrl),
-    fixture.projects,
-  );
+  queryClient.setQueryData(queryKeys.projects(), fixture.projects);
 
   if (fixture.activeProjectId && fixture.projectDocuments) {
     queryClient.setQueryData(
-      queryKeys.projectDocuments(fixture.apiUrl, fixture.activeProjectId),
+      queryKeys.projectDocuments(fixture.activeProjectId),
       fixture.projectDocuments,
     );
   }
 
   if (fixture.activeProjectId && fixture.threads) {
     queryClient.setQueryData(
-      selectedProjectThreadHistoryInfiniteKey(
-        fixture.apiUrl,
-        fixture.activeProjectId,
-      ),
+      selectedProjectThreadHistoryInfiniteKey(fixture.activeProjectId),
       selectedProjectThreadHistoryInfiniteData(
         fixture.threads.map((thread) => ({
           id: thread.id,

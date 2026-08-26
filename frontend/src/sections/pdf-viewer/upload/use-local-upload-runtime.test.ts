@@ -48,48 +48,38 @@ function createTestQueryClient(): QueryClient {
 
 function seedProjectDocumentsQuery(
   queryClient: QueryClient,
-  apiUrl: string,
   projectId: string,
   documents: ProjectDocumentSummaryRead[] = [],
 ): void {
-  queryClient.setQueryData(
-    queryKeys.projectDocuments(apiUrl, projectId),
-    documents,
-  );
+  queryClient.setQueryData(queryKeys.projectDocuments(projectId), documents);
 }
 
 function projectDocumentIds(
   queryClient: QueryClient,
-  apiUrl: string,
   projectId: string,
 ): string[] | undefined {
   return queryClient
     .getQueryData<ProjectDocumentSummaryRead[]>(
-      queryKeys.projectDocuments(apiUrl, projectId),
+      queryKeys.projectDocuments(projectId),
     )
     ?.map((document) => document.id);
 }
 
 function isProjectDocumentsQueryInvalidated(
   queryClient: QueryClient,
-  apiUrl: string,
   projectId: string,
 ): boolean {
   return (
-    queryClient.getQueryState(queryKeys.projectDocuments(apiUrl, projectId))
+    queryClient.getQueryState(queryKeys.projectDocuments(projectId))
       ?.isInvalidated ?? false
   );
 }
 
 function seedExactInvalidationGuardQueries(
   queryClient: QueryClient,
-  apiUrl: string,
   projectId: string,
 ): QueryKey[] {
-  const guardKeys = [
-    queryKeys.projectDocuments(apiUrl, `${projectId}-unrelated`),
-    queryKeys.projectDocuments("http://api.unrelated.test", projectId),
-  ];
+  const guardKeys = [queryKeys.projectDocuments(`${projectId}-unrelated`)];
   for (const key of guardKeys) {
     queryClient.setQueryData(key, []);
   }
@@ -118,7 +108,7 @@ function renderLocalUploadRuntimeFlowHarness({
   const ensureProject = createDeferred<ProjectRead>();
   const ensureProjectCalls: Array<{
     name: string;
-    options?: { apiUrl?: string; select?: boolean };
+    options?: { select?: boolean };
   }> = [];
   const selectProjectSettlement = createDeferred<void>();
   const selectProjectCalls: string[] = [];
@@ -138,7 +128,7 @@ function renderLocalUploadRuntimeFlowHarness({
 
   const ensureProjectByName = (
     name: string,
-    options?: { apiUrl?: string; select?: boolean },
+    options?: { select?: boolean },
   ): Promise<ProjectRead> => {
     ensureProjectCalls.push({ name, options });
     return ensureProject.promise;
@@ -176,7 +166,6 @@ function renderLocalUploadRuntimeFlowHarness({
 
   function Harness() {
     uploadDrafts = useLocalUploadDraftRuntime({
-      apiUrl,
       projectId,
       viewerState,
     });
@@ -211,14 +200,10 @@ function renderLocalUploadRuntimeFlowHarness({
     localUploadRowState: (viewerDocumentId: string) =>
       uploadDrafts.localUploadListStateByTempId[viewerDocumentId],
     openLocalDocument: (file: File) => uploadActions.openLocalDocument(file),
-    projectDocumentIds: (nextApiUrl: string, nextProjectId: string) =>
-      projectDocumentIds(queryClient, nextApiUrl, nextProjectId),
-    projectDocumentsInvalidated: (nextApiUrl: string, nextProjectId: string) =>
-      isProjectDocumentsQueryInvalidated(
-        queryClient,
-        nextApiUrl,
-        nextProjectId,
-      ),
+    projectDocumentIds: (_nextApiUrl: string, nextProjectId: string) =>
+      projectDocumentIds(queryClient, nextProjectId),
+    projectDocumentsInvalidated: (_nextApiUrl: string, nextProjectId: string) =>
+      isProjectDocumentsQueryInvalidated(queryClient, nextProjectId),
     queryClient,
     rerender: (next: { apiUrl?: string; projectId?: string } = {}) => {
       apiUrl = next.apiUrl ?? apiUrl;
@@ -245,15 +230,12 @@ function renderLocalUploadRuntimeFlowHarness({
       nextProjectId: string,
       documents: ProjectDocumentSummaryRead[] = [],
     ) => {
-      seedProjectDocumentsQuery(
-        queryClient,
-        nextApiUrl,
-        nextProjectId,
-        documents,
-      );
+      seedProjectDocumentsQuery(queryClient, nextProjectId, documents);
     },
-    seedInvalidationGuardQueries: (nextApiUrl: string, nextProjectId: string) =>
-      seedExactInvalidationGuardQueries(queryClient, nextApiUrl, nextProjectId),
+    seedInvalidationGuardQueries: (
+      _nextApiUrl: string,
+      nextProjectId: string,
+    ) => seedExactInvalidationGuardQueries(queryClient, nextProjectId),
     unmount: () => {
       rendered.unmount();
       queryClient.clear();
@@ -313,7 +295,7 @@ test("local upload runtime keeps ensured project identity through public upload 
         });
         assert.deepEqual(harness.ensureProjectCalls[0], {
           name: "Created Upload",
-          options: { apiUrl, select: false },
+          options: { select: false },
         });
         await waitFor(() => {
           assert.deepEqual(harness.selectProjectCalls, ["project-created"]);
@@ -503,48 +485,6 @@ test("local upload owner remains active after Strict Mode layout replay", async 
       new URL(requests[0].url).pathname,
       "/api/v1/projects/project-active/documents/upload",
     );
-  } finally {
-    harness.unmount();
-  }
-});
-
-test("API replacement invalidates a deferred local open before it can retain or upload", async () => {
-  const file = new File(["pdf"], "Deferred API.pdf", {
-    type: "application/pdf",
-  });
-  const harness = renderLocalUploadRuntimeFlowHarness({
-    initialApiUrl: "http://api-old.test",
-    initialProjectId: "",
-  });
-  let fetchCalls = 0;
-
-  try {
-    await withMockFetch(
-      async () => {
-        fetchCalls += 1;
-        throw new Error("fetch should not run");
-      },
-      async () => {
-        let openPromise!: Promise<void>;
-        await act(async () => {
-          openPromise = harness.openLocalDocument(file);
-          await Promise.resolve();
-        });
-        assert.equal(harness.ensureProjectCalls.length, 1);
-
-        harness.rerender({ apiUrl: "http://api-new.test" });
-        await act(async () => {
-          harness.resolveEnsureProject({
-            id: "project-created",
-            name: "Deferred API",
-          });
-          await openPromise;
-        });
-      },
-    );
-
-    assert.equal(fetchCalls, 0);
-    assert.equal(harness.getPreviewId(), null);
   } finally {
     harness.unmount();
   }

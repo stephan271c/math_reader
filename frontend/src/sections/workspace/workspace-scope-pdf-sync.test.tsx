@@ -117,11 +117,11 @@ test("cached selected-thread server errors do not hydrate an empty PDF thread wo
   const queryClient = createQueryClient(
     initialData({ projectDocuments: [documentFixture("backend-doc")] }),
   );
-  queryClient.setQueryData(queryKeys.projectThreads(API_URL, "project-2"), [
+  queryClient.setQueryData(queryKeys.projectThreads("project-2"), [
     cachedThread,
   ]);
   queryClient.setQueryData(
-    selectedProjectThreadHistoryInfiniteKey(API_URL, "project-2"),
+    selectedProjectThreadHistoryInfiniteKey("project-2"),
     selectedProjectThreadHistoryInfiniteData([cachedThread]),
   );
   const openedDocumentIds: string[] = [];

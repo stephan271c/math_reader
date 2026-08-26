@@ -101,25 +101,16 @@ test("useThreadRename fences stale list reads and reflows every scoped paginatio
   };
   const summaries = threads.map(threadSummaryFixture);
   const selectedKey = queryKeys.projectThreadsInfinite(
-    apiUrl,
     projectId,
     "selectedHistory",
   );
   const previewKey = queryKeys.projectThreadsInfinite(
-    apiUrl,
     projectId,
     "folderPreview",
   );
-  const listKey = queryKeys.projectThreads(apiUrl, projectId);
+  const listKey = queryKeys.projectThreads(projectId);
   const unrelatedProjectKey = queryKeys.projectThreadsInfinite(
-    apiUrl,
     "project-2",
-    "selectedHistory",
-  );
-  const otherApiUrl = "http://other-api.test";
-  const otherOriginKey = queryKeys.projectThreadsInfinite(
-    otherApiUrl,
-    projectId,
     "selectedHistory",
   );
   const selectedBefore: ProjectThreadInfiniteData = {
@@ -146,21 +137,14 @@ test("useThreadRename fences stale list reads and reflows every scoped paginatio
       ],
     ],
   };
-  const otherOriginBefore: ProjectThreadInfiniteData = {
-    pageParams: [{ limit: 51, offset: 0 }],
-    pages: [
-      [threadSummaryFixture(threadFixture("Other origin", "other-origin"))],
-    ],
-  };
   queryClient.setQueryData(selectedKey, selectedBefore);
   queryClient.setQueryData(previewKey, previewBefore);
   queryClient.setQueryData(listKey, summaries);
   queryClient.setQueryData(
-    queryKeys.chatThread(apiUrl, originalThread.id),
+    queryKeys.chatThread(originalThread.id),
     originalThread,
   );
   queryClient.setQueryData(unrelatedProjectKey, unrelatedProjectBefore);
-  queryClient.setQueryData(otherOriginKey, otherOriginBefore);
 
   function Harness() {
     controls.current = useThreadRename({ apiUrl, projectId });
@@ -262,9 +246,8 @@ test("useThreadRename fences stale list reads and reflows every scoped paginatio
     queryClient.getQueryData(unrelatedProjectKey),
     unrelatedProjectBefore,
   );
-  assert.equal(queryClient.getQueryData(otherOriginKey), otherOriginBefore);
   assert.deepEqual(
-    queryClient.getQueryData(queryKeys.chatThread(apiUrl, renamedThread.id)),
+    queryClient.getQueryData(queryKeys.chatThread(renamedThread.id)),
     renamedThread,
   );
 
@@ -306,23 +289,20 @@ test("useThreadRename completes detail publication and draft cleanup in the muta
     "destination-thread",
     destinationProjectId,
   );
-  const originListKey = queryKeys.projectThreads(apiUrl, projectId);
-  const destinationListKey = queryKeys.projectThreads(
-    destinationApiUrl,
-    destinationProjectId,
-  );
+  const originListKey = queryKeys.projectThreads(projectId);
+  const destinationListKey = queryKeys.projectThreads(destinationProjectId);
   queryClient.setQueryData(originListKey, [
     threadSummaryFixture(originalThread),
   ]);
   queryClient.setQueryData(
-    queryKeys.chatThread(apiUrl, originalThread.id),
+    queryKeys.chatThread(originalThread.id),
     originalThread,
   );
   queryClient.setQueryData(destinationListKey, [
     threadSummaryFixture(destinationThread),
   ]);
   queryClient.setQueryData(
-    queryKeys.chatThread(destinationApiUrl, destinationThread.id),
+    queryKeys.chatThread(destinationThread.id),
     destinationThread,
   );
 
@@ -395,16 +375,14 @@ test("useThreadRename completes detail publication and draft cleanup in the muta
     threadSummaryFixture(renamedThread),
   ]);
   assert.deepEqual(
-    queryClient.getQueryData(queryKeys.chatThread(apiUrl, renamedThread.id)),
+    queryClient.getQueryData(queryKeys.chatThread(renamedThread.id)),
     renamedThread,
   );
   assert.deepEqual(queryClient.getQueryData(destinationListKey), [
     threadSummaryFixture(destinationThread),
   ]);
   assert.deepEqual(
-    queryClient.getQueryData(
-      queryKeys.chatThread(destinationApiUrl, destinationThread.id),
-    ),
+    queryClient.getQueryData(queryKeys.chatThread(destinationThread.id)),
     destinationThread,
   );
   assert.equal(new URL(calls[0]!.url).origin, new URL(apiUrl).origin);

@@ -57,10 +57,10 @@ function ExternalSourceCard({
   setting: ExternalSourceSettingResponse;
 }) {
   const queryClient = useQueryClient();
-  const queryKey = queryKeys.externalSourceSettings(apiUrl);
+  const queryKey = queryKeys.externalSourceSettings();
   const copy = SOURCE_COPY[setting.source];
   const mutation = useMutation({
-    mutationKey: mutationKeys.externalSourceSetting(apiUrl, setting.source),
+    mutationKey: mutationKeys.externalSourceSetting(setting.source),
     mutationFn: (enabled: boolean) =>
       updateExternalSourceSetting({
         body: { enabled },
@@ -138,7 +138,7 @@ function ExternalSourceCard({
 
 export function ExternalSourceSettingsPanel({ apiUrl }: { apiUrl: string }) {
   const query = useQuery({
-    queryKey: queryKeys.externalSourceSettings(apiUrl),
+    queryKey: queryKeys.externalSourceSettings(),
     queryFn: ({ signal }) =>
       listExternalSourceSettings({ client: backendClient(apiUrl), signal }),
     retry: false,

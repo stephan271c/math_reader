@@ -18,19 +18,17 @@ type ProjectRenameDraft = {
 };
 
 interface UseProjectRenameActionOptions {
-  apiUrl: string;
   projectActions: Pick<ProjectActions, "isRenamingProject" | "renameProject">;
   projects: readonly ProjectActionTarget[];
   resetKey?: string | null;
 }
 
 export function useProjectRenameAction({
-  apiUrl,
   projectActions,
   projects,
   resetKey = null,
 }: UseProjectRenameActionOptions) {
-  const scope = useMemo(() => ({ apiUrl, resetKey }), [apiUrl, resetKey]);
+  const scope = useMemo(() => ({ resetKey }), [resetKey]);
   const [draft, setDraft] = useState<ProjectRenameDraft | null>(null);
   const draftInScope = draft?.scope === scope ? draft : null;
   const draftProjectExists =

@@ -45,21 +45,19 @@ export function removeChatAnchorsForThreadFromDocument(
 
 export function removeChatAnchorsForThreadFromCachedDocuments(
   queryClient: QueryClient,
-  apiUrl: string,
   threadId: CanonicalThreadId,
 ): void {
   queryClient.setQueriesData<ChatAnchorOverlayRead[]>(
-    { queryKey: queryKeys.documentChatAnchorsRoot(apiUrl) },
+    { queryKey: queryKeys.documentChatAnchorsRoot() },
     (anchors) => removeChatAnchorsForThreadFromDocument(anchors, threadId),
   );
 }
 
 export async function invalidateChatAnchorMutationScope(
   queryClient: QueryClient,
-  apiUrl: string,
   scope: ChatAnchorMutationScope,
 ): Promise<void> {
-  const queryFilter = chatAnchorMutationQueryFilter(apiUrl, scope);
+  const queryFilter = chatAnchorMutationQueryFilter(scope);
   if (!queryFilter) return;
 
   await queryClient.cancelQueries(queryFilter);
@@ -67,10 +65,9 @@ export async function invalidateChatAnchorMutationScope(
 }
 
 function chatAnchorMutationQueryFilter(
-  apiUrl: string,
   scope: ChatAnchorMutationScope,
 ): QueryFilters | null {
-  const queryKey = queryKeys.documentChatAnchorsRoot(apiUrl);
+  const queryKey = queryKeys.documentChatAnchorsRoot();
   if (scope.kind === "unknown") {
     return { queryKey };
   }
@@ -88,9 +85,9 @@ function chatAnchorMutationQueryFilter(
   return {
     queryKey,
     predicate: ({ queryKey }) => {
-      const documentId = queryKey[3];
-      const pageStart = queryKey[5];
-      const pageEnd = queryKey[6];
+      const documentId = queryKey[2];
+      const pageStart = queryKey[4];
+      const pageEnd = queryKey[5];
       const affectedPageIndexes =
         typeof documentId === "string"
           ? pageIndexesByDocument.get(documentId)

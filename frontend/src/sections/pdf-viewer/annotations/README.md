@@ -25,9 +25,9 @@ state.
 ## Ownership and Close
 
 `annotation-autosave-coordinator.ts` owns per-document debounce, hydration,
-conflict replay, and one serialized save attempt at a time. API URL changes,
-identity replacement, ordinary document disappearance, and runtime disposal
-abort or retire stale work without writing across scopes.
+conflict replay, and one serialized save attempt at a time. Document identity
+replacement, ordinary document disappearance, and runtime disposal abort or
+retire stale work without writing across resource scopes.
 
 Explicit UI Close is different: the adapter asks the annotation runtime to
 `flushDocument(viewerDocumentId)` before calling EmbedPDF's document manager.

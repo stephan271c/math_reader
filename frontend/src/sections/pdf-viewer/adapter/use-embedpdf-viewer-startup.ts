@@ -30,7 +30,6 @@ type ViewerRequest = Readonly<{
 }>;
 
 interface UseEmbedPdfViewerStartupOptions {
-  apiUrl: string;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   initializeViewerRegistry: (registry: PluginRegistry) => void;
   isRunTokenActive: (token: number) => boolean;
@@ -38,14 +37,13 @@ interface UseEmbedPdfViewerStartupOptions {
 }
 
 export function useEmbedPdfViewerStartup({
-  apiUrl,
   docManagerRef,
   initializeViewerRegistry,
   isRunTokenActive,
   projectId,
 }: UseEmbedPdfViewerStartupOptions) {
   const viewerRef = useRef<PDFViewerRef | null>(null);
-  const scopeKey = JSON.stringify([apiUrl, projectId]);
+  const scopeKey = projectId;
   const scopeKeyRef = useLatestRef(scopeKey);
   const [viewerRequest, setViewerRequest] = useState<ViewerRequest | null>(
     null,

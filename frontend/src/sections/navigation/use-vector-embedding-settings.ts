@@ -22,23 +22,20 @@ export function useVectorEmbeddingSettings({ apiUrl }: { apiUrl: string }) {
   const draftIsDirtyRef = useRef(false);
 
   const settingsQuery = useQuery({
-    queryKey: queryKeys.vectorEmbeddingSettings(apiUrl),
+    queryKey: queryKeys.vectorEmbeddingSettings(),
     queryFn: ({ signal }) =>
       getVectorEmbeddingSettings({ client: backendClient(apiUrl), signal }),
     retry: false,
   });
   const mutation = useMutation({
-    mutationKey: mutationKeys.vectorEmbeddingSettings(apiUrl),
+    mutationKey: mutationKeys.vectorEmbeddingSettings(),
     mutationFn: (preference: VectorEmbeddingPreference) =>
       updateVectorEmbeddingSettings({
         body: preference,
         client: backendClient(apiUrl),
       }),
     onSuccess: (status, submittedDraft) => {
-      queryClient.setQueryData(
-        queryKeys.vectorEmbeddingSettings(apiUrl),
-        status,
-      );
+      queryClient.setQueryData(queryKeys.vectorEmbeddingSettings(), status);
       setDraft((currentDraft) => {
         if (currentDraft !== submittedDraft) {
           return currentDraft;

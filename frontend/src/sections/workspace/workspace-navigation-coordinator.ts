@@ -88,7 +88,6 @@ export type VisibleScopeCapture = Readonly<
 export type ProjectSelectionCapture = Readonly<
   VisibleScopeCapture & {
     kind: "select-created-project" | "select-ensured-project";
-    requestApiUrl: string;
   }
 >;
 
@@ -112,10 +111,7 @@ export interface WorkspaceNavigationCoordinatorPorts {
   commitRoute: WorkspaceNavigationRouteAdapter["commit"];
   logFailure: (message: string, error: unknown) => void;
   readLatestRoute: () => VisibleWorkspaceScope;
-  resolveThreadProjectId: (
-    apiUrl: string,
-    threadId: string,
-  ) => Promise<string | null>;
+  resolveThreadProjectId: (threadId: string) => Promise<string | null>;
   transitionPresentation: (action: NavigationPresentationAction) => void;
 }
 
@@ -303,10 +299,7 @@ export class WorkspaceNavigationCoordinator {
     const requestRoute = this.#ports.readLatestRoute();
     let projectId: string | null;
     try {
-      projectId = await this.#ports.resolveThreadProjectId(
-        requestRoute.apiUrl,
-        threadId,
-      );
+      projectId = await this.#ports.resolveThreadProjectId(threadId);
     } catch (error) {
       return this.#handleFailure(currentness, "Failed to select thread", error);
     }
@@ -361,12 +354,10 @@ export class WorkspaceNavigationCoordinator {
     activeProjectId: string;
     requestedProjectId: string;
   }): Promise<NavigationCommandOutcome> {
-    const requestApiUrl = this.#ports.readLatestRoute().apiUrl;
     return this.#commit({
       currentness: this.#beginIntent(),
       errorMessage: "Failed to normalize active project route",
       guard: (currentRoute) =>
-        currentRoute.apiUrl === requestApiUrl &&
         currentRoute.projectId === input.requestedProjectId,
       routeState: {
         documentIds: null,
@@ -418,13 +409,11 @@ export class WorkspaceNavigationCoordinator {
 
   captureProjectSelection(input: {
     kind: ProjectSelectionCapture["kind"];
-    requestApiUrl: string;
   }): ProjectSelectionCapture {
     const capture = this.#captureVisibleScope(this.#beginIntent());
     return Object.freeze({
       ...capture,
       kind: input.kind,
-      requestApiUrl: input.requestApiUrl,
     });
   }
 
@@ -432,11 +421,7 @@ export class WorkspaceNavigationCoordinator {
     project: ProjectRead,
     capture: ProjectSelectionCapture | null,
   ): Promise<NavigationCommandOutcome> {
-    if (
-      !capture ||
-      !this.#ownsCapture(capture) ||
-      capture.requestApiUrl !== capture.scope.apiUrl
-    ) {
+    if (!capture || !this.#ownsCapture(capture)) {
       return Promise.resolve("rejected");
     }
     const scopeOutcome = this.#captureScopeOutcome(capture);
@@ -507,9 +492,6 @@ export class WorkspaceNavigationCoordinator {
       return "stale";
     }
     const latestRoute = this.#ports.readLatestRoute();
-    if (latestRoute.apiUrl !== capture.scope.apiUrl) {
-      return "stale";
-    }
     return sameVisibleWorkspaceScope(latestRoute, capture.scope)
       ? null
       : "rejected";

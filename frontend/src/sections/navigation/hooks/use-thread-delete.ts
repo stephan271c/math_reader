@@ -14,7 +14,6 @@ import { logApiError } from "@/lib/frontend-logger";
 import { useSessionCleanup } from "@/sections/chat/runtime/session-chat-runtime";
 
 type ThreadDeleteRouteScope = {
-  apiUrl: string;
   projectId: string;
   threadId: string | null;
 };
@@ -33,10 +32,7 @@ function visibleScopeMatchesRequest(
   visibleScope: ThreadDeleteRouteScope,
   request: DeleteThreadRequest,
 ): boolean {
-  return (
-    visibleScope.apiUrl === request.apiUrl &&
-    visibleScope.projectId === request.projectId
-  );
+  return visibleScope.projectId === request.projectId;
 }
 
 export function useThreadDelete({
@@ -48,7 +44,6 @@ export function useThreadDelete({
   const queryClient = useQueryClient();
   const { detachThreadReader } = useSessionCleanup();
   const latestRouteScopeRef = useLatestRef<ThreadDeleteRouteScope>({
-    apiUrl,
     projectId,
     threadId,
   });
@@ -68,7 +63,6 @@ export function useThreadDelete({
         clearThreadId: async () => {
           const latestRouteScope = latestRouteScopeRef.current;
           if (
-            latestRouteScope.apiUrl !== request.apiUrl ||
             latestRouteScope.projectId !== request.projectId ||
             latestRouteScope.threadId !== request.threadId
           ) {
@@ -114,7 +108,7 @@ export function useThreadDelete({
     deletingThreadId:
       isPending &&
       variables &&
-      visibleScopeMatchesRequest({ apiUrl, projectId, threadId }, variables)
+      visibleScopeMatchesRequest({ projectId, threadId }, variables)
         ? variables.threadId
         : null,
   };

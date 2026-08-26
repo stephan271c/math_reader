@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  getDocumentPdfBuffer,
   importArxivProjectDocument,
   resumeDocumentStatements,
   retryDocumentOcr,
@@ -14,10 +15,77 @@ import { ApiError as StructuredApiError } from "@/lib/api/errors";
 import {
   captureFetchRequest,
   jsonResponse,
+  requestFromInput,
   withMockFetch,
   type RecordedFetchRequest,
 } from "@/test/fetch";
 import { apiRoutes, buildApiPath } from "../../../tests/fixtures/api-routes";
+
+test("getDocumentPdfBuffer requests FastAPI directly", async () => {
+  const calls: RecordedFetchRequest[] = [];
+  const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
+
+  await withMockFetch(
+    async (input, init) => {
+      calls.push(await captureFetchRequest(input, init));
+      return new Response(pdf, {
+        headers: { "content-type": "application/pdf" },
+      });
+    },
+    async () => {
+      const result = await getDocumentPdfBuffer(
+        "document-1",
+        "http://api.test",
+      );
+
+      assert.deepEqual(new Uint8Array(result), pdf);
+      assert.equal(calls.length, 1);
+      assert.equal(
+        calls[0].url,
+        `http://api.test${buildApiPath(apiRoutes.getDocumentPdf, {
+          document_id: "document-1",
+        })}`,
+      );
+      assert.equal(calls[0].method, "GET");
+    },
+  );
+});
+
+test("getDocumentPdfBuffer forwards cancellation to the direct request", async () => {
+  const controller = new AbortController();
+  let observedSignal: AbortSignal | undefined;
+
+  await withMockFetch(
+    async (input, init) => {
+      const request = await requestFromInput(input, init);
+      observedSignal = request.signal;
+      if (request.signal.aborted) {
+        throw request.signal.reason;
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        request.signal.addEventListener(
+          "abort",
+          () => reject(request.signal.reason),
+          { once: true },
+        );
+      });
+    },
+    async () => {
+      const request = getDocumentPdfBuffer(
+        "document-1",
+        "http://api.test",
+        { signal: controller.signal },
+      );
+      controller.abort(new DOMException("cancelled", "AbortError"));
+
+      await assert.rejects(
+        request,
+        (error: Error) => error.name === "AbortError",
+      );
+      assert.equal(observedSignal?.aborted, true);
+    },
+  );
+});
 
 test("ordinary generated operations return their response body", async () => {
   await withMockFetch(
